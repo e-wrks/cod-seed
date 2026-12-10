@@ -1,7 +1,9 @@
 using "std:text-storage" { utf8_byte, utf8_size };
 using "./IndexedSource.cod" { SourceBytes, SourceLines, SourcePosition, locate_source_position };
-using "./Session.cod" { ParseOutcome, ParseSession };
-using "./Diagnostics.cod" { Diagnostic, Expectation, custom_failure, expected_failure, unexpected_failure };
+using "./Session.cod" { ParseOutcome, ParseSession, move_cursor };
+using "./Diagnostics.cod" {
+    Diagnostic, Expectation, ExpectedItem, add_missing, continuation_label, custom_failure, expected_failure, unexpected_failure,
+};
 
 func matches_chunk_at(ref source:const SourceBytes in S, first:UInt64, spelling:const String in T, count:UInt64)
     -> bool where {const owner S, const owner T} {
@@ -20,9 +22,28 @@ export func match_chunk(ref session:ParseSession in P, ref source:const SourceBy
     val count <- utf8_size(spelling);
     session.outcome <- EmptyFailure:ParseOutcome;
     if (!matches_chunk_at(source, first, spelling, count)) return false;
-    (session.state.offset <- first + count):void;
+    move_cursor(session, first + count);
     session.outcome <- if (count == 0:UInt64) { EmptySuccess:ParseOutcome } else { ConsumedSuccess:ParseOutcome };
     return true
+}
+
+# A literal mismatches at its entry. Complete that empty failure with
+# expectations still live from the preceding token at this boundary.
+export proc expect_chunk(ref session:ParseSession in P, ref source:const SourceBytes in S,
+    ref diagnostic:Diagnostic in P, spelling:const String in T)
+    -> bool where {owner P, const owner S, const owner T} {
+    if (match_chunk(session, source, spelling)) return true;
+    val offset <- session.state.offset;
+    expected_failure(diagnostic, source, offset, utf8_size(spelling), Token:Expectation, spelling);
+    if (session.hints.offset == offset) {
+        case session.continuation of {
+            null -> {};
+            ref item:const ExpectedItem in P -> { add_missing(diagnostic, item) }
+        }
+    };
+    session.continuation = null;
+    session.error.offset <- offset;
+    return false
 }
 
 # A continuation byte can reject a matching prefix without advancing the cursor.
@@ -44,7 +65,7 @@ export proc match_keyword(continues_name:func(UInt8)->bool,
         session.outcome <- EmptyFailure:ParseOutcome;
         return false
     };
-    session.state.offset <- past;
+    move_cursor(session, past);
     session.outcome <- if (count == 0:UInt64) { EmptySuccess:ParseOutcome } else { ConsumedSuccess:ParseOutcome };
     return true
 }
@@ -70,7 +91,7 @@ export proc take_byte_run(head:func(UInt8)->bool, following:func(UInt8)->bool,
         return false
     };
     val past <- byte_run_end(following, source, first + 1:UInt64);
-    session.state.offset <- past;
+    move_cursor(session, past);
     session.outcome <- ConsumedSuccess:ParseOutcome;
     return true
 }
@@ -85,7 +106,7 @@ proc finish_decimal(ref session:ParseSession in P, ref source:const SourceBytes 
         session.outcome <- EmptyFailure:ParseOutcome;
         return false
     };
-    session.state.offset <- past;
+    move_cursor(session, past);
     if (overflowed) {
         custom_failure(diagnostic, past, overflow);
         session.error.offset <- past;
@@ -125,6 +146,21 @@ export proc read_bounded_decimal(ref session:ParseSession in P, ref source:const
     return finish_decimal(session, source, diagnostic, value, size, magnitude, overflowed, label, overflow)
 }
 
+export proc read_bounded_decimal_with_hint(ref session:ParseSession in P, ref source:const SourceBytes in S,
+    ref diagnostic:Diagnostic in P, ref value:UInt64 in V, maximum:UInt64,
+    label:const String in L, overflow:const String in M, continuation:const String in H) -> bool
+    where {owner P, const owner S, owner V, const owner L, const owner M, const owner H} {
+    ref magnitude = make UInt64 { 0:UInt64 };
+    if (!read_bounded_decimal(session, source, diagnostic, magnitude, maximum, label, overflow)) return false;
+    if (utf8_size(continuation) != 0:UInt64) {{
+        const ref item = continuation_label(diagnostic, continuation);
+        session.hints.offset <- session.state.offset;
+        (session.continuation = item):void
+    }};
+    value <- magnitude;
+    return true
+}
+
 export func skip_line(ref session:ParseSession in P, ref source:const SourceBytes in S,
     ref lines:const SourceLines in S) -> void where {const owner P, const owner S} {
     val entry <- session.state.offset;
@@ -134,6 +170,6 @@ export func skip_line(ref session:ParseSession in P, ref source:const SourceByte
     if (position.line == 0:UInt64) return;
     val past <- lines[position.line - 1:UInt64].past;
     val end <- if (past < source.size) { past + 1:UInt64 } else { past };
-    session.state.offset <- end;
+    move_cursor(session, end);
     (session.outcome <- if (end == entry) { EmptySuccess:ParseOutcome } else { ConsumedSuccess:ParseOutcome }):void
 }

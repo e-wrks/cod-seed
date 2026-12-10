@@ -18,7 +18,9 @@ After skipping a malformed declaration, the recovery callback registers its orig
 
 The `frame` and `route` productions pass their identifier-continuation predicate to `pcl.match_keyword`. The keyword failure leaves entry available for declaration choice, which keeps the alternate entry diagnostics at bytes 0 and 21 in the boundary fixture. [CoD keyword](ManifestTokens.cod) · [Megaparsec keyword](Reference.hs#L68-L72)
 
-The inline frame passes its configured payload bound and its diagnostic text to `pcl.read_bounded_decimal`. The grammar handles whitespace, the enclosing brackets and the payload span. [CoD payload length](InlineFrame.cod) · [Megaparsec payload length](Reference.hs#L74-L79)
+The inline frame passes its configured payload bound, error text and a continuation label to `pcl.read_bounded_decimal_with_hint`. The grammar advances through its chosen trivia and uses `pcl.expect_chunk` for the closing bracket. In `[12x]`, the diagnostic expects `]` and the label `payload length`. In `[12 x]`, the space drops the continuation label and the diagnostic expects only `]`. Both files recover to a route on the next line. [CoD payload length](InlineFrame.cod) · [Megaparsec payload length](Reference.hs#L74-L79) · [Adjacent input](length-adjacent.manifest) · [Spaced input](length-spaced.manifest)
+
+[CheckDecimalHint.cod](CheckDecimalHint.cod) checks an ordinary `12` literal replayed after a hinted decimal lookahead, an empty success at the digit exit and a failed attempt that retains the completed diagnostic. Check it with `--check-declarations` and `--run`. It prints `1` at each owner width.
 
 Run the hosted check after `./build.sh selfcheck`. Set `stage` to an absolute writable directory for temporary files, then run these commands from the repository root. The archive uses the booter's existing source driver.
 
@@ -43,7 +45,7 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedManifest.cod "$stage/source-driver.a"
 ```
 
-Expect seven lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `21` encodes the two keyword-boundary errors at bytes 0 and 21. `25` reports the leading digit in a frame name, with accepted names `item_2` and `next_3` around the error. `6` reports the missing frame name at EOF. The final `1` checks the rendering of printable and escaped bytes, EOF, and a literal and label with the same spelling. The rendered bytes remain readable after the input region closes. [Name-token input](names.manifest) · [Missing name input](name-at-eof.manifest)
+Expect nine lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `21` encodes the two keyword-boundary errors at bytes 0 and 21. `25` reports the leading digit in a frame name, with accepted names `item_2` and `next_3` around the error. `6` reports the missing frame name at EOF. `16` and `17` locate the adjacent and spaced failures after a length. The final `1` checks the rendering of printable and escaped bytes, EOF, and a literal and label with the same spelling. The rendered bytes remain readable after the input region closes. [Name-token input](names.manifest) · [Missing name input](name-at-eof.manifest)
 
 After `./build.sh`, run `build/bin/cod-booter --check-declarations workloads/level-3/transfer-manifest/IndexedManifest.cod` from the repository root. The standalone check exercises the direct calls with readonly grammar loans and the run’s writable fixed loans.
 
