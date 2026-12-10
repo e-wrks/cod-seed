@@ -82,6 +82,8 @@ build/bin/cod-booter --run workloads/level-3/authored-operators/CheckRecursiveSu
 
 [DraftOperands.cod](DraftOperands.cod) offers two readonly nodes and the writable typed draft to the caller's supplier. The supplier allocates its completed node in the slot's owner and installs it in the draft. The additional output is `23` at both widths.
 
+The span check offers a writable occurrence in the parse region to an imported scanner, then gives a readonly loan of that occurrence and the draft to the client's node constructor. The output node retains the span `2`–`5` after the parse region closes and prints `25` at both widths.
+
 ```sh
 build/bin/cod-booter --check-declarations workloads/level-3/authored-operators/CheckExpressionDraft.cod
 build/bin/cod-booter --run workloads/level-3/authored-operators/CheckExpressionDraft.cod
