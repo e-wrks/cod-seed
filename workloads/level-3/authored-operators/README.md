@@ -44,7 +44,7 @@ Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` an
 
 ## Typed binary construction checkpoint
 
-[CheckTypedConstruction.cod](CheckTypedConstruction.cod) exercises one imported generic `here` supplier with a client-defined result and two separate owners. The callback reads the left and right children through readonly loans, takes the occurrence span from the run owner, and writes the combined value and span into the result owner. The check reads that result after the run closes. It covers the callback path required by the eventual expression parser. [CoD v0.3.0 direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Calls.md#direct-lexical-access)
+[CheckTypedConstruction.cod](CheckTypedConstruction.cod) exercises one imported generic `here` supplier with a client-defined result and two separate owners. A procedure forwards loans to the children and result from its caller and supplies its own run region. The callback reads the children through readonly loans, takes the occurrence span from the run owner, and writes the combined value and span into the result owner. The caller reads that result after the run closes. [CoD v0.3.0 direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Calls.md#direct-lexical-access)
 
 ```sh
 ./build.sh
