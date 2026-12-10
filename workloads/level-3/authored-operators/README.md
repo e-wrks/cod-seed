@@ -24,7 +24,7 @@ done
 | `1 <+> )` | The consumed operator requires a term. The diagnostic retains `)` at `[80,81)` and only the label `term`. |
 | `4*5` | Recovery reaches the final formula at `[82,85)` and evaluates it to `20`. |
 
-For the equal-rank cases, run the same reference against `same-rank.txt` with `equal-left`, `equal-right`, `equal-mixed` and `equal-nonassociative`. The first formula evaluates to `36` with two left-associative entries and to `16` with two right-associative entries. The flipped operator order gives different tree shapes with both evaluating to `23`. The mixed and nonassociative tables reject the first two formulas at `[8,9)` and `[18,21)`. All four tables accept the two explicitly grouped expressions and evaluate them to `36` and `16`. [Equal-precedence design](https://github.com/e-wrks/cod-lang/issues/28)
+For the equal-rank cases, run the same reference against `same-rank.txt` with `equal-left`, `equal-right`, `equal-mixed` and `equal-nonassociative`. The first formula evaluates to `36` with two left-associative entries and to `16` with two right-associative entries. The flipped operator order gives different tree shapes with both evaluating to `23`. The mixed and nonassociative tables reject the first two formulas at `[8,9)` and `[18,21)`. All four tables accept the two explicitly grouped expressions and evaluate them to `36` and `16`. [Merged infix fixity contract](https://github.com/e-wrks/cod-lang/blob/02741f4ea352820651b8174368faf701acd7352d/spec/Source.md#user-defined-infix-fixity)
 
 ## Indexed CoD vocabulary
 
@@ -40,7 +40,7 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedVocabulary.cod "$stage/source-driver.a"
 ```
 
-Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` and `*` spans, and the complete unavailable `<+>>`, `//+`, `::+` and `::` spans at both owner widths. The typed formula parser and its equal-precedence cases are in development. [Infix rule design](https://github.com/e-wrks/cod-lang/issues/28) · [Draft specification](https://github.com/e-wrks/cod-lang/pull/29)
+Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` and `*` spans, and the complete unavailable `<+>>`, `//+`, `::+` and `::` spans at both owner widths. The typed formula parser and its equal-precedence cases are in development.
 
 ## Typed binary construction checkpoint
 
