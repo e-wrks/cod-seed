@@ -1,6 +1,10 @@
 using "./IndexedSource.cod" SourceBytes;
 using "./Session.cod" { ParseOutcome, ParseSession };
-using "./Diagnostics.cod" { Diagnostic, UnexpectedKind };
+using "./ByteStream.cod" match_chunk;
+using "./Diagnostics.cod" {
+    Diagnostic, Expectation, UnexpectedKind, diagnostic_scratch, expect, expect_token_span,
+    expected_failure, union_expected,
+};
 using "./Fixities.cod" { Associativity, InfixTable, infix_at };
 
 # The draft and its completed node belong to the caller's result owner.
@@ -94,8 +98,50 @@ proc restore_operator(ref token:OperatorSpan in P, first:UInt64, past:UInt64, ne
     }):void
 }
 
+# Each expression and parenthesized expression gets its own exit scratch.
+# Recursive RHS calls contribute to the same expression's scratch.
+export func expression_exit(ref issue:const Diagnostic in P) -> ref Diagnostic in P where {owner P} {
+    return diagnostic_scratch(issue)
+}
+
+proc reset_exit(ref exit:Diagnostic in P, offset:UInt64) -> void where {owner P} {
+    exit.offset <- offset;
+    exit.unexpected_past <- offset;
+    exit.unexpected <- NoUnexpected:UnexpectedKind;
+    (exit.expected = null in P):void
+}
+
+proc start_operand(ref session:const ParseSession in P, ref exit:Diagnostic in P) -> void where {owner P} {
+    reset_exit(exit, session.state.offset)
+}
+
+proc finish_exit(ref token:const OperatorSpan in P, ref exit:Diagnostic in P, ref table:const InfixTable in G,
+    minimum:UInt64, mode:UInt64, last_rank:UInt64, last_mode:UInt64) -> void where {owner P, const owner G} {
+    if (exit.offset != token.first) { reset_exit(exit, token.first) };
+    if (exit.unexpected == (NoUnexpected:UnexpectedKind)) { exit.unexpected_past <- token.past };
+    val count <- table.count;
+    if (count > table.rows.size) return;
+    for (row in 0:UInt64 .. count) {{
+        val rank <- table.rows[row].rank;
+        val associativity <- table.rows[row].associativity;
+        val meets_threshold <- mode == 0:UInt64 || rank > minimum ||
+            (rank == minimum && mode == 2:UInt64 && associativity == (Rightward:Associativity));
+        val continues_chain <- last_mode == 0:UInt64 || rank < last_rank ||
+            (rank == last_rank && last_mode == 1:UInt64 && associativity == (Leftward:Associativity));
+        if (meets_threshold && continues_chain) {
+            expect_token_span(exit, table.spellings, table.rows[row].first, table.rows[row].past)
+        }
+    }}
+}
+
+proc stopped_at_conflict(ref exit:Diagnostic in P) -> bool where {owner P} {
+    return exit.unexpected == (UnexpectedBytes:UnexpectedKind)
+}
+
 proc report_conflict(ref session:ParseSession in P,
-    ref issue:Diagnostic in P, ref token:const OperatorSpan in P) -> void where {owner P} {
+    ref issue:Diagnostic in P, ref token:const OperatorSpan in P, ref exit:Diagnostic in P) -> void where {owner P} {
+    exit.unexpected <- UnexpectedBytes:UnexpectedKind;
+    exit.unexpected_past <- token.past;
     issue.offset <- token.first;
     issue.unexpected <- UnexpectedBytes:UnexpectedKind;
     issue.unexpected_past <- token.past;
@@ -105,13 +151,42 @@ proc report_conflict(ref session:ParseSession in P,
     commit(session)
 }
 
+# Complete a conflict at this expression's boundary. A failure from a nested
+# term has already been completed in that term's own invocation.
+export proc expression_end(ref source:const SourceBytes in S, ref session:ParseSession in P,
+    ref issue:Diagnostic in P, ref exit:Diagnostic in P,
+    spelling:const String in T, label:const String in L, allow_eof:bool) -> bool
+    where {const owner S, owner P, const owner T, const owner L} {
+    if (expression_rejected(session)) {
+        if (stopped_at_conflict(exit) && issue.offset == exit.offset) {
+            expect(issue, Label:Expectation, label);
+            union_expected(issue, exit);
+            (exit.unexpected <- NoUnexpected:UnexpectedKind):void
+        };
+        return false
+    };
+    val first <- session.state.offset;
+    if (allow_eof && first == source.size) return true;
+    if (match_chunk(session, source, spelling)) return true;
+    val count <- if (exit.offset == first && exit.unexpected_past > first) {
+        exit.unexpected_past - first
+    } else { 1:UInt64 };
+    expected_failure(issue, source, first, count, Label:Expectation, label);
+    if (exit.offset == first) { union_expected(issue, exit) };
+    session.error.offset <- first;
+    commit(session);
+    return false
+}
+
 proc climb(
     here term(ref output:ResultSlot[T] in N) -> void,
-    here scan(ref token:OperatorSpan in P) -> void,
+    here scan(ref token:OperatorSpan in P, ref table:const InfixTable in G) -> void,
     here binary(ref left:const T in N, ref right:const T in N, ref operator:const OperatorSpan in P,
         ref output:ResultSlot[T] in N) -> void,
     ref output:ResultSlot[T] in N, ref session:ParseSession in P, ref issue:Diagnostic in P,
-    ref token:OperatorSpan in P, minimum:UInt64, mode:UInt64) -> void where {T, owner N, owner P} {
+    ref token:OperatorSpan in P, ref exit:Diagnostic in P, ref table:const InfixTable in G,
+    minimum:UInt64, mode:UInt64) -> void where {T, owner N, owner P, const owner G} {
+    start_operand(session, exit);
     (output.node = null in N):void;
     term(output);
     if (expression_rejected(session)) { (output.node = null in N):void; return };
@@ -129,10 +204,14 @@ proc climb(
     ptr saved:const T in N = output.node;
     for (unused in 0:UInt64 .. remaining_bytes) {
         start_scan(session, token);
-        scan(token);
-        if (!admits(token, minimum, mode)) return;
+        scan(token, table);
+        if (!admits(token, minimum, mode)) {
+            finish_exit(token, exit, table, minimum, mode, last_rank, last_mode);
+            return
+        };
         if (conflicts(token, minimum, mode, last_rank, last_mode)) {
-            report_conflict(session, issue, token);
+            finish_exit(token, exit, table, minimum, mode, last_rank, last_mode);
+            report_conflict(session, issue, token, exit);
             (output.node = null in N):void;
             return
         };
@@ -144,8 +223,13 @@ proc climb(
         last_mode <- operator_mode(token);
         saved = output.node;
         consume_operator(session, token);
-        climb(term, scan, binary, output, session, issue, token, last_rank, last_mode);
-        if (expression_rejected(session)) { commit(session); (output.node = null in N):void; return };
+        climb(term, scan, binary, output, session, issue, token, exit, table, last_rank, last_mode);
+        if (expression_rejected(session)) {
+            if (stopped_at_conflict(exit)) { finish_exit(token, exit, table, minimum, mode, last_rank, last_mode) };
+            commit(session);
+            (output.node = null in N):void;
+            return
+        };
         restore_operator(token, first, past, next, row, last_rank, last_mode);
         case saved of {
             null -> {};
@@ -172,12 +256,13 @@ proc climb(
 # children succeed. The caller publishes the draft after checking its terminator.
 export proc infix_expression(
     here term(ref output:ResultSlot[T] in N) -> void,
-    here scan(ref token:OperatorSpan in P) -> void,
+    here scan(ref token:OperatorSpan in P, ref table:const InfixTable in G) -> void,
     here binary(ref left:const T in N, ref right:const T in N, ref operator:const OperatorSpan in P,
         ref output:ResultSlot[T] in N) -> void,
     ref output:ResultSlot[T] in N, ref session:ParseSession in P, ref issue:Diagnostic in P,
-    ref token:OperatorSpan in P) -> void where {T, owner N, owner P} {
+    ref token:OperatorSpan in P, ref exit:Diagnostic in P, ref table:const InfixTable in G)
+    -> void where {T, owner N, owner P, const owner G} {
     val minimum <- 0:UInt64;
     val mode <- 0:UInt64;
-    climb(term, scan, binary, output, session, issue, token, minimum, mode)
+    climb(term, scan, binary, output, session, issue, token, exit, table, minimum, mode)
 }

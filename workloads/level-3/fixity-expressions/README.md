@@ -33,20 +33,20 @@ In `recover.cost`, these are the original error offsets and structured items. Th
 
 ## CoD comparison
 
-The [CoD declaration](CostFile.cod) scans `cost name =` and calls `formula`. It publishes the completed tree only after `formula` accepts a line break or EOF. The authored [terms](Expressions.cod) use `match_chunk` for `(`, run the same expression rule recursively, and own the closing `)`. The working table in [the hosted caller](IndexedCosts.cod) changes `+` and `*` ranks without changing the input or expression rule. Both declarations and terms use the same indexed source. The run borrows an immutable grammar and writes nodes in the independent result owner.
+The [CoD declaration](CostFile.cod) scans `cost name =` and calls `formula`. It publishes the completed tree only after `formula` accepts a line break or EOF. The authored [terms](Expressions.cod) use `match_chunk` for `(`, call the same parser recursively, and use `expression_end` for `)`. The table in the [hosted caller](IndexedCosts.cod) selects two different rankings of `+` and `*` for the same input. Both declarations and terms use the indexed source. The run borrows an immutable grammar and writes nodes in the independent result owner.
 
-The Haskell author supplies a term and the fixity table to `makeExprParser`. In CoD, one workload-local expression rule centralizes the precedence loop, associativity and available operator expectations. Its two terminator uses share the expectation merge, and declaration recovery uses public `pcl.with_recovery`. A second grammar needs a reusable public operation that accepts its own terms and operator spellings. This comparison covers the four configured one-byte spellings.
+The Haskell author supplies a term and the fixity table to `makeExprParser`. The CoD author supplies its term, scanner and binary constructor to `pcl.infix_expression` with the runtime fixity table. The shared parser owns precedence, associativity and the expected operators at each exit. The two terminators use `pcl.expression_end`, and declaration recovery uses `pcl.with_recovery`. The numeric grammar selects the same entry and supplies different terms, operator spellings and result constructors. [Numeric grammar comparison](../authored-operators/README.md#indexed-cod-formulas)
 
-Use the [transfer manifest source-driver setup](../transfer-manifest/README.md) through `chmod +x "$stage/link"` to prepare the archive and linker wrapper. From the repository root run the checked booter with that same stage.
+Use the [transfer manifest source-driver setup](../transfer-manifest/README.md) through `chmod +x "$stage/link"` to prepare the archive and linker wrapper. Run the first-stage booter with that same stage.
 
 ```sh
 repo=$PWD
 export PCL_WORKLOAD_CLANG="$repo/.deps/llvm/bin/clang"
 cd workloads/level-3/fixity-expressions
-CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
+CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
     --run IndexedCosts.cod "$stage/source-driver.a"
 ```
 
 Expect four lines containing `1` for the normal ranks, flipped ranks, valid file and recovery file. Each result checks both 32-bit and 64-bit owner widths. The [observers](Observations.cod) compare all accepted tree shapes and spans after the run owner has closed. They check the three recovery diagnostics by byte, offset, label and exact expected token set while the run remains live. The recovered file publishes only the later declaration. The precedence file ends at EOF without a final line break.
 
-The checked booter's standalone `--check-declarations` reports completion diagnostic 3 on the imported recovery callback in `CostFile.cod`. Hosted `--run` checks and executes that recovery path.
+Standalone `--check-declarations` currently reports operand diagnostic 5 at `expression_end`. Hosted `--run` checks and executes the shared parser and recovery path.

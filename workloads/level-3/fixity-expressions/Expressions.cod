@@ -1,17 +1,7 @@
 using "pcl" {
-    Diagnostic, Expectation, ParseOutcome, ParseSession, SourceBytes,
-    expected_failure, match_chunk,
+    Diagnostic, Expectation, ParseOutcome, ParseSession, SourceBytes, InfixTable, OperatorSpan,
+    ResultSlot, classify_operator, expression_end, expression_exit, infix_expression, expected_failure, match_chunk,
 };
-using "pcl/Diagnostics.cod" { diagnostic_scratch, expect_byte, union_expected };
-
-export enum Associativity:UInt8 { Leftward, Rightward, Neither }
-export data Operator {
-    code:UInt8,
-    rank:UInt64,
-    associativity:Associativity,
-}
-export array Operators[UInt64]:Operator;
-export data ExpressionRule { const ref operators:const Operators }
 
 export enum ExprKind:UInt8 { Name, Group, Binary }
 
@@ -25,8 +15,6 @@ export data Expr {
     ptr right:const Expr,
 }
 
-export data ExprDestination { ptr expression:const Expr }
-
 export data Cost {
     first:UInt64,
     past:UInt64,
@@ -38,9 +26,9 @@ export data Cost {
 
 export data CostFile { ptr last:const Cost }
 
-export proc publish_cost(ref output:CostFile in N, ref tentative:const ExprDestination in N,
+export proc publish_cost(ref output:CostFile in N, ref tentative:const ResultSlot[Expr] in N,
     first:UInt64, name:UInt64, name_past:UInt64) -> void where {owner N} {
-    case tentative.expression of {
+    case tentative.node of {
         null -> {};
         ref value:const Expr in N -> {{
             const ref accepted = make Cost in N {
@@ -52,31 +40,31 @@ export proc publish_cost(ref output:CostFile in N, ref tentative:const ExprDesti
     }
 }
 
-proc name_node(ref destination:ExprDestination in N, first:UInt64, past:UInt64)
+proc name_node(ref destination:ResultSlot[Expr] in N, first:UInt64, past:UInt64)
     -> void where {owner N} {
     const ref node = make Expr in N {
         kind <- Name:ExprKind; first <- first; past <- past; op <- 0:UInt8;
         left = null in N; right = null in N
     };
-    (destination.expression = node):void
+    (destination.node = node):void
 }
 
-proc group_node(ref destination:ExprDestination in N, first:UInt64, past:UInt64, ref child:const Expr in N)
+proc group_node(ref destination:ResultSlot[Expr] in N, first:UInt64, past:UInt64, ref child:const Expr in N)
     -> void where {owner N} {
     const ref node = make Expr in N {
         kind <- Group:ExprKind; first <- first; past <- past; op <- 0:UInt8;
         left = child; right = null in N
     };
-    (destination.expression = node):void
+    (destination.node = node):void
 }
 
-proc binary_node(ref destination:ExprDestination in N, op:UInt8, ref left:const Expr in N, ref right:const Expr in N)
+proc binary_node(ref destination:ResultSlot[Expr] in N, op:UInt8, ref left:const Expr in N, ref right:const Expr in N)
     -> void where {owner N} {
     const ref node = make Expr in N {
         kind <- Binary:ExprKind; first <- left.first; past <- right.past; op <- op;
         left = left; right = right
     };
-    (destination.expression = node):void
+    (destination.node = node):void
 }
 
 export func horizontal_space(ref input:const SourceBytes in S, first:UInt64)
@@ -102,145 +90,64 @@ export func identifier_end(ref input:const SourceBytes in S, first:UInt64) -> UI
     return input.size
 }
 
-func operator_at(ref rule:const ExpressionRule in G, ref input:const SourceBytes in S, at:UInt64)
-    -> UInt64 where {const owner G, const owner S} {
-    val count <- rule.operators.size;
-    if (at >= input.size) return count;
-    val byte <- input[at];
-    for (row in 0:UInt64 .. count) {
-        if (rule.operators[row].code == byte) return row
-    };
-    return count
-}
-
-func terminator(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
-    ref hints:const Diagnostic in P, spelling:const String in T, label:const String in L, allow_eof:bool)
-    -> bool where {const owner S, owner P, const owner T, const owner L} {
-    val at <- run.state.offset;
-    if (allow_eof && at == input.size) return true;
-    if (match_chunk(run, input, spelling)) return true;
-    expected_failure(issue, input, at, 1:UInt64, Label:Expectation, label);
-    if (hints.offset == issue.offset && run.outcome == (EmptyFailure:ParseOutcome)) { union_expected(issue, hints) };
-    run.error.offset <- issue.offset;
-    run.outcome <- ConsumedFailure:ParseOutcome;
-    return false
-}
-
-proc parse_term(ref rule:const ExpressionRule in G, ref input:const SourceBytes in S,
-    ref run:ParseSession in P, ref issue:Diagnostic in P, ref hints:Diagnostic in P, ref destination:ExprDestination in N)
-    -> void where {const owner G, const owner S, owner P, owner N} {
-    val start <- run.state.offset;
+proc term(ref table:const InfixTable in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
+    ref output:ResultSlot[Expr] in N) -> void where {const owner G, const owner S, owner P, owner N} {
+    val first <- run.state.offset;
     if (match_chunk(run, input, "(")) {
         run.state.offset <- horizontal_space(input, run.state.offset);
-        climb(rule, input, run, issue, hints, destination, 0:UInt64, true);
+        parse_expression(table, input, run, issue, operator, output, true);
         if (run.outcome != (ConsumedSuccess:ParseOutcome)) {
             run.outcome <- ConsumedFailure:ParseOutcome;
+            (output.node = null in N):void;
             return
         };
-        val closing <- run.state.offset;
-        if (!terminator(input, run, issue, hints, ")", "closing parenthesis", false)) {
-            (destination.expression = null in N):void;
-            return
-        };
+        val after_close <- run.state.offset;
         run.state.offset <- horizontal_space(input, run.state.offset);
-        case destination.expression of {
+        case output.node of {
             null -> {};
-            ref child:const Expr in N -> { group_node(destination, start, closing + 1:UInt64, child) }
-        }
-    } else {
-        val past <- identifier_end(input, start);
-        if (past == start) {
-            expected_failure(issue, input, start, 1:UInt64, Label:Expectation, "term");
-            run.error.offset <- start;
-            run.outcome <- EmptyFailure:ParseOutcome;
-            (destination.expression = null in N):void;
-            return
-        };
-        run.state.offset <- horizontal_space(input, past);
-        run.outcome <- ConsumedSuccess:ParseOutcome;
-        name_node(destination, start, past)
-    }
-}
-
-func admits(rank:UInt64, minimum:UInt64, inclusive:bool) -> bool {
-    return rank > minimum || (inclusive && rank == minimum)
-}
-
-func finish_hints(ref rule:const ExpressionRule in G, ref hints:Diagnostic in P, offset:UInt64,
-    minimum:UInt64, inclusive:bool, consumed_operator:bool, last_rank:UInt64, last_associativity:Associativity)
-    -> void where {const owner G, owner P} {
-    # After an RHS, tighter expectations already came from the child. Add the
-    # levels this activation can continue at the same input position.
-    hints.offset <- offset;
-    for (row in 0:UInt64 .. rule.operators.size) {{
-        val rank <- rule.operators[row].rank;
-        val available <- !consumed_operator || rank < last_rank ||
-            (rank == last_rank && last_associativity == (Leftward:Associativity));
-        if (available && admits(rank, minimum, inclusive)) { expect_byte(hints, rule.operators[row].code) }
-    }}
-}
-
-proc climb(ref rule:const ExpressionRule in G, ref input:const SourceBytes in S,
-    ref run:ParseSession in P, ref issue:Diagnostic in P, ref hints:Diagnostic in P, ref destination:ExprDestination in N,
-    minimum:UInt64, inclusive:bool) -> void
-    where {const owner G, const owner S, owner P, owner N} {
-    parse_term(rule, input, run, issue, hints, destination);
-    if (run.outcome != (ConsumedSuccess:ParseOutcome)) return;
-    (hints.expected = null in P):void;
-    ptr left:const Expr in N = destination.expression;
-    val count <- rule.operators.size;
-    val last_rank <- 0:UInt64;
-    val last_associativity <- Leftward:Associativity;
-    val consumed_operator <- false;
-    for (remaining in run.state.offset .. input.size) {{
-        val at <- run.state.offset;
-        val row <- operator_at(rule, input, at);
-        if (row == count) {
-            finish_hints(rule, hints, at, minimum, inclusive, consumed_operator, last_rank, last_associativity);
-            return
-        };
-        val op_byte <- rule.operators[row].code;
-        val rank <- rule.operators[row].rank;
-        val associativity <- rule.operators[row].associativity;
-        if (!admits(rank, minimum, inclusive) ||
-            (consumed_operator && last_associativity == (Neither:Associativity) && rank == last_rank)) {
-            finish_hints(rule, hints, at, minimum, inclusive, consumed_operator, last_rank, last_associativity);
-            return
-        };
-        run.state.offset <- horizontal_space(input, at + 1:UInt64);
-        val allow_equal <- associativity == (Rightward:Associativity);
-        climb(rule, input, run, issue, hints, destination, rank, allow_equal);
-        if (run.outcome != (ConsumedSuccess:ParseOutcome)) {
-            run.outcome <- ConsumedFailure:ParseOutcome;
-            return
-        };
-        case destination.expression of {
-            null -> {};
-            ref right_child:const Expr in N -> {
-                case left of {
-                    null -> {};
-                    ref left_child:const Expr in N -> {
-                        binary_node(destination, op_byte, left_child, right_child);
-                        (left = destination.expression):void
-                    }
-                }
+            ref child:const Expr in N -> {
+                output.node = null in N;
+                group_node(output, first, after_close, child)
             }
         };
-        last_rank <- rank;
-        last_associativity <- associativity;
-        (consumed_operator <- true):void
-    }};
-    finish_hints(rule, hints, run.state.offset, minimum, inclusive, consumed_operator, last_rank, last_associativity)
+        return
+    };
+    val past <- identifier_end(input, first);
+    if (past == first) {
+        expected_failure(issue, input, first, 1:UInt64, Label:Expectation, "term");
+        run.error.offset <- first;
+        run.outcome <- EmptyFailure:ParseOutcome;
+        return
+    };
+    run.state.offset <- horizontal_space(input, past);
+    run.outcome <- ConsumedSuccess:ParseOutcome;
+    name_node(output, first, past)
 }
 
-export proc formula(ref rule:const ExpressionRule in G, ref input:const SourceBytes in S,
-    ref run:ParseSession in P, ref issue:Diagnostic in P, ref destination:ExprDestination in N)
-    -> void where {const owner G, const owner S, owner P, owner N} {
-    ref hints = diagnostic_scratch(issue);
-    climb(rule, input, run, issue, hints, destination, 0:UInt64, true);
-    if (run.outcome == (ConsumedSuccess:ParseOutcome)) {
-        if (!terminator(input, run, issue, hints, "\n", "end of declaration", true)) {
-            (destination.expression = null in N):void
-        }
-    }
+proc parse_expression(ref table:const InfixTable in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
+    ref output:ResultSlot[Expr] in N, grouped:bool) -> void where {const owner G, const owner S, owner P, owner N} {
+    ref exit = expression_exit(issue);
+    infix_expression(
+        (draft) => {{ term(table, input, run, issue, operator, draft) }},
+        (token, operators) => {{
+            if (token.first < input.size) {
+                token.past <- token.first + 1:UInt64;
+                token.next <- horizontal_space(input, token.past);
+                classify_operator(input, operators, token)
+            }
+        }},
+        (left, right, token, draft) => {{ binary_node(draft, input[token.first], left, right) }},
+        output, run, issue, operator, exit, table);
+    val closed <- if (grouped) {
+        expression_end(input, run, issue, exit, ")", "closing parenthesis", false)
+    } else { expression_end(input, run, issue, exit, "\n", "end of declaration", true) };
+    if (!closed) { (output.node = null in N):void }
+}
+
+export proc formula(ref table:const InfixTable in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
+    ref output:ResultSlot[Expr] in N) -> void where {const owner G, const owner S, owner P, owner N} {
+    parse_expression(table, input, run, issue, operator, output, false)
 }
