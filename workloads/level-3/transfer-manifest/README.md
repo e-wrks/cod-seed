@@ -10,6 +10,8 @@ The CoD grammar uses the same files. The source driver gives it one readonly rev
 
 The manifest supplies a declaration with recovery to `pcl.repeat_to_end`. The shared operation owns EOF and advances by the cursor. The grammar owns where recovery resumes and what a completed declaration publishes. The final route in the boundary fixture ends at EOF without LF. [CoD driver](IndexedManifest.cod) · [Megaparsec production](Reference.hs#L116-L120)
 
+The `frame` and `route` productions pass their identifier-continuation predicate to `pcl.match_keyword`. The keyword failure leaves entry available for declaration choice, which keeps the alternate entry diagnostics at bytes 0 and 21 in the boundary fixture. [CoD keyword](ManifestTokens.cod) · [Megaparsec keyword](Reference.hs#L68-L72)
+
 Run the hosted check after `./build.sh selfcheck`. Set `stage` to an absolute writable directory for temporary files, then run these commands from the repository root. The archive uses the booter's existing source driver.
 
 ```sh

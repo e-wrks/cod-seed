@@ -10,7 +10,8 @@ With the pinned packages available to GHC, run the reference from the repository
 workload="$PWD/workloads/level-3/fixity-expressions"
 ghc -Wall -Werror -package megaparsec -package parser-combinators \
     -outputdir "$stage/reference-objects" -o "$stage/reference" "$workload/Reference.hs"
-"$stage/reference" "$workload/precedence.cost" "$workload/valid.cost" "$workload/recover.cost"
+"$stage/reference" "$workload/precedence.cost" "$workload/valid.cost" "$workload/recover.cost" \
+    "$workload/names.cost" "$workload/keyword.cost"
 "$stage/reference" --flipped "$workload/precedence.cost"
 ```
 
@@ -39,6 +40,8 @@ The Haskell term combines a recursive group and an identifier with `<|>`. It bra
 
 The Haskell identifier pairs `satisfy` with `takeWhileP`. The cost and manifest grammars pass their first-byte and continuation predicates to `pcl.take_byte_run`. Each grammar supplies its own label, keeps the byte span before consuming trivia, and handles keyword boundaries separately. [Haskell identifier](Reference.hs#L95-L103) · [Cost identifier](Expressions.cod#L82-L87) · [Manifest identifier](../transfer-manifest/ManifestTokens.cod#L18-L25)
 
+The Haskell keyword composes `string` with `notFollowedBy` and `try`. Both CoD grammars use `pcl.match_keyword` with their identifier-continuation predicate. The cost fixture locates `l` in `costly` at `[4,5)` with an empty expected set, accepts the declaration at `[17,31)`, and reports the short `cos` at EOF with the literal `cost` expected. [Haskell declaration](Reference.hs#L116-L125) · [CoD declaration](CostFile.cod) · [Keyword fixture](keyword.cost)
+
 The Haskell author supplies a term and the fixity table to `makeExprParser`. The CoD author supplies its term, scanner and binary constructor to `pcl.infix_expression` with the runtime fixity table. The shared parser owns precedence, associativity and the expected operators at each exit. The declaration terminator uses `pcl.expression_end`, and recovery uses `pcl.with_recovery`. [Numeric grammar comparison](../authored-operators/README.md#indexed-cod-formulas)
 
 The CoD source parser uses `pcl.repeat_to_end` for the sequence of declarations. Its item runs the declaration and its LF recovery and records the expected observer results. The indexed line table serves recovery. [CoD source parser](IndexedCosts.cod) · [Megaparsec source parser](Reference.hs#L127-L130)
@@ -53,8 +56,10 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedCosts.cod "$stage/source-driver.a"
 ```
 
-Expect five lines containing `1` for the normal ranks, flipped ranks, valid file, recovery file and name-token file. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
+Expect six lines containing `1` for the normal ranks, flipped ranks, valid file, recovery file, name-token file and keyword file. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
 
 After `./build.sh`, run `build/bin/cod-booter --check-declarations workloads/level-3/fixity-expressions/IndexedCosts.cod` from the repository root. This checks the readonly diagnostic and result loans used by the imported observers.
 
 Run `CheckPredicateArguments.cod` with the same hosted booter and linker wrapper. It needs no source-driver archive. The output is `1`, `0`, `0`, `1` on separate lines. It exercises two argument positions through one imported signature, a renamed selection and a runtime-selected function value. [Predicate witness](CheckPredicateArguments.cod)
+
+Run `CheckKeywordState.cod` the same way. It prints `1` at each width and checks the unchanged entry cursor on a rejected prefix, the distinct diagnostic offset, an accepted delimiter, and the empty and consuming successes at EOF. Its failing predicate verifies that the operation skips the predicate on a short match and at EOF. [Keyword state witness](CheckKeywordState.cod)
