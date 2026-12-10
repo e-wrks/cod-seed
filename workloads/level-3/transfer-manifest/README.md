@@ -33,7 +33,7 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedManifest.cod "$stage/source-driver.a"
 ```
 
-Expect five lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `21` encodes the two keyword-boundary errors at bytes 0 and 21. The final `1` checks the exact rendering of printable and escaped bytes, EOF, and a literal and label with the same spelling. Those rendered bytes remain readable after the input region closes.
+Expect seven lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `21` encodes the two keyword-boundary errors at bytes 0 and 21. `25` reports the leading digit in a frame name, with accepted names `item_2` and `next_3` around the error. `6` reports the missing frame name at EOF. The final `1` checks the rendering of printable and escaped bytes, EOF, and a literal and label with the same spelling. The rendered bytes remain readable after the input region closes. [Name-token input](names.manifest) · [Missing name input](name-at-eof.manifest)
 
 After `./build.sh`, run `build/bin/cod-booter --check-declarations workloads/level-3/transfer-manifest/IndexedManifest.cod` from the repository root. The standalone check exercises the direct calls with readonly grammar loans and the run’s writable fixed loans.
 

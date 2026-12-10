@@ -51,6 +51,6 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedCosts.cod "$stage/source-driver.a"
 ```
 
-Expect four lines containing `1` for the normal ranks, flipped ranks, valid file and recovery file. Each result checks both 32-bit and 64-bit owner widths. The [observers](Observations.cod) compare all accepted tree shapes and spans after the run owner has closed. They check the three recovery diagnostics by byte, offset, label and exact expected token set while the run remains live. The recovered file publishes only the later declaration. The precedence file ends at EOF without a final line break.
+Expect five lines containing `1` for the normal ranks, flipped ranks, valid file, recovery file and name-token file. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
 
 After `./build.sh`, run `build/bin/cod-booter --check-declarations workloads/level-3/fixity-expressions/IndexedCosts.cod` from the repository root. This checks the readonly diagnostic and result loans used by the imported observers.
