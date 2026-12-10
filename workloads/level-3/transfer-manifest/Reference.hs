@@ -14,8 +14,8 @@ import Data.Word (Word8)
 import System.Environment (getArgs)
 import System.Exit (die)
 import Text.Megaparsec
-    ( ErrorItem (..), ParseError (..), Parsec, count, eof, errorBundlePretty, getOffset
-    , label, lookAhead, notFollowedBy, observing, runParser, satisfy, single, takeWhile1P, takeWhileP, try
+    ( ErrorItem (..), ParseError (..), Parsec, bundleErrors, count, eof, errorBundlePretty, getOffset
+    , label, lookAhead, notFollowedBy, observing, registerParseError, runParser, satisfy, single, takeWhile1P, takeWhileP, try
     , withRecovery
     )
 import Text.Megaparsec.Byte (string)
@@ -116,8 +116,11 @@ declaration = do
 recoverDeclaration :: ParseError ByteString Void -> Parser Entry
 recoverDeclaration issue = Recovered issue <$ takeWhileP Nothing (ascii (/= '\n')) <* lineEnd
 
-manifest :: Parser [Entry]
-manifest = many (notFollowedBy eof *> withRecovery recoverDeclaration declaration) <* eof
+manifest :: (ParseError ByteString Void -> Parser Entry) -> Parser [Entry]
+manifest recover = many (notFollowedBy eof *> withRecovery recover declaration) <* eof
+
+registerAndRecover :: ParseError ByteString Void -> Parser Entry
+registerAndRecover issue = registerParseError issue *> recoverDeclaration issue
 
 previewAndReplay :: Parser (Int, Entry, Entry)
 previewAndReplay = do
@@ -162,6 +165,7 @@ main :: IO ()
 main = do
     arguments <- getArgs
     case arguments of
+        ["--bundle", path] -> compareBundle path
         ["--lookahead", path] -> compareControl previewAndReplay path
         ["--backtrack", path] -> compareControl rewindAfterFailure path
         ["--recover-rewind", path] -> compareControl recoverAfterRewind path
@@ -175,9 +179,17 @@ main = do
   where
     compareFile path = do
         input <- Bytes.readFile path
-        case runParser manifest path input of
+        case runParser (manifest recoverDeclaration) path input of
             Left problem -> die (errorBundlePretty problem)
             Right entries -> mapM_ (putStrLn . describeEntry) entries
+
+    compareBundle path = do
+        input <- Bytes.readFile path
+        case runParser (manifest registerAndRecover) path input of
+            Left bundle -> do
+                putStrLn "failed"
+                mapM_ (putStrLn . describeEntry . Recovered) (bundleErrors bundle)
+            Right _ -> putStrLn "clean"
 
     compareControl parser path = do
         input <- Bytes.readFile path
