@@ -26,6 +26,8 @@ done
 
 For the equal-rank cases, run the same reference against `same-rank.txt` with `equal-left`, `equal-right`, `equal-mixed` and `equal-nonassociative`. The first formula evaluates to `36` with two left-associative entries and to `16` with two right-associative entries. The flipped operator order gives different tree shapes with both evaluating to `23`. The mixed and nonassociative tables reject the first two formulas at `[8,9)` and `[18,21)`. All four tables accept the two explicitly grouped expressions and evaluate them to `36` and `16`. [Merged infix fixity contract](https://github.com/e-wrks/cod-lang/blob/02741f4ea352820651b8174368faf701acd7352d/spec/Source.md#user-defined-infix-fixity)
 
+Run `tighter-mixed.operators` against `tighter-between.txt` to check the chain across the tighter `%` expression. The first two formulas reject at `*` `[12,13)` and `<+>` `[26,29)` in the two source orders. The explicitly grouped formulas produce `64` and `34`, with `%` still grouping before either rank-2 operator.
+
 ## Indexed CoD vocabulary
 
 The independent CoD client loads each vocabulary, copies its spellings into the grammar region and validates its complete entry set before publishing the entry count. The client lexer supplies complete symbolic spans to `pcl.infix_at`, which finds exact matches in the immutable table. [IndexedVocabulary.cod](IndexedVocabulary.cod) checks that the table works after the vocabulary file owner closes. It also checks that one available row for two declarations fails before publishing. The configured buffer sizes belong to the workload driver.
