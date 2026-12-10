@@ -1,0 +1,168 @@
+using "./../SourceStorage.cod" SourceBytes;
+using "./../syntax/ParserStorage.cod" {
+    ExprNodes, no_node, syntax_first, syntax_past, NamedThrowSites, inspect_named_throw, binds_local_storage,
+    SequenceEntry, first_sequence_entry, inspect_sequence_entry, SequenceSyntax { BlockSequence },
+    AssignmentSites, inspect_assignment, AssignmentSyntax { FieldTransfer },
+};
+using "./NameResolution.cod" { NameBindings, NameWork, record_initializer_label, builtin_string };
+using "./../graph/ModuleExports.cod" SelectedExports;
+using "./../graph/ModuleExportStorage.cod" ModuleInterfaces;
+using "./DeclarationTypes.cod" DeclaredType;
+using "./AggregateSchemas.cod" AggregateFacts;
+using "./ExceptionTypes.cod" { ExceptionType, resolve_exception_type };
+using "./ExceptionConstructionFacts.cod" {
+    ExceptionConstructionFacts, ExceptionConstructionFact { ConstructedException, ExceptionFieldInitializer, ExceptionInitializerTargetRead },
+};
+using "./ExceptionPayload.cod" { PayloadField, PayloadFields, PayloadSchema, find_payload_schema,
+    read_payload_schema,
+                               select_payload_field, unknown_exception_field };
+using "./OperandChecking.cod" {
+    OperandFacts, CallOwners, check_exception_scalar_initializer, check_exception_text_initializer, unproved_operand, nullable_ptr, never_result,
+};
+
+export data ExceptionConstructionResult { diagnostic:UInt8, node:UInt64, }
+
+array FieldReadiness[UInt64]:bool;
+
+export func unsupported_constructed_exception() -> UInt8 { return 46:UInt8; }
+export func incomplete_exception_initialization() -> UInt8 { return 48:UInt8; }
+export func repeated_const_exception_initialization() -> UInt8 { return 49:UInt8; }
+
+func reject(result:ExceptionConstructionResult in R, at:UInt64,
+    diagnostic:UInt8) -> bool where {owner R} {
+    result.diagnostic <- diagnostic;
+    result.node <- at;
+    return false;
+}
+
+func prepare_initializers(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:const NameBindings in B,
+                          work:const NameWork in W, arguments:OperandFacts in A, owners:CallOwners in O,
+                              field_names:const SourceBytes in P,
+                          fields:const PayloadFields in F,
+                              plans:ExceptionConstructionFacts in C,
+                          type:const ExceptionType in T, site:UInt64, requested:UInt64, tail:UInt64, used:UInt64, revision:UInt64,
+                              result:ExceptionConstructionResult in R)
+    -> bool where {const owner S, const owner N, const owner B, const owner W, owner A,
+        const owner P, owner O,
+                   const owner F, owner C, const owner T, owner R} {
+    val item <- no_node();
+    if (!first_sequence_entry(nodes, revision, site, tail, BlockSequence, item))
+        return reject(result, site, unsupported_constructed_exception());
+    val first <- item;
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node(); };
+    ref assignment = make AssignmentSites { destination <- no_node(); input <- no_node();
+        operator_at <- 0:UInt64; };
+    val field <- no_node();
+    val field_count <- fields.size;
+    ref initialized = make FieldReadiness(field_count, false);
+    val ready <- 0:UInt64;
+    val abrupt <- false;
+    val diagnostic <- 0:UInt8;
+    val next <- no_node();
+    val kind <- 0:UInt8;
+    val input <- no_node();
+    for (unused in 0:UInt64 .. site + 1:UInt64) {
+        if (item == no_node()) {
+            if (!abrupt && ready != field_count)
+                return reject(result, site, incomplete_exception_initialization());
+            plans[site] <- make ConstructedException {
+                nominal <- type; first_initializer <- first;
+                name_first <- syntax_first(nodes, site, requested);
+                name_past <- syntax_past(nodes, site, requested)
+            };
+            return true;
+        };
+        if (inspect_sequence_entry(nodes, revision, site, item, entry) != BlockSequence ||
+            inspect_assignment(nodes, revision, item, entry.item, assignment) != FieldTransfer ||
+            names[assignment.destination].kind != record_initializer_label())
+            return reject(result, item, unsupported_constructed_exception());
+        field <- select_payload_field(source, syntax_first(nodes, site, assignment.destination),
+            syntax_past(nodes, site, assignment.destination),
+                              field_names, fields);
+        if (field == no_node()) return reject(result, assignment.destination,
+            unknown_exception_field());
+        if (initialized[field] && fields[field].readonly)
+            return reject(result, assignment.destination,
+                repeated_const_exception_initialization());
+        kind <- fields[field].value_type.kind;
+        input <- assignment.input;
+        if (arguments[input].kind == never_result()) {
+            (abrupt <- true):void;
+        } else {
+            if (binds_local_storage(nodes, assignment.input))
+                return reject(result, assignment.input, unproved_operand());
+            if (kind == builtin_string()) {
+                diagnostic <- check_exception_text_initializer(nodes, names, work, arguments, owners, site,
+                    entry.item, assignment.destination, input, used, revision);
+                if (diagnostic != 0:UInt8) return reject(result, entry.item, diagnostic)
+            } else {
+                diagnostic <- check_exception_scalar_initializer(arguments, input, fields[field].value_type);
+                if (diagnostic != 0:UInt8) return reject(result, input, diagnostic);
+                if (arguments[input].reception == nullable_ptr()) {
+                    (plans[input] <- make ExceptionInitializerTargetRead {}):void
+                }
+            };
+        };
+        if (!initialized[field]) {
+            initialized[field] <- true;
+            (ready <- ready + 1:UInt64):void;
+        };
+        next <- if (item == tail) { no_node() } else { (work[item].next) };
+        if (item != tail && (next <= item || next > tail))
+            return reject(result, item, unsupported_constructed_exception());
+        plans[item] <- make ExceptionFieldInitializer {
+            construction <- site; field <- field; assignment <- entry.item; input <- input; next <- next
+        };
+        (item <- next):void;
+    };
+    return reject(result, site, unsupported_constructed_exception());
+}
+
+export proc check_exception_construction(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:const NameBindings in B,
+                                         work:const NameWork in W,
+                                             selected:const SelectedExports in E,
+                                                 aggregates:const AggregateFacts in G,
+                                         spellings:const SourceBytes in P, spelling_used:UInt64,
+                                         interfaces:const ModuleInterfaces in I, published:UInt64,
+                                         arguments:OperandFacts in A, owners:CallOwners in O,
+                                             plans:ExceptionConstructionFacts in C, site:UInt64,
+                                         module:UInt64, used:UInt64, revision:UInt64,
+                                             result:ExceptionConstructionResult in R)
+    -> bool where {const owner S, const owner N, const owner B, const owner W, const owner E,
+        const owner G,
+                   const owner P, const owner I, owner A, owner O, owner C, owner R} {
+    ref syntax = make NamedThrowSites { requested <- no_node(); fields <- no_node(); cause <-
+        no_node(); };
+    ref type = make ExceptionType { defining_module <- 0:UInt64; declaration <- no_node(); checked <-
+        false; };
+    if (used > work.size || used > arguments.size ||
+        used > plans.size ||
+        spelling_used > spellings.size ||
+        !inspect_named_throw(nodes, revision, used, site, syntax) || syntax.cause != no_node() ||
+        !resolve_exception_type(nodes, names, selected, syntax.requested, module, used, revision,
+            type) ||
+        type.defining_module == 0:UInt64)
+        return reject(result, site, unsupported_constructed_exception());
+    ref schema = make PayloadSchema { count <- 0:UInt64; local_first <- no_node(); imported_header <-
+        no_node(); };
+    if (!find_payload_schema(nodes, work, aggregates, interfaces, published, type, module, used,
+        revision, schema))
+        return reject(result, site, unsupported_constructed_exception());
+    ref fields = make PayloadFields(schema.count, make PayloadField {
+        first <- 0:UInt64; past <- 0:UInt64;
+        value_type <- make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node(); };
+        readonly <- false
+    });
+    if (!read_payload_schema(nodes, names, selected, work, interfaces, spelling_used, type, used, revision,
+        schema, fields))
+        return reject(result, site, unsupported_constructed_exception());
+    if (schema.imported_header == no_node())
+        return prepare_initializers(source, nodes, names, work, arguments, owners, source, fields,
+            plans,
+                                    type, site, syntax.requested, syntax.fields, used, revision, result);
+    return prepare_initializers(source, nodes, names, work, arguments, owners, spellings, fields,
+        plans,
+                                type, site, syntax.requested, syntax.fields, used, revision, result)
+}

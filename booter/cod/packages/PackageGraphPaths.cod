@@ -1,0 +1,328 @@
+using "./../CompilerStatus.cod" CompilerStatus { Complete, OpenFailed, Rejected, ScratchFailed, DiagnosticsIncomplete };
+using "std:exceptions" OutOfMemoryError;
+using "./../NativeSource.cod" {
+    PathOwner, PathStorageException, PathNotReadyException, SourceRevision, path_key,
+};
+using "./../NativeModuleInputs.cod" {
+    DirectoryStorageException, BundledDirectory, BundledDirectoryException, bundled_directory_use,
+};
+using "./../NativeDiagnostics.cod" {
+    DiagnosticDestination, DiagnosticRuns, diagnostic_budget_full, PackageDiagnosticKind,
+    PackageDiagnosticKind {
+        PackageShadow, PackageAmbiguity, PackageMissing, PackageLookupFailure,
+        PackageInputFailure, InvalidModulePath,
+    },
+};
+using "./PackageDiagnostics.cod" {
+    report_package_path, package_issue, package_delivery_failure, dependency_diagnostics_incomplete,
+};
+using "./../SourceStorage.cod" SourceBytes;
+using "std:text-storage" { utf8_size, utf8_byte };
+using "./ModulePaths.cod" { module_target_length, write_module_target };
+using "./PathComposition.cod" { package_entry_length, write_joined_path };
+using "./../syntax/ParserStorage.cod" no_node;
+using "./PackageInputs.cod" { PackageInputs, PackageSourceRoots };
+using "./../StringTable.cod" StringTable;
+using "./LoadPackageInputs.cod" load_package_inputs;
+using "./PackageModuleResolution.cod" {
+    probe_package_roots, probe_package_entry, prepare_package_entry, prepare_module_entry, absent_module,
+    PackageResolution { MissingModule, SearchFailed, AmbiguousModule, PackageModule },
+};
+
+export data PackageEdge {
+    first:UInt64,
+    past:UInt64,
+    spelling_first:UInt64,
+    spelling_past:UInt64,
+    importer_first:UInt64,
+    importer_past:UInt64,
+}
+
+func package_rejection_code(status:CompilerStatus) -> UInt8 {
+    if (status == Complete) return package_issue();
+    return if (status == DiagnosticsIncomplete) {
+        dependency_diagnostics_incomplete()
+    } else { package_delivery_failure() }
+}
+
+export proc report_package_issue(
+    handle opened:SourceRevision in S, handle diagnostic:DiagnosticDestination in D,
+    kind:PackageDiagnosticKind, os_error:UInt64, keys:const SourceBytes in G,
+    spelling:const SourceBytes in F, edge:const PackageEdge in E, run:DiagnosticRuns in G)
+    -> UInt8 where {const owner S, owner D, owner G, const owner F, const owner E} {
+    ref empty = make SourceBytes(0:UInt64, 0:UInt8);
+    val result <- report_package_path(opened, diagnostic, kind, os_error, edge.first, edge.past,
+        keys, edge.importer_first, edge.importer_past,
+        spelling, edge.spelling_first, edge.spelling_past, empty, empty, run);
+    return package_rejection_code(result)
+}
+
+proc remember_package_input_failure(
+    handle opened:SourceRevision in S, handle diagnostic:DiagnosticDestination in D,
+    kind:PackageDiagnosticKind, os_error:UInt64, strings:const StringTable in G,
+    spelling:const SourceBytes in F, edge:const PackageEdge in E, run:DiagnosticRuns in G)
+    -> UInt8 where {const owner S, owner D, owner G, const owner F, const owner E} {
+    const val finding <- run[0:UInt64].retained;
+    val reported <- report_package_issue(opened, diagnostic, kind, os_error, strings.bytes, spelling, edge, run);
+    if (reported == package_issue()) {
+        if (run[0:UInt64].retained != finding + 1:UInt64) return package_delivery_failure();
+        (run[0:UInt64].package_input_failure <- finding):void
+    };
+    return reported
+}
+
+proc load_for_edge(
+    handle entry:PathOwner in A, handle opened:SourceRevision in S,
+    handle diagnostic:DiagnosticDestination in D,
+    spelling:const SourceBytes in F, edge:const PackageEdge in E,
+    strings:StringTable in G, packages:PackageInputs in G, run:DiagnosticRuns in G)
+    -> UInt8 where {const owner A, const owner S, owner D, owner G, const owner F, const owner E} {
+    if (packages.ready) return 0:UInt8;
+    if (run[0:UInt64].package_input_failure != no_node()) return package_issue();
+    ref os_error = make UInt64 { 0:UInt64 };
+    try {
+        val result <- load_package_inputs(entry, strings, packages, os_error, true);
+        if (result == ScratchFailed) return package_delivery_failure();
+        if (result == OpenFailed) return remember_package_input_failure(
+            opened, diagnostic, PackageInputFailure, os_error, strings, spelling, edge, run);
+        if (result != Complete) return remember_package_input_failure(
+            opened, diagnostic, PackageInputFailure, 0:UInt64, strings, spelling, edge, run);
+        return 0:UInt8
+    } catch (error:const DirectoryStorageException) {
+        return remember_package_input_failure(
+            opened, diagnostic, PackageInputFailure, error.os_error, strings, spelling, edge, run)
+    }
+}
+
+proc report_claims(
+    handle opened:SourceRevision in S, handle diagnostic:DiagnosticDestination in D,
+    kind:PackageDiagnosticKind, keys:const SourceBytes in G,
+    spelling:const SourceBytes in F, edge:const PackageEdge in E,
+    left:const SourceBytes in L, left_first:UInt64, left_past:UInt64,
+    right:const SourceBytes in R, right_first:UInt64, right_past:UInt64, run:DiagnosticRuns in G)
+    -> CompilerStatus where {const owner S, owner D, owner G, const owner F,
+                              const owner E, const owner L, const owner R} {
+    val end <- spelling.size;
+    val left_length <- package_entry_length(left, left_first, left_past, spelling);
+    val right_length <- package_entry_length(right, right_first, right_past, spelling);
+    if (left_length == 0:UInt64 || right_length == 0:UInt64) return ScratchFailed;
+    try {
+        ref candidate = make SourceBytes(left_length, 0:UInt8);
+        ref other = make SourceBytes(right_length, 0:UInt8);
+        write_joined_path(candidate, left, left_first, left_past, spelling, 0:UInt64, end);
+        write_joined_path(other, right, right_first, right_past, spelling, 0:UInt64, end);
+        return report_package_path(opened, diagnostic, kind, 0:UInt64, edge.first, edge.past,
+            keys, edge.importer_first, edge.importer_past, spelling, 0:UInt64, edge.spelling_past, candidate, other, run)
+    } catch (error:const OutOfMemoryError) {
+        return ScratchFailed
+    }
+}
+
+func lookup_failure(code:UInt8) -> CompilerStatus {
+    if (code == package_delivery_failure()) return ScratchFailed;
+    if (code == dependency_diagnostics_incomplete()) return DiagnosticsIncomplete;
+    return Rejected
+}
+
+proc finish_package_lookup(
+    handle opened:SourceRevision in S, handle diagnostic:DiagnosticDestination in D,
+    handle destination:PathOwner in P, rows:const PackageSourceRoots in G,
+    paths:const SourceBytes in G, keys:const SourceBytes in G,
+    spelling:const SourceBytes in F, edge:const PackageEdge in E, root:UInt64, row_count:UInt64,
+    bundle:const SourceBytes in B, run:DiagnosticRuns in G)
+    -> CompilerStatus where {const owner S, owner D, owner P, owner G, const owner F,
+                              const owner E, const owner B} {
+    val length <- bundle.size;
+    val probe <- probe_package_entry(bundle, 0:UInt64, length, spelling);
+    if (probe != 0:UInt64 && probe != absent_module())
+        return lookup_failure(report_package_issue(
+            opened, diagnostic, PackageLookupFailure, probe, keys, spelling, edge, run));
+    val error <- 0:UInt64;
+    if (root < row_count) {
+        val first <- rows[root].path_first;
+        val past <- rows[root].path_past;
+        if (probe == 0:UInt64) {
+            val shadow <- report_claims(opened, diagnostic, PackageShadow, keys, spelling, edge,
+                paths, first, past, bundle, 0:UInt64, length, run);
+            if (shadow != Complete) return shadow;
+            if (diagnostic_budget_full(run)) return DiagnosticsIncomplete
+        };
+        error <- prepare_package_entry(destination, paths, first, past, spelling)
+    } else {
+        if (probe == absent_module())
+            return lookup_failure(report_package_issue(
+                opened, diagnostic, PackageMissing, 0:UInt64, keys, spelling, edge, run));
+        error <- prepare_package_entry(destination, bundle, 0:UInt64, length, spelling)
+    };
+    if (error != 0:UInt64) return lookup_failure(report_package_issue(
+        opened, diagnostic, PackageLookupFailure, error, keys, spelling, edge, run));
+    return Complete
+}
+
+proc prepare_resolved_module(
+    handle opened:SourceRevision in S, handle diagnostic:DiagnosticDestination in D,
+    handle destination:PathOwner in P, rows:const PackageSourceRoots in G,
+    paths:const SourceBytes in G, keys:const SourceBytes in G,
+    spelling:const SourceBytes in F, edge:const PackageEdge in E, val row_count:UInt64, path_used:UInt64,
+    run:DiagnosticRuns in G) -> UInt8 where {const owner S, owner D, owner P, owner G, const owner F, const owner E} {
+    val selected <- row_count;
+    case probe_package_roots(rows, paths, row_count, path_used, spelling) of {
+        (MissingModule) -> {};
+        (SearchFailed { val os_error <-, }) -> {
+            return report_package_issue(
+                opened, diagnostic, PackageLookupFailure, os_error, keys, spelling, edge, run)
+        };
+        (AmbiguousModule { val first_root <-, val second_root <-, }) -> {
+            return package_rejection_code(report_claims(opened, diagnostic, PackageAmbiguity, keys, spelling, edge,
+                paths, rows[first_root].path_first, rows[first_root].path_past,
+                paths, rows[second_root].path_first, rows[second_root].path_past, run))
+        };
+        (PackageModule { val root <-, }) -> { (selected <- root):void };
+    };
+    try {
+        own handle directory:BundledDirectory <- make own handle BundledDirectory();
+        val status <- bundled_directory_use(directory) (bundle) => {
+            continue finish_package_lookup(opened, diagnostic, destination, rows, paths, keys,
+                spelling, edge, selected, row_count, bundle, run)
+        };
+        if (status == Complete) return 0:UInt8;
+        if (status == ScratchFailed) return package_delivery_failure();
+        if (status == DiagnosticsIncomplete) return dependency_diagnostics_incomplete();
+        return package_issue()
+    } catch (error:const BundledDirectoryException) {
+        return report_package_issue(
+            opened, diagnostic, PackageLookupFailure, error.os_error, keys, spelling, edge, run)
+    }
+}
+
+proc resolve_bundled_module(handle destination:PathOwner in P, bundle:const SourceBytes in B,
+    module:const SourceBytes in M) -> CompilerStatus where {owner P, const owner B, const owner M} {
+    val prepared <- prepare_module_entry(destination, bundle, 0:UInt64, bundle.size, module, 0:UInt64, module.size);
+    return if (prepared == 0:UInt64) { Complete } else { OpenFailed }
+}
+
+enum BundledModule:UInt8 { HostOS, HostPath, PathComponents, HostRuntime, ManagedVector, ReuseModule, }
+
+func retain_bundled_module(packages:PackageInputs in G, key:const SourceBytes in K, selection:BundledModule)
+    -> CompilerStatus where {owner G, const owner K} {
+    ref retained = make SourceBytes(key.size, 0:UInt8) in G;
+    for (index in 0:UInt64 .. key.size) { (retained[index] <- key[index]):void };
+    case selection of {
+        HostOS -> { (packages.host_module = retained):void };
+        HostPath -> { (packages.host_path_module = retained):void };
+        PathComponents -> { (packages.path_component_module = retained):void };
+        HostRuntime -> { (packages.runtime_module = retained):void };
+        ManagedVector -> { (packages.managed_vector_module = retained):void };
+        ReuseModule -> { (packages.reuse_module = retained):void }
+    };
+    return Complete
+}
+
+proc read_installed_bundled_module(packages:PackageInputs in G, handle directory:BundledDirectory in B,
+    handle destination:PathOwner in P, spelling:const String in M, selection:BundledModule) -> CompilerStatus
+    throws PathNotReadyException where {owner G, const owner B, owner P, const owner M} {
+    ref name = make SourceBytes(utf8_size(spelling), 0:UInt8);
+    for (at in 0:UInt64 .. name.size) { name[at] <- utf8_byte(spelling, at) };
+    ref module = make SourceBytes(module_target_length(name, 0:UInt64, name.size), 0:UInt8);
+    write_module_target(name, 0:UInt64, name.size, module);
+    val prepared <- bundled_directory_use(directory) (bundle) => {
+        continue resolve_bundled_module(destination, bundle, module);
+    };
+    if (prepared != Complete) return Complete;
+    const ref inputs = packages;
+    val retained <- path_key(destination) (key) => { continue retain_bundled_module(inputs, key, selection); };
+    return retained;
+}
+
+# Capture actual bundled resources before a relative alias can publish their visits.
+# Ordinary package lookup diagnoses any unavailable resource when selected.
+export proc prepare_bundled_module_paths(packages:PackageInputs in G) -> CompilerStatus where {owner G} {
+    try {
+        own handle directory:BundledDirectory <- make own handle BundledDirectory();
+        own handle os_path:PathOwner <- make own handle PathOwner();
+        val os <- read_installed_bundled_module(packages, directory, os_path, "os", (HostOS:BundledModule));
+        if (os != Complete) return os;
+        own handle path_module:PathOwner <- make own handle PathOwner();
+        val paths <- read_installed_bundled_module(packages, directory, path_module, "os/path", (HostPath:BundledModule));
+        if (paths != Complete) return paths;
+        own handle components_path:PathOwner <- make own handle PathOwner();
+        val components <- read_installed_bundled_module(packages, directory, components_path,
+            "os/path/PathComponents.cod", (PathComponents:BundledModule));
+        if (components != Complete) return components;
+        own handle runtime_path:PathOwner <- make own handle PathOwner();
+        val runtime <- read_installed_bundled_module(packages, directory, runtime_path, "runtime", (HostRuntime:BundledModule));
+        if (runtime != Complete) return runtime;
+        own handle vector_path:PathOwner <- make own handle PathOwner();
+        val vector <- read_installed_bundled_module(packages, directory, vector_path, "reuse/vector", (ManagedVector:BundledModule));
+        if (vector != Complete) return vector;
+        own handle reuse_path:PathOwner <- make own handle PathOwner();
+        return read_installed_bundled_module(packages, directory, reuse_path, "cod/lang", (ReuseModule:BundledModule));
+    } catch (error:const BundledDirectoryException) {
+        return Complete
+    } catch (error:const PathStorageException) {
+        return ScratchFailed
+    } catch (error:const PathNotReadyException) {
+        return ScratchFailed
+    }
+}
+
+func matches_bundled_key(module:const SourceBytes in M, keys:const SourceBytes in G,
+    first:UInt64, past:UInt64) -> bool where {const owner M, const owner G} {
+    if (module.size == 0:UInt64 || first >= past || past - first != module.size || past > keys.size) return false;
+    for (index in 0:UInt64 .. module.size) {
+        if (keys[first + index] != module[index]) return false
+    };
+    return true
+}
+
+export func matches_host_module(packages:const PackageInputs in G, keys:const SourceBytes in G,
+    first:UInt64, past:UInt64) -> bool where {const owner G} {
+    return matches_bundled_key(packages.host_module, keys, first, past)
+}
+
+export func matches_runtime_module(packages:const PackageInputs in G, keys:const SourceBytes in G,
+    first:UInt64, past:UInt64) -> bool where {const owner G} {
+    return matches_bundled_key(packages.runtime_module, keys, first, past)
+}
+
+export func matches_host_path_module(packages:const PackageInputs in G, keys:const SourceBytes in G,
+    first:UInt64, past:UInt64) -> bool where {const owner G} {
+    return matches_bundled_key(packages.host_path_module, keys, first, past)
+}
+
+export func matches_path_component_module(packages:const PackageInputs in G, keys:const SourceBytes in G,
+    first:UInt64, past:UInt64) -> bool where {const owner G} {
+    return matches_bundled_key(packages.path_component_module, keys, first, past)
+}
+
+export func matches_managed_vector_module(packages:const PackageInputs in G, keys:const SourceBytes in G,
+    first:UInt64, past:UInt64) -> bool where {const owner G} {
+    return matches_bundled_key(packages.managed_vector_module, keys, first, past)
+}
+
+export func matches_reuse_module(packages:const PackageInputs in G, keys:const SourceBytes in G,
+    first:UInt64, past:UInt64) -> bool where {const owner G} {
+    return matches_bundled_key(packages.reuse_module, keys, first, past)
+}
+
+export proc prepare_logical_dependency(
+    handle entry:PathOwner in A, handle opened:SourceRevision in S,
+    handle diagnostic:DiagnosticDestination in D, handle destination:PathOwner in P,
+    spelling:const SourceBytes in F, edge:const PackageEdge in E,
+    strings:StringTable in G, packages:PackageInputs in G, run:DiagnosticRuns in G)
+    -> UInt8
+    where {const owner A, const owner S, owner D, owner P, owner G, const owner F, const owner E} {
+    val loaded <- load_for_edge(entry, opened, diagnostic, spelling, edge, strings, packages, run);
+    if (loaded != 0:UInt8) return loaded;
+    val length <- module_target_length(spelling, edge.spelling_first, edge.spelling_past);
+    ref target = make SourceBytes(length, 0:UInt8);
+    write_module_target(spelling, edge.spelling_first, edge.spelling_past, target);
+    ref request = make PackageEdge {
+        first <- edge.first; past <- edge.past;
+        spelling_first <- 0:UInt64; spelling_past <- edge.spelling_past - edge.spelling_first;
+        importer_first <- edge.importer_first; importer_past <- edge.importer_past
+    };
+    const ref bytes = strings.bytes;
+    return prepare_resolved_module(opened, diagnostic, destination, packages.roots, bytes, bytes, target,
+        request, packages.used, strings.used, run)
+}

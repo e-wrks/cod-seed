@@ -1,0 +1,326 @@
+using "./ModuleExportStorage.cod" ExportRow;
+using "./../SourceStorage.cod" SourceBytes;
+using "./ModuleExportStorage.cod" {
+    InterfaceRow,
+    ModuleExports, ModuleInterfaces, DefaultMemberRange, DefaultExportRef, DefaultExportRefs, find_interface, enum_type
+};
+using "./ModuleExports.cod" {
+    symbol_export, enum_export, enum_spelling, matches_export_nature, selected_spelling_matches, StagedExportNames
+};
+using "./../semantics/NameResolution.cod" definition_name;
+using "./../syntax/ParserStorage.cod" {
+    ExprNodes, no_node, syntax_first, syntax_past, name_syntax, NameSyntax { SymbolicName },
+    SelectionSyntax { OtherSelectionSyntax, InvalidSelection, SelectionReady },
+    ResourceNature, ResourceNature { OrdinaryResource, VariableResource, ProcedureResource },
+    SequenceEntry, inspect_sequence_entry, SequenceSyntax { ModuleSequence, MemberSequence },
+    DefaultMarkSites, inspect_default_mark, inspect_default_set, module_item_defaulted,
+    inspect_member_selector, MemberSelectionSyntax { InvalidMemberSelector, AllSelectedMembers },
+};
+
+export data StagedDefaultExport {
+    local_row:ExportRow,
+    nature:ResourceNature,
+    members:DefaultMemberRange,
+}
+export array StagedDefaultExports[UInt64]:StagedDefaultExport;
+
+export enum DefaultPublicationStatus:UInt8 {
+    DefaultsReady,
+    InvalidDefaultTree,
+    UnknownDefaultName,
+    WrongDefaultKind,
+    DefaultStorageExhausted,
+    UnknownDefaultMember,
+}
+
+array DefaultMarkOrder[UInt64]:UInt64;
+
+export func measure_default_members(nodes:const ExprNodes in N, used:UInt64, revision:UInt64) -> UInt64
+    where {const owner N} {
+    ref mark = make DefaultMarkSites {
+        previous <- no_node(); name <- no_node(); nature <- OrdinaryResource; members <- no_node()
+    };
+    ref tail = make UInt64 { no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    val count <- 0:UInt64;
+    val cursor <- no_node();
+    val shape <- InvalidMemberSelector;
+    for (at in 0:UInt64 .. used) {
+        if (inspect_default_mark(nodes, revision, used, at, mark) && mark.members != no_node()) {
+            shape <- inspect_member_selector(nodes, revision, at, mark.members, tail);
+            if (shape == InvalidMemberSelector) return no_node();
+            if (shape == AllSelectedMembers) {
+                if (count == no_node() - 1:UInt64) return no_node();
+                (count <- count + 1:UInt64):void
+            };
+            cursor <- tail;
+            for (unused in 0:UInt64 .. mark.members) {
+                if (cursor != no_node()) {
+                    if (count == no_node() - 1:UInt64 ||
+                        inspect_sequence_entry(nodes, revision, mark.members, cursor, entry) != MemberSequence)
+                        return no_node();
+                    cursor <- entry.previous;
+                    count <- count + 1:UInt64
+                }
+            };
+            if (cursor != no_node()) return no_node()
+        }
+    };
+    return count
+}
+
+func default_public_row(
+    source:const SourceBytes in S, nodes:const ExprNodes in N, used:UInt64, name:UInt64,
+    exports:const ModuleExports in E, names:const StagedExportNames in E,
+    catalog:const SourceBytes in B, graph:const SourceBytes in G, graph_used:UInt64,
+    module:UInt64, first_row:UInt64, past_row:UInt64)
+    -> UInt64 where {const owner S, const owner N, const owner E, const owner B, const owner G} {
+    if (name == no_node()) return no_node();
+    val first <- syntax_first(nodes, used, name) +
+        if (name_syntax(nodes, used, name) == SymbolicName) { 1:UInt64 } else { 0:UInt64 };
+    val past <- syntax_past(nodes, used, name);
+    if (first >= past || past > source.size) return no_node();
+    for (row in first_row .. past_row) {
+        if (exports[row:ExportRow].kind != 0:UInt8 && exports[row:ExportRow].publishing_module == module &&
+            selected_spelling_matches(names[row], source, catalog, graph, graph_used,
+                                      source, first, past))
+            return row
+    };
+    return no_node()
+}
+
+func stage_default(
+    defaults:StagedDefaultExports in D, first:UInt64, next:UInt64 in C, row:UInt64, nature:ResourceNature,
+    members:const DefaultMemberRange in M)
+    -> bool where {owner D, owner C, const owner M} {
+    for (at in first .. next) {
+        if (defaults[at].local_row == row && defaults[at].members.first_ordinal == members.first_ordinal &&
+            defaults[at].members.past_ordinal == members.past_ordinal) return true
+    };
+    if (next >= defaults.size) return false;
+    defaults[next].local_row <- row:ExportRow;
+    defaults[next].nature <- nature;
+    defaults[next].members.first_ordinal <- members.first_ordinal;
+    defaults[next].members.past_ordinal <- members.past_ordinal;
+    defaults[next].members.first_byte <- members.first_byte;
+    defaults[next].members.past_byte <- members.past_byte;
+    next <- next + 1:UInt64;
+    return true
+}
+
+func stage_enum_defaults(source:const SourceBytes in S, nodes:const ExprNodes in N, used:UInt64, revision:UInt64,
+    selector:UInt64, names:const SourceBytes in B, name_limit:UInt64, interfaces:const ModuleInterfaces in I,
+    interface_count:UInt64, head:UInt64, row:UInt64, defaults:StagedDefaultExports in D, first:UInt64,
+    next:UInt64 in C, problem:UInt64 in P) -> DefaultPublicationStatus
+    where {const owner S, const owner N, const owner B, const owner I, owner D, owner C, owner P} {
+    problem <- selector;
+    if (head >= interface_count || interfaces[head:InterfaceRow].interface_kind != enum_type())
+        return WrongDefaultKind:DefaultPublicationStatus;
+    val count <- interfaces[head:InterfaceRow].entry_count;
+    if (count == 0:UInt64 || count >= interface_count - head) return InvalidDefaultTree:DefaultPublicationStatus;
+    for (member in head + 1:UInt64 .. head + 1:UInt64 + count) {
+        if (interfaces[member:InterfaceRow].value_kind != enum_type() ||
+            interfaces[member:InterfaceRow].name_first >= interfaces[member:InterfaceRow].name_past ||
+            interfaces[member:InterfaceRow].name_past > name_limit) return InvalidDefaultTree:DefaultPublicationStatus
+    };
+    ref tail = make UInt64 { no_node() };
+    val shape <- inspect_member_selector(nodes, revision, used, selector, tail);
+    if (shape == InvalidMemberSelector) return InvalidDefaultTree:DefaultPublicationStatus;
+    ref range = make DefaultMemberRange {
+        first_ordinal <- 0:UInt64; past_ordinal <- count;
+        first_byte <- syntax_first(nodes, used, selector); past_byte <- syntax_past(nodes, used, selector)
+    };
+    if (shape == AllSelectedMembers) {
+        return if (stage_default(defaults, first, next, row, OrdinaryResource, range)) {
+            DefaultsReady:DefaultPublicationStatus
+        } else { DefaultStorageExhausted:DefaultPublicationStatus }
+    };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref order = make DefaultMarkOrder(selector, no_node());
+    val cursor <- tail;
+    val length <- 0:UInt64;
+    for (at in 0:UInt64 .. selector) {
+        if (cursor != no_node()) {
+            if (inspect_sequence_entry(nodes, revision, selector, cursor, entry) != MemberSequence)
+                return InvalidDefaultTree:DefaultPublicationStatus;
+            order[at] <- entry.item;
+            length <- at + 1:UInt64;
+            cursor <- entry.previous
+        }
+    };
+    if (length == 0:UInt64 || cursor != no_node()) return InvalidDefaultTree:DefaultPublicationStatus;
+    val item <- no_node();
+    val member <- no_node();
+    for (at in 0:UInt64 .. length) {
+        item <- order[length - at - 1:UInt64];
+        problem <- item;
+        range.first_byte <- syntax_first(nodes, used, item);
+        range.past_byte <- syntax_past(nodes, used, item);
+        member <- enum_spelling(source, range.first_byte, range.past_byte, names, interfaces, head);
+        if (member == no_node()) return UnknownDefaultMember:DefaultPublicationStatus;
+        range.first_ordinal <- member - head - 1:UInt64;
+        range.past_ordinal <- range.first_ordinal + 1:UInt64;
+        if (!stage_default(defaults, first, next, row, OrdinaryResource, range))
+            return DefaultStorageExhausted:DefaultPublicationStatus
+    };
+    return DefaultsReady:DefaultPublicationStatus
+}
+
+func read_default_marks(
+    nodes:const ExprNodes in N, used:UInt64, revision:UInt64, tail:UInt64, marks:DefaultMarkOrder in M,
+    problem:UInt64 in P) -> UInt64 where {const owner N, owner M, owner P} {
+    ref mark = make DefaultMarkSites {
+        previous <- no_node(); name <- no_node(); nature <- OrdinaryResource; members <- no_node();
+    };
+    val cursor <- tail;
+    for (at in 0:UInt64 .. used) {
+        if (cursor == no_node()) return at;
+        if (!inspect_default_mark(nodes, revision, used, cursor, mark)) {
+            problem <- cursor;
+            return no_node()
+        };
+        marks[at] <- cursor;
+        cursor <- mark.previous
+    };
+    if (cursor == no_node()) return used;
+    problem <- cursor;
+    return no_node()
+}
+
+export func stage_module_defaults(
+    source:const SourceBytes in S, nodes:const ExprNodes in N, used:UInt64, revision:UInt64,
+    exports:const ModuleExports in E, names:const StagedExportNames in E,
+    catalog:const SourceBytes in B, graph:const SourceBytes in G, graph_used:UInt64,
+    local_interfaces:const ModuleInterfaces in E, local_count:UInt64,
+    published:const ModuleInterfaces in G, published_count:UInt64,
+    module:UInt64, first_row:UInt64, past_row:UInt64,
+    defaults:StagedDefaultExports in D, count:UInt64 in C, problem:UInt64 in C)
+    -> DefaultPublicationStatus
+    where {const owner S, const owner N, const owner E, const owner B, const owner G, owner D, owner C} {
+    if (used > nodes.size || first_row > past_row ||
+        past_row > exports.size || past_row > names.size ||
+        graph_used > graph.size || count > defaults.size ||
+        local_count > local_interfaces.size || published_count > published.size)
+        return InvalidDefaultTree:DefaultPublicationStatus;
+    ref marks = make DefaultMarkOrder(used, no_node());
+    ref mark = make DefaultMarkSites {
+        previous <- no_node(); name <- no_node(); nature <- OrdinaryResource; members <- no_node();
+    };
+    ref item = make SequenceEntry { previous <- no_node(); item <- no_node(); };
+    ref tail = make UInt64 { no_node() };
+    ref next = make UInt64 { count };
+    ref no_members = make DefaultMemberRange {
+        first_ordinal <- 0:UInt64; past_ordinal <- 0:UInt64; first_byte <- 0:UInt64; past_byte <- 0:UInt64
+    };
+    val mark_count <- 0:UInt64;
+    val site <- no_node();
+    val name <- no_node();
+    val row <- no_node();
+    val status <- OtherSelectionSyntax;
+    val kind <- OrdinaryResource;
+    val nested <- DefaultsReady:DefaultPublicationStatus;
+    val head <- no_node();
+    for (at in 0:UInt64 .. used) {
+        status <- inspect_default_set(nodes, revision, used, at, tail);
+        if (status == InvalidSelection) {
+            problem <- at;
+            return InvalidDefaultTree:DefaultPublicationStatus
+        };
+        if (status == SelectionReady) {
+            mark_count <- read_default_marks(nodes, used, revision, tail, marks, problem);
+            if (mark_count == no_node()) return InvalidDefaultTree:DefaultPublicationStatus;
+            for (i in 0:UInt64 .. mark_count) {
+                site <- marks[mark_count - i - 1:UInt64];
+                if (!inspect_default_mark(nodes, revision, used, site, mark)) {
+                    problem <- site;
+                    return InvalidDefaultTree:DefaultPublicationStatus
+                };
+                row <- default_public_row(
+                    source, nodes, used, mark.name, exports, names, catalog, graph, graph_used,
+                    module, first_row, past_row);
+                if (row == no_node()) {
+                    problem <- site;
+                    return UnknownDefaultName:DefaultPublicationStatus
+                };
+                if (!matches_export_nature(exports, row, mark.nature)) {
+                    problem <- site;
+                    return WrongDefaultKind:DefaultPublicationStatus
+                };
+                if (mark.members != no_node()) {
+                    if (exports[row:ExportRow].kind != enum_export()) {
+                        problem <- mark.members;
+                        return WrongDefaultKind:DefaultPublicationStatus
+                    };
+                    if (exports[row:ExportRow].origin_module == module) {
+                        head <- (find_interface(local_interfaces, local_count, module, exports[row:ExportRow].identity)):UInt64;
+                        nested <- stage_enum_defaults(source, nodes, used, revision, mark.members, source,
+                            source.size, local_interfaces, local_count, head, row, defaults, count, next, problem)
+                    } else {
+                        head <- (find_interface(published, published_count, exports[row:ExportRow].origin_module, exports[row:ExportRow].identity)):UInt64;
+                        nested <- stage_enum_defaults(source, nodes, used, revision, mark.members, graph,
+                            graph_used, published, published_count, head, row, defaults, count, next, problem)
+                    };
+                    if (nested != (DefaultsReady:DefaultPublicationStatus)) return nested
+                } else {
+                    if (!stage_default(defaults, count, next, row, mark.nature, no_members)) {
+                        problem <- site;
+                        return DefaultStorageExhausted:DefaultPublicationStatus
+                    }
+                }
+            }
+        };
+        if (module_item_defaulted(nodes, used, at)) {
+            if (inspect_sequence_entry(nodes, revision, used, at, item) != ModuleSequence) {
+                problem <- at;
+                return InvalidDefaultTree:DefaultPublicationStatus
+            };
+            name <- definition_name(nodes, revision, used, item.item);
+            row <- default_public_row(
+                source, nodes, used, name, exports, names, catalog, graph, graph_used,
+                module, first_row, past_row);
+            if (row == no_node()) {
+                problem <- at;
+                return UnknownDefaultName:DefaultPublicationStatus
+            };
+            kind <- if (exports[row:ExportRow].kind == symbol_export()) {
+                if (matches_export_nature(exports, row, VariableResource)) { VariableResource }
+                else { ProcedureResource }
+            } else { OrdinaryResource };
+            if (!matches_export_nature(exports, row, kind)) {
+                problem <- at;
+                return WrongDefaultKind:DefaultPublicationStatus
+            };
+            if (!stage_default(defaults, count, next, row, kind, no_members)) {
+                problem <- at;
+                return DefaultStorageExhausted:DefaultPublicationStatus
+            }
+        }
+    };
+    count <- next;
+    problem <- no_node();
+    return DefaultsReady:DefaultPublicationStatus
+}
+
+export func copy_module_defaults(
+    staged:const StagedDefaultExports in F, staged_exports:const ModuleExports in F,
+    module:UInt64, export_first:UInt64, export_past:UInt64, count:UInt64,
+    defaults:DefaultExportRefs in G, first:UInt64, past:UInt64)
+    -> bool where {const owner F, owner G} {
+    if (module == 0:UInt64 || export_first > export_past || export_past == no_node() ||
+        export_past - export_first > staged_exports.size ||
+        first > past || past > defaults.size || past - first != count ||
+        count > staged.size) return false;
+    val row <- (no_node()):ExportRow;
+    for (offset in 0:UInt64 .. count) {
+        row <- staged[offset].local_row;
+        if (row >= export_past - export_first || staged_exports[row].publishing_module != module ||
+            !matches_export_nature(staged_exports, row:UInt64, staged[offset].nature)) return false;
+        defaults[first + offset].public_row <- row + export_first;
+        defaults[first + offset].nature <- staged[offset].nature;
+        defaults[first + offset].members.first_ordinal <- staged[offset].members.first_ordinal;
+        defaults[first + offset].members.past_ordinal <- staged[offset].members.past_ordinal;
+        defaults[first + offset].members.first_byte <- staged[offset].members.first_byte;
+        defaults[first + offset].members.past_byte <- staged[offset].members.past_byte
+    };
+    return true
+}

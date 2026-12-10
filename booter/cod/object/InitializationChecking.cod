@@ -1,0 +1,101 @@
+using "./../syntax/ParserStorage.cod" no_node;
+using "./NativeCommands.cod" {
+    NativeCommands, NativePlan, initialization_access, local_binding_fact,
+    word_constant, copy_word, branch_equal, write_flow_flag, branch_on_flow_flag,
+    require_initialized_place, copy_completion,
+};
+using "./InitializationFlow.cod" {
+    InitializationOperation, InitializationOperations, InitializationIndices, InitializationTags, extract_initialization_flow,
+};
+using "./InitializationFlow.cod" InitializationAccess { NoAccess };
+using "./InitializationFlow.cod" FlowFlagWrite { KeepFlags };
+using "./InitializationControl.cod" {
+    InitializationState, InitializationStates, InitializationFlag, InitializationFlags,
+    InitializationControlResult, complete_initialization_control,
+};
+using "./InitializationReadiness.cod" {
+    InitializationResult, complete_initialization_readiness, check_initialization,
+};
+
+func initialization_storage_exhausted() -> UInt8 { return 14:UInt8; }
+func invalid_initialization_flow() -> UInt8 { return 15:UInt8; }
+
+func prove_initialization(code:const NativeCommands in C, plan:const NativePlan in P, result:InitializationResult in R)
+    -> bool where {const owner C, const owner P, owner R} {
+    val used <- plan.used;
+    val extent <- if (used >= plan.labels) { (used) } else { (plan.labels) };
+    # Control has its own scratch arrays. Allow one state per emitted
+    # operation and keep the larger planned allowance for distinct histories.
+    val spare <- code.size - used;
+    val planned <- if (spare > extent) { spare - extent } else { 0:UInt64 };
+    val capacity <- if (planned > used) { planned } else { used };
+    ref operations = make InitializationOperations(used, make InitializationOperation {
+        activation <- no_node(); first <- no_node(); second <- no_node(); labels <- false; pending_guard <- false;
+        access <- NoAccess; tag <- 0:UInt64; site <- no_node();
+        writes <- KeepFlags; write_slot <- no_node(); write_input <- no_node();
+        guard_slot <- no_node(); guard_expected <- no_node(); known_guard <- no_node()
+    });
+    ref labels = make InitializationIndices(plan.labels, no_node());
+    ref entries = make InitializationIndices(used, no_node());
+    ref resets = make InitializationTags(extent + 1:UInt64, false);
+    ref demanded = make InitializationTags(extent + 1:UInt64, false);
+    if (!extract_initialization_flow(code, plan, operations, labels, entries, resets, demanded)) return false;
+
+    ref states = make InitializationStates(capacity, make InitializationState {
+        operation <- no_node(); history <- no_node(); previous <- no_node();
+        first <- no_node(); second <- no_node()
+    });
+    ref flags = make InitializationFlags(capacity, make InitializationFlag {
+        previous <- no_node(); slot <- no_node(); value <- no_node()
+    });
+    ref operation_heads = make InitializationIndices(used, no_node());
+    ref roots = make InitializationIndices(used, no_node());
+    ref control = make InitializationControlResult { states <- 0:UInt64; flags <- 0:UInt64; exhausted <- false };
+    if (!complete_initialization_control(operations, entries, states, flags, operation_heads, roots, control)) {
+        if (control.exhausted) { (result.diagnostic <- initialization_storage_exhausted()):void };
+        return false
+    };
+
+    ref rejected = make InitializationTags(used, false);
+    complete_initialization_readiness(operations, states, roots, control.states, extent + 1:UInt64, rejected);
+    return check_initialization(operations, rejected, result)
+}
+
+export func publish_initialization_commands(code:NativeCommands in C, first:UInt64, plan:NativePlan in P) -> void
+    where {owner C, owner P} {
+    val next <- first;
+    for (at in first .. plan.used) {
+        if (!local_binding_fact(code[at].opcode) && code[at].opcode != require_initialized_place()) {
+            if (initialization_access(code[at].opcode)) { code[at].c <- 0:UInt64; (code[at].d <- 0:UInt64):void; } else {};
+            if (code[at].opcode == write_flow_flag()) { (code[at].opcode <- word_constant()):void; } else {};
+            if (code[at].opcode == branch_on_flow_flag()) { (code[at].opcode <- branch_equal()):void; };
+            if (code[at].opcode == copy_completion()) {
+                code[at].opcode <- copy_word();
+                (code[at].c <- 0:UInt64):void;
+            };
+            if (next != at) {
+                code[next].opcode <- code[at].opcode;
+                code[next].a <- code[at].a;
+                code[next].b <- code[at].b;
+                code[next].c <- code[at].c;
+                (code[next].d <- code[at].d):void;
+            } else {};
+            (next <- next + 1:UInt64):void;
+        } else {};
+    };
+    plan.used <- next;
+    return;
+}
+
+export func check_native_initialization(code:NativeCommands in C, plan:NativePlan in P,
+                                        result:InitializationResult in R) -> bool
+    where {owner C, owner P, owner R} {
+    result.diagnostic <- invalid_initialization_flow();
+    result.node <- no_node();
+    if (plan.used > code.size) return false;
+    if (plan.initialization_obligations && (!plan.initialization_notes || !prove_initialization(code, plan, result)))
+        return false;
+    if (plan.initialization_notes) { publish_initialization_commands(code, 0:UInt64, plan) };
+    result.diagnostic <- 0:UInt8;
+    return true
+}

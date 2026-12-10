@@ -1,0 +1,1191 @@
+using "./NameResolution.cod" action_signature_type;
+using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeActionType };
+using "./../syntax/ParserStorage.cod" { no_node, FormalMode { ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal } };
+using "./NameResolution.cod" { NameBindings, NameWork, native_scalar, record_type, array_type, abstract_type_binding, numeric_brand_type, builtin_u32, builtin_u64, builtin_string };
+using "./AggregateSchemas.cod" { AggregateFacts, graph_scalar_size, align_graph_size };
+using "./DeclarationTypes.cod" brand_backing;
+using "./../graph/ModuleExportStorage.cod" {
+    BackedLayout, InterfaceRow,
+    ModuleInterfaces, find_interface, generic_product_interface, generic_array_interface, generic_abstract_interface, generic_callable_interface,
+    generic_recipe_arity, enum_type, sum_type,
+    InterfacePayload { GenericProduct, ProductSpecialization, GenericArray, GenericAbstract, GenericCallable, RecipeParameter, RecipeField, RecipeBuiltin, RecipeCallableKind, RecipeNominal,
+        RecipeTypeParameter, RecipeApplication, RecipeFormal, RecipeHereFormal, RecipeOwner, RecipeRequiredRoot, RecipeResult, RecipeNullInitializer, RecipeWordInitializer },
+    RecipeResultMode { ReferenceRecipe },
+    AggregateStorage { UnprovedAggregate, CoDBitsAggregate, CLayoutBitsRecord, NonBitsAggregate },
+};
+
+using "./NativeDeclarations.cod" {
+    NativeDeclarationResult, SuppliedViews, SuppliedView { PreparedGenericConstruction, CompletedArrayMember, CompletedProductMember, BoundPlacedMemberInitializer }
+};
+
+using "./GenericTypes.cod" {
+    ConcreteMembers, Product, TypeKey, TypeKeys, MemberField, MemberInitializerWrite, same_type,
+    TypeCategory { UnknownType, ScalarType, BitsNominal, ConcreteProductType, ConcreteArrayType, NonBitsNominal, ConcreteAbstractType, CallableKindArgument },
+    matches_member_application, find_member_field, type_key_has_bits, intrinsic_array_declaration, array_recipe_past, array_recipe_body,
+    find_intrinsic_array_member, write_intrinsic_array_member, type_argument_ordinal, action_effect_set, type_argument_domain_choice, store_type_key,
+};
+
+array ConstructorChecks[UInt64]:bool;
+array RequestMembers[UInt64]:UInt64;
+data ActiveDefault { module:UInt64, first:UInt64, }
+array ActiveDefaults[UInt64]:ActiveDefault;
+data Layouts {
+    product_count:UInt64,
+    array_count:UInt64,
+    abstract_count:UInt64,
+    argument_count:UInt64,
+    field_count:UInt64,
+    exhausted:bool,
+    cyclic_default:bool,
+    active_count:UInt64,
+}
+data TypeCursor {
+    next:UInt64, past:UInt64, parameters:UInt64, arguments:UInt64, arity:UInt64,
+}
+data RecipeRanges {
+    local_count:UInt64,
+    imported_count:UInt64,
+    module:UInt64,
+    object_layout:bool,
+}
+
+export enum GenericConstructionForm:UInt8 { NoConstruction, ByInitializer, ByConstructor, ByAdaptedInitializer, ByConstructionOwner, }
+export data GenericConstructionRequest {
+    first:UInt64, past:UInt64, site:UInt64, owner_site:UInt64,
+    form:GenericConstructionForm, has_arguments:bool, fitted_target:bool, arguments:UInt64, argument:UInt64,
+}
+export array GenericConstructionRequests[UInt64]:GenericConstructionRequest;
+
+func read_nominal(names:const NameBindings in B, schemas:const AggregateFacts in A,
+    imported:const ModuleInterfaces in G, ranges:const RecipeRanges in C, module:UInt64, declaration:UInt64,
+    result:TypeKey in R) -> bool
+    where {const owner B, const owner A, const owner G, const owner C, owner R} {
+    val kind <- 0:UInt8;
+    val storage <- (UnprovedAggregate:AggregateStorage);
+    if (module == ranges.module) {
+        if (declaration >= names.size || names[declaration].declaration != declaration) return false;
+        kind <- names[declaration].kind;
+        if (kind != array_type()) {
+            if (declaration >= schemas.size) return false;
+            (storage <- schemas[declaration].storage):void
+        }
+    } else {
+        val row <- (find_interface(imported, ranges.imported_count, module, declaration)):UInt64;
+        if (row == no_node()) return false;
+        kind <- imported[row:InterfaceRow].interface_kind;
+        (storage <- imported[row:InterfaceRow].aggregate_storage):void
+    };
+    if (kind != enum_type() && kind != numeric_brand_type() && kind != sum_type() && kind != record_type() &&
+        kind != abstract_type_binding() && kind != array_type()) return false;
+    if ((kind == sum_type() || kind == record_type()) &&
+        storage != CoDBitsAggregate && storage != CLayoutBitsRecord && storage != NonBitsAggregate) return false;
+    result.category <- if (storage == NonBitsAggregate || kind == abstract_type_binding() || kind == array_type()) {
+        (NonBitsNominal:TypeCategory)
+    } else { (BitsNominal:TypeCategory) };
+    result.type_kind <- kind;
+    result.mode <- 0:UInt8;
+    result.module <- module;
+    (result.identity <- declaration):void;
+    return true
+}
+
+func equal_arguments(operands:const TypeKeys in M, first:UInt64, second:UInt64, count:UInt64) -> bool
+    where {const owner M} {
+    for (ordinal in 0:UInt64 .. count) {
+        if (!same_type(operands[first + ordinal], operands[second + ordinal])) return false
+    };
+    return true
+}
+
+func append_field(members:ConcreteMembers in M, layouts:Layouts in W, product:UInt64, last:UInt64 in R,
+    declaration:UInt64, target:const TypeKey in T, mode:FormalMode, readonly:bool, fixed:bool, raw_target:bool, words:UInt64)
+    -> bool where {owner M, owner W, owner R, const owner T} {
+    val row <- layouts.field_count;
+    if (row >= members.fields.size) {
+        (layouts.exhausted <- true):void;
+        return false
+    };
+    val offset <- members.products[product].object_words;
+    val ordinal <- members.products[product].field_count;
+    (members.fields[row] <- make MemberField {
+        declaration <- declaration; target <- target; mode <- mode; readonly <- readonly; fixed <- fixed;
+        raw_target <- raw_target; next <- no_node(); ordinal <- ordinal; object_offset <- offset; object_words <- words;
+        backed <- make BackedLayout { size32 <- 0:UInt64; align32 <- 0:UInt64; offset32 <- 0:UInt64;
+            size64 <- 0:UInt64; align64 <- 0:UInt64; offset64 <- 0:UInt64 }
+    }):void;
+    members.products[product].field_count <- ordinal + 1:UInt64;
+    if (offset == no_node() || words == no_node() || words > 1152921504606846975:UInt64 - offset) {
+        (members.products[product].object_words <- no_node()):void
+    } else {
+        (members.products[product].object_words <- offset + words):void
+    };
+    if (last == no_node()) { (members.products[product].first_field <- row):void }
+    else { (members.fields[last].next <- row):void };
+    last <- row;
+    (layouts.field_count <- row + 1:UInt64):void;
+    return true
+}
+
+func field_words(schemas:const AggregateFacts in A, imported:const ModuleInterfaces in I, ranges:const RecipeRanges in C,
+    members:const ConcreteMembers in M, target:const TypeKey in T, mode:FormalMode) -> UInt64
+    where {const owner A, const owner I, const owner C, const owner M, const owner T} {
+    if (target.type_kind == abstract_type_binding() || target.type_kind == action_signature_type()) return 2:UInt64;
+    if (mode == ReferenceFormal || mode == PointerFormal || target.category == ScalarType ||
+        (target.category == BitsNominal &&
+         (target.type_kind == enum_type() || target.type_kind == numeric_brand_type()))) return 1:UInt64;
+    if (target.category == ConcreteProductType) return members.products[target.identity].object_words;
+    if (target.category != BitsNominal) return no_node();
+    if (target.module == ranges.module) {
+        if (target.identity >= schemas.size || schemas[target.identity].words == 0:UInt64) return no_node();
+        return schemas[target.identity].words
+    };
+    val header <- (find_interface(imported, ranges.imported_count, target.module, target.identity)):UInt64;
+    if (header == no_node() || imported[header:InterfaceRow].object_words == 0:UInt64) return no_node();
+    return imported[header:InterfaceRow].object_words
+}
+
+# Stored callable fields use the owner's locator and one full selection word.
+export func stored_action_tag_offset() -> UInt64 { return 8:UInt64 }
+export func stored_action_size() -> UInt64 { return 16:UInt64 }
+
+func measure_backed_field(schemas:const AggregateFacts in A, work:const NameWork in J,
+    imported:const ModuleInterfaces in G, ranges:const RecipeRanges in C,
+    members:ConcreteMembers in M, field:UInt64)
+    -> void where {const owner A, const owner J, const owner G, const owner C, owner M} {
+    val category <- members.fields[field].target.category;
+    val kind <- members.fields[field].target.type_kind;
+    val module <- members.fields[field].target.module;
+    val identity <- members.fields[field].target.identity;
+    val mode <- members.fields[field].mode;
+    if (kind == action_signature_type()) {
+        members.fields[field].backed.size32 <- stored_action_size();
+        members.fields[field].backed.align32 <- 8:UInt64;
+        members.fields[field].backed.size64 <- stored_action_size();
+        (members.fields[field].backed.align64 <- 8:UInt64):void;
+        return
+    };
+    if (kind == abstract_type_binding()) {
+        members.fields[field].backed.size32 <- 16:UInt64;
+        members.fields[field].backed.align32 <- 8:UInt64;
+        members.fields[field].backed.size64 <- 16:UInt64;
+        (members.fields[field].backed.align64 <- 8:UInt64):void;
+        return
+    };
+    if (mode == ReferenceFormal || mode == PointerFormal) {
+        members.fields[field].backed.size32 <- 4:UInt64;
+        members.fields[field].backed.align32 <- 4:UInt64;
+        members.fields[field].backed.size64 <- 8:UInt64;
+        (members.fields[field].backed.align64 <- 8:UInt64):void;
+        return
+    };
+    if (category == ConcreteProductType) {
+        if (members.products[identity].backed.align32 == 0:UInt64) return;
+        members.fields[field].backed.size32 <- members.products[identity].backed.size32;
+        members.fields[field].backed.align32 <- members.products[identity].backed.align32;
+        members.fields[field].backed.size64 <- members.products[identity].backed.size64;
+        (members.fields[field].backed.align64 <- members.products[identity].backed.align64):void;
+        return
+    };
+    val scalar_kind <- kind;
+    if (category == BitsNominal) {
+        val home <- module == ranges.module;
+        if (kind == numeric_brand_type() || (kind == enum_type() && home)) {
+            (scalar_kind <- brand_backing(work, imported, ranges.imported_count, kind,
+                if (home) { 0:UInt64 } else { module }, identity)):void
+        } else {
+            if (home) {
+                if (identity >= schemas.size) return;
+                members.fields[field].backed.size32 <- schemas[identity].backed.size32;
+                members.fields[field].backed.align32 <- schemas[identity].backed.align32;
+                members.fields[field].backed.size64 <- schemas[identity].backed.size64;
+                (members.fields[field].backed.align64 <- schemas[identity].backed.align64):void;
+                return
+            };
+            val header <- (find_interface(imported, ranges.imported_count, module, identity)):UInt64;
+            if (header == no_node()) return;
+            if (kind == enum_type()) {
+                (scalar_kind <- imported[header:InterfaceRow].element_kind):void
+            } else {
+                members.fields[field].backed.size32 <- imported[header:InterfaceRow].backed.size32;
+                members.fields[field].backed.align32 <- imported[header:InterfaceRow].backed.align32;
+                members.fields[field].backed.size64 <- imported[header:InterfaceRow].backed.size64;
+                (members.fields[field].backed.align64 <- imported[header:InterfaceRow].backed.align64):void;
+                return
+            }
+        }
+    } else {
+        if (category != ScalarType) return
+    };
+    val bytes <- (graph_scalar_size(scalar_kind)):UInt64;
+    members.fields[field].backed.size32 <- bytes;
+    members.fields[field].backed.align32 <- bytes;
+    members.fields[field].backed.size64 <- bytes;
+    (members.fields[field].backed.align64 <- bytes):void;
+    return
+}
+
+func place_backed_field(members:ConcreteMembers in M, product:UInt64, field:UInt64) -> void where {owner M} {
+    if (members.products[product].backed.align32 == 0:UInt64) return;
+    val size32 <- members.fields[field].backed.size32;
+    val size64 <- members.fields[field].backed.size64;
+    val align32 <- members.fields[field].backed.align32;
+    val align64 <- members.fields[field].backed.align64;
+    val at32 <- (align_graph_size(members.products[product].backed.size32, align32)):UInt64;
+    val at64 <- (align_graph_size(members.products[product].backed.size64, align64)):UInt64;
+    if (size32 == 0:UInt64 || size64 == 0:UInt64 || at32 == no_node() || at64 == no_node() ||
+        size32 > 9223372036854775807:UInt64 - at32 || size64 > 9223372036854775807:UInt64 - at64) {
+        members.products[product].backed.align32 <- 0:UInt64;
+        (members.products[product].backed.align64 <- 0:UInt64):void;
+        return
+    };
+    members.fields[field].backed.offset32 <- at32;
+    members.fields[field].backed.offset64 <- at64;
+    members.products[product].backed.size32 <- at32 + size32;
+    members.products[product].backed.size64 <- at64 + size64;
+    if (align32 > members.products[product].backed.align32) {
+        (members.products[product].backed.align32 <- align32):void
+    };
+    if (align64 > members.products[product].backed.align64) {
+        (members.products[product].backed.align64 <- align64):void
+    };
+    return
+}
+
+func finish_product(members:ConcreteMembers in M, product:UInt64) -> bool where {owner M} {
+    if (members.products[product].root_schema != no_node() && members.products[product].root_member == no_node()) {
+        val field <- members.products[product].root_field;
+        if (members.fields[field].target.type_kind == abstract_type_binding()) return false;
+        place_backed_field(members, product, field);
+        val words <- members.products[product].object_words;
+        if (words != no_node()) {
+            (members.products[product].object_words <- if (words < 1152921504606846975:UInt64) {
+                words + 1:UInt64
+            } else { no_node() }):void
+        }
+    };
+    val align32 <- members.products[product].backed.align32;
+    val align64 <- members.products[product].backed.align64;
+    if (align32 != 0:UInt64) {
+        val bytes32 <- members.products[product].backed.size32;
+        val bytes64 <- members.products[product].backed.size64;
+        val size32 <- if (bytes32 == 0:UInt64) { 1:UInt64 } else { (align_graph_size(bytes32, align32)):UInt64 };
+        val size64 <- if (bytes64 == 0:UInt64) { 1:UInt64 } else { (align_graph_size(bytes64, align64)):UInt64 };
+        if (size32 == no_node() || size64 == no_node()) {
+            members.products[product].backed.align32 <- 0:UInt64;
+            (members.products[product].backed.align64 <- 0:UInt64):void
+        } else {
+            members.products[product].backed.size32 <- size32;
+            (members.products[product].backed.size64 <- size64):void
+        }
+    };
+    (members.products[product].complete <- true):void;
+    return true
+}
+
+func complete_required_root(members:ConcreteMembers in M, layouts:Layouts in W, product:UInt64,
+    schema_module:UInt64, schema:UInt64, field:UInt64, type:const TypeKey in T, readonly:bool) -> bool
+    where {owner M, owner W, const owner T} {
+    val row <- layouts.field_count;
+    if (row >= members.fields.size) {
+        (layouts.exhausted <- true):void;
+        return false
+    };
+    (members.fields[row] <- make MemberField {
+        declaration <- field; target <- type; mode <- ReferenceFormal; readonly <- readonly; fixed <- true;
+        raw_target <- false; next <- no_node(); ordinal <- no_node(); object_offset <- no_node(); object_words <- 1:UInt64;
+        backed <- make BackedLayout { size32 <- 4:UInt64; align32 <- 4:UInt64; offset32 <- 0:UInt64;
+            size64 <- 8:UInt64; align64 <- 8:UInt64; offset64 <- 0:UInt64 }
+    }):void;
+    (layouts.field_count <- row + 1:UInt64):void;
+    (members.products[product].root_schema_module <- schema_module):void;
+    (members.products[product].root_schema <- schema):void;
+    (members.products[product].root_field <- row):void;
+    (members.products[product].bits <- false):void;
+    return true
+}
+
+func select_product_specialization(rows:const ModuleInterfaces in I, published:UInt64,
+    module:UInt64, first:UInt64, arguments:const TypeKeys in A, start:UInt64, arity:UInt64,
+    selected:UInt64 in S) -> bool where {const owner I, const owner A, owner S} {
+    val site <- first;
+    val header <- no_node();
+    val modes <- 0:UInt8;
+    val mode <- 0:UInt8;
+    val matches <- false;
+    for (unused in 0:UInt64 .. published) {
+        if (site == no_node()) return true;
+        header <- (find_interface(rows, published, module, site)):UInt64;
+        if (header >= published || rows[header:InterfaceRow].entry_count >= published - header ||
+            rows[header:InterfaceRow].entry_count < arity) return false;
+        case rows[header:InterfaceRow].payload of {
+            ProductSpecialization { val parameters <-, val next <- } -> {
+                if (parameters != arity) return false;
+                (site <- next):void
+            };
+            _ -> { return false }
+        };
+        matches <- true;
+        for (ordinal in 0:UInt64 .. arity) {
+            modes <- case rows[(header + 1:UInt64 + ordinal):InterfaceRow].payload of {
+                RecipeParameter { val mode_mask <- modes } -> mode_mask;
+                _ -> { return false }
+            };
+            mode <- type_argument_domain_choice(arguments[start + ordinal]);
+            matches <- matches && (modes == 0:UInt8 || (modes / mode) % 2:UInt8 != 0:UInt8)
+        };
+        if (matches) {
+            selected <- header;
+            return true
+        }
+    };
+    return site == no_node()
+}
+
+func fill_product(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
+    rows:const ModuleInterfaces in I, published:UInt64, local:const ModuleInterfaces in L,
+    imported:const ModuleInterfaces in G, ranges:const RecipeRanges in C, members:ConcreteMembers in M,
+    layouts:Layouts in W, active_defaults:ActiveDefaults in W, product:UInt64, depth:UInt64) -> bool
+    where {const owner B, const owner J, const owner A, const owner I, const owner L, const owner G, const owner C, owner M, owner W} {
+    val module <- members.products[product].module;
+    val declaration <- members.products[product].declaration;
+    val header <- (find_interface(rows, published, module, declaration)):UInt64;
+    if (header == no_node() || rows[header:InterfaceRow].interface_kind != generic_product_interface()) return false;
+    val arity <- members.products[product].arity;
+    val past <- header + 1:UInt64 + rows[header:InterfaceRow].entry_count;
+    val root_member <- no_node();
+    val defaults_past <- no_node();
+    val field_past <- past;
+    val first_specialization <- no_node();
+    case rows[header:InterfaceRow].payload of {
+        GenericProduct { val parameters <-, val defaults <-, val constructor <-, val placement_member <-, val parent_terms <-,
+            val specialization <- first_specialization, val first_receiver_method <-, } -> {
+            if (parameters != arity || parameters > rows[header:InterfaceRow].entry_count ||
+                defaults > rows[header:InterfaceRow].entry_count - arity) return false;
+            root_member <- placement_member;
+            defaults_past <- header + 1:UInt64 + arity + defaults;
+            if (parent_terms > past - defaults_past) return false;
+            field_past <- past - parent_terms;
+            first_specialization <- specialization;
+            members.products[product].first_receiver_method <- first_receiver_method;
+            (members.products[product].constructor <- constructor):void
+        };
+        _ -> { return false }
+    };
+    val parameter <- header + 1:UInt64;
+    for (ordinal in 0:UInt64 .. arity) {
+        if (!(case rows[(parameter + ordinal):InterfaceRow].payload of { RecipeParameter -> true; _ -> false })) return false
+    };
+    ref cursor = make TypeCursor {
+        next <- defaults_past; past <- past; parameters <- parameter;
+        arguments <- members.products[product].arguments; arity <- arity
+    };
+    if (field_past != past) {
+        cursor.next <- field_past;
+        if (!read_parent(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults,
+            cursor, members.products[product].parent, depth)) return false;
+        val self <- layouts.argument_count;
+        if (self >= members.arguments.size) { (layouts.exhausted <- true):void; return false };
+        members.arguments[self] <- make TypeKey {
+            category <- ConcreteProductType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- ranges.module; identity <- product
+        };
+        layouts.argument_count <- self + 1:UInt64;
+        members.products[product].self_argument <- self;
+        cursor.next <- defaults_past;
+        (cursor.past <- field_past):void
+    };
+    ref selected = make UInt64 { no_node() };
+    if (first_specialization != no_node() &&
+        !select_product_specialization(rows, published, module, first_specialization, members.arguments,
+            cursor.arguments, arity, selected)) return false;
+    ref field_type = make TypeKey { category <- (UnknownType:TypeCategory); type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
+    if (cursor.next < field_past) {
+        case rows[cursor.next:InterfaceRow].payload of {
+            RecipeRequiredRoot { val schema_module <-, val schema <-, val target_module <-, val target_declaration <-, val readonly <-, } -> {
+                if (!read_nominal(names, schemas, imported, ranges, target_module, target_declaration, field_type) ||
+                    (field_type.type_kind != record_type() && field_type.type_kind != abstract_type_binding()) ||
+                    !complete_required_root(members, layouts, product, schema_module, schema, rows[cursor.next:InterfaceRow].declaration,
+                        field_type, readonly)) return false;
+                (cursor.next <- cursor.next + 1:UInt64):void
+            };
+            _ -> {}
+        }
+    };
+    ref last_field = make UInt64 { no_node() };
+    if (!fill_product_fields(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults,
+        cursor, product, root_member, last_field, depth)) return false;
+    if (selected != no_node()) {
+        cursor.parameters <- selected + 1:UInt64;
+        cursor.next <- cursor.parameters + arity;
+        cursor.past <- selected + 1:UInt64 + rows[selected:InterfaceRow].entry_count;
+        if (!fill_product_fields(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults,
+            cursor, product, root_member, last_field, depth)) return false;
+        (members.products[product].specialization <- rows[selected:InterfaceRow].declaration):void
+    };
+    return finish_product(members, product)
+}
+
+func fill_product_fields(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
+    rows:const ModuleInterfaces in I, local:const ModuleInterfaces in L,
+    imported:const ModuleInterfaces in G, ranges:const RecipeRanges in C, members:ConcreteMembers in M,
+    layouts:Layouts in W, active_defaults:ActiveDefaults in W, cursor:TypeCursor in U,
+    product:UInt64, root_member:UInt64, last_field:UInt64 in F, depth:UInt64) -> bool
+    where {const owner B, const owner J, const owner A, const owner I, const owner L, const owner G, const owner C,
+        owner M, owner W, owner U, owner F} {
+    ref field_type = make TypeKey { category <- (UnknownType:TypeCategory); type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
+    val recipe <- no_node();
+    val words <- no_node();
+    val mode <- ValueFormal;
+    val root <- members.products[product].root_field;
+    val captures_root <- false;
+    for (remaining in cursor.next .. cursor.past) {
+        if (cursor.next == cursor.past) return true;
+        recipe <- cursor.next;
+        cursor.next <- recipe + 1:UInt64;
+        case rows[recipe:InterfaceRow].payload of {
+            RecipeField { val written_mode <- mode, val readonly <-, val fixed <-, val raw_target <-, } -> {
+                if (!read_type(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults,
+                    cursor, field_type, depth + 1:UInt64) || action_effect_set(field_type.category)) return false;
+                mode <- if (written_mode != ValueFormal) { written_mode } else {
+                    if (field_type.mode == 2:UInt8) { ReferenceFormal } else {
+                        if (field_type.mode == 4:UInt8) { PointerFormal } else { ValueFormal }
+                    }
+                };
+                field_type.mode <- 0:UInt8;
+                if (raw_target && (mode != ReferenceFormal ||
+                    (field_type.category != ConcreteArrayType && field_type.type_kind != array_type()))) return false;
+                captures_root <- root != no_node() && rows[recipe:InterfaceRow].declaration == root_member &&
+                    mode == ReferenceFormal && fixed && !raw_target &&
+                    same_type(field_type, members.fields[root].target) && (readonly || !members.fields[root].readonly);
+                if (field_type.type_kind == abstract_type_binding() && !captures_root) return false;
+                if (mode == ValueFormal || mode == ExplicitValueFormal) {
+                    if (field_type.category == NonBitsNominal && field_type.type_kind != action_signature_type()) return false;
+                    if (field_type.type_kind == action_signature_type()) {
+                        (members.products[product].bits <- false):void
+                    };
+                    if (field_type.category == ConcreteProductType) {
+                        if (!members.products[field_type.identity].complete ||
+                            members.products[field_type.identity].root_schema != no_node()) return false;
+                        if (!members.products[field_type.identity].bits) { (members.products[product].bits <- false):void }
+                    }
+                } else {
+                    if (mode != ReferenceFormal && mode != PointerFormal) return false;
+                    (members.products[product].bits <- false):void
+                };
+                words <- if (ranges.object_layout) {
+                    field_words(schemas, imported, ranges, members, field_type, mode)
+                } else { no_node() };
+                if (!append_field(members, layouts, product, last_field, rows[recipe:InterfaceRow].declaration,
+                    field_type, mode, readonly, fixed, raw_target, words)) return false;
+                if (ranges.object_layout) {
+                    measure_backed_field(schemas, work, imported, ranges, members, last_field);
+                    place_backed_field(members, product, last_field)
+                };
+                if (captures_root) {
+                    (members.products[product].root_member <- last_field):void
+                }
+            };
+            _ -> { return false }
+        }
+    };
+    return cursor.next == cursor.past
+}
+
+func complete_application(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
+    local:const ModuleInterfaces in L, imported:const ModuleInterfaces in G,
+    ranges:const RecipeRanges in C, members:ConcreteMembers in M, layouts:Layouts in W, active_defaults:ActiveDefaults in W,
+    module:UInt64, declaration:UInt64,
+    arguments:UInt64, arity:UInt64, depth:UInt64) -> UInt64 where {const owner B, const owner J, const owner A, const owner L, const owner G, const owner C, owner M, owner W} {
+    for (candidate in 0:UInt64 .. layouts.product_count) {
+        if (members.products[candidate].module == module && members.products[candidate].declaration == declaration) {
+            if (members.products[candidate].arity == arity &&
+                equal_arguments(members.arguments, members.products[candidate].arguments, arguments, arity)) return candidate;
+            # An active definition with a different substitution would expand the type graph.
+            if (!members.products[candidate].complete) return no_node();
+        }
+    };
+    val product <- layouts.product_count;
+    if (product >= members.products.size) {
+        (layouts.exhausted <- true):void;
+        return no_node()
+    };
+    members.products[product].module <- module;
+    members.products[product].declaration <- declaration;
+    members.products[product].arguments <- arguments;
+    members.products[product].arity <- arity;
+    if (ranges.object_layout) {
+        members.products[product].backed.align32 <- 1:UInt64;
+        (members.products[product].backed.align64 <- 1:UInt64):void
+    };
+    layouts.product_count <- product + 1:UInt64;
+    val complete <- if (module == ranges.module) {
+        fill_product(names, work, schemas, local, ranges.local_count, local, imported, ranges, members, layouts, active_defaults, product, depth)
+    } else {
+        fill_product(names, work, schemas, imported, ranges.imported_count, local, imported, ranges, members, layouts, active_defaults, product, depth)
+    };
+    return if (complete) { product } else { no_node() }
+}
+
+func complete_array(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
+    rows:const ModuleInterfaces in I, published:UInt64, header:UInt64,
+    local:const ModuleInterfaces in L, imported:const ModuleInterfaces in G,
+    ranges:const RecipeRanges in C, members:ConcreteMembers in M, layouts:Layouts in W, active_defaults:ActiveDefaults in W,
+    arguments:UInt64, arity:UInt64, depth:UInt64) -> UInt64
+    where {const owner B, const owner J, const owner A, const owner I, const owner L, const owner G, const owner C, owner M, owner W} {
+    val module <- rows[header:InterfaceRow].defining_module;
+    val declaration <- rows[header:InterfaceRow].declaration;
+    for (candidate in 0:UInt64 .. layouts.array_count) {
+        if (members.arrays[candidate].module == module && members.arrays[candidate].declaration == declaration) {
+            if (!members.arrays[candidate].complete) return no_node();
+            if (members.arrays[candidate].arity == arity &&
+                equal_arguments(members.arguments, members.arrays[candidate].arguments, arguments, arity)) return candidate;
+        }
+    };
+    val past <- array_recipe_past(rows, published, header, arity);
+    if (past == no_node()) return no_node();
+    val parameter <- header + 1:UInt64;
+    val member <- layouts.array_count;
+    if (member >= members.arrays.size) {
+        (layouts.exhausted <- true):void;
+        return no_node()
+    };
+    members.arrays[member].module <- module;
+    members.arrays[member].declaration <- declaration;
+    members.arrays[member].arguments <- arguments;
+    members.arrays[member].arity <- arity;
+    layouts.array_count <- member + 1:UInt64;
+    ref cursor = make TypeCursor {
+        next <- array_recipe_body(rows, header, arity); past <- past; parameters <- parameter;
+        arguments <- arguments; arity <- arity
+    };
+    if (!read_type(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults,
+        cursor, members.arrays[member].index, depth + 1:UInt64) ||
+        !read_type(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults,
+            cursor, members.arrays[member].element, depth + 1:UInt64) ||
+        cursor.next != cursor.past || action_effect_set(members.arrays[member].element.category)) return no_node();
+    val index <- members.arrays[member].index.type_kind;
+    if (members.arrays[member].index.mode != 0:UInt8 ||
+        (index != builtin_u64() && index != builtin_u32() && index != numeric_brand_type())) return no_node();
+    (members.arrays[member].complete <- true):void;
+    return member
+}
+
+func read_parent(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
+    rows:const ModuleInterfaces in I, local:const ModuleInterfaces in L, imported:const ModuleInterfaces in G,
+    ranges:const RecipeRanges in C, members:ConcreteMembers in M, layouts:Layouts in W, active_defaults:ActiveDefaults in W,
+    cursor:TypeCursor in U, parent:TypeKey in M, depth:UInt64) -> bool
+    where {const owner B, const owner J, const owner A, const owner I, const owner L, const owner G, const owner C, owner M, owner W, owner U} {
+    return read_type(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults,
+        cursor, parent, depth + 1:UInt64) && cursor.next == cursor.past &&
+        parent.type_kind == abstract_type_binding() && parent.mode == 0:UInt8
+}
+
+func complete_abstract_member(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
+    rows:const ModuleInterfaces in I, header:UInt64, local:const ModuleInterfaces in L, imported:const ModuleInterfaces in G,
+    ranges:const RecipeRanges in C, members:ConcreteMembers in M, layouts:Layouts in W, active_defaults:ActiveDefaults in W,
+    arguments:UInt64, arity:UInt64, depth:UInt64) -> UInt64
+    where {const owner B, const owner J, const owner A, const owner I, const owner L, const owner G, const owner C, owner M, owner W} {
+    val module <- rows[header:InterfaceRow].defining_module;
+    val declaration <- rows[header:InterfaceRow].declaration;
+    for (candidate in 0:UInt64 .. layouts.abstract_count) {
+        if (members.abstractions[candidate].module == module && members.abstractions[candidate].declaration == declaration) {
+            if (!members.abstractions[candidate].complete) return no_node();
+            if (members.abstractions[candidate].arity == arity &&
+                equal_arguments(members.arguments, members.abstractions[candidate].arguments, arguments, arity)) return candidate
+        }
+    };
+    val member <- layouts.abstract_count;
+    if (member >= members.abstractions.size) {
+        (layouts.exhausted <- true):void;
+        return no_node()
+    };
+    val defaults <- case rows[header:InterfaceRow].payload of {
+        GenericAbstract { val defaults <-, } -> defaults;
+        _ -> no_node()
+    };
+    if (defaults == no_node()) return no_node();
+    members.abstractions[member].module <- module;
+    members.abstractions[member].declaration <- declaration;
+    members.abstractions[member].arguments <- arguments;
+    members.abstractions[member].arity <- arity;
+    layouts.abstract_count <- member + 1:UInt64;
+    val parameter <- header + 1:UInt64;
+    ref cursor = make TypeCursor {
+        next <- parameter + arity + defaults; past <- parameter + rows[header:InterfaceRow].entry_count;
+        parameters <- parameter; arguments <- arguments; arity <- arity
+    };
+    if (cursor.next != cursor.past &&
+        !read_parent(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults,
+            cursor, members.abstractions[member].parent, depth)) return no_node();
+    (members.abstractions[member].complete <- true):void;
+    return member
+}
+
+func complete_intrinsic_array(members:ConcreteMembers in M, layouts:Layouts in W, arguments:UInt64, arity:UInt64)
+    -> UInt64 where {owner M, owner W} {
+    if (arity != 2:UInt64 || action_effect_set(members.arguments[arguments].category) ||
+        action_effect_set(members.arguments[arguments + 1:UInt64].category)) return no_node();
+    val retained <- find_intrinsic_array_member(members, layouts.array_count,
+        members.arguments[arguments], members.arguments[arguments + 1:UInt64]);
+    if (retained != no_node()) return retained;
+    val member <- layouts.array_count;
+    if (member >= members.arrays.size) {
+        (layouts.exhausted <- true):void;
+        return no_node()
+    };
+    write_intrinsic_array_member(members, member, arguments);
+    layouts.array_count <- member + 1:UInt64;
+    return member
+}
+
+func complete_type_arguments(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
+    rows:const ModuleInterfaces in I, local:const ModuleInterfaces in L,
+    imported:const ModuleInterfaces in G, ranges:const RecipeRanges in C, members:ConcreteMembers in M, layouts:Layouts in W,
+    active_defaults:ActiveDefaults in W,
+    header:UInt64, written:UInt64, arity:UInt64, arguments:UInt64, depth:UInt64) -> bool
+    where {const owner B, const owner J, const owner A, const owner I, const owner L, const owner G, const owner C, owner M, owner W} {
+    val terms <- case rows[header:InterfaceRow].payload of {
+        GenericProduct { val defaults <-, } -> defaults;
+        GenericArray { val defaults <-, } -> defaults;
+        GenericAbstract { val defaults <-, } -> defaults;
+        _ -> 0:UInt64
+    };
+    val parameter <- header + 1:UInt64;
+    val start <- parameter + arity;
+    val end <- start + terms;
+    val count <- 0:UInt64;
+    val origin <- rows[header:InterfaceRow].defining_module;
+    val active <- 0:UInt64;
+    val ready <- false;
+    val admitted <- 0:UInt8;
+    val choice <- 0:UInt8;
+    ref fallback = make TypeCursor {
+        next <- no_node(); past <- no_node(); parameters <- parameter; arguments <- arguments; arity <- 0:UInt64
+    };
+    for (ordinal in 0:UInt64 .. arity) {
+        count <- case rows[(parameter + ordinal):InterfaceRow].payload of {
+            RecipeParameter { val default_terms <-, val modes <-, } -> {
+                admitted <- modes;
+                default_terms
+            };
+            _ -> no_node()
+        };
+        if (count > end - start) return false;
+        if (ordinal >= written) {
+            if (count == 0:UInt64) return false;
+            active <- layouts.active_count;
+            for (pending in 0:UInt64 .. active) {
+                if (active_defaults[pending].module == origin && active_defaults[pending].first == start) {
+                    layouts.cyclic_default <- true;
+                    return false
+                }
+            };
+            if (active >= active_defaults.size) return false;
+            active_defaults[active].module <- origin;
+            active_defaults[active].first <- start;
+            layouts.active_count <- active + 1:UInt64;
+            fallback.next <- start;
+            fallback.past <- start + count;
+            fallback.arity <- ordinal;
+            ready <- read_type(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults, fallback,
+                members.arguments[arguments + ordinal], depth + 1:UInt64);
+            layouts.active_count <- active;
+            if (!ready || fallback.next != fallback.past) return false
+        };
+        if (admitted == 0:UInt8) {
+            if (members.arguments[arguments + ordinal].mode != 0:UInt8 ||
+                members.arguments[arguments + ordinal].category == CallableKindArgument:TypeCategory) return false
+        } else {
+            choice <- type_argument_domain_choice(members.arguments[arguments + ordinal]);
+            if ((admitted / choice) % 2:UInt8 == 0:UInt8) return false;
+            if (choice == 1:UInt8) { (members.arguments[arguments + ordinal].mode <- 0:UInt8):void }
+        };
+        (start <- start + count):void
+    };
+    return start == end
+}
+
+func read_type(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
+    rows:const ModuleInterfaces in I, local:const ModuleInterfaces in L,
+    imported:const ModuleInterfaces in G, ranges:const RecipeRanges in C, members:ConcreteMembers in M, layouts:Layouts in W,
+    active_defaults:ActiveDefaults in W,
+    cursor:TypeCursor in U, result:TypeKey in R, depth:UInt64) -> bool
+    where {const owner B, const owner J, const owner A, const owner I, const owner L, const owner G, const owner C, owner M, owner W, owner U, owner R} {
+    if (depth >= 128:UInt64 || cursor.next >= cursor.past) return false;
+    val row <- cursor.next;
+    cursor.next <- row + 1:UInt64;
+    val product <- no_node();
+    val first <- no_node();
+    val local_family <- false;
+    val header <- no_node();
+    val family <- 0:UInt8;
+    val member <- no_node();
+    val intrinsic <- false;
+    val arity <- 0:UInt64;
+    val ordinal <- no_node();
+    ref required = make UInt64 { 0:UInt64 };
+    val defaults_ready <- false;
+    case rows[row:InterfaceRow].payload of {
+        RecipeBuiltin { val kind <-, val mode <-, } -> {
+            if (!native_scalar(kind) && (kind != builtin_string() || mode != 0:UInt8)) return false;
+            result.category <- if (kind == builtin_string()) { NonBitsNominal } else { ScalarType };
+            result.module <- 0:UInt64;
+            result.type_kind <- kind;
+            result.mode <- mode;
+            (result.identity <- 0:UInt64):void;
+            return true
+        };
+        RecipeCallableKind { val kind <- } -> {
+            store_type_key(result, CallableKindArgument:TypeCategory, 0:UInt8, 0:UInt8, 0:UInt64, kind:UInt64);
+            return true
+        };
+        RecipeNominal { val defining_module <-, val declaration <-, val mode <-, } -> {
+            if (!read_nominal(names, schemas, imported, ranges, defining_module, declaration, result)) return false;
+            (result.mode <- mode):void;
+            return true
+        };
+        RecipeActionType { val entries <-, } -> {
+            if (entries == 0:UInt64 || entries > cursor.past - cursor.next) return false;
+            result.category <- NonBitsNominal:TypeCategory;
+            result.type_kind <- action_signature_type();
+            result.mode <- 0:UInt8;
+            result.module <- rows[row:InterfaceRow].defining_module;
+            result.identity <- rows[row:InterfaceRow].declaration;
+            (cursor.next <- cursor.next + entries):void;
+            return true
+        };
+        RecipeTypeParameter { val binder <-, val mode <-, } -> {
+            if (cursor.arity == 0:UInt64) return false;
+            ordinal <- type_argument_ordinal(rows, cursor.parameters, cursor.past, binder);
+            if (ordinal >= cursor.arity) return false;
+            (result <- members.arguments[cursor.arguments + ordinal]):void;
+            if (mode != 0:UInt8) { (result.mode <- mode):void };
+            return true
+        };
+        RecipeApplication { val defining_module <-, val declaration <-, val arguments <-, val mode <-, } -> {
+            intrinsic <- defining_module == 0:UInt64 && declaration == intrinsic_array_declaration();
+            arity <- arguments;
+            if (!intrinsic) {
+                local_family <- defining_module == ranges.module;
+                header <- if (local_family) {
+                    (find_interface(local, ranges.local_count, defining_module, declaration)):UInt64
+                } else {
+                    (find_interface(imported, ranges.imported_count, defining_module, declaration)):UInt64
+                };
+                arity <- if (local_family) {
+                    generic_recipe_arity(local, ranges.local_count, header, required)
+                } else {
+                    generic_recipe_arity(imported, ranges.imported_count, header, required)
+                };
+                if (arity == no_node() || arguments < required || arguments > arity) return false
+            };
+            first <- layouts.argument_count;
+            if (arity > members.arguments.size - first) {
+                (layouts.exhausted <- true):void;
+                return false
+            };
+            layouts.argument_count <- first + arity;
+            for (argument in 0:UInt64 .. arguments) {
+                if (!read_type(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults, cursor,
+                    members.arguments[first + argument], depth + 1:UInt64)) return false
+            };
+            if (intrinsic) {
+                if (members.arguments[first].mode != 0:UInt8 || members.arguments[first + 1:UInt64].mode != 0:UInt8 ||
+                    members.arguments[first].category == CallableKindArgument:TypeCategory ||
+                    members.arguments[first + 1:UInt64].category == CallableKindArgument:TypeCategory) return false;
+                member <- complete_intrinsic_array(members, layouts, first, arguments);
+                if (member == no_node()) return false;
+                result.category <- (ConcreteArrayType:TypeCategory);
+                result.type_kind <- array_type();
+                result.mode <- mode;
+                result.module <- ranges.module;
+                (result.identity <- member):void;
+                return true
+            };
+            defaults_ready <- if (local_family) {
+                complete_type_arguments(names, work, schemas, local, local, imported, ranges, members, layouts, active_defaults,
+                    header, arguments, arity, first, depth)
+            } else {
+                complete_type_arguments(names, work, schemas, imported, local, imported, ranges, members, layouts, active_defaults,
+                    header, arguments, arity, first, depth)
+            };
+            if (!defaults_ready) return false;
+            family <- if (local_family) { (local[header:InterfaceRow].interface_kind) }
+                else { (imported[header:InterfaceRow].interface_kind) };
+            if (family == generic_array_interface()) {
+                member <- if (local_family) {
+                    complete_array(names, work, schemas, local, ranges.local_count, header, local, imported, ranges, members, layouts,
+                        active_defaults, first, arity, depth)
+                } else {
+                    complete_array(names, work, schemas, imported, ranges.imported_count, header, local, imported, ranges, members, layouts,
+                        active_defaults, first, arity, depth)
+                };
+                if (member == no_node()) return false;
+                result.category <- (ConcreteArrayType:TypeCategory);
+                result.type_kind <- array_type();
+                result.mode <- mode;
+                result.module <- ranges.module;
+                (result.identity <- member):void;
+                return true
+            };
+            if (family == generic_abstract_interface()) {
+                member <- if (local_family) {
+                    complete_abstract_member(names, work, schemas, local, header, local, imported, ranges, members, layouts,
+                        active_defaults, first, arity, depth)
+                } else {
+                    complete_abstract_member(names, work, schemas, imported, header, local, imported, ranges, members, layouts,
+                        active_defaults, first, arity, depth)
+                };
+                if (member == no_node()) return false;
+                result.category <- ConcreteAbstractType;
+                result.type_kind <- abstract_type_binding();
+                result.mode <- mode;
+                result.module <- ranges.module;
+                (result.identity <- member):void;
+                return true
+            };
+            if (family != generic_product_interface()) return false;
+            product <- complete_application(names, work, schemas, local, imported, ranges, members, layouts, active_defaults,
+                defining_module, declaration, first, arity, depth);
+            if (product == no_node()) return false;
+            result.category <- (ConcreteProductType:TypeCategory);
+            result.type_kind <- 0:UInt8;
+            result.mode <- mode;
+            result.module <- ranges.module;
+            (result.identity <- product):void;
+            return true
+        };
+        _ -> { return false }
+    }
+}
+
+# Initialization is attached to the outer constructor, even when different
+# constructors initialize a field of the same embedded member type.
+func initializer_write_at(members:const ConcreteMembers in M, first:UInt64, past:UInt64,
+    field:UInt64, nested:UInt64) -> UInt64 where {const owner M} {
+    for (row in first .. past) {
+        if (members.initializers[row].field == field && members.initializers[row].nested == nested) return row
+    };
+    return no_node()
+}
+
+func inline_initializer_member(members:const ConcreteMembers in M, field:UInt64) -> UInt64
+    where {const owner M} {
+    if (members.fields[field].mode != ValueFormal || members.fields[field].target.category != ConcreteProductType) return no_node();
+    return members.fields[field].target.identity
+}
+
+func record_initializer_write(members:ConcreteMembers in M, product:UInt64, first:UInt64,
+    index:UInt64 in R, declaration:UInt64, child_declaration:UInt64, value:UInt64, null_value:bool) -> bool
+    where {owner M, owner R} {
+    val field <- find_member_field(members.fields, members.products[product].first_field, declaration);
+    if (field == no_node() || field == members.products[product].root_member) return false;
+    val nested <- no_node();
+    val target <- field;
+    if (child_declaration != no_node()) {
+        val child <- inline_initializer_member(members, field);
+        if (child == no_node()) return false;
+        nested <- find_member_field(members.fields, members.products[child].first_field, child_declaration);
+        if (nested == no_node()) return false;
+        (target <- nested):void
+    };
+    const ref selected = members.fields[target];
+    if (null_value) {
+        if (selected.mode != PointerFormal) return false
+    } else {
+        if (selected.mode != ValueFormal || selected.target.category != ScalarType ||
+            selected.target.type_kind != builtin_u64()) return false
+    };
+    val row <- initializer_write_at(members, first, index, field, nested);
+    if (row == no_node()) {
+        if (index >= members.initializers.size) return false;
+        (members.initializers[index] <- make MemberInitializerWrite {
+            field <- field; nested <- nested; value <- value; argument <- no_node()
+        }):void;
+        (index <- index + 1:UInt64):void
+    } else {
+        if (selected.fixed) return false;
+        (members.initializers[row].value <- value):void
+    };
+    return true
+}
+
+func initialized_member_fields(members:const ConcreteMembers in M, product:UInt64,
+    first:UInt64, past:UInt64) -> bool where {const owner M} {
+    val field <- members.products[product].first_field;
+    val child <- no_node();
+    val inner <- no_node();
+    for (unused in 0:UInt64 .. members.products[product].field_count) {
+        if (field == no_node()) return false;
+        if (field != members.products[product].root_member) {
+            child <- inline_initializer_member(members, field);
+            if (child == no_node()) {
+                if (initializer_write_at(members, first, past, field, no_node()) == no_node()) return false
+            } else {
+                inner <- members.products[child].first_field;
+                for (nested_field in 0:UInt64 .. members.products[child].field_count) {
+                    if (inner == no_node() || initializer_write_at(members, first, past, field, inner) == no_node()) return false;
+                    (inner <- members.fields[inner].next):void
+                };
+                if (inner != no_node()) return false
+            }
+        };
+        (field <- members.fields[field].next):void
+    };
+    return field == no_node()
+}
+
+# Validate the straight-line constructor from the frozen interface, then
+# publish its complete initializer range for object preparation.
+func check_field_initializers(rows:const ModuleInterfaces in I, published:UInt64, members:ConcreteMembers in M,
+    product:UInt64) -> UInt8 where {const owner I, owner M} {
+    const ref member = members.products[product];
+    val head <- (find_interface(rows, published, member.module, member.constructor)):UInt64;
+    if (head == no_node() || rows[head:InterfaceRow].interface_kind != generic_callable_interface()) return 159:UInt8;
+    val available <- false;
+    case rows[head:InterfaceRow].payload of {
+        GenericCallable { val parameters <-, val constructor_of <-, val function_form <-, val field_initialization <-, } -> {
+            if (!function_form || constructor_of != member.declaration || parameters != member.arity) return 159:UInt8;
+            (available <- field_initialization):void
+        };
+        _ -> { return 159:UInt8 }
+    };
+    val first <- head + 1:UInt64;
+    val past <- first + rows[head:InterfaceRow].entry_count;
+    val owner_role <- no_node();
+    val writable_owner <- false;
+    val ordinal <- 0:UInt64;
+    for (site in first .. past) {
+        case rows[site:InterfaceRow].payload of {
+            RecipeParameter { val bits_required <-, } -> {
+                if (ordinal >= member.arity ||
+                    (bits_required && !type_key_has_bits(members, members.arguments[member.arguments + ordinal])))
+                    return 159:UInt8;
+                (ordinal <- ordinal + 1:UInt64):void
+            };
+            RecipeFormal -> { return 159:UInt8 };
+            RecipeHereFormal -> { return 159:UInt8 };
+            RecipeResult { val mode <-, val owner <- owner_role, val readonly <-, } -> {
+                if (owner_role != no_node() || mode != ReferenceRecipe || readonly || owner == no_node() ||
+                    !matches_member_application(rows, first, past, site + 1:UInt64, member.module, member.declaration, member.arity)) return 159:UInt8;
+                (owner_role <- owner):void
+            };
+            _ -> {}
+        }
+    };
+    for (site in first .. past) {
+        if (rows[site:InterfaceRow].declaration == owner_role) {
+            (writable_owner <- case rows[site:InterfaceRow].payload of { RecipeOwner { val readonly <-, } -> !readonly; _ -> false }):void
+        }
+    };
+    if (!writable_owner) return 159:UInt8;
+    if (!available) return 161:UInt8;
+    if (member.root_schema != no_node() && member.root_member == no_node()) return 164:UInt8;
+    val begin <- members.initializer_count;
+    ref write = make UInt64 { begin };
+    for (site in first .. past) {
+        case rows[site:InterfaceRow].payload of {
+            RecipeNullInitializer { val field <-, val nested <-, val owner <- owner_role, } -> {
+                if (owner != no_node() && owner != owner_role) return 163:UInt8;
+                if (!record_initializer_write(members, product, begin, write, field, nested, 0:UInt64, true))
+                    return 164:UInt8
+            };
+            RecipeWordInitializer { val field <-, val nested <-, val value <-, } -> {
+                if (!record_initializer_write(members, product, begin, write, field, nested, value, false))
+                    return 164:UInt8
+            };
+            _ -> {}
+        }
+    };
+    if (!initialized_member_fields(members, product, begin, write)) return 164:UInt8;
+    members.products[product].initializer_first <- begin;
+    members.products[product].initializer_past <- write;
+    (members.initializer_count <- write):void;
+    return 0:UInt8
+}
+
+func construction_problem(request:const GenericConstructionRequest in Q, constructor:UInt64) -> UInt8
+    where {const owner Q} {
+    if (constructor == no_node()) return 157:UInt8;
+    if (request.owner_site == no_node()) return 165:UInt8;
+    return 0:UInt8
+}
+
+func bind_placed_initializer(views:SuppliedViews in V, report:NativeDeclarationResult in R,
+    site:UInt64, member:UInt64, owner_site:UInt64, constructor:UInt64) -> bool where {owner V, owner R} {
+    if (constructor != no_node() || owner_site >= site) {
+        report.diagnostic <- if (constructor != no_node()) { 160:UInt8 } else { 165:UInt8 };
+        report.node <- site;
+        return false
+    };
+    (views[site] <- make BoundPlacedMemberInitializer { member <- member; owner_site <- owner_site }):void;
+    return true
+}
+
+func apply_constructor_requests(local:const ModuleInterfaces in L, local_count:UInt64,
+    imported:const ModuleInterfaces in G, imported_count:UInt64, module:UInt64,
+    members:ConcreteMembers in M, requests:const GenericConstructionRequests in Q,
+    selected:const RequestMembers in V1, object_layout:bool, views:SuppliedViews in V, report:NativeDeclarationResult in R) -> bool
+    where {const owner L, const owner G, const owner Q, owner M, const owner V1, owner V, owner R} {
+    ref checked = make ConstructorChecks(members.product_count, false);
+    val product <- no_node();
+    val site <- no_node();
+    val code <- 0:UInt8;
+    val adapted <- false;
+    val constructing <- false;
+    for (at in 0:UInt64 .. requests.size) {
+        product <- selected[at];
+        if (product != no_node() && !checked[product] && members.products[product].constructor != no_node() &&
+            (members.products[product].root_schema == no_node() || !requests[at].fitted_target) &&
+            (requests[at].fitted_target || (!requests[at].has_arguments &&
+                requests[at].form == (ByConstructor:GenericConstructionForm) &&
+                construction_problem(requests[at], members.products[product].constructor) == 0:UInt8))) {
+            code <- if (members.products[product].module == module) {
+                check_field_initializers(local, local_count, members, product)
+            } else {
+                check_field_initializers(imported, imported_count, members, product)
+            };
+            if (code == 0:UInt8 && object_layout && members.products[product].object_words == no_node()) {
+                (code <- 164:UInt8):void
+            };
+            members.products[product].initializer_problem <- code;
+            (checked[product] <- true):void
+        };
+        if (product != no_node() && requests[at].site != no_node()) {
+            site <- requests[at].site;
+            adapted <- requests[at].form == (ByAdaptedInitializer:GenericConstructionForm);
+            constructing <- requests[at].form == (ByConstructionOwner:GenericConstructionForm);
+            if (!constructing && (members.products[product].root_schema != no_node()) != adapted &&
+                requests[at].form != (ByConstructor:GenericConstructionForm)) {
+                (report.diagnostic <- 157:UInt8):void;
+                (report.node <- site):void;
+                return false
+            };
+            if (adapted || constructing || requests[at].form == (ByInitializer:GenericConstructionForm)) {
+                if (!bind_placed_initializer(views, report, site, product, requests[at].owner_site,
+                    members.products[product].constructor)) return false
+            } else {
+                code <- construction_problem(requests[at], members.products[product].constructor);
+                if (code == 0:UInt8 && !requests[at].has_arguments) {
+                    (code <- members.products[product].initializer_problem):void
+                };
+                if (code != 0:UInt8) {
+                    report.diagnostic <- code;
+                    (report.node <- if (site == no_node()) { at } else { site }):void;
+                    return false
+                };
+                (views[site] <- make PreparedGenericConstruction {
+                    owner_site <- requests[at].owner_site; member <- product;
+                    capture_root <- members.products[product].root_schema != no_node();
+                    arguments <- requests[at].arguments; argument <- requests[at].argument
+                }):void
+            }
+        }
+    };
+    return true
+}
+
+func record_member_counts(members:ConcreteMembers in M, layouts:const Layouts in W) -> void
+    where {owner M, const owner W} {
+    members.array_count <- layouts.array_count;
+    members.abstract_count <- layouts.abstract_count;
+    members.argument_count <- layouts.argument_count;
+    members.product_count <- layouts.product_count;
+    (members.field_count <- layouts.field_count):void
+}
+
+# Complete a closed result term of the selected method in the current visit.
+# Failure rejects the visit, as it does for a written member application.
+export func complete_generic_product_result(names:const NameBindings in B, work:const NameWork in J,
+    schemas:const AggregateFacts in A, rows:const ModuleInterfaces in I,
+    local:const ModuleInterfaces in L, local_count:UInt64, imported:const ModuleInterfaces in G, imported_count:UInt64,
+    module:UInt64, object_layout:bool, members:ConcreteMembers in M,
+    first:UInt64, term:UInt64, past:UInt64, argument_first:UInt64, arity:UInt64) -> UInt64
+    where {const owner B, const owner J, const owner A, const owner I, const owner L, const owner G, owner M} {
+    ref active_defaults = make ActiveDefaults(128:UInt64, make ActiveDefault { module <- 0:UInt64; first <- 0:UInt64 });
+    ref layouts = make Layouts {
+        product_count <- members.product_count; array_count <- members.array_count; abstract_count <- members.abstract_count;
+        argument_count <- members.argument_count; field_count <- members.field_count;
+        exhausted <- false; cyclic_default <- false; active_count <- 0:UInt64
+    };
+    const ref ranges = make RecipeRanges {
+        local_count <- local_count; imported_count <- imported_count; module <- module; object_layout <- object_layout
+    };
+    ref cursor = make TypeCursor {
+        next <- term; past <- past; parameters <- first; arguments <- argument_first; arity <- arity
+    };
+    ref result = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
+    if (!read_type(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults, cursor, result, 0:UInt64) ||
+        result.category != ConcreteProductType || result.mode != 0:UInt8 ||
+        !members.products[result.identity].complete) return no_node();
+    record_member_counts(members, layouts);
+    return result.identity
+}
+
+# All requested member types share the same identities in this visit.
+# Local names and schemas are already bound and completed.
+export func complete_generic_constructions(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
+    local:const ModuleInterfaces in L, local_count:UInt64, term_past:UInt64,
+    imported:const ModuleInterfaces in G, imported_count:UInt64, module:UInt64,
+    requests:const GenericConstructionRequests in Q, members:ConcreteMembers in M, object_layout:bool, views:SuppliedViews in V,
+    report:NativeDeclarationResult in R) -> bool
+    where {const owner B, const owner J, const owner A, const owner L, const owner G, const owner Q, owner M, owner V, owner R} {
+    if (local_count > term_past || term_past > local.size ||
+        imported_count > imported.size || term_past > no_node() - imported_count) return false;
+    val capacity <- term_past + imported_count;
+    if (members.products.size < capacity || members.arrays.size < capacity || members.abstractions.size < capacity || members.arguments.size < capacity ||
+        members.fields.size < capacity) return false;
+    ref active_defaults = make ActiveDefaults(128:UInt64, make ActiveDefault { module <- 0:UInt64; first <- 0:UInt64 });
+    ref layouts = make Layouts {
+        product_count <- 0:UInt64; array_count <- 0:UInt64; abstract_count <- 0:UInt64;
+        argument_count <- 0:UInt64; field_count <- 0:UInt64;
+        exhausted <- false; cyclic_default <- false; active_count <- 0:UInt64
+    };
+    const ref ranges = make RecipeRanges {
+        local_count <- local_count; imported_count <- imported_count; module <- module; object_layout <- object_layout
+    };
+    ref cursor = make TypeCursor {
+        next <- no_node(); past <- no_node(); parameters <- no_node(); arguments <- no_node(); arity <- 0:UInt64
+    };
+    ref result = make TypeKey { category <- (UnknownType:TypeCategory); type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
+    ref selected = make RequestMembers(requests.size, no_node());
+    for (at in 0:UInt64 .. requests.size) {
+        if (requests[at].first != no_node()) {
+            cursor.next <- requests[at].first;
+            cursor.past <- requests[at].past;
+            if (!read_type(names, work, schemas, local, local, imported, ranges, members, layouts, active_defaults, cursor, result, 0:UInt64) ||
+                cursor.next != cursor.past ||
+                (result.category != ConcreteArrayType &&
+                 (result.category != ConcreteProductType || !members.products[result.identity].complete))) {
+                if (layouts.exhausted) return false;
+                report.diagnostic <- if (layouts.cyclic_default) { 255:UInt8 } else { 159:UInt8 };
+                (report.node <- at):void;
+                return false
+            };
+            if (result.category == ConcreteArrayType) {
+                (views[at] <- make CompletedArrayMember { member <- result.identity }):void
+            } else {
+                views[at] <- make CompletedProductMember { member <- result.identity };
+                (selected[at] <- result.identity):void
+            }
+        }
+    };
+    val term <- no_node();
+    for (field in 0:UInt64 .. members.imported_fields.size) {
+        term <- members.imported_fields[field:InterfaceRow].term;
+        if (term != no_node()) {
+            cursor.next <- term + 1:UInt64;
+            cursor.past <- cursor.next + imported[term:InterfaceRow].entry_count;
+            if (!read_type(names, work, schemas, imported, local, imported, ranges, members, layouts, active_defaults, cursor, result, 0:UInt64) ||
+                cursor.next != cursor.past || result.category != ConcreteProductType || !members.products[result.identity].complete) {
+                if (layouts.exhausted) return false;
+                report.diagnostic <- if (layouts.cyclic_default) { 255:UInt8 } else { 159:UInt8 };
+                report.node <- members.imported_fields[field:InterfaceRow].site;
+                return false
+            };
+            (members.imported_fields[field:InterfaceRow].member <- result.identity):void
+        }
+    };
+    record_member_counts(members, layouts);
+    return apply_constructor_requests(local, local_count, imported, imported_count, module,
+        members, requests, selected, object_layout, views, report)
+}

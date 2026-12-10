@@ -1,0 +1,465 @@
+using "cod/lang" Reuse;
+using "reuse/vector" { Offers, SavedExtent };
+using "reuse/vector" { vector, grow_unfilled, ([]), ([]<-) };
+using "./../SourceStorage.cod" { SourceBytes, SourcePosition };
+using "./../syntax/ParserStorage.cod" no_node;
+using "./../NativeSource.cod" { PathOwner, PathNotReadyException, path_key };
+using "./../CompilerStatus.cod" CompilerStatus { Complete, Rejected, ScratchFailed };
+using "./../packages/ModulePaths.cod" entry_target;
+using "./../StringTable.cod" { StringTable, StringId, StringSpan, no_string, text_hash, path_bucket,
+    string_span, insert_string_miss };
+
+export data VariadicProfileStop {
+    first_byte:UInt64,
+    past_byte:UInt64,
+    first:SourcePosition,
+    past:SourcePosition,
+}
+
+export data ModuleSelectionRanges {
+    exports_first:UInt64,
+    exports_past:UInt64,
+    private_past:UInt64,
+    defaults_first:UInt64,
+    defaults_past:UInt64,
+}
+
+export data VisitObject =
+    NoVisitObject {} |
+    CompletedVisitObject {
+        unit_index:UInt64,
+        functions_first:UInt64,
+        functions_past:UInt64,
+    };
+
+export data VisitFailure { rejection:UInt8, finding:UInt64, }
+
+export data VisitSlot =
+    Vacant {} |
+    Visiting { key_first:UInt64, key_past:UInt64, revision:UInt64, } |
+    FailedVisit { key_first:UInt64, key_past:UInt64, revision:UInt64, failure:VisitFailure, } |
+    Checked {
+        key_first:UInt64,
+        key_past:UInt64,
+        revision:UInt64,
+        exports_first:UInt64,
+        exports_past:UInt64,
+        private_past:UInt64,
+        defaults_first:UInt64,
+        defaults_past:UInt64,
+        interfaces_first:UInt64,
+        interfaces_past:UInt64,
+        primitive_namespace:bool,
+        object:VisitObject,
+        inherited_structural:bool,
+    } |
+    StructuralOnly {
+        key_first:UInt64, key_past:UInt64, revision:UInt64, exports_first:UInt64, exports_past:UInt64, private_past:UInt64,
+        defaults_first:UInt64, defaults_past:UInt64,
+        interfaces_first:UInt64, interfaces_past:UInt64, stop:VariadicProfileStop,
+    };
+
+export type VisitId =: UInt64
+export array PathVisits[StringId]:VisitId;
+region PathIndexStore { ref reuser:Reuse }
+export type ModuleIndexStore = PathIndexStore;
+
+export data ModuleIndex[owner O:PathIndexStore] {
+    const ref reuser:Reuse,
+    ref by_string:PathVisits,
+    ref path_extent:SavedExtent,
+    ref visits:vector[VisitSlot, VisitId],
+    next_revision:UInt64,
+}
+export data KeyLookup {
+    id:VisitId, canonical:StringId, first:UInt64, past:UInt64,
+    miss_hash:UInt64, miss_bucket:UInt64,
+}
+
+export func no_visit() -> VisitId { return 18446744073709551615:VisitId }
+
+export func growth_capacity(current:UInt64, required:UInt64) -> UInt64 {
+    if (current <= 9223372036854775807:UInt64 && current * 2:UInt64 >= required) return current * 2:UInt64;
+    return required;
+}
+
+func probe_path_key(key:const SourceBytes in P, table:const StringTable in G, paths:const ModuleIndex in G,
+    result:KeyLookup in R) -> void where {const owner P, const owner G, owner R} {
+    val canonical <- no_string();
+    val id <- no_visit();
+    val hash <- 0:UInt64;
+    val bucket <- 0:UInt64;
+    ref span = make StringSpan { first <- 0:UInt64; past <- 0:UInt64 };
+    if (table.buckets.size != 0:UInt64) {
+        hash <- text_hash(key, 0:UInt64, key.size);
+        bucket <- path_bucket(table, key, key.size, hash):UInt64;
+        if (bucket < table.buckets.size) { (canonical <- table.buckets[bucket]):void }
+    };
+    if (canonical != no_string() && string_span(table, canonical, span)) {
+        if ((canonical:UInt64) < paths.by_string.size) {
+            (id <- paths.by_string[canonical]):void
+        }
+    };
+    result.id <- id;
+    result.canonical <- canonical;
+    result.first <- span.first;
+    result.past <- span.past;
+    result.miss_hash <- hash;
+    result.miss_bucket <- bucket;
+    return
+}
+
+export proc lookup_path(handle path:PathOwner in P, strings:const StringTable in G, paths:const ModuleIndex in G,
+                        result:KeyLookup in R) -> void throws PathNotReadyException
+    where {const owner P, const owner G, owner R} {
+    const ref table = strings;
+    const ref mapping = paths;
+    path_key(path) (key) => {
+        probe_path_key(key, table, mapping, result);
+        continue Complete
+    };
+}
+
+proc claim_counted(manager:Offers in G, count:UInt64) -> raw ptr PathVisits in G where {owner G} {
+    case manager.donor:PathVisits(count) of {
+        null -> {};
+        raw ptr fitted -> {
+            if (fitted.prefix.nbytes == 0:UInt64 && fitted.leftover.nbytes == 0:UInt64) {
+                (manager.donor = null in G):void;
+                return fitted
+            }
+        }
+    };
+    case manager.retired of {
+        null -> { return null in G };
+        ref previous:SavedExtent in G -> {
+            case previous.span:PathVisits(count) of {
+                null -> { return null in G };
+                raw ptr fitted -> {
+                    if (fitted.prefix.nbytes != 0:UInt64 || fitted.leftover.nbytes != 0:UInt64) return null in G;
+                    (manager.retired = null in G):void;
+                    return fitted
+                }
+            }
+        }
+    }
+}
+
+proc complete_path_association(key:const SourceBytes in P, strings:StringTable in G,
+    mapping:PathVisits in G, index:StringId, id:VisitId, result:const KeyLookup in R) -> bool
+    where {const owner P, owner G, const owner R} {
+    if (result.canonical == no_string() &&
+        insert_string_miss(strings, key, 0:UInt64, key.size, result.miss_hash, result.miss_bucket) == no_string())
+        return false;
+    mapping[index] <- id;
+    return true
+}
+
+proc replace_path_mapping(key:const SourceBytes in P, strings:StringTable in G, paths:ModuleIndex in G,
+    index:StringId, id:VisitId, result:const KeyLookup in R) -> bool
+    where {const owner P, owner G, const owner R} {
+    const ref previous = paths.by_string;
+    const ref replacement = make PathVisits(growth_capacity(previous.size, (index:UInt64) + 1:UInt64), no_visit())
+        in G by paths.reuser;
+    for (row in 0:UInt64 .. previous.size) { (replacement[row:StringId] <- previous[row:StringId]):void };
+    raw ptr extent = replacement : raw ptr void in G;
+    if (!complete_path_association(key, strings, replacement, index, id, result)) return false;
+    paths.by_string = replacement;
+    paths.path_extent.span = extent;
+    return true
+}
+
+proc replace_retained_path_mapping(key:const SourceBytes in P, strings:StringTable in G, paths:ModuleIndex in G,
+    manager:Offers in G, index:StringId, id:VisitId, result:const KeyLookup in R) -> bool
+    where {const owner P, owner G, const owner R} {
+    const ref handoff = make SavedExtent in G { span = paths.path_extent.span };
+    if (!replace_path_mapping(key, strings, paths, index, id, result)) return false;
+    (manager.retired = handoff):void;
+    return true
+}
+
+proc grow_path_association(key:const SourceBytes in P, strings:StringTable in G, paths:ModuleIndex in G,
+    index:StringId, id:VisitId, result:const KeyLookup in R) -> bool
+    where {const owner P, owner G, const owner R} {
+    const ref manager = paths.reuser;
+    return case manager of {
+        ref offered:Offers in G -> { replace_retained_path_mapping(key, strings, paths, offered, index, id, result) };
+        _ -> { replace_path_mapping(key, strings, paths, index, id, result) }
+    }
+}
+
+proc associate_path(key:const SourceBytes in P, entry_allowed:bool, strings:StringTable in G, paths:ModuleIndex in G,
+                    id:VisitId, result:KeyLookup in R) -> CompilerStatus where {const owner P, owner G, owner R} {
+    val length <- key.size;
+    if (length == 0:UInt64) return ScratchFailed;
+    if (!entry_allowed && entry_target(key, 0:UInt64, length)) return Rejected;
+    val existing <- result.canonical;
+    val first <- result.first;
+    val past <- result.past;
+    val index <- if (existing == no_string()) { strings.count:StringId } else { existing };
+    if (existing == no_string()) {
+        first <- strings.used;
+        if (strings.count >= strings.limit || length >= 9223372036854775807:UInt64 - first) return ScratchFailed;
+        (past <- first + length):void
+    } else { if (first >= past || past > strings.used) return ScratchFailed };
+    ref mapping = paths.by_string;
+    if ((index:UInt64) >= mapping.size) {
+        if (!grow_path_association(key, strings, paths, index, id, result)) return ScratchFailed
+    } else {
+        if (mapping[index] != no_visit() || !complete_path_association(key, strings, mapping, index, id, result))
+            return ScratchFailed
+    };
+    result.id <- id;
+    result.canonical <- index;
+    result.first <- first;
+    result.past <- past;
+    return Complete;
+}
+
+export proc insert_visit(handle path:PathOwner in P, entry_allowed:bool, strings:StringTable in G,
+                         index:ModuleIndex in G, result:KeyLookup in R)
+    -> CompilerStatus throws PathNotReadyException where {const owner P, owner G, owner R} {
+    val limit <- 18446744073709551615:UInt64;
+    ref visits = index.visits;
+    val used <- visits.length;
+    val revision <- index.next_revision;
+    if (used >= limit - 1:UInt64 || revision == limit) return ScratchFailed;
+    val id <- used:VisitId;
+    val capacity <- visits.cells.size;
+    if (used == capacity) {{
+        grow_unfilled(visits, growth_capacity(capacity, used + 1:UInt64))
+    }};
+    const ref table = strings;
+    const ref mapping = index;
+    val added <- path_key(path) (key) => {
+        continue associate_path(key, entry_allowed, table, mapping, id, result)
+    };
+    if (added != Complete) return added;
+    # The reserved cell enters the published prefix after its row and revision are ready.
+    (visits.cells[id] <- make Visiting {
+        key_first <- result.first; key_past <- result.past; revision <- revision
+    }):void;
+    index.next_revision <- revision + 1:UInt64;
+    visits.length <- used + 1:UInt64;
+    return Complete
+}
+
+export func visit_at(visits:const vector[VisitSlot, VisitId] in G, id:VisitId)
+    -> const VisitSlot in G where {const owner G} {
+    return visits[id]
+}
+
+export func visit_has_membership(visits:const vector[VisitSlot, VisitId] in G, id:VisitId) -> bool where {const owner G} {
+    return case visit_at(visits, id) of {
+        Checked -> true;
+        StructuralOnly -> true;
+        _ -> false
+    }
+}
+
+export func visit_rejection(visits:const vector[VisitSlot, VisitId] in G, id:VisitId, result:VisitFailure in F)
+    -> bool where {const owner G, owner F} {
+    if ((id:UInt64) >= visits.length) return false;
+    return case visit_at(visits, id) of {
+        FailedVisit { val failure <-, } -> {
+            result.rejection <- failure.rejection;
+            result.finding <- failure.finding;
+            true
+        };
+        _ -> false
+    }
+}
+
+export proc mark_failed_visit(visits:vector[VisitSlot, VisitId] in G, id:VisitId, failure:const VisitFailure in F)
+    -> bool where {owner G, const owner F} {
+    if ((id:UInt64) >= visits.length || failure.rejection == 0:UInt8) return false;
+    return case visit_at(visits, id) of {
+        Visiting { val first <- key_first, val past <- key_past, val opening <- revision, } -> {{
+            const ref replacement = make FailedVisit {
+                key_first <- first; key_past <- past; revision <- opening; failure <- failure
+            };
+            (visits[id] <- replacement):void;
+            true
+        }};
+        _ -> false
+    }
+}
+export func structural_visit_dependency(visits:const vector[VisitSlot, VisitId] in G,
+    id:VisitId) -> bool where {const owner G} {
+    return case visit_at(visits, id) of {
+        StructuralOnly -> true;
+        (Checked { val inherited <- inherited_structural, }) -> { inherited };
+        _ -> false
+    }
+}
+
+export data CanonicalKeyRange { first:UInt64, past:UInt64, }
+
+export func earliest_profile_stop(visits:const vector[VisitSlot, VisitId] in G, used:UInt64, key_used:UInt64,
+    interface_used:UInt64,
+                                 selected:UInt64 in R) -> bool where {const owner G, owner R} {
+    if (used > visits.length) return false;
+    val order <- no_node();
+    selected <- no_node();
+    for (id in 0:UInt64 .. used) {
+        case visit_at(visits, id:VisitId) of {
+            (StructuralOnly {
+                val first <- key_first, val past <- key_past, val interfaces <- interfaces_first,
+                val end <- interfaces_past, val pending <- stop,
+            }) -> {
+                if (first >= past || past > key_used || interfaces >= end || end > interface_used ||
+                    pending.first_byte >= pending.past_byte || pending.first.line == 0:UInt64)
+                        return false;
+                # The absolute nonempty interface range advances in completion order.
+                if (interfaces < order) {
+                    order <- interfaces;
+                    (selected <- id):void
+                }
+            };
+            _ -> {}
+        }
+    };
+    return true
+}
+
+export func checked_module_key(visits:const vector[VisitSlot, VisitId] in G, used:UInt64, key_used:UInt64, module:UInt64,
+                               key:CanonicalKeyRange in K) -> bool where {const owner G, owner K} {
+    if (module == 0:UInt64 || module > used || used > visits.length) return false;
+    return case visit_at(visits, (module - 1:UInt64):VisitId) of {
+        (Checked { val first <- key_first, val past <- key_past, }) -> {
+            if (first >= past || past > key_used) return false;
+            key.first <- first;
+            key.past <- past;
+            true
+        };
+        (_) -> { false };
+    };
+}
+
+export func published_module_key(visits:const vector[VisitSlot, VisitId] in G, used:UInt64, key_used:UInt64, module:UInt64,
+    key:CanonicalKeyRange in K) -> bool where {const owner G, owner K} {
+    if (module == 0:UInt64 || module > used || used > visits.length) return false;
+    return case visit_at(visits, (module - 1:UInt64):VisitId) of {
+        StructuralOnly { val first <- key_first, val past <- key_past, } -> {
+            if (first >= past || past > key_used) return false;
+            key.first <- first;
+            key.past <- past;
+            true
+        };
+        _ -> checked_module_key(visits, used, key_used, module, key)
+    }
+}
+
+func record_selection_ranges(ranges:ModuleSelectionRanges in R, export_used:UInt64, default_used:UInt64,
+    first_export:UInt64, past_export:UInt64, past_private:UInt64, first_default:UInt64, past_default:UInt64)
+    -> bool where {owner R} {
+    if (first_export > past_export || past_export > past_private || past_private > export_used ||
+        first_default > past_default || past_default > default_used) return false;
+    ranges.exports_first <- first_export;
+    ranges.exports_past <- past_export;
+    ranges.private_past <- past_private;
+    ranges.defaults_first <- first_default;
+    ranges.defaults_past <- past_default;
+    return true
+}
+
+export func checked_module_selections(
+    visits:const vector[VisitSlot, VisitId] in G, used:UInt64, module:UInt64, export_used:UInt64, default_used:UInt64,
+    ranges:ModuleSelectionRanges in R) -> bool where {const owner G, owner R} {
+    if (module == 0:UInt64 || module > used || used > visits.length) return false;
+    return case visit_at(visits, (module - 1:UInt64):VisitId) of {
+        (Checked {
+            val first_export <- exports_first,
+            val past_export <- exports_past, val past_private <- private_past,
+            val first_default <- defaults_first,
+            val past_default <- defaults_past,
+        }) -> { record_selection_ranges(ranges, export_used, default_used,
+                                        first_export, past_export, past_private, first_default, past_default) };
+        StructuralOnly {
+            val first_export <- exports_first, val past_export <- exports_past, val past_private <- private_past,
+            val first_default <- defaults_first, val past_default <- defaults_past,
+        } -> {
+            record_selection_ranges(ranges, export_used, default_used,
+                                    first_export, past_export, past_private, first_default, past_default)
+        };
+        _ -> false
+    }
+}
+
+export func contains_checked_interface(visits:const vector[VisitSlot, VisitId] in G, used:UInt64,
+    module:UInt64, row:UInt64, published:UInt64) -> bool where {const owner G} {
+    if (module == 0:UInt64 || module > used || used > visits.length) return false;
+    return case visit_at(visits, (module - 1:UInt64):VisitId) of {
+        Checked { val first <- interfaces_first, val past <- interfaces_past, } ->
+            first <= row && row < past && past <= published;
+        _ -> false
+    }
+}
+
+export func contains_checked_object_function(visits:const vector[VisitSlot, VisitId] in G, used:UInt64,
+    module:UInt64, definition:UInt64, ordinal:UInt64) -> bool where {const owner G} {
+    if (module == 0:UInt64 || module > used || used > visits.length) return false;
+    return case visit_at(visits, (module - 1:UInt64):VisitId) of {
+        Checked { val linked <- object, } -> case linked of {
+            CompletedVisitObject { val first <- functions_first, val past <- functions_past, } ->
+                first <= ordinal && ordinal < past && ordinal - first == definition;
+            _ -> false
+        };
+        _ -> false
+    }
+}
+
+export proc mark_checked(visits:vector[VisitSlot, VisitId] in G, id:VisitId, ranges:const ModuleSelectionRanges in R,
+    interfaces_first:UInt64, interfaces_past:UInt64, inherited:bool,
+    primitive_namespace:bool, object:const VisitObject in O) -> bool
+    where {owner G, const owner R, const owner O} {
+    if ((id:UInt64) >= visits.length || ranges.exports_first > ranges.exports_past || ranges.exports_past > ranges.private_past ||
+        ranges.defaults_first > ranges.defaults_past || interfaces_first > interfaces_past) return false;
+    return case visit_at(visits, id) of {
+        (Visiting { val first <- key_first, val past <- key_past, val opening <- revision, }) -> {{
+            const ref replacement = make Checked {
+                key_first <- first;
+                key_past <- past;
+                revision <- opening;
+                exports_first <- ranges.exports_first;
+                exports_past <- ranges.exports_past;
+                private_past <- ranges.private_past;
+                defaults_first <- ranges.defaults_first;
+                defaults_past <- ranges.defaults_past;
+                interfaces_first <- interfaces_first;
+                interfaces_past <- interfaces_past;
+                primitive_namespace <- primitive_namespace;
+                object <- object;
+                inherited_structural <- inherited
+            };
+            (visits[id] <- replacement):void;
+            return true;
+        }};
+        _ -> false
+    };
+}
+
+export proc mark_structural_only(visits:vector[VisitSlot, VisitId] in G, id:VisitId, ranges:const ModuleSelectionRanges in R,
+                                 interfaces_first:UInt64, interfaces_past:UInt64,
+                                     stop:const VariadicProfileStop in F)
+    -> bool where {owner G, const owner F, const owner R} {
+    if ((id:UInt64) >= visits.length || ranges.exports_first > ranges.exports_past || ranges.exports_past > ranges.private_past ||
+        ranges.defaults_first > ranges.defaults_past ||
+        interfaces_first >= interfaces_past ||
+        stop.first_byte >= stop.past_byte || stop.first.line == 0:UInt64) return false;
+    return case visit_at(visits, id) of {
+        (Visiting { val first <- key_first, val past <- key_past, val opening <- revision, }) -> {{
+            const ref replacement = make StructuralOnly {
+                key_first <- first; key_past <- past; revision <- opening;
+                exports_first <- ranges.exports_first; exports_past <- ranges.exports_past;
+                private_past <- ranges.private_past;
+                defaults_first <- ranges.defaults_first; defaults_past <- ranges.defaults_past;
+                interfaces_first <- interfaces_first; interfaces_past <- interfaces_past;
+                stop <- stop
+            };
+            (visits[id] <- replacement):void;
+            true
+        }};
+        _ -> false
+    }
+}

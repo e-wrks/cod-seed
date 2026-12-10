@@ -1,0 +1,373 @@
+using "./SourceStorage.cod" { SourceBytes, SourceLines, SourcePosition };
+using "./SourceAccess.cod" locate_source_position;
+using "./NativeSource.cod" Path;
+using "./NativeCommand.cod" CommandPreparationException;
+using "./syntax/ParserStorage.cod" { ExprNodes, parse_report_code, syntax_first, syntax_past, no_node };
+using "./syntax" FrontendResult;
+using "std:exceptions" OutOfMemoryError;
+using "./CompilerStatus.cod" CompilerStatus { Complete, ScratchFailed, DiagnosticsIncomplete };
+
+export handle type LauncherDiagnostics;
+export handle type DiagnosticDestination in LauncherDiagnostics;
+
+proc "C" LauncherDiagnostics(limit:UInt64) throws CommandPreparationException;
+func "C" DiagnosticDestination();
+export proc "C" finish_command(handle input:Path in S, handle destination:DiagnosticDestination in D,
+    status:CompilerStatus) -> Int32 where {const owner S, owner D};
+
+export func "C" diagnostic_limit(handle destination:const DiagnosticDestination in D)
+    -> UInt64 where {const owner D};
+
+export func "C" set_diagnostic_limit(handle destination:DiagnosticDestination in D, limit:UInt64)
+    -> UInt64 where {owner D};
+
+export data DiagnosticRun {
+    limit:UInt64,
+    retained:UInt64,
+    package_input_failure:UInt64,
+    outstanding:bool,
+}
+export array DiagnosticRuns[UInt64]:DiagnosticRun;
+
+export func diagnostic_budget_full(run:const DiagnosticRuns in G) -> bool where {const owner G} {
+    return run[0:UInt64].limit != 0:UInt64 and run[0:UInt64].retained >= run[0:UInt64].limit
+}
+
+func "C" write_diagnostic(handle destination:DiagnosticDestination in D, stage:UInt8, code:UInt32,
+                          first_line:UInt64, first_column:UInt64, past_line:UInt64, past_column:UInt64,
+                          related_line:UInt64, related_column:UInt64, os_error:UInt64) -> UInt8 where {owner D};
+
+data "C" SourceDiagnosticRow {
+    code:UInt8,
+    first_line:UInt64,
+    first_column:UInt64,
+    past_line:UInt64,
+    past_column:UInt64,
+    related_line:UInt64,
+    related_column:UInt64,
+}
+array SourceDiagnosticRows[UInt64]:SourceDiagnosticRow;
+export array ReportIndices[UInt64]:UInt64;
+
+func "C" write_source_reports(handle diagnostic:DiagnosticDestination in D, rows:const SourceDiagnosticRows in R, used:UInt64,
+                             keys:const SourceBytes in K, first:UInt64, past:UInt64, stage:UInt8,
+                             first_finding:UInt64) -> UInt8
+    where {owner D, const owner R, const owner K};
+
+func "C" append_symbol_diagnostic(handle diagnostic:DiagnosticDestination in D, stage:UInt8, code:UInt8,
+    first_line:UInt64, first_column:UInt64, past_line:UInt64, past_column:UInt64,
+    keys:const SourceBytes in K, key_first:UInt64, key_past:UInt64,
+    spelling:const SourceBytes in S, name_first:UInt64, name_past:UInt64,
+    module_key:const SourceBytes in M, module_first:UInt64, module_past:UInt64,
+    definition:const SourceBytes in N, definition_first:UInt64, definition_past:UInt64, finding:UInt64)
+    -> UInt8 where {owner D, const owner K, const owner S, const owner M, const owner N};
+
+export proc report_symbol_rejection(source:const SourceBytes in S, lines:const SourceLines in S,
+    handle diagnostic:DiagnosticDestination in D, stage:UInt8, code:UInt8, first:UInt64, past:UInt64,
+    keys:const SourceBytes in K, key_first:UInt64, key_past:UInt64,
+    module_key:const SourceBytes in M, module_first:UInt64, module_past:UInt64,
+    definition:const SourceBytes in N, definition_first:UInt64, definition_past:UInt64,
+    run:DiagnosticRuns in Q) -> CompilerStatus
+    where {const owner S, owner D, const owner K, const owner M, const owner N, owner Q} {
+    if (diagnostic_budget_full(run)) return DiagnosticsIncomplete;
+    const val finding <- run[0:UInt64].retained;
+    if (finding == no_node() || first >= past || past > source.size ||
+        key_first >= key_past || key_past > keys.size ||
+        module_first >= module_past || module_past > module_key.size ||
+        definition_first >= definition_past || definition_past > definition.size)
+        return ScratchFailed;
+    ref start = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64; };
+    ref end = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64; };
+    locate_source_position(source, lines, first, start);
+    locate_source_position(source, lines, past, end);
+    if (finding == 0:UInt64 && write_diagnostic(diagnostic, stage, code, start.line, start.column,
+        end.line, end.column, 0:UInt64, 0:UInt64, 0:UInt64) != 0:UInt8) return ScratchFailed;
+    if (append_symbol_diagnostic(diagnostic, stage, code, start.line, start.column,
+        end.line, end.column, keys, key_first, key_past, source, first, past,
+        module_key, module_first, module_past, definition, definition_first, definition_past, finding) != 0:UInt8)
+        return ScratchFailed;
+    run[0:UInt64].retained <- finding + 1:UInt64;
+    return Complete
+}
+
+func "C" append_dependency_note(handle diagnostic:DiagnosticDestination in D, finding:UInt64,
+    keys:const SourceBytes in K, first:UInt64, past:UInt64, first_line:UInt64, first_column:UInt64,
+    past_line:UInt64, past_column:UInt64, dependent_call:bool) -> UInt8 where {owner D, const owner K};
+
+export proc report_dependency_note(source:const SourceBytes in S, lines:const SourceLines in S,
+    handle diagnostic:DiagnosticDestination in D, finding:UInt64, first:UInt64, past:UInt64,
+    keys:const SourceBytes in K, key_first:UInt64, key_past:UInt64) -> bool
+    where {const owner S, owner D, const owner K} {
+    ref start = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64; };
+    ref end = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64; };
+    locate_source_position(source, lines, first, start);
+    locate_source_position(source, lines, past, end);
+    return append_dependency_note(diagnostic, finding, keys, key_first, key_past,
+        start.line, start.column, end.line, end.column, false) == 0:UInt8
+}
+
+func "C" append_text_note(handle diagnostic:DiagnosticDestination in D, finding:UInt64,
+    keys:const SourceBytes in K, first:UInt64, past:UInt64, text:const SourceBytes in T,
+    line:UInt64, column:UInt64) -> UInt8 where {owner D, const owner K, const owner T};
+
+export proc report_text_note(handle diagnostic:DiagnosticDestination in D, finding:UInt64,
+    keys:const SourceBytes in K, first:UInt64, past:UInt64, text:const SourceBytes in T,
+    line:UInt64, column:UInt64) -> bool where {owner D, const owner K, const owner T} {
+    return append_text_note(diagnostic, finding, keys, first, past, text, line, column) == 0:UInt8
+}
+
+export proc report_dependent_call_note(handle diagnostic:DiagnosticDestination in D, finding:UInt64,
+    keys:const SourceBytes in K, first:UInt64, past:UInt64, line:UInt64, column:UInt64) -> bool
+    where {owner D, const owner K} {
+    return append_dependency_note(diagnostic, finding, keys, first, past, line, column, line, column, true) == 0:UInt8
+}
+
+export enum PackageDiagnosticKind:UInt8 {
+    PackageShadow = 1,
+    PackageAmbiguity = 2,
+    PackageMissing = 3,
+    PackageLookupFailure = 4,
+    PackageInputFailure = 5,
+    InvalidModulePath = 6,
+}
+
+export func "C" append_package_diagnostic(
+    handle diagnostic:DiagnosticDestination in D, kind:PackageDiagnosticKind, os_error:UInt64,
+    first_line:UInt64, first_column:UInt64, past_line:UInt64, past_column:UInt64,
+    importer:const SourceBytes in I, import_first:UInt64, import_past:UInt64,
+    spelling:const SourceBytes in M, first:UInt64, past:UInt64,
+    candidate:const SourceBytes in A, other:const SourceBytes in B, finding:UInt64)
+    -> UInt8 where {owner D, const owner I, const owner M, const owner A, const owner B};
+
+func report_after(nodes:const ExprNodes in N, used:UInt64, left:UInt64, right:UInt64) -> bool where {const owner N} {
+    val left_at <- syntax_first(nodes, used, left);
+    val right_at <- syntax_first(nodes, used, right);
+    return left_at > right_at || (left_at == right_at && left > right)
+}
+
+func restore_report_heap(nodes:const ExprNodes in N, used:UInt64, order:ReportIndices in O, start:UInt64, size:UInt64) -> void
+    where {const owner N, owner O} {
+    val parent <- start;
+    val selected <- 0:UInt64;
+    val previous <- 0:UInt64;
+    for (step in 0:UInt64 .. size) {
+        if (parent >= size / 2:UInt64) return;
+        selected <- 2:UInt64 * parent + 1:UInt64;
+        if (selected + 1:UInt64 < size && report_after(nodes, used, order[selected + 1:UInt64], order[selected])) {
+            (selected <- selected + 1:UInt64):void
+        };
+        if (!report_after(nodes, used, order[selected], order[parent])) return;
+        previous <- order[parent];
+        order[parent] <- order[selected];
+        order[selected] <- previous;
+        parent <- selected
+    }
+}
+
+func sort_report_indices(nodes:const ExprNodes in N, used:UInt64, order:ReportIndices in O, count:UInt64) -> void
+    where {const owner N, owner O} {
+    val root <- count / 2:UInt64;
+    for (step in 0:UInt64 .. root) {
+        root <- root - 1:UInt64;
+        restore_report_heap(nodes, used, order, root, count)
+    };
+    val end <- count;
+    val previous <- 0:UInt64;
+    for (step in 1:UInt64 .. count) {
+        end <- end - 1:UInt64;
+        previous <- order[0:UInt64];
+        order[0:UInt64] <- order[end];
+        order[end] <- previous;
+        restore_report_heap(nodes, used, order, 0:UInt64, end)
+    }
+}
+
+proc write_ordered_reports(source:const SourceBytes in S, lines:const SourceLines in S,
+                           handle diagnostic:DiagnosticDestination in D, nodes:const ExprNodes in N,
+                           keys:const SourceBytes in K, key_first:UInt64, key_past:UInt64, stage:UInt8,
+                           used:UInt64, count:UInt64, retained:UInt64, first_finding:UInt64) -> bool
+    where {const owner S, owner D, const owner N, const owner K} {
+    try {
+        ref order = make ReportIndices(count, 0:UInt64);
+        val written <- 0:UInt64;
+        for (at in 0:UInt64 .. used) {
+            if (parse_report_code(nodes, used, at) != 0:UInt8) {
+                if (written >= count) return false;
+                order[written] <- at;
+                (written <- written + 1:UInt64):void
+            }
+        };
+        if (written != count) return false;
+        sort_report_indices(nodes, used, order, count);
+        ref rows = make SourceDiagnosticRows(retained, make SourceDiagnosticRow {
+            code <- 0:UInt8; first_line <- 0:UInt64; first_column <- 0:UInt64; past_line <- 0:UInt64; past_column <- 0:UInt64;
+            related_line <- 0:UInt64; related_column <- 0:UInt64;
+        });
+        ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64; };
+        val at <- no_node();
+        for (index in 0:UInt64 .. retained) {
+            at <- order[index];
+            locate_source_position(source, lines, syntax_first(nodes, used, at), position);
+            rows[index].first_line <- position.line;
+            rows[index].first_column <- position.column;
+            locate_source_position(source, lines, syntax_past(nodes, used, at), position);
+            rows[index].past_line <- position.line;
+            rows[index].past_column <- position.column;
+            rows[index].code <- parse_report_code(nodes, used, at)
+        };
+        return write_source_reports(diagnostic, rows, retained, keys, key_first, key_past, stage, first_finding) == 0:UInt8
+    } catch (error:const OutOfMemoryError) {
+        return false
+    }
+}
+
+export proc report_parse_rejection(source:const SourceBytes in S, lines:const SourceLines in S,
+                                   handle diagnostic:DiagnosticDestination in D, nodes:const ExprNodes in N,
+                                   result:const FrontendResult in F, keys:const SourceBytes in K,
+                                   key_first:UInt64, key_past:UInt64, stage:UInt8, run:DiagnosticRuns in Q)
+    -> CompilerStatus where {const owner S, owner D, const owner N, const owner F, const owner K, owner Q} {
+    if (diagnostic_budget_full(run)) return DiagnosticsIncomplete;
+    val count <- result.tree.reports;
+    if (run[0:UInt64].retained == 0:UInt64 &&
+        !write_located_diagnostic(source, lines, diagnostic, stage, result.tree.diagnostic,
+                                  result.diagnostic_first, result.diagnostic_past, no_node())) return ScratchFailed;
+    if (count == 0:UInt64) return ScratchFailed;
+    val retained <- count;
+    if (run[0:UInt64].limit != 0:UInt64 && count > run[0:UInt64].limit - run[0:UInt64].retained) {
+        (retained <- run[0:UInt64].limit - run[0:UInt64].retained):void
+    };
+    if (retained > no_node() - run[0:UInt64].retained ||
+        !write_ordered_reports(source, lines, diagnostic, nodes, keys, key_first, key_past,
+            stage, result.tree.used, count, retained, run[0:UInt64].retained)) return ScratchFailed;
+    run[0:UInt64].retained <- run[0:UInt64].retained + retained;
+    return if (retained == count) { Complete } else { DiagnosticsIncomplete }
+}
+
+proc write_located_diagnostic(source:const SourceBytes in S, lines:const SourceLines in S,
+                               handle diagnostic:DiagnosticDestination in D,
+                               stage:UInt8, code:UInt8, first:UInt64, past:UInt64, related:UInt64) -> bool
+    where {const owner S, owner D} {
+    ref start = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64; };
+    ref end = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64; };
+    ref previous = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64; };
+    locate_source_position(source, lines, first, start);
+    locate_source_position(source, lines, past, end);
+    locate_source_position(source, lines, related, previous);
+    return write_diagnostic(diagnostic, stage, code, start.line, start.column, end.line, end.column,
+                            previous.line, previous.column, 0:UInt64) == 0:UInt8
+}
+
+export proc report_rejection(source:const SourceBytes in S, lines:const SourceLines in S,
+                             handle diagnostic:DiagnosticDestination in D,
+                             stage:UInt8, code:UInt8, first:UInt64, past:UInt64, related:UInt64) -> void
+    where {const owner S, owner D} {
+    (write_located_diagnostic(source, lines, diagnostic, stage, code, first, past, related)):void;
+    return
+}
+
+proc write_single_report(handle diagnostic:DiagnosticDestination in D, stage:UInt8, code:UInt8,
+    first:const SourcePosition in F, past:const SourcePosition in P, related:const SourcePosition in A,
+    keys:const SourceBytes in K, key_first:UInt64, key_past:UInt64, first_finding:UInt64) -> bool
+    where {owner D, const owner F, const owner P, const owner A, const owner K} {
+    try {
+        ref rows = make SourceDiagnosticRows(1:UInt64, make SourceDiagnosticRow {
+            code <- code; first_line <- first.line; first_column <- first.column;
+            past_line <- past.line; past_column <- past.column;
+            related_line <- related.line; related_column <- related.column
+        });
+        return write_source_reports(diagnostic, rows, 1:UInt64, keys, key_first, key_past, stage, first_finding) == 0:UInt8
+    } catch (error:const OutOfMemoryError) {
+        return false
+    }
+}
+
+export proc report_stored_rejection(handle diagnostic:DiagnosticDestination in D, stage:UInt8, code:UInt8,
+    first:const SourcePosition in F, past:const SourcePosition in P, related:const SourcePosition in A,
+    keys:const SourceBytes in K, key_first:UInt64, key_past:UInt64, run:DiagnosticRuns in Q)
+    -> CompilerStatus where {owner D, const owner F, const owner P, const owner A, const owner K, owner Q} {
+    if (diagnostic_budget_full(run)) return DiagnosticsIncomplete;
+    const val finding <- run[0:UInt64].retained;
+    if (finding == no_node()) return ScratchFailed;
+    if (finding == 0:UInt64 &&
+        write_diagnostic(diagnostic, stage, code, first.line, first.column, past.line, past.column,
+            related.line, related.column, 0:UInt64) != 0:UInt8) return ScratchFailed;
+    if (!write_single_report(diagnostic, stage, code, first, past, related, keys, key_first, key_past, finding))
+        return ScratchFailed;
+    run[0:UInt64].retained <- finding + 1:UInt64;
+    return Complete
+}
+
+export proc report_stored_symbol_rejection(handle diagnostic:DiagnosticDestination in D, stage:UInt8, code:UInt8,
+    line:UInt64, column:UInt64, keys:const SourceBytes in K, key_first:UInt64, key_past:UInt64,
+    written_first:UInt64, written_past:UInt64, module_first:UInt64, module_past:UInt64,
+    name_first:UInt64, name_past:UInt64, run:DiagnosticRuns in Q)
+    -> CompilerStatus where {owner D, const owner K, owner Q} {
+    if (diagnostic_budget_full(run)) return DiagnosticsIncomplete;
+    val finding <- run[0:UInt64].retained;
+    if (finding == no_node() || key_first >= key_past || key_past > keys.size ||
+        written_first >= written_past || written_past > keys.size ||
+        module_first >= module_past || module_past > keys.size ||
+        name_first >= name_past || name_past > keys.size) return ScratchFailed;
+    if (finding == 0:UInt64 && write_diagnostic(diagnostic, stage, code, line, column, line, column + 1:UInt64,
+        0:UInt64, 0:UInt64, 0:UInt64) != 0:UInt8) return ScratchFailed;
+    if (append_symbol_diagnostic(diagnostic, stage, code, line, column, line, column + 1:UInt64,
+        keys, key_first, key_past, keys, written_first, written_past, keys, module_first, module_past,
+        keys, name_first, name_past, finding) != 0:UInt8) return ScratchFailed;
+    run[0:UInt64].retained <- finding + 1:UInt64;
+    return Complete
+}
+
+export proc report_graph_rejection(source:const SourceBytes in S, lines:const SourceLines in S,
+    handle diagnostic:DiagnosticDestination in D, stage:UInt8, code:UInt8, first:UInt64, past:UInt64, related:UInt64,
+    keys:const SourceBytes in K, key_first:UInt64, key_past:UInt64, run:DiagnosticRuns in Q)
+    -> CompilerStatus where {const owner S, owner D, const owner K, owner Q} {
+    ref start = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64; };
+    ref end = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64; };
+    ref previous = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64; };
+    locate_source_position(source, lines, first, start);
+    locate_source_position(source, lines, past, end);
+    locate_source_position(source, lines, related, previous);
+    return report_stored_rejection(diagnostic, stage, code, start, end, previous, keys, key_first, key_past, run)
+}
+
+export proc report_indexed_rejections(source:const SourceBytes in S, lines:const SourceLines in S,
+    handle diagnostic:DiagnosticDestination in D, nodes:const ExprNodes in N, order:ReportIndices in O,
+    used:UInt64, count:UInt64, stage:UInt8, code:UInt8,
+    keys:const SourceBytes in K, key_first:UInt64, key_past:UInt64, run:DiagnosticRuns in Q)
+    -> CompilerStatus where {const owner S, owner D, const owner N, owner O, const owner K, owner Q} {
+    sort_report_indices(nodes, used, order, count);
+    val site <- no_node();
+    val status <- Complete;
+    for (index in 0:UInt64 .. count) {
+        site <- order[index];
+        status <- report_graph_rejection(source, lines, diagnostic, stage, code, syntax_first(nodes, used, site),
+            syntax_past(nodes, used, site), no_node(), keys, key_first, key_past, run);
+        if (status != Complete) return status
+    };
+    return Complete
+}
+
+export proc report_source_open_error(handle diagnostic:DiagnosticDestination in D, os_error:UInt64) -> void where {owner D} {
+    (write_diagnostic(diagnostic, 0:UInt8, 0:UInt32, 0:UInt64, 0:UInt64, 0:UInt64, 0:UInt64, 0:UInt64, 0:UInt64, os_error)):void;
+    return;
+}
+
+proc report_native_error(handle diagnostic:DiagnosticDestination in D, stage:UInt8, code:UInt32) -> void where {owner D} {
+    (write_diagnostic(diagnostic, stage, code, 0:UInt64, 0:UInt64, 0:UInt64, 0:UInt64, 0:UInt64, 0:UInt64, 0:UInt64)):void;
+    return;
+}
+
+export proc report_backend_error(handle diagnostic:DiagnosticDestination in D, code:UInt8) -> void where {owner D} {
+    report_native_error(diagnostic, 6:UInt8, code);
+    return;
+}
+
+export proc report_scratch_error(handle diagnostic:DiagnosticDestination in D, code:UInt32) -> void where {owner D} {
+    report_native_error(diagnostic, 7:UInt8, code);
+    return;
+}
+
+export proc report_provider_error(handle diagnostic:DiagnosticDestination in D, code:UInt32) -> void where {owner D} {
+    report_native_error(diagnostic, 8:UInt8, code);
+    return;
+}

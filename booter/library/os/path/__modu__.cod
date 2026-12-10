@@ -1,0 +1,218 @@
+using "./PathComposition.cod" { invalid_path_length, measure_path_join, write_joined_path };
+using "std:exceptions" IOException;
+using "./PathComponents.cod" {
+    InvalidPathComponentReason, InvalidPathComponentException,
+    PathComponent { CurrentDir, ParentDir, PathName, InvalidPathComponent },
+    parse_component, reject_component,
+};
+using "std:text-storage" { utf8_byte, utf8_size };
+using "std:os-storage" { raise_lookup_io, raise_lookup_oom };
+using "./PathPrimitives.cod" {
+    HostPathLookup, HostPathLookupFailure, PathBytes, host_path_realpath, host_path_size, host_path_copy,
+    host_path_begin, host_path_probe, host_path_parent, host_path_enter, host_path_read_link,
+    host_path_namespace_root, host_path_finish, host_path_read_anchor,
+};
+
+export PathBytes;
+export InvalidPathComponentReason;
+export InvalidPathComponentException;
+export PathComponent;
+export parse_component;
+export data FullPath {
+    const ref bytes:PathBytes,
+    root_past:UInt64,
+}
+
+export enum RootParentMode:UInt8 { FollowHost = 1, StayAtRoot = 2, RejectCrossing = 3, }
+export symbol @fs_root_parent:RootParentMode;
+effect @fs_root_parent <- (FollowHost:RootParentMode);
+
+region LookupScratch {}
+
+func path_separator() -> UInt8 { return 47:UInt8 }
+func parent_character() -> UInt8 { return 46:UInt8 }
+func link_observed() -> UInt8 { return 3:UInt8 }
+func parent_crossing() -> UInt8 { return 4:UInt8 }
+
+proc walk_suffix(handle lookup:HostPathLookup in H, pending:PathBytes in S,
+    start:UInt64, used:UInt64, followed:UInt64, stay_at_root:bool) -> UInt8 where {owner H, owner S} {
+    val first <- start;
+    val status <- 0:UInt8;
+    val finished <- false;
+    for (cursor in start ..= used) {
+        status <- {{
+            if ((cursor == used || pending[cursor] == path_separator()) && first != cursor) {
+                val count <- cursor - first;
+                if (count == 2:UInt64 && pending[first] == parent_character() &&
+                    pending[first + 1:UInt64] == parent_character()) {
+                    status <- host_path_parent(lookup);
+                    if (status == parent_crossing()) {
+                        if (!stay_at_root) return 1:UInt8;
+                    } else {
+                        if (status != 0:UInt8) return status;
+                        status <- host_path_enter(lookup);
+                        if (status != 0:UInt8) return status
+                    }
+                } else {
+                    ref name = make PathBytes(count + 1:UInt64, 0:UInt8) in S;
+                    for (index in 0:UInt64 .. count) { name[index] <- pending[first + index] };
+                    status <- host_path_probe(lookup, name, count);
+                    if (status == link_observed()) {
+                        if (followed == 40:UInt64) return 1:UInt8;
+                        status <- host_path_read_link(lookup);
+                        if (status != 0:UInt8) return status;
+                        val target_size <- host_path_size(lookup);
+                        ref target = make PathBytes(target_size, 0:UInt8) in S;
+                        status <- host_path_copy(lookup, target);
+                        if (status != 0:UInt8) return status;
+                        if (target[0:UInt64] == path_separator()) {
+                            status <- host_path_namespace_root(lookup);
+                            if (status != 0:UInt8) return status
+                        };
+                        val suffix_size <- used - cursor;
+                        ref expanded = make PathBytes(target_size + suffix_size, 0:UInt8) in S;
+                        for (index in 0:UInt64 .. target_size) { expanded[index] <- target[index] };
+                        for (index in 0:UInt64 .. suffix_size) { expanded[target_size + index] <- pending[cursor + index] };
+                        finished <- true;
+                        return walk_suffix(lookup, expanded, 0:UInt64, expanded.size, followed + 1:UInt64, stay_at_root)
+                    };
+                    if (status != 0:UInt8) return status;
+                    status <- host_path_enter(lookup);
+                    if (status != 0:UInt8) return status
+                }
+            };
+            if (cursor < used && pending[cursor] == path_separator()) {
+                (first <- cursor + 1:UInt64):void
+            };
+            return 0:UInt8
+        }};
+        if (finished || status != 0:UInt8) return status;
+    };
+    return host_path_finish(lookup, if (pending[used - 1:UInt64] == path_separator()) { 1:UInt8 } else { 0:UInt8 })
+}
+
+proc walk_rooted_path(handle lookup:HostPathLookup in H, spelling:PathBytes in S,
+    root_past:UInt64, stay_at_root:bool) -> UInt8 where {owner H, owner S} {
+    if (spelling.size < 2:UInt64 || root_past == 0:UInt64 || root_past >= spelling.size)
+        return 1:UInt8;
+    val used <- spelling.size - 1:UInt64;
+    if (root_past < used && spelling[root_past - 1:UInt64] != path_separator() &&
+        spelling[root_past] != path_separator()) return 1:UInt8;
+    ref root = make PathBytes(root_past + 1:UInt64, 0:UInt8) in S;
+    for (index in 0:UInt64 .. root_past) { root[index] <- spelling[index] };
+    val status <- host_path_begin(lookup, root);
+    if (status != 0:UInt8) return status;
+    return walk_suffix(lookup, spelling, root_past, used, 0:UInt64, stay_at_root)
+}
+
+proc resolved_root_past(handle lookup:HostPathLookup in H, snapshot:PathBytes in S)
+    -> UInt64 throws IOException where {owner H, owner S} {
+    val anchor_status <- host_path_read_anchor(lookup);
+    if (anchor_status == 5:UInt8) return 1:UInt64;
+    if (anchor_status == 2:UInt8) { raise_lookup_oom() };
+    if (anchor_status != 0:UInt8) { raise_lookup_io() };
+    val length <- host_path_size(lookup);
+    if (length <= 1:UInt64 || length > snapshot.size ||
+        (length < snapshot.size && snapshot[length] != path_separator())) return 1:UInt64;
+    ref anchor = make PathBytes(length, 0:UInt8) in S;
+    if (host_path_copy(lookup, anchor) != 0:UInt8) { raise_lookup_io() };
+    for (index in 0:UInt64 .. length) {
+        if (anchor[index] != snapshot[index]) return 1:UInt64
+    };
+    return length
+}
+
+export proc canonicalize(full:const FullPath in I) -> ref const FullPath in D throws IOException
+    where {const owner I, owner D} {
+    val mode <- @fs_root_parent;
+    try {
+        own handle lookup:HostPathLookup <- make own handle HostPathLookup();
+        own region scratch:LookupScratch <- make region {};
+        val size <- full.bytes.size;
+        ref spelling = make PathBytes(size + 1:UInt64, 0:UInt8) in scratch;
+        for (index in 0:UInt64 .. size) { spelling[index] <- full.bytes[index] };
+        val lookup_status <- if (mode == (FollowHost:RootParentMode)) {
+            host_path_realpath(lookup, spelling)
+        } else {
+            walk_rooted_path(lookup, spelling, full.root_past, mode == (StayAtRoot:RootParentMode))
+        };
+        if (lookup_status == 2:UInt8) { raise_lookup_oom() };
+        if (lookup_status != 0:UInt8) { raise_lookup_io() };
+        val resolved_size <- host_path_size(lookup);
+        ref snapshot = make PathBytes(resolved_size, 0:UInt8) in scratch;
+        if (host_path_copy(lookup, snapshot) != 0:UInt8) { raise_lookup_io() };
+        val root_past <- if (mode == (FollowHost:RootParentMode)) { 1:UInt64 }
+            else { resolved_root_past(lookup, snapshot) };
+        ref retained = make PathBytes(resolved_size, 0:UInt8) in D;
+        for (index in 0:UInt64 .. resolved_size) { retained[index] <- snapshot[index] };
+        const ref result = make FullPath in D { bytes = retained; root_past <- root_past };
+        return result
+    } catch (failure:const HostPathLookupFailure) {
+        raise_lookup_oom()
+    }
+}
+
+export data FsRoot { const ref bytes:PathBytes, }
+export data SubPath { const ref bytes:PathBytes, }
+
+export func subpath(ref component:const PathComponent in S) -> ref const SubPath in D
+    throws InvalidPathComponentException where {const owner S, owner D} {
+    val length <- case component of {
+        CurrentDir -> 1:UInt64;
+        ParentDir -> 2:UInt64;
+        PathName { const ref name = spelling, } -> utf8_size(name);
+        InvalidPathComponent { const ref text = spelling, val why <- reason, val offset <- byte_offset, } ->
+            reject_component(text, why, offset);
+    };
+    ref spelling_bytes = make PathBytes(length, 0:UInt8) in D;
+    case component of {
+        CurrentDir -> { (spelling_bytes[0:UInt64] <- parent_character()):void };
+        ParentDir -> {
+            spelling_bytes[0:UInt64] <- parent_character();
+            (spelling_bytes[1:UInt64] <- parent_character()):void
+        };
+        PathName { const ref valid_name = spelling, } -> {
+            for (at in 0:UInt64 .. length) { spelling_bytes[at] <- utf8_byte(valid_name, at) }
+        };
+        # The length match already rejects an invalid component.
+        InvalidPathComponent -> {};
+    };
+    const ref result = make SubPath in D { bytes = spelling_bytes };
+    return result
+}
+
+export func (/)(root:const FsRoot in R, suffix:const SubPath in S) -> ref const FullPath in D
+    where {const owner R, const owner S, owner D} {
+    const ref base = root.bytes;
+    const ref tail = suffix.bytes;
+    val length <- measure_path_join(base, 0:UInt64, base.size, tail, 0:UInt64, tail.size, true);
+    assert length != invalid_path_length();
+    ref bytes = make PathBytes(length, 0:UInt8) in D;
+    write_joined_path(bytes, base, 0:UInt64, base.size, tail, 0:UInt64, tail.size);
+    const ref result = make FullPath in D { bytes = bytes; root_past <- base.size };
+    return result
+}
+
+export func (/)(full:const FullPath in I, suffix:const SubPath in S) -> ref const FullPath in D
+    where {const owner I, const owner S, owner D} {
+    const ref base = full.bytes;
+    const ref tail = suffix.bytes;
+    val length <- measure_path_join(base, 0:UInt64, base.size, tail, 0:UInt64, tail.size, true);
+    assert length != invalid_path_length();
+    ref bytes = make PathBytes(length, 0:UInt8) in D;
+    write_joined_path(bytes, base, 0:UInt64, base.size, tail, 0:UInt64, tail.size);
+    const ref result = make FullPath in D { bytes = bytes; root_past <- full.root_past };
+    return result
+}
+
+export func (/)(first:const SubPath in F, suffix:const SubPath in S) -> ref const SubPath in D
+    where {const owner F, const owner S, owner D} {
+    const ref base = first.bytes;
+    const ref tail = suffix.bytes;
+    val length <- measure_path_join(base, 0:UInt64, base.size, tail, 0:UInt64, tail.size, false);
+    assert length != invalid_path_length();
+    ref bytes = make PathBytes(length, 0:UInt8) in D;
+    write_joined_path(bytes, base, 0:UInt64, base.size, tail, 0:UInt64, tail.size);
+    const ref result = make SubPath in D { bytes = bytes };
+    return result
+}

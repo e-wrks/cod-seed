@@ -1,0 +1,269 @@
+using "./../semantics/OperandChecking.cod" { operand_has_omitted_result };
+using "./../syntax/ParserInput.cod" ParseResult;
+using "./../syntax/ParserStorage.cod" {
+    ExprNodes, no_node, CallableSites, inspect_callable, signature_formals,
+    CallableSyntax { ModuleCallable, LexicalCallable },
+    inspect_scoped_procedure, ScopedProcedureSites, inspect_signature, SignatureSites,
+    SignatureSyntax { ScopedProcedureHead }, first_sequence_entry, name_syntax,
+    NameSyntax { OrdinaryName }, SequenceSyntax { FormalSequence, ArgumentSequence },
+    inspect_invocation, DirectCallSites, InvocationSyntax { EffectfulInvocation },
+};
+using "./../semantics/NameResolution.cod" LocalRuntimeState { GuardsInitialization };
+using "./../semantics/NameResolution.cod" {
+    NameBindings, NameWork, enclosing_callable, procedure_symbol_binding,
+    local_binding, formal_binding, loop_index, here_receiver_binding,
+};
+using "./../semantics/OperandChecking.cod" {
+    OperandFacts, scalar_kind, void_result, never_result, independent_value, local_place, borrowed_ref,
+    source_array_loan, source_handle_loan, source_product_loan, generic_member_loan, product_kind,
+    present_target, storage_locator_operand,
+};
+using "./../semantics/CompletionChecking.cod" { CompletionSites, skipped_operand };
+using "./NativeCommands.cod" slot;
+using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { IncomingProcedureCall, NamedProcedureActivation, NamedProcedureCall } };
+
+export data ScopedObjectOperation
+    = NoScopedOperation {}
+    | GuardedScopedCaptureUse {}
+    | ScopedHandler {
+        symbol_site:UInt64, body:UInt64, first_parameter:UInt64,
+        arity:UInt64, result:UInt8, installed:UInt64,
+      }
+    | ScopedBehave { handler:UInt64, first_argument:UInt64, }
+    | IncomingProcedureInvocation { module:UInt64, identity:UInt64, replay:bool, }
+    | NamedProcedureCapture { module:UInt64, identity:UInt64, family:UInt64, method:UInt64, }
+    | NamedProcedureInvocation { activation:UInt64, replay:bool, }
+    | LexicalProcedure { parent:UInt64, arity:UInt64, };
+
+export data ScopedObjectSite {
+    operation:ScopedObjectOperation,
+    installation:UInt64,
+    first_restore:UInt64,
+    next_restore:UInt64,
+    first_capture:UInt64,
+    captures:UInt64,
+    word_seen_by:UInt64,
+    owner_seen_by:UInt64,
+}
+export array ScopedObjectSites[UInt64]:ScopedObjectSite;
+
+export data ScopedCapture { word:UInt64, binding:UInt64, use:UInt64, next:UInt64, }
+export array ScopedCaptures[UInt64]:ScopedCapture;
+
+func scalar_formal_count(links:const NameWork in L, facts:const OperandFacts in F,
+    first:UInt64, used:UInt64) -> UInt64 where {const owner L, const owner F} {
+    val formal <- first;
+    for (count in 0:UInt64 .. used) {
+        if (formal == no_node()) return count;
+        if (formal >= used || !scalar_kind(facts[formal].kind) ||
+            facts[formal].reception != local_place()) return no_node();
+        formal <- links[formal].next
+    };
+    return no_node()
+}
+
+func placed_product_capture(facts:const OperandFacts in F, place:UInt64) -> bool where {const owner F} {
+    val origin <- facts[place].selection;
+    return facts[place].kind == generic_member_loan() && facts[place].reception == borrowed_ref() &&
+        facts[place].target_presence == present_target() && origin <= place && storage_locator_operand(facts, origin)
+}
+
+func capturable_word(facts:const OperandFacts in F, place:UInt64) -> bool where {const owner F} {
+    val kind <- facts[place].kind;
+    if (facts[place].reservation != no_node()) return false;
+    if (scalar_kind(kind)) {
+        val reception <- facts[place].reception;
+        return reception == local_place() || reception == independent_value() || reception == borrowed_ref()
+    };
+    return facts[place].reception == borrowed_ref() &&
+        (kind == source_array_loan() || kind == source_handle_loan() ||
+         kind == source_product_loan() || kind == product_kind() || placed_product_capture(facts, place))
+}
+
+func add_capture(rows:ScopedObjectSites in R, captures:ScopedCaptures in R,
+    count:UInt64 in C, handler:UInt64, word:UInt64, binding:UInt64, use:UInt64)
+    -> bool where {owner R, owner C} {
+    if (count >= captures.size) return false;
+    captures[count] <- make ScopedCapture {
+        word <- word; binding <- binding; use <- use; next <- rows[handler].first_capture
+    };
+    rows[handler].first_capture <- count;
+    rows[handler].captures <- rows[handler].captures + 1:UInt64;
+    (count <- count + 1:UInt64):void;
+    return true
+}
+
+func capture_source_word(names:const NameBindings in B, facts:const OperandFacts in F,
+    rows:ScopedObjectSites in R, captures:ScopedCaptures in R, count:UInt64 in C,
+    handler:UInt64, place:UInt64, use:UInt64) -> bool where {const owner B, const owner F, owner R, owner C} {
+    val guarded <- names[place].runtime_state == GuardsInitialization;
+    if (guarded) { (rows[use].operation <- make GuardedScopedCaptureUse {}):void };
+    if (rows[place].word_seen_by == handler) return true;
+    if (!capturable_word(facts, place)) return false;
+    rows[place].word_seen_by <- handler;
+    return add_capture(rows, captures, count, handler, slot(place),
+        if (guarded) { place } else { no_node() }, if (guarded) { use } else { no_node() })
+}
+
+func capture_owner_word(nodes:const ExprNodes in N, names:const NameBindings in B,
+    facts:const OperandFacts in F, rows:ScopedObjectSites in R, captures:ScopedCaptures in R,
+    count:UInt64 in C, handler:UInt64, owner_site:UInt64, used:UInt64) -> bool
+    where {const owner N, const owner B, const owner F, owner R, owner C} {
+    if (owner_site == no_node()) return true;
+    if (owner_site >= used) return false;
+    if (owner_site == handler || enclosing_callable(nodes, names, names[owner_site].scope) == handler ||
+        rows[owner_site].owner_seen_by == handler) return true;
+    val chain <- facts[owner_site].owner_chain;
+    if (chain == no_node()) return false;
+    rows[owner_site].owner_seen_by <- handler;
+    return add_capture(rows, captures, count, handler, slot(chain), no_node(), no_node())
+}
+
+func capture_lexical_handle(rows:ScopedObjectSites in R, captures:ScopedCaptures in R,
+    count:UInt64 in C, scope:UInt64, place:UInt64) -> bool where {owner R, owner C} {
+    val word <- slot(place);
+    val capture <- rows[scope].first_capture;
+    for (unused in 0:UInt64 .. rows[scope].captures) {
+        if (captures[capture].word == word) return true;
+        (capture <- captures[capture].next):void
+    };
+    return add_capture(rows, captures, count, scope, word, no_node(), no_node())
+}
+
+export func prepare_scoped_objects(nodes:const ExprNodes in N, tree:const ParseResult in T,
+    names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
+    sites:const CompletionSites in X, views:const SuppliedViews in V,
+    rows:ScopedObjectSites in R, captures:ScopedCaptures in R) -> UInt64
+    where {const owner N, const owner T, const owner B, const owner L, const owner F, const owner X, const owner V, owner R} {
+    val used <- tree.used;
+    val revision <- tree.revision;
+    ref handler = make ScopedProcedureSites { head <- no_node(); signature <- no_node(); body <- no_node() };
+    ref head = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    ref first = make UInt64 { no_node() };
+    ref local_callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    ref parent_procedure = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    val identity <- no_node();
+    val scope <- no_node();
+    val arity <- 0:UInt64;
+    val result <- 0:UInt8;
+    for (site in 0:UInt64 .. used) {
+        if (inspect_callable(nodes, revision, used, site, local_callable) == LexicalCallable) {
+            scope <- enclosing_callable(nodes, names, names[site].scope);
+            if (scope >= used || local_callable.function_form || operand_has_omitted_result(facts, site) ||
+                inspect_callable(nodes, revision, used, scope, parent_procedure) != ModuleCallable ||
+                (!scalar_kind(facts[site].kind) && facts[site].kind != void_result() && facts[site].kind != never_result()) ||
+                facts[site].reception == borrowed_ref() ||
+                !signature_formals(nodes, revision, used, local_callable.signature, first)) return site;
+            arity <- scalar_formal_count(links, facts, first, used);
+            if (arity == no_node()) return site;
+            (rows[site].operation <- make LexicalProcedure { parent <- scope; arity <- arity }):void
+        };
+        if (inspect_scoped_procedure(nodes, revision, used, site, handler)) {
+            if (sites[site].registration != no_node() || sites[site].delayed_action != no_node() ||
+                sites[site].supplied_body != no_node() ||
+                inspect_signature(nodes, revision, used, handler.head, head) != ScopedProcedureHead ||
+                !first_sequence_entry(nodes, revision, used, head.parameter_tail, FormalSequence, first)) return site;
+            identity <- names[head.name].declaration;
+            scope <- names[site].scope;
+            arity <- scalar_formal_count(links, facts, first, used);
+            result <- facts[handler.head].kind;
+            if (identity >= used || scope >= used || arity == no_node() ||
+                (!scalar_kind(result) && result != void_result() && result != never_result()) || rows[identity].installation != no_node()) return site;
+            rows[identity].installation <- site;
+            rows[site].next_restore <- rows[scope].first_restore;
+            rows[scope].first_restore <- site;
+            (rows[site].operation <- make ScopedHandler {
+                symbol_site <- identity; body <- handler.body; first_parameter <- first;
+                arity <- arity; result <- result; installed <- slot(handler.head)
+            }):void
+        }
+    };
+    ref invocation = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    ref count = make UInt64 { 0:UInt64 };
+    val selected <- no_node();
+    val place <- no_node();
+    val kind <- 0:UInt8;
+    val actual_owner <- no_node();
+    for (site in 0:UInt64 .. used) {
+        if (sites[site].event != skipped_operand() && site < views.size) {
+            case views[site] of {
+                IncomingProcedureCall { val module <-, val identity <-, val replay <-, } -> {
+                    (rows[site].operation <- make IncomingProcedureInvocation {
+                        module <- module; identity <- identity; replay <- replay
+                    }):void
+                };
+                NamedProcedureActivation { val module <-, val identity <-, val family <-, val method <-, } -> {
+                    scope <- names[site].scope;
+                    if (scope >= used) return site;
+                    rows[site].next_restore <- rows[scope].first_restore;
+                    rows[scope].first_restore <- site;
+                    (rows[site].operation <- make NamedProcedureCapture {
+                        module <- module; identity <- identity; family <- family; method <- method
+                    }):void
+                };
+                NamedProcedureCall { val activation <-, val replay <-, } -> {
+                    (rows[site].operation <- make NamedProcedureInvocation { activation <- activation; replay <- replay }):void
+                };
+                _ -> {}
+            }
+        };
+        if (sites[site].event != skipped_operand() &&
+            inspect_invocation(nodes, revision, used, site, invocation) == EffectfulInvocation &&
+            names[invocation.callee].kind == procedure_symbol_binding()) {
+            identity <- names[invocation.callee].declaration;
+            selected <- facts[site].call_definition;
+            if (identity >= used || selected >= used || rows[identity].installation != selected ||
+                sites[site].registration != no_node() || sites[site].delayed_action != no_node() ||
+                sites[site].supplied_body != no_node() ||
+                !first_sequence_entry(nodes, revision, used, invocation.arguments, ArgumentSequence, first)) return site;
+            (rows[site].operation <- make ScopedBehave { handler <- selected; first_argument <- first }):void
+        };
+        scope <- enclosing_callable(nodes, names, names[site].scope);
+        selected <- facts[site].call_definition;
+        if (selected < used) {
+            case rows[selected].operation of {
+                LexicalProcedure { val parent <-, } -> {
+                    if ((scope != parent && scope != selected) || sites[site].registration != no_node() ||
+                        sites[site].delayed_action != no_node() || sites[site].supplied_body != no_node()) return site
+                };
+                _ -> {}
+            }
+        };
+        if (scope < used && name_syntax(nodes, used, site) == OrdinaryName) {
+            case rows[scope].operation of {
+                LexicalProcedure { val parent <-, } -> {
+                    kind <- names[site].kind;
+                    if (kind == local_binding() || kind == formal_binding() || kind == loop_index() ||
+                        kind == here_receiver_binding()) {
+                        place <- names[site].declaration;
+                        if (place >= used) return site;
+                        if (enclosing_callable(nodes, names, names[place].scope) != scope &&
+                            (kind != formal_binding() ||
+                             enclosing_callable(nodes, names, names[place].scope) != parent ||
+                             facts[place].kind != source_handle_loan() || facts[place].reception != borrowed_ref() ||
+                             !capture_lexical_handle(rows, captures, count, scope, place))) return site
+                    }
+                };
+                _ -> {}
+            }
+        };
+        if (scope < used && (case rows[scope].operation of { ScopedHandler -> true; _ -> false })) {
+            kind <- names[site].kind;
+            if ((kind == local_binding() || kind == formal_binding() || kind == loop_index()) &&
+                name_syntax(nodes, used, site) == OrdinaryName) {
+                place <- names[site].declaration;
+                if (place >= used) return site;
+                if (enclosing_callable(nodes, names, names[place].scope) != scope &&
+                    !capture_source_word(names, facts, rows, captures, count, scope, place, site)) return site
+            };
+            actual_owner <- if (facts[site].owner_chain != no_node() || placed_product_capture(facts, site)) {
+                (facts[site].owner)
+            } else { no_node() };
+            if (!capture_owner_word(nodes, names, facts, rows, captures, count, scope, actual_owner, used) ||
+                !capture_owner_word(nodes, names, facts, rows, captures, count, scope, facts[site].allocation_owner, used)) return site
+        }
+    };
+    return no_node()
+}

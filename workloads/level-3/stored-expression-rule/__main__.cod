@@ -1,0 +1,123 @@
+using "./pcl.cod" {
+    AstArena, Expr, ExprRule, Hints, ParseError, ParseSession, ParseState, parse_expression,
+};
+using "./pcl.cod" ExpressionKind { Name, Parenthesized, Missing };
+using "std:exceptions" { IOException, TypeAssertionFailedError, DiskSpaceExhaustedError };
+using symbol "std:io" @print;
+
+region ParseRun { ref session:ParseSession }
+region AstDestination { ref arena:AstArena }
+region Grammar { ref expression:ExprRule }
+data ParseObservations { callbacks:UInt64, cleanups:UInt64 }
+region ParseChecks { ref counts:ParseObservations }
+
+proc note_cleanup(observed:ParseObservations in C) -> void where {const owner C} {
+    observed.cleanups <- observed.cleanups + 1:UInt64
+}
+
+proc parse_once(rule:const ExprRule in G, input:const CString in I, arena:AstArena in N,
+    width:UInt64, allow_missing:bool, leave_success:bool, observed:ParseObservations in C) -> UInt64
+    where {const owner G, const owner I, owner N, const owner C} {
+    own region run:ParseRun <- make region(width -> ptr_bits) {
+        session = make ParseSession {
+            state <- make ParseState { offset <- 0:UInt64 }
+            hints <- make Hints { expected <- 0:UInt8 }
+            error <- make ParseError { offset <- 0:UInt64; expected <- 0:UInt8 }
+        }
+    };
+    observed.callbacks <- 0:UInt64;
+    defer note_cleanup(observed);
+    val outcome <- 0:UInt64;
+    parse_expression(
+        (value, state, hints) => {
+            observed.callbacks <- observed.callbacks + 1:UInt64;
+            if (leave_success) return 41:UInt64;
+            (outcome <- 100:UInt64 + state.offset):void
+        },
+        (error, state) => {
+            observed.callbacks <- observed.callbacks + 1:UInt64;
+            (outcome <- 200:UInt64 + error.offset):void
+        },
+        (value, state, hints) => {
+            observed.callbacks <- observed.callbacks + 1:UInt64;
+            (outcome <- case arena.root of {
+                null -> 95:UInt64;
+                ref recovered:const Expr -> if (value.kind == (Missing:ExpressionKind) &&
+                    value.first == state.offset && value.past == state.offset && value is recovered) {
+                    300:UInt64 + state.offset
+                } else { 95:UInt64 }
+            }):void
+        },
+        (error, state) => {
+            observed.callbacks <- observed.callbacks + 1:UInt64;
+            (outcome <- 400:UInt64 + error.offset):void
+        },
+        rule, input, run.session, arena, allow_missing);
+    if (observed.callbacks != 1:UInt64) return 99:UInt64;
+    return outcome
+}
+
+func nested_spans(root:const Expr in N) -> bool where {const owner N} {
+    if (root.kind != (Parenthesized:ExpressionKind) || root.first != 0:UInt64 || root.past != 5:UInt64)
+        return false;
+    return case root.child of {
+        null -> false;
+        ref inner:const Expr -> {
+            if (inner.kind != (Parenthesized:ExpressionKind) || inner.first != 1:UInt64 || inner.past != 4:UInt64)
+                return false;
+            case inner.child of {
+                null -> false;
+                ref name:const Expr -> name.kind == (Name:ExpressionKind) && name.first == 2:UInt64 && name.past == 3:UInt64
+            }
+        }
+    }
+}
+
+proc use_grammar(rule:const ExprRule in G, width:UInt64) -> UInt64 where {const owner G} {
+    own region checks:ParseChecks <- make region(width -> ptr_bits) {
+        counts = make ParseObservations { callbacks <- 0:UInt64; cleanups <- 0:UInt64 }
+    };
+    const ref observed = checks.counts;
+    own region second:AstDestination <- make region(width -> ptr_bits) { arena = make AstArena { root = null } };
+    val first_ok <- {{
+        own region first:AstDestination <- make region(width -> ptr_bits) { arena = make AstArena { root = null } };
+        behave @print(parse_once(rule, "x":CString, first.arena, width, false, false, observed));
+        behave @print(parse_once(rule, "((x))":CString, second.arena, width, false, false, observed));
+        return case first.arena.root of {
+            null -> false;
+            ref original:const Expr -> original.kind == (Name:ExpressionKind) &&
+                original.first == 0:UInt64 && original.past == 1:UInt64
+        }
+    }};
+    if (!first_ok) return 97:UInt64;
+    val retained_ok <- case second.arena.root of {
+        null -> false;
+        ref retained:const Expr -> nested_spans(retained)
+    };
+    if (!retained_ok) return 98:UInt64;
+    behave @print(parse_once(rule, "(x":CString, second.arena, width, false, false, observed));
+    behave @print(parse_once(rule, "?":CString, second.arena, width, false, false, observed));
+    behave @print(parse_once(rule, "":CString, second.arena, width, true, false, observed));
+    val prior_cleanups <- observed.cleanups;
+    val departure <- parse_once(rule, "x":CString, second.arena, width, false, true, observed);
+    if (observed.callbacks != 1:UInt64 || observed.cleanups != prior_cleanups + 1:UInt64) return 96:UInt64;
+    return departure
+}
+
+proc archive_rule(image:const CString in I, width:UInt64) -> UInt64 where {const owner I} {
+    try {
+        {{
+            own region draft:Grammar <- make region(image -> publish_hint, width -> ptr_bits) {
+                expression = make ExprRule { binding <- 120:UInt8; opening <- 40:UInt8; closing <- 41:UInt8 }
+            };
+            publish(draft, image)
+        }};
+        own region grammar:const Grammar <- make const region(image, width -> ptr_bits);
+        return use_grammar(grammar.expression, width)
+    } catch (failure:const IOException) { return 91:UInt64 }
+      catch (failure:const TypeAssertionFailedError) { return 92:UInt64 }
+      catch (failure:const DiskSpaceExhaustedError) { return 93:UInt64 }
+}
+
+behave @print(archive_rule("expression-32.dbmr":CString, 32:UInt64));
+behave @print(archive_rule("expression-64.dbmr":CString, 64:UInt64));

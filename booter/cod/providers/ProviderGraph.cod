@@ -1,0 +1,336 @@
+using "string" { StringBuilder, emit, emitStr };
+using symbol "string" @sout;
+using "./../SourceStorage.cod" SourceBytes;
+using "./../graph/ModuleExportStorage.cod" { BackedLayout, InterfaceRow, ModuleInterfaces, InterfacePayload { FixedValueField, RecordReferenceField }, find_interface };
+using "./../semantics/NameResolution.cod" { array_type, builtin_u64, record_type };
+using "./../syntax/ParserStorage.cod" { no_node, FormalMode { ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal } };
+using "./ProviderNames.cod" emit_provider_member;
+using "./ProviderCalls.cod" emit_indexed_name;
+using "./ProviderViews.cod" emit_outbound_word_view;
+
+proc emit_graph_carrier(view:const String in V) -> void where {const owner V} {
+    emit("typedef struct "); emit(view);
+    emit(" {\n    const void *native_base;\n    uint64_t count;\n    void *owner;\n    uint64_t offset;\n    uint64_t storage;\n} ");
+    emit(view); emit(";\n")
+}
+
+proc emit_graph_view(view:const String in V, layout:const BackedLayout in L, declaration:bool) -> void
+    where {const owner V, const owner L} {
+    if (declaration) {
+        emit("uint64_t "); emit(view); emit("_ptr_bits("); emit(view); emit(" loan);\nuint64_t ");
+        emit(view); emit("_region_kind("); emit(view); emit(" loan);\nint ");
+        emit(view); emit("_valid("); emit(view); emit(" loan);\n");
+        return
+    };
+    emit("_Static_assert(sizeof("); emit(view); emit(") == 5 * sizeof(uint64_t) && offsetof("); emit(view);
+    emit(", owner) == 2 * sizeof(uint64_t) && offsetof("); emit(view);
+    emit(", offset) == 3 * sizeof(uint64_t) && offsetof("); emit(view);
+    emit(", storage) == 4 * sizeof(uint64_t), \"unexpected graph record loan layout\");\n");
+    emit("extern uint64_t cod_lang_graph_region_ptr_bits(const void *owner);\nuint64_t ");
+    emit(view); emit("_ptr_bits("); emit(view); emit(" loan) {\n");
+    emit("    return loan.owner && (loan.storage == COD_NATIVE_STORAGE_REGION || loan.storage == COD_NATIVE_STORAGE_LEXICAL)\n        ? cod_lang_graph_region_ptr_bits(loan.owner) : 0;\n}\n");
+    emit("uint64_t "); emit(view); emit("_region_kind("); emit(view); emit(" loan) {\n");
+    emit("    return loan.storage == COD_NATIVE_STORAGE_REGION ? cod_lang_graph_region_kind(loan.owner) : COD_NATIVE_REGION_UNKNOWN;\n}\n");
+    emit("static const uint8_t *"); emit(view); emit("_payload("); emit(view); emit(" loan, uint64_t width) {\n");
+    emit("    if (loan.count != 1 || (width != 32 && width != 64)) return NULL;\n");
+    emit("    return cod_array_data(NULL, 1, loan.owner, loan.offset, loan.storage,\n                          width == 32 ? ");
+    emitStr(layout.size32); emit(" : "); emitStr(layout.size64);
+    emit(", width == 32 ? "); emitStr(layout.align32); emit(" : "); emitStr(layout.align64); emit(");\n}\n");
+    emit("int "); emit(view); emit("_valid("); emit(view); emit(" loan) { return ");
+    emit(view); emit("_payload(loan, "); emit(view); emit("_ptr_bits(loan)) != NULL; }\n");
+}
+
+proc emit_graph_word(view:const String in V, field:const String in F, field_layout:const BackedLayout in L,
+    declaration:bool, writable:bool) -> void where {const owner V, const owner F, const owner L} {
+    emit("int "); emit(view); emit("_read_"); emit(field); emit("("); emit(view); emit(" loan, uint64_t *value)");
+    if (declaration) { emit(";\n") } else {
+        emit(" {\n    const uint64_t width = "); emit(view); emit("_ptr_bits(loan);\n");
+        emit("    const uint8_t *payload = "); emit(view); emit("_payload(loan, width);\n    if (!payload) return 0;\n");
+        emit("    memcpy(value, payload + (width == 32 ? "); emitStr(field_layout.offset32);
+        emit(" : "); emitStr(field_layout.offset64); emit("), sizeof(*value));\n    return 1;\n}\n")
+    };
+    if (!writable) return;
+    emit("int "); emit(view); emit("_write_"); emit(field); emit("("); emit(view); emit(" loan, uint64_t value)");
+    if (declaration) { emit(";\n"); return };
+    emit(" {\n    const uint64_t width = "); emit(view); emit("_ptr_bits(loan);\n");
+    emit("    uint8_t *payload = (uint8_t *)"); emit(view); emit("_payload(loan, width);\n    if (!payload) return 0;\n");
+    emit("    memcpy(payload + (width == 32 ? "); emitStr(field_layout.offset32);
+    emit(" : "); emitStr(field_layout.offset64); emit("), &value, sizeof(value));\n    return 1;\n}\n")
+}
+
+proc emit_graph_select(view:const String in V, field:const String in F, child:const String in C,
+    field_layout:const BackedLayout in L, declaration:bool)
+    -> void where {const owner V, const owner F, const owner C, const owner L} {
+    emit(child); emit(" "); emit(view); emit("_select_"); emit(field); emit("("); emit(view); emit(" loan)");
+    if (declaration) { emit(";\n"); return };
+    emit(" {\n    const uint64_t width = "); emit(view); emit("_ptr_bits(loan);\n");
+    emit("    const uint8_t *payload = "); emit(view); emit("_payload(loan, width);\n    uint64_t offset = 0;\n");
+    emit("    if (!payload) return ("); emit(child); emit("){0};\n");
+    emit("    if (width == 32) {\n        uint32_t narrow;\n        memcpy(&narrow, payload + ");
+    emitStr(field_layout.offset32); emit(", sizeof(narrow));\n        offset = narrow;\n    } else {\n");
+    emit("        memcpy(&offset, payload + "); emitStr(field_layout.offset64); emit(", sizeof(offset));\n    }\n");
+}
+
+proc emit_graph_edge(view:const String in V, field:const String in F, child:const String in C,
+    field_layout:const BackedLayout in L, nullable:bool, declaration:bool)
+    -> void where {const owner V, const owner F, const owner C, const owner L} {
+    emit_graph_select(view, field, child, field_layout, declaration);
+    if (declaration) return;
+    emit("    return ("); emit(child); emit("){NULL, "); emit(if (nullable) { "offset != 0" } else { "1" });
+    emit(", loan.owner, offset, loan.storage};\n}\n");
+}
+
+proc emit_graph_array_edge(view:const String in V, field:const String in F, child:const String in C,
+    field_layout:const BackedLayout in L, declaration:bool)
+    -> void where {const owner V, const owner F, const owner C, const owner L} {
+    emit_outbound_word_view(child, declaration);
+    emit_graph_select(view, field, child, field_layout, declaration);
+    if (declaration) return;
+    emit("    uint64_t words[2];\n    if (!offset) return ("); emit(child); emit("){0};\n");
+    emit("    const void *array = cod_array_data(NULL, 1, loan.owner, offset, loan.storage, sizeof(words), _Alignof(uint64_t));\n");
+    emit("    if (!array) return ("); emit(child); emit("){0};\n    memcpy(words, array, sizeof(words));\n");
+    emit("    if (words[1] != sizeof(words) || offset > UINT64_MAX - words[1]) return ("); emit(child); emit("){0};\n");
+    emit("    const "); emit(child); emit(" result = {NULL, words[0], loan.owner, offset + words[1], loan.storage};\n");
+    emit("    return "); emit(child); emit("_data(result) ? result : ("); emit(child); emit("){0};\n}\n")
+}
+
+proc emit_graph_set_edge(view:const String in V, field:const String in F, child:const String in C,
+    layout:const BackedLayout in L, nullable:bool, declaration:bool)
+    -> void where {const owner V, const owner F, const owner C, const owner L} {
+    emit("int "); emit(view); emit("_set_"); emit(field); emit("("); emit(view); emit(" loan, "); emit(child); emit(" target)");
+    if (declaration) { emit(";\n"); return };
+    emit(" {\n    const uint64_t width = "); emit(view); emit("_ptr_bits(loan);\n");
+    emit("    uint8_t *payload = (uint8_t *)"); emit(view); emit("_payload(loan, width);\n");
+    emit("    if (!payload || target.storage != loan.storage || target.owner != loan.owner) return 0;\n");
+    if (nullable) {
+        emit("    if (!target.count) {\n        if (target.offset) return 0;\n    } else if (!target.offset || !");
+    } else { emit("    if (!target.offset || !") };
+    emit(child); emit("_valid(target)) return 0;\n");
+    emit("    if (width == 32) {\n        uint32_t narrow = (uint32_t)target.offset;\n");
+    emit("        memcpy(payload + "); emitStr(layout.offset32); emit(", &narrow, sizeof(narrow));\n    } else {\n");
+    emit("        memcpy(payload + "); emitStr(layout.offset64);
+    emit(", &target.offset, sizeof(target.offset));\n    }\n    return 1;\n}\n")
+}
+
+export data GraphChild {
+    target:UInt64, readonly_view:bool, writable_view:bool,
+}
+export array GraphChildren[UInt64]:GraphChild;
+
+func find_graph_child(children:const GraphChildren in C, count:UInt64, target:UInt64) -> UInt64 where {const owner C} {
+    for (index in 0:UInt64 .. count) {
+        if (children[index].target == target) return index
+    };
+    return count
+}
+
+proc emit_graph_child_name(name:const String in N, index:UInt64, writable:bool) -> void where {const owner N} {
+    emit_indexed_name(name, "_child", index);
+    emit(if (writable) { "_write" } else { "_read" })
+}
+
+func graph_fields_past(rows:const ModuleInterfaces in G, used:UInt64, head:UInt64) -> UInt64 where {const owner G} {
+    if (head >= used || rows[head:InterfaceRow].interface_kind != record_type()) return no_node();
+    val count <- rows[head:InterfaceRow].entry_count;
+    if (count == 0:UInt64 || count >= used - head ||
+        rows[head:InterfaceRow].backed.size32 == 0:UInt64 || rows[head:InterfaceRow].backed.size64 == 0:UInt64)
+        return no_node();
+    return head + 1:UInt64 + count
+}
+
+func graph_type_head(rows:const ModuleInterfaces in G, used:UInt64, row:UInt64) -> UInt64 where {const owner G} {
+    return (find_interface(rows, used, rows[row:InterfaceRow].type_module, rows[row:InterfaceRow].type_identity)):UInt64
+}
+
+export func graph_children_capacity(rows:const ModuleInterfaces in G, used:UInt64, first:UInt64, past:UInt64)
+    -> UInt64 where {const owner G} {
+    val capacity <- 0:UInt64;
+    val head <- no_node();
+    val fields_past <- no_node();
+    for (input in first .. past) {
+        if (rows[input:InterfaceRow].value_kind == record_type() && rows[input:InterfaceRow].regional_owner_required) {
+            head <- graph_type_head(rows, used, input);
+            fields_past <- graph_fields_past(rows, used, head);
+            if (fields_past == no_node() || fields_past - head - 1:UInt64 > no_node() - capacity) return no_node();
+            (capacity <- capacity + (fields_past - head - 1:UInt64)):void
+        }
+    };
+    return capacity
+}
+
+func prepare_graph_children(rows:const ModuleInterfaces in G, used:UInt64, first:UInt64, past:UInt64,
+    children:GraphChildren in C, count:UInt64 in D) -> bool where {const owner G, owner C, owner D} {
+    val head <- no_node();
+    val fields_past <- no_node();
+    val target <- no_node();
+    val index <- 0:UInt64;
+    for (input in first .. past) {
+        if (rows[input:InterfaceRow].value_kind == record_type() && rows[input:InterfaceRow].regional_owner_required) {
+            head <- graph_type_head(rows, used, input);
+            fields_past <- graph_fields_past(rows, used, head);
+            if (fields_past == no_node()) return false;
+            for (field in head + 1:UInt64 .. fields_past) {
+                if (rows[field:InterfaceRow].value_kind == record_type()) {
+                    target <- graph_type_head(rows, used, field);
+                    if (graph_fields_past(rows, used, target) == no_node()) return false;
+                    index <- find_graph_child(children, count, target);
+                    if (index == count) {
+                        if (index >= children.size) return false;
+                        children[index].target <- target;
+                        (count <- count + 1:UInt64):void
+                    };
+                    if (rows[input:InterfaceRow].target_readonly == 0:UInt8 && rows[field:InterfaceRow].target_readonly == 0:UInt8) {
+                        (children[index].writable_view <- true):void
+                    } else { (children[index].readonly_view <- true):void }
+                }
+            }
+        }
+    };
+    return true
+}
+
+proc write_graph_child(header:StringBuilder in H, stubs:StringBuilder in S, name:const String in N, index:UInt64,
+    readonly_view:bool, writable_view:bool) -> void where {owner H, owner S, const owner N} {
+    ref readable_spelling = make StringBuilder();
+    ref writable_spelling = make StringBuilder();
+    {{ effect @sout = readable_spelling; emit_graph_child_name(name, index, false); }};
+    {{ effect @sout = writable_spelling; emit_graph_child_name(name, index, true); }};
+    ref readable = make String(readable_spelling);
+    ref writable = make String(writable_spelling);
+    {{
+        effect @sout = header;
+        if (readonly_view) { emit_graph_carrier(readable) };
+        if (writable_view) { emit_graph_carrier(writable) };
+        if (readonly_view && writable_view) {
+            emit(readable); emit(" "); emit(writable); emit("_as_const("); emit(writable); emit(" loan);\n")
+        }
+    }};
+    if (readonly_view && writable_view) {
+        {{
+            effect @sout = stubs;
+            emit(readable); emit(" "); emit(writable); emit("_as_const("); emit(writable); emit(" loan) {\n");
+            emit("    return ("); emit(readable);
+            emit("){loan.native_base, loan.count, loan.owner, loan.offset, loan.storage};\n}\n")
+        }}
+    }
+}
+
+export proc write_provider_graph_children(header:StringBuilder in H, stubs:StringBuilder in S, name:const String in N,
+    rows:const ModuleInterfaces in G, used:UInt64, first:UInt64, past:UInt64, children:GraphChildren in C, count:UInt64 in D)
+    -> bool where {owner H, owner S, const owner N, const owner G, owner C, owner D} {
+    if (!prepare_graph_children(rows, used, first, past, children, count)) return false;
+    for (index in 0:UInt64 .. count) {
+        write_graph_child(header, stubs, name, index, children[index].readonly_view, children[index].writable_view)
+    };
+    return true
+}
+
+proc emit_graph_word_field(view:const String in V, rows:const ModuleInterfaces in G, field:UInt64,
+    spellings:const SourceBytes in G, spelling_used:UInt64, declaration:bool, writable:bool)
+    -> bool where {const owner V, const owner G} {
+    val mode <- rows[field:InterfaceRow].field_mode;
+    if ((mode != ValueFormal && mode != ExplicitValueFormal) || rows[field:InterfaceRow].value_kind != builtin_u64())
+        return false;
+    ref spelling = make StringBuilder();
+    val ready <- false;
+    {{
+        effect @sout = spelling;
+        (ready <- emit_provider_member(spellings, spelling_used, rows[field:InterfaceRow].name_first,
+                                       rows[field:InterfaceRow].name_past)):void;
+    }};
+    if (!ready) return false;
+    val write_field <- writable && rows[field:InterfaceRow].target_readonly == 0:UInt8 &&
+        !(case rows[field:InterfaceRow].payload of { FixedValueField -> true; _ -> false });
+    emit_graph_word(view, make String(spelling), rows[field:InterfaceRow].backed, declaration, write_field);
+    return true
+}
+
+proc emit_graph_field(view:const String in V, name:const String in N, rows:const ModuleInterfaces in G,
+    used:UInt64, field:UInt64, ordinal:UInt64, spellings:const SourceBytes in G, spelling_used:UInt64,
+    children:const GraphChildren in C, child_count:UInt64, declaration:bool, writable:bool)
+    -> bool where {const owner V, const owner N, const owner G, const owner C} {
+    val mode <- rows[field:InterfaceRow].field_mode;
+    if (mode == ValueFormal || mode == ExplicitValueFormal)
+        return emit_graph_word_field(view, rows, field, spellings, spelling_used, declaration, writable);
+    if (mode != ReferenceFormal && mode != PointerFormal) return false;
+    val target <- graph_type_head(rows, used, field);
+    if (target >= used) return false;
+    ref spelling = make StringBuilder();
+    val ready <- false;
+    {{
+        effect @sout = spelling;
+        (ready <- emit_provider_member(spellings, spelling_used, rows[field:InterfaceRow].name_first,
+                                       rows[field:InterfaceRow].name_past)):void;
+    }};
+    if (!ready) return false;
+    ref field_name = make String(spelling);
+    ref child_spelling = make StringBuilder();
+    {{ effect @sout = child_spelling; emit(view); emit("_field"); emitStr(ordinal); }};
+    ref child = make String(child_spelling);
+    if (rows[field:InterfaceRow].value_kind == array_type()) {
+        if (writable || mode != ReferenceFormal || rows[target:InterfaceRow].interface_kind != array_type() ||
+            rows[target:InterfaceRow].array_index_kind != builtin_u64() || rows[target:InterfaceRow].element_kind != builtin_u64() ||
+            rows[target:InterfaceRow].entry_count != 0:UInt64) return false;
+        emit_graph_array_edge(view, field_name, child, rows[field:InterfaceRow].backed, declaration);
+        return true
+    };
+    val child_past <- graph_fields_past(rows, used, target);
+    if (rows[field:InterfaceRow].value_kind != record_type() || child_past == no_node()) return false;
+    val write_child <- writable && rows[field:InterfaceRow].target_readonly == 0:UInt8;
+    val index <- find_graph_child(children, child_count, target);
+    if (index == child_count) return false;
+    if (declaration) {
+        emit("typedef "); emit_graph_child_name(name, index, write_child); emit(" "); emit(child); emit(";\n")
+    };
+    emit_graph_view(child, rows[target:InterfaceRow].backed, declaration);
+    for (member in target + 1:UInt64 .. child_past) {
+        if (!emit_graph_word_field(child, rows, member, spellings, spelling_used, declaration, write_child)) return false
+    };
+    val nullable <- mode == PointerFormal;
+    emit_graph_edge(view, field_name, child, rows[field:InterfaceRow].backed, nullable, declaration);
+    if (writable && (case rows[field:InterfaceRow].payload of {
+        RecordReferenceField { val fixed <-, } -> !fixed;
+        _ -> false
+    })) {
+        emit_graph_set_edge(view, field_name, child, rows[field:InterfaceRow].backed, nullable, declaration)
+    };
+    return true
+}
+
+proc emit_graph_fields(view:const String in V, name:const String in N, rows:const ModuleInterfaces in G,
+    used:UInt64, head:UInt64, spellings:const SourceBytes in G, spelling_used:UInt64,
+    children:const GraphChildren in C, child_count:UInt64, declaration:bool, writable:bool)
+    -> bool where {const owner V, const owner N, const owner G, const owner C} {
+    val past <- graph_fields_past(rows, used, head);
+    if (past == no_node()) return false;
+    if (declaration) { emit_graph_carrier(view) };
+    emit_graph_view(view, rows[head:InterfaceRow].backed, declaration);
+    for (field in head + 1:UInt64 .. past) {
+        if (!emit_graph_field(view, name, rows, used, field, field - head - 1:UInt64, spellings, spelling_used,
+            children, child_count, declaration, writable)) return false
+    };
+    return true
+}
+
+export proc write_provider_graph_view(header:StringBuilder in H, stubs:StringBuilder in S,
+    name:const String in N, index:UInt64, rows:const ModuleInterfaces in G, used:UInt64,
+    input:UInt64, spellings:const SourceBytes in G, spelling_used:UInt64, children:const GraphChildren in C, child_count:UInt64)
+    -> bool where {owner H, owner S, const owner N, const owner G, const owner C} {
+    val head <- graph_type_head(rows, used, input);
+    if (head == no_node()) return false;
+    ref spelling = make StringBuilder();
+    {{ effect @sout = spelling; emit_indexed_name(name, "_view", index); }};
+    ref view = make String(spelling);
+    val writable <- rows[input:InterfaceRow].target_readonly == 0:UInt8;
+    val ready <- false;
+    {{
+        effect @sout = header;
+        (ready <- emit_graph_fields(view, name, rows, used, head, spellings, spelling_used, children, child_count, true, writable)):void;
+    }};
+    if (!ready) return false;
+    {{
+        effect @sout = stubs;
+        (ready <- emit_graph_fields(view, name, rows, used, head, spellings, spelling_used, children, child_count, false, writable)):void;
+    }};
+    return ready
+}

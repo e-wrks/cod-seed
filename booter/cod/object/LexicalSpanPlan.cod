@@ -1,0 +1,422 @@
+using "./AggregateObjectPlan.cod" { ObjectAggregateSites, ObjectAggregateOperation { ConstructArray, IndexArray, ConstructReferenceRecord, ConstructBits } };
+using "./../semantics/NameResolution.cod" { NameBindings, NameWork, array_receiver_use, function_value_reference, record_type };
+using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { PreparedNativeOperand, PreparedObjectNativeHere } };
+using "./../semantics/OperandChecking.cod" {
+    discarded_result_mode,
+    OperandFacts, is_statement_operand, scalar_kind, source_array_loan, source_product_loan, product_kind, borrowed_ref, independent_value,
+    present_target, absent_target, never_result, local_place, scalar_u8, array_slot_alias, array_slot_loan, outbound_array_loan,
+    OwnerRequirement { ManagedAllocator, LexicalAllocator }, native_callback_lexical_owner,
+};
+using "./../syntax/ParserStorage.cod" {
+    ExprNodes, AstRow, no_node, name_syntax, is_scope_block, NameSyntax { OrdinaryName },
+    AstSlot { Occupied },
+    ExprPayload { ModuleItem, Publication, DefaultPublicSet },
+    inspect_callable, CallableSites, CallableSyntax { CEntry, ModuleCallable },
+    inspect_invocation, DirectCallSites, InvocationSyntax { OrdinaryInvocation },
+    inspect_sequence_entry, SequenceEntry, SequenceSyntax { ArgumentSequence }, first_sequence_entry,
+    signature_formals, inspect_local_binding, LocalBindingSites, LocalMode { ReferenceLocal, ValueLocal },
+    inspect_assignment, AssignmentSites, AssignmentSyntax { PlaceTransfer },
+    inspect_construction, ConstructionSites, ConstructionSyntax { BracedConstruction },
+};
+using "./../syntax/ParserInput.cod" ParseResult;
+using "./../semantics/CaseSchemas.cod" {
+    ConstructorCaseFacts, ConstructorCaseFact { ConstructedProductReference, ReferenceRecordConstruction, ReferenceFieldInitializer },
+};
+
+export data LexicalSpanSite {
+    local:bool, forwarded:bool, callback:bool, callback_argument:bool,
+    record:UInt64, record_owner:UInt64, first_record:UInt64, next_record:UInt64,
+}
+export array LexicalSpanSites[UInt64]:LexicalSpanSite;
+
+export func local_lexical_span(spans:const LexicalSpanSites in P, at:UInt64) -> bool where {const owner P} {
+    return at < spans.size && spans[at].local
+}
+
+export func moving_lexical_owner(spans:const LexicalSpanSites in P, at:UInt64) -> bool where {const owner P} {
+    return at < spans.size && (spans[at].local || spans[at].forwarded || spans[at].callback)
+}
+
+export func callback_span_owner(spans:const LexicalSpanSites in P, at:UInt64) -> bool where {const owner P} {
+    return at < spans.size && spans[at].callback
+}
+
+data SpanCall {
+    site:UInt64, receiver:UInt64, actual:UInt64, argument:UInt64, formal:UInt64, role:UInt64,
+}
+
+func fixed_span_call(nodes:const ExprNodes in N, tree:const ParseResult in T,
+    links:const NameWork in L, facts:const OperandFacts in F, at:UInt64, candidate:SpanCall in D, slots:bool)
+    -> bool where {const owner N, const owner T, const owner L, const owner F, owner D} {
+    val definition <- facts[at].call_definition;
+    if (definition >= tree.used || !scalar_kind(facts[at].kind) ||
+        !scalar_kind(facts[definition].kind)) return false;
+    ref callee = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    if (inspect_callable(nodes, tree.revision, tree.used, definition, callee) != (ModuleCallable:CallableSyntax) ||
+        callee.function_form) return false;
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    if (inspect_invocation(nodes, tree.revision, tree.used, at, call) != (OrdinaryInvocation:InvocationSyntax)) return false;
+    ref formal = make UInt64 { no_node() };
+    ref argument = make UInt64 { no_node() };
+    if (!signature_formals(nodes, tree.revision, tree.used, callee.signature, formal) ||
+        !first_sequence_entry(nodes, tree.revision, tree.used, call.arguments, (ArgumentSequence:SequenceSyntax), argument)) return false;
+    ref actual = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    val matched <- false;
+    val role <- no_node();
+    for (unused in 0:UInt64 .. tree.used) {
+        if (formal == no_node() || argument == no_node()) return matched && formal == argument;
+        if (inspect_sequence_entry(nodes, tree.revision, tree.used, argument, actual) != (ArgumentSequence:SequenceSyntax))
+            return false;
+        if (facts[formal].kind == source_array_loan()) {
+            role <- facts[formal].owner;
+            if (matched || role >= tree.used || facts[formal].reception != borrowed_ref() ||
+                facts[formal].passes_owner == 0:UInt8 || facts[role].owner_chain == no_node() ||
+                facts[role].owner_requirement != (ManagedAllocator:OwnerRequirement) ||
+                facts[argument].owner_requirement != (ManagedAllocator:OwnerRequirement) ||
+                (slots && array_slot_alias(facts, formal) != (facts[argument].array_slot != no_node())) ||
+                (!slots && array_slot_loan(facts, argument)) ||
+                (!slots && array_slot_alias(facts, formal)) ||
+                facts[actual.item].kind != source_array_loan() ||
+                name_syntax(nodes, tree.used, actual.item) != (OrdinaryName:NameSyntax)) return false;
+            candidate.site <- at;
+            candidate.receiver <- definition;
+            candidate.actual <- actual.item;
+            candidate.argument <- argument;
+            candidate.formal <- formal;
+            candidate.role <- role;
+            (matched <- true):void
+        } else {
+            if (!scalar_kind(facts[formal].kind) || facts[formal].reception != local_place() ||
+                facts[argument].reception != independent_value()) return false;
+        };
+        formal <- links[formal].next;
+        argument <- links[argument].next
+    };
+    return false
+}
+
+func exposed_span_definition(nodes:const ExprNodes in N, at:UInt64, definition:UInt64)
+    -> bool where {const owner N} {
+    return case nodes[at:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            ModuleItem { val form <-, val published <-, } -> published && form.index == definition;
+            Publication -> true;
+            DefaultPublicSet -> true;
+            _ -> false
+        };
+        _ -> false
+    }
+}
+
+func ready_span_array(places:const ObjectAggregateSites in A, at:UInt64) -> bool where {const owner A} {
+    if (at >= places.size) return false;
+    return case places[at] of {
+        ConstructArray { val fill <-, val layout <-, val c_layout <-, val reuser <-, } ->
+            reuser == no_node() && fill != no_node() && layout == no_node() && c_layout == no_node();
+        _ -> false
+    }
+}
+
+# After operand completion, reject the whole private route if any array
+# can leak an address or arrive through a different calling convention.
+func represented_span_uses(nodes:const ExprNodes in N, tree:const ParseResult in T,
+    names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
+    places:const ObjectAggregateSites in A, call:const SpanCall in D, owner_site:UInt64, extra:UInt64 in E)
+    -> bool where {const owner N, const owner T, const owner B, const owner L,
+        const owner F, const owner A, const owner D, owner E} {
+    ref local = make LocalBindingSites {
+        binding <- no_node(); initializer <- no_node(); mode <- ValueLocal; declaration_const <- false
+    };
+    ref transfer = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- 0:UInt64 };
+    val outer <- false;
+    val inner <- false;
+    val scope <- no_node();
+    val owner <- no_node();
+    val binding <- no_node();
+    extra <- 22:UInt64;
+    for (at in 0:UInt64 .. tree.used) {
+        if (exposed_span_definition(nodes, at, call.receiver) ||
+            (at != call.site && facts[at].call_definition == call.receiver)) return false;
+        scope <- names[at].scope;
+        if (scope != owner_site && scope != call.receiver) {
+            # A formal's spelling row repeats its declared type. It is not
+            # an executable use of the array passed to the formal.
+            if (facts[at].kind == source_array_loan() &&
+                (facts[at].owner == owner_site || facts[at].owner == call.role) &&
+                !(scope == no_node() && names[at].declaration == call.formal &&
+                  name_syntax(nodes, tree.used, at) == (OrdinaryName:NameSyntax))) return false
+        } else {
+            owner <- owner_site;
+            if (scope != owner_site) { (owner <- call.role):void };
+            if (facts[at].kind == source_array_loan()) {
+                if (facts[at].owner != owner || facts[at].reception != borrowed_ref() ||
+                    facts[at].target_presence != present_target() || facts[at].array_scalar == 0:UInt8) return false;
+                if (at != call.formal && at != call.argument && at != call.actual) {
+                    if (outbound_array_loan(facts, at) && name_syntax(nodes, tree.used, at) != (OrdinaryName:NameSyntax)) {
+                        (extra <- extra + 24:UInt64):void
+                    } else { if (ready_span_array(places, at)) {
+                        if (facts[at].allocation_owner != owner) return false;
+                        extra <- extra + 16:UInt64;
+                        if (scope == owner_site) { (outer <- true):void } else { (inner <- true):void }
+                    } else { if (inspect_local_binding(nodes, tree.revision, tree.used, at, local)) {
+                        if (local.mode != (ReferenceLocal:LocalMode) ||
+                            !ready_span_array(places, local.initializer)) return false
+                    } else {
+                        if (name_syntax(nodes, tree.used, at) != (OrdinaryName:NameSyntax) ||
+                            (!array_receiver_use(links, at) && !outbound_array_loan(facts, at))) return false;
+                        binding <- names[at].declaration;
+                        if (binding != call.formal &&
+                            (!inspect_local_binding(nodes, tree.revision, tree.used, binding, local) ||
+                             !ready_span_array(places, local.initializer))) return false;
+                        # A checked subscript uses two resolutions. A size read uses one.
+                        (extra <- extra + 16:UInt64):void
+                    } } }
+                }
+            };
+            if (inspect_assignment(nodes, tree.revision, tree.used, at, transfer) == (PlaceTransfer:AssignmentSyntax) &&
+                transfer.destination < places.size && (case places[transfer.destination] of {
+                    IndexArray { val array <-, } -> facts[array].owner == owner;
+                    _ -> false
+                })) {
+                if (facts[at].call_definition != no_node() || facts[transfer.destination].needs_target != 0:UInt8 ||
+                    (!is_statement_operand(facts, at) && discarded_result_mode(facts, at) == 0:UInt64)) return false
+            }
+        };
+    };
+    return outer && inner
+}
+
+export func prepare_lexical_span(nodes:const ExprNodes in N, tree:const ParseResult in T,
+    names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
+    places:const ObjectAggregateSites in A, spans:LexicalSpanSites in P, commands:UInt64 in D) -> void
+    where {const owner N, const owner T, const owner B, const owner L, const owner F, const owner A, owner P, owner D} {
+    ref candidate = make SpanCall {
+        site <- no_node(); receiver <- no_node(); actual <- no_node(); argument <- no_node();
+        formal <- no_node(); role <- no_node()
+    };
+    ref caller = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    ref extra = make UInt64 { 0:UInt64 };
+    val owner <- no_node();
+    for (at in 0:UInt64 .. tree.used) {
+        owner <- names[at].scope;
+        if (owner < spans.size && !spans[owner].local && facts[owner].owner_chain != no_node() &&
+            (facts[owner].owner_requirement == (ManagedAllocator:OwnerRequirement) ||
+             facts[owner].owner_requirement == (LexicalAllocator:OwnerRequirement)) &&
+            fixed_span_call(nodes, tree, links, facts, at, candidate, false) &&
+            (is_scope_block(nodes, owner) ||
+             (inspect_callable(nodes, tree.revision, tree.used, owner, caller) == (CEntry:CallableSyntax) &&
+              !caller.function_form)) && facts[candidate.actual].owner == owner &&
+            represented_span_uses(nodes, tree, names, links, facts, places, candidate, owner, extra)) {
+            spans[owner].local <- true;
+            spans[candidate.role].forwarded <- true;
+            (commands <- commands + extra):void
+        };
+    };
+}
+
+func private_span_entry(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+    call:const SpanCall in D, used:UInt64) -> bool where {const owner N, const owner B, const owner F, const owner D} {
+    for (at in 0:UInt64 .. used) {
+        if (exposed_span_definition(nodes, at, call.receiver) ||
+            (names[at].kind == function_value_reference() && names[at].declaration == call.receiver) ||
+            (at != call.site && facts[at].call_definition == call.receiver)) return false
+    };
+    return true
+}
+
+# A mixed native loan demands a span in the actual lexical owner. It can
+# have a different lexical scope from the call written in an outlined body.
+export func prepare_callback_spans(nodes:const ExprNodes in N, tree:const ParseResult in T,
+    names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F, views:const SuppliedViews in V,
+    places:const ObjectAggregateSites in A, spans:LexicalSpanSites in P, commands:UInt64 in D)
+    -> UInt64 where {const owner N, const owner T, const owner B, const owner L, const owner F, const owner V,
+        const owner A, owner P, owner D} {
+    val owner_site <- no_node();
+    val owners <- 0:UInt64;
+    for (at in 0:UInt64 .. spans.size) {
+        case views[at] of {
+            PreparedNativeOperand { val call <- call_site, val intrinsic <- intrinsic_handle, val regional_record <-, } |
+                !intrinsic && call < spans.size && (case views[call] of { PreparedObjectNativeHere -> true; _ -> false }) -> {
+                owner_site <- facts[at].owner;
+                if (native_callback_lexical_owner(nodes, facts, owner_site) && !spans[owner_site].callback &&
+                    facts[owner_site].owner_chain != no_node() &&
+                    (facts[owner_site].owner_requirement == ManagedAllocator ||
+                     facts[owner_site].owner_requirement == LexicalAllocator) &&
+                    (facts[at].kind == source_array_loan() || facts[at].kind == scalar_u8() ||
+                     (regional_record && facts[at].kind == source_product_loan()))) {
+                    spans[owner_site].callback <- true;
+                    (owners <- owners + 1:UInt64):void
+                }
+            };
+            _ -> {}
+        }
+    };
+    if (owners == 0:UInt64) return no_node();
+    ref candidate = make SpanCall {
+        site <- no_node(); receiver <- no_node(); actual <- no_node(); argument <- no_node();
+        formal <- no_node(); role <- no_node()
+    };
+    for (at in 0:UInt64 .. spans.size) {
+        if (fixed_span_call(nodes, tree, links, facts, at, candidate, true) &&
+            callback_span_owner(spans, facts[candidate.actual].owner) &&
+            private_span_entry(nodes, names, facts, candidate, spans.size)) {
+            spans[candidate.role].callback <- true;
+            spans[candidate.argument].callback_argument <- true;
+            (owners <- owners + 1:UInt64):void
+        }
+    };
+    val extra <- owners * 24:UInt64;
+    for (at in 0:UInt64 .. spans.size) {
+        if (callback_span_owner(spans, facts[at].allocation_owner) && facts[at].kind == source_array_loan() &&
+            !ready_span_array(places, at)) return at;
+        if (callback_span_owner(spans, facts[at].owner)) { (extra <- extra + 24:UInt64):void }
+    };
+    commands <- commands + extra;
+    return no_node()
+}
+
+func same_record(facts:const OperandFacts in F, first:UInt64, second:UInt64) -> bool where {const owner F} {
+    return facts[first].identity_module == facts[second].identity_module &&
+        facts[first].identity == facts[second].identity
+}
+
+func link_lexical_record(spans:LexicalSpanSites in P, owner_site:UInt64, construction:UInt64) -> void where {owner P} {
+    val previous <- spans[owner_site].first_record;
+    spans[construction].next_record <- previous;
+    (spans[owner_site].first_record <- construction):void
+}
+
+func selects_record_child(cases:const ConstructorCaseFacts in C, links:const NameWork in L,
+    parent:UInt64, module:UInt64, child:UInt64) -> bool where {const owner C, const owner L} {
+    val first <- no_node();
+    val last <- no_node();
+    case cases[parent] of {
+        ReferenceRecordConstruction { val begin <- first_initializer, val finish <- last_initializer, } -> {
+            first <- begin;
+            (last <- finish):void
+        };
+        _ -> { return false }
+    };
+    val initializer <- first;
+    for (unused in 0:UInt64 .. parent) {
+        if (initializer >= parent) return false;
+        if (case cases[initializer] of {
+            ReferenceFieldInitializer { val target <-, } -> target.kind == record_type() &&
+                target.defining_module == module && target.identity == child;
+            _ -> false
+        }) return true;
+        if (initializer == last) return false;
+        initializer <- links[initializer].next
+    };
+    return false
+}
+
+func has_lexical_word_target(facts:const OperandFacts in F, cases:const ConstructorCaseFacts in C,
+    links:const NameWork in L, spans:const LexicalSpanSites in P, owner_site:UInt64, at:UInt64) -> bool
+    where {const owner F, const owner C, const owner L, const owner P} {
+    val construction <- spans[owner_site].first_record;
+    for (unused in 0:UInt64 .. spans.size) {
+        if (construction == no_node()) return false;
+        if (selects_record_child(cases, links, construction, facts[at].identity_module, facts[at].identity)) return true;
+        construction <- spans[construction].next_record
+    };
+    return false
+}
+
+func lexical_record_construction(facts:const OperandFacts in F, spans:const LexicalSpanSites in P, at:UInt64)
+    -> UInt64 where {const owner F, const owner P} {
+    val owner_site <- facts[at].owner;
+    if (owner_site >= spans.size ||
+        (facts[at].kind != source_product_loan() && facts[at].kind != product_kind())) return no_node();
+    val construction <- spans[owner_site].first_record;
+    for (unused in 0:UInt64 .. spans.size) {
+        if (construction == no_node() || same_record(facts, construction, at)) return construction;
+        construction <- spans[construction].next_record
+    };
+    return no_node()
+}
+
+export func place_lexical_records(nodes:const ExprNodes in S, names:const NameBindings in N, facts:const OperandFacts in F,
+    places:const ObjectAggregateSites in A, cases:const ConstructorCaseFacts in C, links:const NameWork in L,
+    used:UInt64, revision:UInt64, spans:LexicalSpanSites in P, commands:UInt64 in D) -> UInt64
+    where {const owner S, const owner N, const owner F, const owner A, const owner C, const owner L, owner P, owner D} {
+    val has_records <- false;
+    for (at in 0:UInt64 .. used) {
+        case places[at] of {
+            ConstructReferenceRecord { val owner <- owner_site, val lexical_graph <-, } | lexical_graph -> {
+                if (!moving_lexical_owner(spans, owner)) return at;
+                link_lexical_record(spans, owner, at);
+                (has_records <- true):void
+            };
+            _ -> {}
+        }
+    };
+    if (!has_records) return no_node();
+
+    # A word-only child can use ordinary lexical initialization or the
+    # completed bits recipe used by an imported declaration.
+    ref syntax = make ConstructionSites {
+        requested <- no_node(); queried_operand <- no_node(); placement <- no_node();
+        initializer <- no_node(); contents <- no_node()
+    };
+    val owner_site <- no_node();
+    val child <- no_node();
+    val words <- 0:UInt64;
+    for (at in 0:UInt64 .. used) {
+        owner_site <- facts[at].owner;
+        if (owner_site < spans.size && spans[owner_site].first_record != no_node()) {
+            child <- case cases[at] of {
+                ConstructedProductReference { val construction <-, } | construction < at -> {
+                    case places[construction] of { ConstructBits { val tag <-, } | tag == no_node() -> construction; _ -> no_node() }
+                };
+                _ -> {
+                    if (facts[at].kind == product_kind() && facts[at].product_words != 0:UInt64 &&
+                        inspect_construction(nodes, revision, used, at, syntax) == BracedConstruction) { at }
+                    else { no_node() }
+                }
+            };
+            if (child != no_node() && has_lexical_word_target(facts, cases, links, spans, owner_site, at)) {
+                link_lexical_record(spans, owner_site, child);
+                spans[child].record <- child;
+                spans[child].record_owner <- owner_site;
+                case places[child] of {
+                    ConstructBits { val size <- words, } -> { (words <- size):void };
+                    _ -> { (words <- facts[child].product_words):void }
+                };
+                (commands <- commands + 48:UInt64 + words * 2:UInt64):void
+            }
+        }
+    };
+
+    val declaration <- no_node();
+    val construction <- no_node();
+    for (at in 0:UInt64 .. used) {
+        case cases[at] of {
+            ReferenceFieldInitializer { val construction <-, val operand <-, val target <-, } |
+                target.kind == record_type() && (case places[construction] of {
+                    ConstructReferenceRecord { val lexical_graph <-, } -> lexical_graph;
+                    _ -> false
+                }) -> {
+                # Operand rows precede their stores. Any possibly present
+                # selection needs placement evidence before encoding an edge.
+                if (operand >= at || (facts[operand].kind != never_result() &&
+                    facts[operand].target_presence != absent_target() && spans[operand].record == no_node())) return operand
+            };
+            _ -> {}
+        };
+        construction <- lexical_record_construction(facts, spans, at);
+        if (construction != no_node()) {
+            if (names[at].scope == facts[at].owner) {
+                spans[at].record <- construction;
+                (commands <- commands + 12:UInt64):void
+            } else {
+                # A repeated spelling row has no executable scope.
+                declaration <- names[at].declaration;
+                if (names[at].scope != no_node() || declaration >= used ||
+                    names[declaration].scope != facts[at].owner ||
+                    name_syntax(nodes, used, at) != (OrdinaryName:NameSyntax)) return at
+            }
+        }
+    };
+    return no_node()
+}

@@ -1,0 +1,98 @@
+using "./NativeSource.cod" {
+    Path, SourceRevision, SourceFile, SourceOpenException, source_file_is_sealed, inspect_source_file, source_file_size,
+    source_file_modified_high, source_file_modified_low, allocate_source_bytes, read_source_bytes,
+    source_file_received, source_changed_error, map_source_bytes, publish_source_revision,
+    source_index_bytes, source_index_allocate, source_index_fill,
+};
+using "./SourceStorage.cod" { SourceBytes, SourceLines };
+using "./CompilerStatus.cod" { CompilerStatus, CompilerStatus { Complete } };
+
+export func "C" source_use(here work(ref bytes:const SourceBytes in S, ref lines:const SourceLines in S) -> CompilerStatus,
+                           handle revision:SourceRevision in S) -> CompilerStatus
+    where {const owner S};
+
+export proc with_source(here work(bytes:const SourceBytes in S, lines:const SourceLines in S) -> CompilerStatus,
+                 handle opened:SourceRevision in S) -> CompilerStatus where {const owner S} {
+    return source_use(work, opened)
+}
+
+proc build_source_index(handle revision:SourceRevision in S) -> UInt64 where {owner S} {
+    val count <- 1:UInt64;
+    source_index_bytes(revision) (bytes) => {
+        for (offset in 0:UInt64 .. bytes.size) {
+            if (bytes[offset] == 10:UInt8) { (count <- count + 1:UInt64):void }
+        };
+        continue Complete
+    };
+    val error <- source_index_allocate(revision, count);
+    if (error != 0:UInt64) return error;
+    source_index_fill(revision) (bytes, lines) => {
+        {{
+            val row <- 0:UInt64;
+            val first <- 0:UInt64;
+            val size <- bytes.size;
+            for (offset in 0:UInt64 .. size) {
+                if (bytes[offset] == 10:UInt8) {
+                    lines[row].first <- first;
+                    lines[row].past <- offset;
+                    (row <- row + 1:UInt64):void;
+                    (first <- offset + 1:UInt64):void
+                }
+            };
+            lines[row].first <- first;
+            (lines[row].past <- size):void
+        }};
+        continue Complete
+    };
+    return 0:UInt64
+}
+
+proc fill_source_bytes(handle file:SourceFile in F, handle revision:SourceRevision in S, size:UInt64)
+    -> UInt64 where {owner F, owner S} {
+    val offset <- 0:UInt64;
+    val read_error <- 0:UInt64;
+    # Every successful read advances by at least one byte.
+    for (attempt in 0:UInt64 .. size) {
+        {{
+            read_error <- read_source_bytes(file, revision, offset);
+            if (read_error == 0:UInt64) {
+                val received <- source_file_received(file);
+                if (received == 0:UInt64) { (read_error <- source_changed_error(file)):void }
+                else { (offset <- offset + received):void }
+            }
+        }};
+        if (read_error != 0:UInt64 || offset == size) return read_error;
+    };
+    return 0:UInt64
+}
+
+proc acquire_source_bytes(handle revision:SourceRevision in S, handle path:Path in P)
+    -> UInt64 throws SourceOpenException where {owner S, const owner P} {
+    own handle file:SourceFile <- make own handle SourceFile(path);
+    val sealed <- source_file_is_sealed(file);
+    val inspected <- inspect_source_file(file);
+    if (inspected != 0:UInt64) return inspected;
+    if (sealed != 0:UInt64) return map_source_bytes(file, revision);
+    val size <- source_file_size(file);
+    val modified_high <- source_file_modified_high(file);
+    val modified_low <- source_file_modified_low(file);
+    val allocated <- allocate_source_bytes(revision, size);
+    if (allocated != 0:UInt64) return allocated;
+
+    val read_error <- fill_source_bytes(file, revision, size);
+    if (read_error != 0:UInt64) return read_error;
+    val rechecked <- inspect_source_file(file);
+    if (rechecked != 0:UInt64) return rechecked;
+    if (source_file_size(file) != size || source_file_modified_high(file) != modified_high ||
+        source_file_modified_low(file) != modified_low) return source_changed_error(file);
+    return 0:UInt64
+}
+
+export proc prepare_source_revision(handle revision:SourceRevision in S, handle path:Path in P)
+    -> void throws SourceOpenException where {owner S, const owner P} {
+    val acquisition_error <- acquire_source_bytes(revision, path);
+    if (acquisition_error != 0:UInt64) { throw SourceOpenException { os_error <- acquisition_error } };
+    val index_error <- build_source_index(revision);
+    if (index_error != 0:UInt64) { throw SourceOpenException { os_error <- index_error } };
+    publish_source_revision(revision):void
+}

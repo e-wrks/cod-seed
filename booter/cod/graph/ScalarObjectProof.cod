@@ -1,0 +1,778 @@
+using "reuse/vector" vector;
+using "./ModuleExportStorage.cod" ExportRow;
+using "./../syntax/ParserStorage.cod" {
+    AstRow, ExprNodes, DirectCallSites, inspect_invocation,
+    InvocationSyntax { NotAnInvocation, OrdinaryInvocation, EffectfulInvocation }, AstSlot { Occupied }, ExprPayload { NameReference, ReturnValue },
+    block_tail, is_scope_block, no_node, published_syntax_id,
+    SequenceEntry, inspect_sequence_entry, SequenceSyntax { BlockSequence },
+    CallableSites, inspect_callable, CallableSyntax { ModuleCallable, ModuleCallablePromise, InvalidCallable },
+    BinarySites, inspect_binary, BinarySyntax { ArithmeticBinary },
+    ArithmeticOperation { Addition }, ComparisonRelation { Equal },
+    inspect_group, GroupSyntax { ParenthesizedExpression }, named_operator_at,
+    ModuleSelectionSites, inspect_module_selection, BulkSelectionSites, inspect_bulk_selection,
+    ModuleSelectionMode { UseResource, ImportResource, ReexportResource }, ResourceNature { OrdinaryResource },
+    PublicView { DefaultPublic }, SelectionSyntax { OtherSelectionSyntax, InvalidSelection, SelectionReady },
+    name_syntax, NameSyntax { OrdinaryName }, syntax_first, syntax_past
+}
+using "./../SourceStorage.cod" SourceBytes;
+using "./../syntax/Lexer.cod" operator_past;
+using "./../semantics/NameResolution.cod" { NameBindings, NameWork, formal_binding, callable_binding, generic_method_binding,
+    enclosing_callable, ordinary_selection, direct_source_using, c_operation }
+using "./../semantics/OperandChecking.cod" { OperandFacts, scalar_u64, local_place, independent_value }
+using "./ModuleExportStorage.cod" {
+    InterfaceRow, generic_callable_interface, source_text_family_interface,
+    InterfacePayload { ExtensibleTextFamily, GenericCallable, RecipeBodyLoanCall, RecipeBodyManagedArray, RecipeBodyManagedProduct },
+    GenericMethodExit { FieldOperationsBody },
+    ModuleExports, ModuleInterfaces, find_interface, callable_view_interface,
+    CallableUseProofs, CallableUseProof { CheckedCallableUse }, checked_callable_context,
+    ReceiverImportCheck { ReceiverCallablesReady, OtherReceiverResource, NamedPredecessorReady, GenericPredecessorReady, TextPredecessorReady },
+    CallableObjectView { PublishedObjectView, ReceiverIndependentBody }, InterfaceCallableKind { CheckedFunction }, write_object_view
+}
+using "./ModuleIndex.cod" { VisitId, VisitSlot, visit_at, VisitSlot { Checked }, VisitObject { CompletedVisitObject } }
+using "./ModuleExports.cod" {
+    SelectedExports, CheckedSelections, CheckedSelection { SelectedResource }, StagedExportUses,
+    callable_export, generic_callable_export, ordinary_callable_shape, array_slot_callable_shape, source_text_family_shape, compare_selected_bindings,
+    SelectionComparison { RepeatedSelection }
+}
+using "./../object/NativeCommands.cod" { NativeCommands, NativeUnitRows, declare_function, begin_function };
+
+data ReceiverDependence { public_family:bool, open:bool, callers:UInt64, }
+array ReceiverFamilies[UInt64]:ReceiverDependence;
+data ReceiverCall { family:UInt64, next:UInt64, }
+array ReceiverCalls[UInt64]:ReceiverCall;
+array ReceiverQueue[UInt64]:UInt64;
+
+func mark_receiver_dependence(families:ReceiverFamilies in F, queue:ReceiverQueue in Q, length:UInt64 in L,
+    family:UInt64) -> void where {owner F, owner Q, owner L} {
+    if (!families[family].open) {
+        families[family].open <- true;
+        queue[length] <- family;
+        (length <- length + 1:UInt64):void
+    }
+}
+
+func mark_receiver_callers(families:ReceiverFamilies in F, calls:const ReceiverCalls in C,
+    queue:ReceiverQueue in Q, length:UInt64 in L, first:UInt64, used:UInt64) -> void
+    where {owner F, const owner C, owner Q, owner L} {
+    val next <- first;
+    for (unused in 0:UInt64 .. used) {
+        if (next == no_node()) return;
+        mark_receiver_dependence(families, queue, length, calls[next].family);
+        (next <- calls[next].next):void
+    }
+}
+
+func propagate_receiver_dependence(families:ReceiverFamilies in F, calls:const ReceiverCalls in C,
+    queue:ReceiverQueue in Q, length:UInt64 in L, used:UInt64) -> void
+    where {owner F, const owner C, owner Q, owner L} {
+    for (index in 0:UInt64 .. used) {
+        if (index == length) return;
+        mark_receiver_callers(families, calls, queue, length, families[queue[index]].callers, used)
+    }
+}
+
+func collect_receiver_calls(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, facts:const OperandFacts in F, families:ReceiverFamilies in A,
+    calls:ReceiverCalls in C, queue:ReceiverQueue in Q, length:UInt64 in L, used:UInt64, revision:UInt64) -> void
+    where {const owner N, const owner B, const owner E, const owner F, owner A, owner C, owner Q, owner L} {
+    val definition <- no_node();
+    val caller <- no_node();
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    val family <- no_node();
+    val syntax <- (NotAnInvocation:InvocationSyntax);
+    val kind <- 0:UInt8;
+    val opaque <- false;
+    for (at in 0:UInt64 .. used) {
+        definition <- facts[at].call_definition;
+        family <- facts[at].scalar_family;
+        opaque <- false;
+        if (definition < used) { (family <- names[definition].declaration):void };
+        if (!facts[at].scalar_recipe_call) {
+            syntax <- inspect_invocation(nodes, revision, used, at, call);
+            if (syntax == OrdinaryInvocation || syntax == EffectfulInvocation) {
+                definition <- names[call.callee].declaration;
+                kind <- names[call.callee].kind;
+                if (kind == callable_binding() || kind == generic_method_binding()) {
+                    (family <- definition):void
+                } else { if (kind != c_operation() && !(kind == ordinary_selection() && definition < used &&
+                    direct_source_using(nodes, selected[definition:AstRow].selection_site, used, revision))) {
+                    (opaque <- true):void
+                } }
+            }
+        };
+        if (family < used || opaque) {
+            caller <- enclosing_callable(nodes, names, names[at].scope);
+            if (caller < used && names[caller].declaration < used) {
+                caller <- names[caller].declaration;
+                if (opaque || families[family].public_family) {
+                    mark_receiver_dependence(families, queue, length, caller)
+                } else {
+                    calls[at].family <- caller;
+                    calls[at].next <- families[family].callers;
+                    (families[family].callers <- at):void
+                }
+            }
+        }
+    };
+    return
+}
+
+# Reusing the original methods after extending this one family is sound
+# when no reached method depends on the family's old selection.
+func text_family_accepts_extension(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, facts:const OperandFacts in F,
+    definition:UInt64, used:UInt64, revision:UInt64) -> bool
+    where {const owner N, const owner B, const owner E, const owner F} {
+    ref families = make ReceiverFamilies(used, make ReceiverDependence {
+        public_family <- false; open <- false; callers <- no_node()
+    });
+    ref calls = make ReceiverCalls(used, make ReceiverCall { family <- no_node(); next <- no_node() });
+    ref queue = make ReceiverQueue(used, no_node());
+    ref length = make UInt64 { 0:UInt64 };
+    families[definition].public_family <- true;
+    collect_receiver_calls(nodes, names, selected, facts, families, calls, queue, length, used, revision);
+    propagate_receiver_dependence(families, calls, queue, length, used);
+    return !families[definition].open
+}
+
+export func publish_source_text_views(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, facts:const OperandFacts in F, exports:ModuleExports in X,
+    export_count:UInt64, module:UInt64, rows:ModuleInterfaces in I, first:UInt64, past:UInt64,
+    used:UInt64, revision:UInt64) -> void
+    where {const owner N, const owner B, const owner E, const owner F, owner X, owner I} {
+    val header <- first;
+    val definition <- no_node();
+    val qualifies <- false;
+    for (unused in first .. past) {
+        if (header >= past) return;
+        definition <- rows[header:InterfaceRow].declaration;
+        if (rows[header:InterfaceRow].interface_kind == source_text_family_interface() &&
+            rows[header:InterfaceRow].defining_module == module && definition < used) {
+            qualifies <- false;
+            for (at in 0:UInt64 .. export_count) {
+                if (exports[at:ExportRow].kind == callable_export() && exports[at:ExportRow].origin_module == module &&
+                    exports[at:ExportRow].identity == definition) {
+                    exports[at:ExportRow].shape <- source_text_family_shape();
+                    (qualifies <- true):void
+                }
+            };
+            if (qualifies && text_family_accepts_extension(nodes, names, selected, facts, definition, used, revision)) {
+                (rows[header:InterfaceRow].payload <- make ExtensibleTextFamily {}):void
+            }
+        };
+        (header <- header + rows[header:InterfaceRow].entry_count + 1:UInt64):void
+    }
+}
+
+# A private helper can carry a dependence on a receiver even when the
+# exported method does not call the changed family directly. Use the
+# completed local call edges and bound recipe uses through publication.
+export func mark_receiver_independent_bodies(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, facts:const OperandFacts in F, exports:const ModuleExports in X,
+    export_count:UInt64, module:UInt64, rows:ModuleInterfaces in I, recipe_past:UInt64,
+    used:UInt64, revision:UInt64) -> void
+    where {const owner N, const owner B, const owner E, const owner F, const owner X, owner I} {
+    val has_generic <- false;
+    for (index in 0:UInt64 .. export_count) {
+        if (exports[index:ExportRow].kind == generic_callable_export() &&
+            exports[index:ExportRow].origin_module == module) { (has_generic <- true):void }
+    };
+    if (!has_generic) return;
+    ref families = make ReceiverFamilies(used, make ReceiverDependence {
+        public_family <- false; open <- false; callers <- no_node()
+    });
+    ref calls = make ReceiverCalls(used, make ReceiverCall { family <- no_node(); next <- no_node() });
+    ref queue = make ReceiverQueue(used, no_node());
+    ref length = make UInt64 { 0:UInt64 };
+    val definition <- no_node();
+    val caller <- no_node();
+    for (index in 0:UInt64 .. export_count) {
+        definition <- exports[index:ExportRow].identity;
+        if (exports[index:ExportRow].origin_module == module && definition < used &&
+            (exports[index:ExportRow].kind == generic_callable_export() || exports[index:ExportRow].kind == callable_export())) {
+            (families[definition].public_family <- true):void
+        }
+    };
+    for (index in 0:UInt64 .. recipe_past) {
+        definition <- rows[index:InterfaceRow].declaration;
+        if (definition < used && (case rows[index:InterfaceRow].payload of {
+            RecipeBodyLoanCall -> true;
+            RecipeBodyManagedArray -> true;
+            RecipeBodyManagedProduct -> true;
+            _ -> false
+        })) {
+            caller <- enclosing_callable(nodes, names, names[definition].scope);
+            if (caller < used && names[caller].declaration < used) {
+                mark_receiver_dependence(families, queue, length, names[caller].declaration)
+            }
+        }
+    };
+    collect_receiver_calls(nodes, names, selected, facts, families, calls, queue, length, used, revision);
+    propagate_receiver_dependence(families, calls, queue, length, used);
+    for (index in 0:UInt64 .. recipe_past) {
+        definition <- rows[index:InterfaceRow].declaration;
+        if (rows[index:InterfaceRow].interface_kind == generic_callable_interface() &&
+            definition < used && names[definition].declaration < used &&
+            !families[names[definition].declaration].open &&
+            (case rows[index:InterfaceRow].payload of {
+                GenericCallable { val exit <- method_exit, } -> exit == FieldOperationsBody;
+                _ -> false
+            })) {
+            rows[index:InterfaceRow].object_view <- make ReceiverIndependentBody {}
+        }
+    }
+}
+
+export func primitive_names(source:const SourceBytes in S, nodes:const ExprNodes in N, used:UInt64)
+    -> bool where {const owner S, const owner N} {
+    if (used > nodes.size) return false;
+    val first <- 0:UInt64;
+    val past <- 0:UInt64;
+    for (at in 0:UInt64 .. used) {
+        if (named_operator_at(nodes, at) != no_node()) return false;
+        if (name_syntax(nodes, used, at) == OrdinaryName) {
+            first <- syntax_first(nodes, used, at);
+            past <- syntax_past(nodes, used, at);
+            if (first >= past || past > source.size ||
+                operator_past(source, first, past) != first) return false
+        }
+    };
+    return true
+}
+
+# This proof admits defining modules with no source lookup edge and no
+# operator-family spelling. Along with exact builtin u64 operands this makes
+# the arithmetic selection independent of source fallback or contributions.
+export func primitive_definition_namespace(source:const SourceBytes in S,
+    nodes:const ExprNodes in N, used:UInt64, revision:UInt64)
+    -> bool where {const owner S, const owner N} {
+    if (!primitive_names(source, nodes, used)) return false;
+    ref named = make ModuleSelectionSites {
+        path <- no_node(); resource <- no_node(); local <- no_node(); members <- no_node();
+        symbolic <- false; mode <- UseResource; nature <- OrdinaryResource
+    };
+    ref expanded = make BulkSelectionSites { path <- no_node(); mode <- UseResource; view <- DefaultPublic };
+    for (at in 0:UInt64 .. used) {
+        if (inspect_module_selection(nodes, revision, used, at, named) != OtherSelectionSyntax ||
+            inspect_bulk_selection(nodes, revision, used, at, expanded) != OtherSelectionSyntax)
+            return false
+    };
+    return true
+}
+
+func completed_primitive_namespace(visits:const vector[VisitSlot, VisitId] in G, used:UInt64, module:UInt64) -> bool
+    where {const owner G} {
+    if (module == 0:UInt64 || module > used || used > visits.length) return false;
+    return case visit_at(visits, (module - 1:UInt64):VisitId) of {
+        Checked { val primitive <- primitive_namespace, } -> primitive;
+        _ -> false
+    }
+}
+
+# Bind all receiver methods first. A closed receiver has no operator-family
+# spelling, no extension on the selected family and no unchecked lookup edge.
+export func primitive_receiver_namespace(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:const NameBindings in B, links:const NameWork in L, dependencies:const SelectedExports in E,
+    visits:const vector[VisitSlot, VisitId] in G, visit_used:UInt64, used:UInt64, revision:UInt64) -> bool
+    where {const owner S, const owner N, const owner B, const owner L, const owner E, const owner G} {
+    if (!primitive_names(source, nodes, used) || used > names.size ||
+        used > links.size || used > dependencies.size) return false;
+    ref named = make ModuleSelectionSites {
+        path <- no_node(); resource <- no_node(); local <- no_node(); members <- no_node();
+        symbolic <- false; mode <- UseResource; nature <- OrdinaryResource
+    };
+    ref expanded = make BulkSelectionSites { path <- no_node(); mode <- UseResource; view <- DefaultPublic };
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    val selection <- OtherSelectionSyntax;
+    val form <- InvalidCallable;
+    for (at in 0:UInt64 .. used) {
+        selection <- inspect_module_selection(nodes, revision, used, at, named);
+        if (selection == InvalidSelection) return false;
+        if (selection == SelectionReady) {
+            if (named.members != no_node() || named.symbolic ||
+                !completed_primitive_namespace(visits, visit_used, dependencies[at:AstRow].dependency_module))
+                return false
+        } else {
+            selection <- inspect_bulk_selection(nodes, revision, used, at, expanded);
+            if (selection == InvalidSelection ||
+                (selection == SelectionReady &&
+                 !completed_primitive_namespace(visits, visit_used, dependencies[at:AstRow].dependency_module)))
+                return false
+        };
+        form <- inspect_callable(nodes, revision, used, at, callable);
+        if (form == InvalidCallable || form == ModuleCallablePromise ||
+            (form == ModuleCallable &&
+             (callable.body == no_node() || names[at].declaration != at || links[at].next_method != no_node())))
+            return false
+    };
+    return true
+}
+
+func scalar_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
+    operands:const OperandFacts in F, definition:UInt64, at:UInt64, used:UInt64, revision:UInt64)
+    -> bool where {const owner N, const owner B, const owner F} {
+    if (at >= used || operands[at].kind != scalar_u64()) return false;
+    if (operands[at].constant_value != 0:UInt8) return true;
+    ref inner = make UInt64 { no_node() };
+    if (inspect_group(nodes, revision, used, at, inner) == ParenthesizedExpression) {
+        return inner < at && scalar_expression(nodes, names, operands, definition, inner, used, revision)
+    };
+    ref operation = make BinarySites {
+        left_operand <- no_node(); right_operand <- no_node(); operator_at <- 0:UInt64;
+        arithmetic <- Addition; relation <- Equal
+    };
+    if (inspect_binary(nodes, revision, used, at, operation) == ArithmeticBinary) {
+        return operation.left_operand < at && operation.right_operand < at &&
+            operands[at].reception == independent_value() &&
+            scalar_expression(nodes, names, operands, definition, operation.left_operand, used, revision) &&
+            scalar_expression(nodes, names, operands, definition, operation.right_operand, used, revision)
+    };
+    return case nodes[at:AstRow] of {
+        Occupied { val syntax <- node, } -> {
+            case syntax.payload of {
+                NameReference ->
+                    names[at].kind == formal_binding() && names[at].declaration < at &&
+                    operands[names[at].declaration].kind == scalar_u64() &&
+                    operands[names[at].declaration].reception == local_place() &&
+                    operands[names[at].declaration].owner == definition;
+                _ -> false
+            }
+        };
+        _ -> false
+    }
+}
+
+export func checked_scalar_body(nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, operands:const OperandFacts in F, definition:UInt64, used:UInt64,
+    revision:UInt64) -> bool where {const owner N, const owner B, const owner L, const owner F} {
+    if (definition >= used || used > nodes.size || used > names.size ||
+        used > links.size || used > operands.size ||
+        names[definition].declaration != definition || links[definition].next_method != no_node() ||
+        operands[definition].kind != scalar_u64() || operands[definition].reception != independent_value())
+        return false;
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    if (inspect_callable(nodes, revision, used, definition, callable) != ModuleCallable ||
+        !callable.function_form || callable.body >= definition || is_scope_block(nodes, callable.body))
+        return false;
+    ref tail = make UInt64 { no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    if (!block_tail(nodes, revision, used, callable.body, tail) || tail >= callable.body ||
+        inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
+        entry.previous != no_node() || entry.item >= tail) return false;
+    ref expression = make UInt64 { entry.item };
+    case nodes[entry.item:AstRow] of {
+        Occupied { val syntax <- node, } -> {
+            case syntax.payload of {
+                ReturnValue { val value <- value, } -> {
+                    if (!published_syntax_id(nodes, revision, entry.item, value)) return false;
+                    (expression <- value.index):void
+                };
+                _ -> {}
+            }
+        };
+        _ -> { return false }
+    };
+    return scalar_expression(nodes, names, operands, definition, expression, used, revision)
+}
+
+export func scalar_body_signature(interfaces:const ModuleInterfaces in I, head:UInt64, past:UInt64)
+    -> bool where {const owner I} {
+    if (head >= past || past > interfaces.size ||
+        interfaces[head:InterfaceRow].interface_kind != callable_binding() ||
+        interfaces[head:InterfaceRow].value_kind != 0:UInt8 || interfaces[head:InterfaceRow].result_kind != scalar_u64() ||
+        interfaces[head:InterfaceRow].callable_kind != CheckedFunction || interfaces[head:InterfaceRow].owner_count != 0:UInt64 ||
+        interfaces[head:InterfaceRow].owner_role != no_node() || interfaces[head:InterfaceRow].has_here != 0:UInt8 ||
+        interfaces[head:InterfaceRow].failure_identity != no_node() || interfaces[head:InterfaceRow].failure_module != 0:UInt64 ||
+        interfaces[head:InterfaceRow].failure_checked != 0:UInt8 || interfaces[head:InterfaceRow].entry_count >= past - head)
+        return false;
+    for (at in head + 1:UInt64 .. head + 1:UInt64 + interfaces[head:InterfaceRow].entry_count) {
+        if (interfaces[at:InterfaceRow].value_kind != scalar_u64() ||
+            interfaces[at:InterfaceRow].native_reception != local_place() || interfaces[at:InterfaceRow].owner_role != no_node())
+            return false
+    };
+    return true
+}
+
+func declares_scalar_body(commands:const NativeCommands in C, count:UInt64, ordinal:UInt64, arity:UInt64)
+    -> bool where {const owner C} {
+    if (ordinal == no_node() || count > commands.size) return false;
+    val declared <- false;
+    val defined <- false;
+    for (at in 0:UInt64 .. count) {
+        if (commands[at].a == ordinal) {
+            if (commands[at].opcode == declare_function()) {
+                if (declared || commands[at].b != arity || commands[at].c != 0:UInt64) return false;
+                (declared <- true):void
+            };
+            if (commands[at].opcode == begin_function()) {
+                if (defined || !declared) return false;
+                (defined <- true):void
+            }
+        }
+    };
+    return defined
+}
+
+export func mark_scalar_bodies(nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, operands:const OperandFacts in F, used:UInt64, revision:UInt64,
+    interfaces:ModuleInterfaces in I, count:UInt64, commands:const NativeCommands in C, command_count:UInt64) -> bool
+    where {const owner N, const owner B, const owner L, const owner F, owner I, const owner C} {
+    if (count > interfaces.size) return false;
+    val header <- 0:UInt64;
+    for (unused in 0:UInt64 .. count) {
+        if (header == count) return true;
+        if (interfaces[header:InterfaceRow].entry_count >= count - header) return false;
+        if (scalar_body_signature(interfaces, header, count) &&
+            declares_scalar_body(commands, command_count, interfaces[header:InterfaceRow].native_function,
+                interfaces[header:InterfaceRow].entry_count) &&
+            checked_scalar_body(nodes, names, links, operands, interfaces[header:InterfaceRow].declaration, used, revision))
+            { (interfaces[header:InterfaceRow].scalar_object_body <- true):void };
+        (header <- header + 1:UInt64 + interfaces[header:InterfaceRow].entry_count):void
+    };
+    return header == count
+}
+
+export data ObjectPrefixes {
+    visits:UInt64,
+    exports:UInt64,
+    interfaces:UInt64,
+    units:UInt64,
+    commands:UInt64,
+    functions:UInt64,
+}
+
+export data ObjectExportSite {
+    row:ExportRow,
+    shape:UInt8,
+    publisher:UInt64,
+    defining_module:UInt64,
+    declaration:UInt64,
+}
+
+func completed_callable_context(visits:const vector[VisitSlot, VisitId] in G, module:UInt64) -> bool where {const owner G} {
+    return case visit_at(visits, (module - 1:UInt64):VisitId) of {
+        Checked { val structural <- inherited_structural, } -> !structural;
+        _ -> false
+    }
+}
+
+func published_callable_context(visits:const vector[VisitSlot, VisitId] in G, interfaces:const ModuleInterfaces in G, first:UInt64, past:UInt64,
+    limit:UInt64, site:const ObjectExportSite in P, visit_used:UInt64)
+    -> UInt64 where {const owner G, const owner P} {
+    if (first > past || past > limit || limit > interfaces.size) return no_node();
+    val header <- first;
+    val found <- no_node();
+    for (unused in first .. past) {
+        if (header == past) return found;
+        if (interfaces[header:InterfaceRow].interface_kind == 0:UInt8 || interfaces[header:InterfaceRow].value_kind != 0:UInt8 ||
+            interfaces[header:InterfaceRow].entry_count >= past - header) return no_node();
+        if (interfaces[header:InterfaceRow].interface_kind == callable_view_interface()) {
+            if (interfaces[header:InterfaceRow].entry_count != 0:UInt64 || interfaces[header:InterfaceRow].defining_module != site.publisher)
+                return no_node();
+            case interfaces[header:InterfaceRow].object_view of {
+                PublishedObjectView {
+                    val row <- selection_row, val publisher <- publisher,
+                    val defining_module <- defining_module, val declaration <- declaration,
+                    val incoming <- incoming_context, val selected <- selected_context,
+                } -> {
+                    if (publisher != site.publisher) return no_node();
+                    if (row == site.row) {
+                        if (found != no_node() || defining_module != site.defining_module ||
+                            declaration != site.declaration || incoming == 0:UInt64 || incoming > visit_used ||
+                            selected == 0:UInt64 || selected > visit_used ||
+                            !completed_callable_context(visits, incoming) ||
+                            !completed_callable_context(visits, selected)) return no_node();
+                        (found <- selected):void
+                    }
+                };
+                _ -> { return no_node() }
+            }
+        };
+        (header <- header + interfaces[header:InterfaceRow].entry_count + 1:UInt64):void
+    };
+    return if (header == past) { (found) } else { no_node() }
+}
+
+func incoming_callable_context(visits:const vector[VisitSlot, VisitId] in G, exports:const ModuleExports in G,
+    interfaces:const ModuleInterfaces in G, limits:const ObjectPrefixes in L,
+    site:const ObjectExportSite in E) -> UInt64
+    where {const owner G, const owner L, const owner E} {
+    if (site.publisher == 0:UInt64 || site.publisher > limits.visits ||
+        limits.visits > visits.length || site.row >= limits.exports ||
+        limits.exports > exports.size || site.defining_module == 0:UInt64 ||
+        site.defining_module > limits.visits || site.declaration == no_node()) return no_node();
+    if (exports[site.row].publishing_module != site.publisher ||
+        exports[site.row].origin_module != site.defining_module ||
+        exports[site.row].identity != site.declaration || exports[site.row].kind != callable_export() ||
+        exports[site.row].shape != site.shape) return no_node();
+    return case visit_at(visits, (site.publisher - 1:UInt64):VisitId) of {
+        Checked {
+            val export_first <- exports_first, val named_past <- private_past,
+            val first <- interfaces_first, val past <- interfaces_past,
+        } -> {
+            if (site.row < export_first || site.row >= named_past || named_past > limits.exports)
+                return no_node();
+            if (site.publisher == site.defining_module) return site.defining_module;
+            return published_callable_context(visits, interfaces, first, past, limits.interfaces,
+                site, limits.visits)
+        };
+        _ -> no_node()
+    }
+}
+
+func verified_scalar_ordinal(interfaces:const ModuleInterfaces in G, units:const NativeUnitRows in G,
+    limits:const ObjectPrefixes in P, header:UInt64, definition:UInt64, unit:UInt64, key_first:UInt64, key_past:UInt64,
+    functions_first:UInt64, functions_past:UInt64, interfaces_first:UInt64, interfaces_past:UInt64)
+    -> UInt64 where {const owner G, const owner P} {
+    if (unit >= limits.units || key_first >= key_past ||
+        units[unit].name_first != key_first || units[unit].name_past != key_past ||
+        units[unit].command_first >= units[unit].command_past || units[unit].command_past > limits.commands ||
+        functions_first >= functions_past || functions_past > limits.functions ||
+        definition >= functions_past - functions_first ||
+        header < interfaces_first || header >= interfaces_past || interfaces_past > limits.interfaces ||
+        !scalar_body_signature(interfaces, header, interfaces_past) || !interfaces[header:InterfaceRow].scalar_object_body)
+        return no_node();
+    val expected <- functions_first + definition;
+    return if (interfaces[header:InterfaceRow].native_function == expected) { (expected) } else { no_node() }
+}
+
+export func completed_scalar_ordinal(visits:const vector[VisitSlot, VisitId] in G, interfaces:const ModuleInterfaces in G,
+    units:const NativeUnitRows in G, limits:const ObjectPrefixes in P, module:UInt64, definition:UInt64)
+    -> UInt64 where {const owner G, const owner P} {
+    if (module == 0:UInt64 || module > limits.visits || limits.visits > visits.length ||
+        limits.units > units.size || definition == no_node()) return no_node();
+    val header <- (find_interface(interfaces, limits.interfaces, module, definition)):UInt64;
+    if (header == no_node()) return no_node();
+    return case visit_at(visits, (module - 1:UInt64):VisitId) of {
+        Checked { val first <- key_first, val past <- key_past, val primitive <- primitive_namespace,
+                  val interfaces_first <- interfaces_first, val interfaces_past <- interfaces_past,
+                  val object <- object, } -> {
+            if (!primitive) return no_node();
+            case object of {
+                CompletedVisitObject {
+                    val unit <- unit_index, val functions_first <- functions_first, val functions_past <- functions_past,
+                } -> {
+                    return verified_scalar_ordinal(interfaces, units, limits, header, definition, unit,
+                        first, past, functions_first, functions_past, interfaces_first, interfaces_past)
+                };
+                _ -> no_node()
+            }
+        };
+        _ -> no_node()
+    }
+}
+
+func callable_view_shape(shape:UInt8, executable:bool) -> bool {
+    return shape == ordinary_callable_shape() || shape == source_text_family_shape() ||
+        (!executable && shape == array_slot_callable_shape())
+}
+
+func prepare_callable_use(view:const ObjectExportSite in E, mode:ModuleSelectionMode,
+    executable:bool, native_scope:UInt64, primitive_receiver:bool, visits:const vector[VisitSlot, VisitId] in G, exports:const ModuleExports in G,
+    interfaces:const ModuleInterfaces in G, units:const NativeUnitRows in G, limits:const ObjectPrefixes in L,
+    proof:CallableUseProofs in P, row:UInt64, site:AstRow, revision:UInt64)
+    -> bool where {const owner E, const owner G, const owner L, owner P} {
+    if (!executable && mode != UseResource && mode != ReexportResource) return true;
+    val incoming <- incoming_callable_context(visits, exports, interfaces, limits, view);
+    if (!executable && incoming != view.defining_module) return true;
+    if (incoming == no_node()) return false;
+    val selected <- if (mode == ImportResource) { native_scope } else { (incoming) };
+    val ordinal <- no_node();
+    if (mode == ImportResource || incoming != view.defining_module) {
+        if (mode == ImportResource && !primitive_receiver) return false;
+        ordinal <- completed_scalar_ordinal(visits, interfaces, units, limits,
+            view.defining_module, view.declaration);
+        if (ordinal == no_node()) return false
+    };
+    proof[row] <- make CheckedCallableUse {
+        site <- site; revision <- revision; selection_row <- view.row; publisher <- view.publisher;
+        defining_module <- view.defining_module;
+        declaration <- view.declaration; incoming_context <- incoming; selected_context <- selected;
+        ordinal <- ordinal
+    };
+    return true
+}
+
+func same_callable_contexts(proof:const CallableUseProofs in P, left:UInt64, right:UInt64)
+    -> bool where {const owner P} {
+    return case proof[left] of {
+        CheckedCallableUse { val incoming <- incoming_context, val context <- selected_context, } ->
+            case proof[right] of {
+                CheckedCallableUse { val other_incoming <- incoming_context, val other_context <- selected_context, } ->
+                    incoming == other_incoming && context == other_context;
+                _ -> false
+            };
+        _ -> false
+    }
+}
+
+func imports_generic_family(selections:const CheckedSelections in F, used:UInt64) -> bool where {const owner F} {
+    for (row in 0:UInt64 .. used) {
+        if (case selections[row] of {
+            SelectedResource { val kind <- export_kind, val mode <-, } ->
+                kind == generic_callable_export() && mode == ImportResource;
+            _ -> false
+        }) return true
+    };
+    return false
+}
+
+func public_callable_origin(visits:const vector[VisitSlot, VisitId] in G, exports:const ModuleExports in G,
+    limits:const ObjectPrefixes in L, module:UInt64, declaration:UInt64) -> bool
+    where {const owner G, const owner L} {
+    if (module == 0:UInt64 || module > limits.visits || limits.visits > visits.length) return false;
+    return case visit_at(visits, (module - 1:UInt64):VisitId) of {
+        Checked { val first <- exports_first, val past <- exports_past, } -> {
+            if (first > past || past > limits.exports || limits.exports > exports.size) return false;
+            for (row in first .. past) {
+                if (exports[row:ExportRow].origin_module == module && exports[row:ExportRow].identity == declaration &&
+                    (exports[row:ExportRow].kind == callable_export() || exports[row:ExportRow].kind == generic_callable_export()))
+                    return true
+            };
+            false
+        };
+        _ -> false
+    }
+}
+
+export func prepare_callable_uses(source:const SourceBytes in S, catalog:const SourceBytes in B,
+    spellings:const SourceBytes in G, spelling_used:UInt64, selections:const CheckedSelections in F, selected_used:UInt64,
+    used:UInt64, revision:UInt64, module:UInt64, executable:bool, primitive_receiver:bool,
+    visits:const vector[VisitSlot, VisitId] in G, exports:const ModuleExports in G, interfaces:const ModuleInterfaces in G,
+    units:const NativeUnitRows in G, limits:const ObjectPrefixes in L,
+    proof:CallableUseProofs in P, work:NameWork in W, problem:UInt64 in R)
+    -> bool where {const owner S, const owner B, const owner F, const owner G, const owner L,
+                   owner P, owner W, owner R} {
+    problem <- no_node();
+    if (selected_used > selections.size || selected_used > proof.size ||
+        module == 0:UInt64 || module > limits.visits || used > work.size) return false;
+    ref view = make ObjectExportSite {
+        row <- (no_node()):ExportRow; shape <- 0:UInt8; publisher <- 0:UInt64;
+        defining_module <- 0:UInt64; declaration <- no_node()
+    };
+    val generic_receiver <- imports_generic_family(selections, selected_used);
+    val named_predecessor <- false;
+    val text_predecessor <- no_node();
+    val callable_imports <- 0:UInt64;
+    val interpretation <- UseResource;
+    for (row in 0:UInt64 .. selected_used) {
+        case selections[row] of {
+            SelectedResource {
+                val site <- site, val selected_revision <- revision, val mode <- mode,
+                val kind <- export_kind, val shape <- shape, val publisher <- publishing_module,
+                val defining_module <- defining_module, val declaration <- identity, val selection_row <- selection_row,
+            } -> {
+                if (selected_revision != revision || site >= used) return false;
+                if (mode == ImportResource && (kind == callable_export() || kind == generic_callable_export())) {
+                    callable_imports <- callable_imports + 1:UInt64;
+                    if (work[site:UInt64].receiver_import == TextPredecessorReady &&
+                        work[site:UInt64].module_selection == row) { (text_predecessor <- site:UInt64):void }
+                };
+                # The generic body's certificate excludes rebindable public
+                # dependencies. A namespace-private extension can change a
+                # helper outside that bound.
+                if (generic_receiver && defining_module != 0:UInt64 &&
+                    (kind == callable_export() || kind == generic_callable_export()) &&
+                    (mode == ImportResource || (mode == UseResource && publisher != defining_module)) &&
+                    !public_callable_origin(visits, exports, limits, defining_module, declaration)) {
+                    problem <- site:UInt64;
+                    return false
+                };
+                if (kind == callable_export() && callable_view_shape(shape, executable)) {
+                    named_predecessor <- mode == ImportResource &&
+                        (work[site:UInt64].receiver_import == NamedPredecessorReady || work[site:UInt64].receiver_import == TextPredecessorReady) &&
+                        work[site:UInt64].module_selection == row;
+                    # A predecessor call enters the defining view of this exact
+                    # import. Ordinary calls in the receiving module bind locally.
+                    interpretation <- if (named_predecessor) { UseResource } else { mode };
+                    view.row <- selection_row;
+                    view.shape <- shape;
+                    view.publisher <- publisher;
+                    view.defining_module <- defining_module;
+                    view.declaration <- declaration;
+                    if (!prepare_callable_use(view, interpretation, executable, module, primitive_receiver, visits, exports,
+                        interfaces, units, limits, proof, row, site, revision)) {
+                        problem <- site:UInt64;
+                        return false
+                    };
+                    # A repeated local spelling can name several rows of one
+                    # publisher. Preserve the selected interpretation of each.
+                    if (executable) {
+                        for (earlier in 0:UInt64 .. row) {
+                            if (compare_selected_bindings(selections, selected_used, revision, earlier, row,
+                                source, catalog, spellings, spelling_used) == RepeatedSelection &&
+                                !same_callable_contexts(proof, earlier, row)) {
+                                problem <- site:UInt64;
+                                return false
+                            }
+                        }
+                    };
+                    if (executable && mode == ImportResource && !named_predecessor &&
+                        work[site:UInt64].receiver_import != OtherReceiverResource) {
+                        (work[site:UInt64].receiver_import <- ReceiverCallablesReady):void
+                    };
+                } else { if (kind == generic_callable_export() && mode == ImportResource) {
+                    if (work[site:UInt64].receiver_import != GenericPredecessorReady ||
+                        work[site:UInt64].module_selection != row) {
+                        problem <- site:UInt64;
+                        return false
+                    }
+                } else {
+                    if (executable && mode == ImportResource) { (work[site:UInt64].receiver_import <- OtherReceiverResource):void }
+                } }
+            };
+            _ -> { return false }
+        }
+    };
+    if (text_predecessor != no_node() && callable_imports != 1:UInt64) {
+        problem <- text_predecessor;
+        return false
+    };
+    return true
+}
+
+func publish_callable_view(proof:const CallableUseProofs in P, use:UInt64, revision:UInt64,
+    interfaces:ModuleInterfaces in F, header:UInt64, selection_row:ExportRow, publisher:UInt64,
+    defining_module:UInt64, declaration:UInt64) -> bool where {const owner P, owner F} {
+    if (use >= proof.size) return false;
+    case proof[use] of {
+        CheckedCallableUse {
+            val chosen_revision <- revision, val origin <- defining_module, val method <- declaration,
+            val incoming <- incoming_context, val selected <- selected_context,
+        } -> {
+            if (chosen_revision != revision || origin != defining_module || method != declaration) return false;
+            write_object_view(interfaces, header, publisher, make PublishedObjectView {
+                selection_row <- selection_row; publisher <- publisher; defining_module <- origin;
+                declaration <- method; incoming_context <- incoming; selected_context <- selected
+            });
+            return true
+        };
+        _ -> { return false }
+    }
+}
+
+func needs_callable_view(exports:const ModuleExports in E, uses:const StagedExportUses in E,
+    proof:const CallableUseProofs in P, at:UInt64, publisher:UInt64, revision:UInt64, executable:bool)
+    -> bool where {const owner E, const owner P} {
+    val origin <- exports[at:ExportRow].origin_module;
+    return exports[at:ExportRow].kind == callable_export() &&
+        callable_view_shape(exports[at:ExportRow].shape, executable) && origin != publisher &&
+        (executable || checked_callable_context(proof, uses[at], revision) == origin)
+}
+
+export func publish_callable_views(exports:const ModuleExports in E, uses:const StagedExportUses in E,
+    proof:const CallableUseProofs in P, export_count:UInt64, export_base:UInt64, publisher:UInt64, revision:UInt64,
+    executable:bool, interfaces:ModuleInterfaces in F, first:UInt64) -> UInt64 where {const owner E, const owner P, owner F} {
+    if (export_count > exports.size || export_count > uses.size ||
+        export_count > no_node() - export_base || first > interfaces.size) return no_node();
+    val next <- first;
+    for (at in 0:UInt64 .. export_count) {
+        if (needs_callable_view(exports, uses, proof, at, publisher, revision, executable)) {
+            if (next >= interfaces.size ||
+                !publish_callable_view(proof, uses[at], revision, interfaces, next, (export_base + at):ExportRow, publisher,
+                    exports[at:ExportRow].origin_module, exports[at:ExportRow].identity)) return no_node();
+            (next <- next + 1:UInt64):void
+        }
+    };
+    return next
+}

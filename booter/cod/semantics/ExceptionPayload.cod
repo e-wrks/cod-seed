@@ -1,0 +1,269 @@
+using "./../SourceStorage.cod" SourceBytes;
+using "./../SourceAccess.cod" same_bytes;
+using "./../syntax/ParserStorage.cod" {
+    ExprNodes, no_node, syntax_first, syntax_past, ungrouped, name_syntax,
+        NameSyntax { OrdinaryName },
+    DeclarationSites, inspect_declaration, DeclarationSyntax { NominalRecord },
+    FormalSites, inspect_formal, FormalSyntax { OrdinaryFormal }, FormalMode { ValueFormal,
+        ExplicitValueFormal },
+    BindingSites, inspect_binding, BindingSyntax { TypedBinding },
+    first_sequence_entry, SequenceSyntax { FormalSequence },
+    CatchSites, inspect_catch_binding, FieldSelectionSites, inspect_field_selection,
+};
+using "./NameResolution.cod" {
+    NameBindings, NameWork, record_type, exception_binding, formal_binding
+};
+using "./../graph/ModuleExports.cod" SelectedExports;
+using "./../graph/ModuleExportStorage.cod" {
+    InterfaceRow, ModuleInterfaces, find_interface, AggregateStorage { UnprovedAggregate },
+    InterfacePayload { CheckedExceptionFields }
+};
+using "./AggregateSchemas.cod" AggregateFacts;
+using "./ExceptionTypes.cod" { ExceptionType, resolve_exception_type, resolve_exception_loan, exception_schema, exception_payload_width };
+using "./DeclarationTypes.cod" { DeclaredType, describe_type };
+
+export data PayloadField { first:UInt64, past:UInt64, value_type:DeclaredType, readonly:bool, }
+export array PayloadFields[UInt64]:PayloadField;
+
+export data PayloadSchema { count:UInt64, local_first:UInt64, imported_header:UInt64, }
+export data CaughtFieldUse =
+    NoCaughtField {} |
+    CaughtField {
+        binding:UInt64, receiver:UInt64, nominal:ExceptionType, ordinal:UInt64, value_type:DeclaredType, readonly:bool,
+    };
+export array CaughtFieldUses[UInt64]:CaughtFieldUse;
+
+export func unknown_exception_field() -> UInt8 { return 51:UInt8 }
+
+func local_field_count(work:const NameWork in W, first:UInt64, tail:UInt64, limit:UInt64) -> UInt64
+    where {const owner W} {
+    if (first == no_node()) return if (tail == no_node()) { 0:UInt64 } else { no_node() };
+    val field <- first;
+    for (index in 0:UInt64 .. limit) {
+        if (field >= limit) return no_node();
+        if (field == tail) return index + 1:UInt64;
+        field <- work[field].next;
+    };
+    return no_node();
+}
+
+func local_schema(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, work:const NameWork in W,
+                  record:UInt64, first:UInt64, used:UInt64, revision:UInt64, fields:PayloadFields in F)
+    -> bool where {const owner N, const owner B, const owner E, const owner W, owner F} {
+    val at <- first;
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <-
+        ValueFormal; };
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <-
+            no_node(); readonly <- false;
+    };
+    ref value_type = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node(); };
+    for (index in 0:UInt64 .. fields.size) {
+        if (inspect_formal(nodes, revision, record, at, formal) != OrdinaryFormal ||
+            (formal.mode != ValueFormal && formal.mode != ExplicitValueFormal) ||
+            inspect_binding(nodes, revision, at, formal.binding, binding) != TypedBinding ||
+            binding.owner_name != no_node()) return false;
+        if (!describe_type(nodes, names, selected, binding.annotation, 0:UInt64, revision, used, value_type) ||
+            exception_payload_width(value_type.kind) == 0:UInt64) return false;
+        fields[index] <- make PayloadField {
+            first <- syntax_first(nodes, used, binding.name); past <- syntax_past(nodes, used, binding.name);
+            value_type <- value_type; readonly <- binding.readonly
+        };
+        (at <- work[at].next):void;
+    };
+    return at == no_node();
+}
+
+func imported_schema(interfaces:const ModuleInterfaces in I, head:UInt64, spelling_used:UInt64,
+    fields:PayloadFields in F)
+    -> bool where {const owner I, owner F} {
+    val first <- head + 1:UInt64;
+    val kind <- 0:UInt8;
+    ref value_type = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
+    for (row in first .. first + fields.size) {
+        if ((interfaces[row:InterfaceRow].field_mode != ValueFormal &&
+            interfaces[row:InterfaceRow].field_mode != ExplicitValueFormal) ||
+            interfaces[row:InterfaceRow].interface_kind != 0:UInt8 || interfaces[row:InterfaceRow].target_readonly > 1:UInt8 ||
+                interfaces[row:InterfaceRow].name_first >= interfaces[row:InterfaceRow].name_past ||
+            interfaces[row:InterfaceRow].name_past > spelling_used) return false;
+        kind <- interfaces[row:InterfaceRow].value_kind;
+        if (exception_payload_width(kind) == 0:UInt64) return false;
+        value_type.kind <- kind;
+        value_type.defining_module <- interfaces[row:InterfaceRow].type_module;
+        value_type.identity <- interfaces[row:InterfaceRow].type_identity;
+        fields[row - first] <- make PayloadField {
+            first <- interfaces[row:InterfaceRow].name_first; past <- interfaces[row:InterfaceRow].name_past;
+            value_type <- value_type;
+            readonly <- interfaces[row:InterfaceRow].target_readonly != 0:UInt8
+        };
+    };
+    return true;
+}
+
+export func select_payload_field(source:const SourceBytes in S, first:UInt64, past:UInt64,
+    names:const SourceBytes in N,
+                  fields:const PayloadFields in F) -> UInt64
+    where {const owner S, const owner N, const owner F} {
+    for (index in 0:UInt64 .. fields.size) {
+        if (same_bytes(source, first, past, names, fields[index].first,
+            fields[index].past)) return index;
+    };
+    return no_node();
+}
+
+export func find_payload_schema(nodes:const ExprNodes in N, work:const NameWork in W,
+                                aggregates:const AggregateFacts in F,
+                                    interfaces:const ModuleInterfaces in I,
+                                published:UInt64, type:const ExceptionType in T, module:UInt64, used:UInt64,
+                                    revision:UInt64,
+                                schema:PayloadSchema in R) -> bool
+    where {const owner N, const owner W, const owner F, const owner I, const owner T, owner R} {
+    if (type.defining_module == 0:UInt64 || used > work.size) return false;
+    if (type.defining_module == module) {
+        val record <- type.declaration;
+        ref declaration = make DeclarationSites {
+            name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <-
+                no_node();
+            index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false;
+        };
+        if (record >= aggregates.size || aggregates[record].storage == UnprovedAggregate ||
+            inspect_declaration(nodes, revision, used, record, declaration) != NominalRecord ||
+            !first_sequence_entry(nodes, revision, record, declaration.entries, FormalSequence,
+                schema.local_first))
+            return false;
+        schema.count <- local_field_count(work, schema.local_first, declaration.entries, record);
+        schema.imported_header <- no_node();
+        return schema.count != no_node()
+    };
+    val header <- (find_interface(interfaces, published, type.defining_module, type.declaration)):UInt64;
+    if (header == no_node() || interfaces[header:InterfaceRow].interface_kind != record_type() ||
+        !(case interfaces[header:InterfaceRow].payload of { CheckedExceptionFields -> true; _ -> false }) ||
+        interfaces[header:InterfaceRow].exception_schema != exception_schema(type)) return false;
+    schema.count <- interfaces[header:InterfaceRow].entry_count;
+    schema.imported_header <- header;
+    return true
+}
+
+export func read_payload_schema(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, work:const NameWork in W,
+                                interfaces:const ModuleInterfaces in I, spelling_used:UInt64,
+                                    type:const ExceptionType in T,
+                                used:UInt64, revision:UInt64, schema:const PayloadSchema in Q,
+                                    fields:PayloadFields in F)
+    -> bool where {const owner N, const owner B, const owner E, const owner W, const owner I, const owner T,
+        const owner Q, owner F} {
+    if (fields.size != schema.count) return false;
+    if (schema.imported_header == no_node())
+        return local_schema(nodes, names, selected, work, type.declaration, schema.local_first, used,
+            revision, fields);
+    return imported_schema(interfaces, schema.imported_header, spelling_used, fields)
+}
+
+func describe_exception_receiver(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, receiver:UInt64, module:UInt64, used:UInt64,
+    revision:UInt64, type:ExceptionType in T, access:CatchSites in X) -> UInt64
+    where {const owner N, const owner B, const owner E, owner T, owner X} {
+    val name <- ungrouped(nodes, revision, used, receiver);
+    if (name_syntax(nodes, used, name) != OrdinaryName) return no_node();
+    val declaration <- names[name].declaration;
+    if (names[name].kind == exception_binding()) {
+        if (inspect_catch_binding(nodes, revision, used, declaration, access) &&
+            resolve_exception_type(nodes, names, selected, access.annotation, module, used, revision, type) &&
+            type.defining_module != 0:UInt64) return declaration;
+        return no_node()
+    };
+    if (names[name].kind != formal_binding()) return no_node();
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal };
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    if (inspect_formal(nodes, revision, used, declaration, formal) != OrdinaryFormal ||
+        inspect_binding(nodes, revision, used, formal.binding, binding) != TypedBinding ||
+        !resolve_exception_loan(nodes, names, selected, binding, formal.mode, module, used, revision, type))
+        return no_node();
+    access.readonly <- true;
+    return declaration
+}
+
+func prepare_caught_field(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:const NameBindings in B, work:const NameWork in W, selected:const SelectedExports in E,
+    aggregates:const AggregateFacts in A, spellings:const SourceBytes in P, spelling_used:UInt64,
+    interfaces:const ModuleInterfaces in I, published:UInt64, uses:CaughtFieldUses in F,
+    type:const ExceptionType in T, readonly:bool, at:UInt64, binding:UInt64, receiver:UInt64, field:UInt64,
+    module:UInt64, used:UInt64, revision:UInt64) -> UInt8
+    where {const owner S, const owner N, const owner B, const owner W, const owner E, const owner A,
+        const owner P, const owner I, owner F, const owner T} {
+    ref schema = make PayloadSchema { count <- 0:UInt64; local_first <- no_node(); imported_header <- no_node() };
+    if (!find_payload_schema(nodes, work, aggregates, interfaces, published, type, module, used, revision, schema))
+        return unknown_exception_field();
+    ref fields = make PayloadFields(schema.count, make PayloadField {
+        first <- 0:UInt64; past <- 0:UInt64;
+        value_type <- make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node(); };
+        readonly <- false
+    });
+    if (!read_payload_schema(nodes, names, selected, work, interfaces, spelling_used, type, used, revision,
+        schema, fields))
+        return unknown_exception_field();
+    val name_first <- syntax_first(nodes, used, field);
+    val name_past <- syntax_past(nodes, used, field);
+    val ordinal <- if (schema.imported_header == no_node()) {
+        select_payload_field(source, name_first, name_past, source, fields)
+    } else { select_payload_field(source, name_first, name_past, spellings, fields) };
+    if (ordinal == no_node()) return unknown_exception_field();
+    uses[at] <- make CaughtField {
+        binding <- binding; receiver <- receiver; nominal <- type; ordinal <- ordinal; value_type <- fields[ordinal].value_type;
+        readonly <- readonly || fields[ordinal].readonly;
+    };
+    return 0:UInt8
+}
+
+export func first_caught_field(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, module:UInt64, used:UInt64, revision:UInt64)
+    -> UInt64 where {const owner N, const owner B, const owner E} {
+    ref selection = make FieldSelectionSites { receiver <- no_node(); field <- no_node(); };
+    ref type = make ExceptionType { defining_module <- 0:UInt64; declaration <- no_node(); checked <- false };
+    ref access = make CatchSites { name <- no_node(); annotation <- no_node(); readonly <- false };
+    for (at in 0:UInt64 .. used) {
+        if (inspect_field_selection(nodes, revision, used, at, selection) &&
+            describe_exception_receiver(nodes, names, selected, selection.receiver, module,
+                used, revision, type, access) != no_node()) return at
+    };
+    return no_node()
+}
+
+export func prepare_caught_fields(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:const NameBindings in B,
+                                  work:const NameWork in W, selected:const SelectedExports in E,
+                                      aggregates:const AggregateFacts in A,
+                                  spellings:const SourceBytes in P, spelling_used:UInt64,
+                                      interfaces:const ModuleInterfaces in I, published:UInt64,
+                                  uses:CaughtFieldUses in F, failed:UInt64 in R, module:UInt64, used:UInt64,
+                                      revision:UInt64)
+    -> UInt8 where {const owner S, const owner N, const owner B, const owner W, const owner E,
+        const owner A,
+                 const owner P, const owner I, owner F, owner R} {
+    if (used > uses.size || used > names.size ||
+        spelling_used > spellings.size)
+        return unknown_exception_field();
+    ref selection = make FieldSelectionSites { receiver <- no_node(); field <- no_node(); };
+    ref type = make ExceptionType { defining_module <- 0:UInt64; declaration <- no_node(); checked <- false };
+    ref access = make CatchSites { name <- no_node(); annotation <- no_node(); readonly <- false };
+    val binding <- no_node();
+    val diagnostic <- 0:UInt8;
+    for (at in 0:UInt64 .. used) {
+        if (inspect_field_selection(nodes, revision, used, at, selection)) {
+            binding <- describe_exception_receiver(nodes, names, selected, selection.receiver,
+                module, used, revision, type, access);
+            if (binding != no_node()) {
+                diagnostic <- prepare_caught_field(source, nodes, names, work, selected, aggregates,
+                    spellings, spelling_used,
+                                                   interfaces, published, uses, type, access.readonly, at, binding,
+                                                   ungrouped(nodes, revision, used, selection.receiver),
+                                                   selection.field, module, used, revision);
+                if (diagnostic != 0:UInt8) { failed <- at; return diagnostic }
+            } else {};
+        } else {};
+    };
+    return 0:UInt8
+}

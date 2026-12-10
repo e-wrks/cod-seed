@@ -1,0 +1,252 @@
+using "reuse/vector" vector;
+using "std:text-storage" { utf8_size, utf8_byte };
+using "./../SourceStorage.cod" { SourceBytes, SourceLines, SourcePosition };
+using "./../SourceAccess.cod" locate_source_position;
+using "./../NativeDiagnostics.cod" { DiagnosticDestination, report_text_note };
+using "./../syntax/ParserStorage.cod" { ExprNodes, no_node, syntax_first, syntax_past, function_kind_mask, procedure_kind_mask };
+using "./ModuleIndex.cod" { VisitSlot, VisitId, CanonicalKeyRange, published_module_key };
+using "./ModuleExportStorage.cod" { ModuleInterfaces, InterfaceRow, find_interface,
+    InterfacePayload { RecipeApplication, RecipeCallableKind, RecipeTypeParameter, RecipeNominal, RecipeBuiltin } };
+using "./../semantics/GenericTypes.cod" {
+    TypeKeys, TypeCategory, type_argument_ordinal, constructor_result_row,
+    TypeCategory { ScalarType, BitsNominal, NonBitsNominal, CallableKindArgument },
+};
+using "./../semantics/NameResolution.cod" {
+    builtin_u8, builtin_u32, builtin_u64, builtin_i32, builtin_i64, builtin_f32, builtin_f64,
+    builtin_bool, builtin_string, builtin_c_string, builtin_void,
+};
+using "./../semantics/OperandChecking.cod" ConstructorAlternatives;
+
+data ApplicationText {
+    first:UInt64, past:UInt64, term:UInt64, offset:UInt64, arguments:UInt64, arity:UInt64,
+}
+
+func copy_part(output:SourceBytes in O, target:UInt64,
+    input:const SourceBytes in S, first:UInt64, past:UInt64) -> UInt64
+    where {owner O, const owner S} {
+    if (first > past || past > input.size || target == no_node() || past - first >= no_node() - target) return no_node();
+    val next <- target + (past - first);
+    if (output.size != 0:UInt64) {
+        if (next > output.size) return no_node();
+        for (i in first .. past) { (output[target + (i - first)] <- input[i]):void }
+    };
+    return next
+}
+
+func write_text(output:SourceBytes in O, target:UInt64, value:const String in S) -> UInt64
+    where {owner O, const owner S} {
+    val length <- utf8_size(value);
+    if (target == no_node() || length >= no_node() - target) return no_node();
+    val next <- target + length;
+    if (output.size != 0:UInt64) {
+        if (next > output.size) return no_node();
+        for (i in 0:UInt64 .. length) { (output[target + i] <- utf8_byte(value, i)):void }
+    };
+    return next
+}
+
+func write_scalar_name(output:SourceBytes in O, target:UInt64, kind:UInt8) -> UInt64 where {owner O} {
+    if (kind == builtin_u8()) return write_text(output, target, "UInt8");
+    if (kind == builtin_u32()) return write_text(output, target, "UInt32");
+    if (kind == builtin_u64()) return write_text(output, target, "UInt64");
+    if (kind == builtin_i32()) return write_text(output, target, "Int32");
+    if (kind == builtin_i64()) return write_text(output, target, "Int64");
+    if (kind == builtin_f32()) return write_text(output, target, "Float32");
+    if (kind == builtin_f64()) return write_text(output, target, "Float64");
+    if (kind == builtin_bool()) return write_text(output, target, "bool");
+    if (kind == builtin_string()) return write_text(output, target, "String");
+    if (kind == builtin_c_string()) return write_text(output, target, "CString");
+    if (kind == builtin_void()) return write_text(output, target, "void");
+    return no_node()
+}
+
+func write_mode(output:SourceBytes in O, at:UInt64, mode:UInt8) -> UInt64 where {owner O} {
+    if (mode <= 1:UInt8) return at;
+    if (mode == 2:UInt8) return write_text(output, at, "ref ");
+    if (mode == 4:UInt8) return write_text(output, at, "ptr ");
+    return no_node()
+}
+
+func write_callable_kind(output:SourceBytes in O, at:UInt64, kind:UInt8) -> UInt64 where {owner O} {
+    if (kind == function_kind_mask()) return write_text(output, at, "func");
+    if (kind == procedure_kind_mask()) return write_text(output, at, "proc");
+    return no_node()
+}
+
+func write_interface_name(output:SourceBytes in O, at:UInt64, text:const SourceBytes in S,
+    rows:const ModuleInterfaces in I, limit:UInt64, module:UInt64, id:UInt64)
+    -> UInt64 where {owner O, const owner S, const owner I} {
+    val row <- (find_interface(rows, limit, module, id)):UInt64;
+    if (row >= limit) return no_node();
+    val first <- rows[row:InterfaceRow].name_first;
+    val past <- rows[row:InterfaceRow].name_past;
+    if (first == past) return no_node();
+    return copy_part(output, at, text, first, past)
+}
+
+func write_nominal_name(output:SourceBytes in O, at:UInt64, source:const SourceBytes in S,
+    local:const ModuleInterfaces in L, local_count:UInt64, spellings:const SourceBytes in G,
+    published:const ModuleInterfaces in G, published_count:UInt64, module:UInt64, defining:UInt64, id:UInt64)
+    -> UInt64 where {owner O, const owner S, const owner L, const owner G} {
+    if (defining == module) return write_interface_name(output, at, source, local, local_count, defining, id);
+    return write_interface_name(output, at, spellings, published, published_count, defining, id)
+}
+
+func write_substitution(output:SourceBytes in O, at:UInt64, mode:UInt8, values:const TypeKeys in V, ordinal:UInt64,
+    source:const SourceBytes in S, local:const ModuleInterfaces in L, local_count:UInt64,
+    spellings:const SourceBytes in G, published:const ModuleInterfaces in G, published_count:UInt64, module:UInt64)
+    -> UInt64 where {owner O, const owner V, const owner S, const owner L, const owner G} {
+    const ref selected = values[ordinal];
+    if (selected.category == (CallableKindArgument:TypeCategory)) return write_callable_kind(output, at, selected.identity:UInt8);
+    val start <- write_mode(output, at, if (mode == 0:UInt8) { (selected.mode) } else { mode });
+    if (selected.category == (ScalarType:TypeCategory)) return write_scalar_name(output, start, selected.type_kind);
+    if (selected.category == (BitsNominal:TypeCategory) || selected.category == (NonBitsNominal:TypeCategory)) {
+        return write_nominal_name(output, start, source, local, local_count, spellings, published, published_count,
+            module, selected.module, selected.identity)
+    };
+    return no_node()
+}
+
+func write_type_arguments(output:SourceBytes in O, recipes:const ModuleInterfaces in I,
+    values:const TypeKeys in V, source:const SourceBytes in S, local:const ModuleInterfaces in L, local_count:UInt64,
+    spellings:const SourceBytes in G, published:const ModuleInterfaces in G, published_count:UInt64,
+    module:UInt64, count:UInt64, text:ApplicationText in T) -> bool
+    where {owner O, const owner I, const owner V, const owner S, const owner L, const owner G, owner T} {
+    val term <- no_node();
+    val slot <- no_node();
+    val start <- no_node();
+    for (i in 0:UInt64 .. count) {
+        term <- text.term;
+        if (term >= text.past) return false;
+        text.term <- term + 1:UInt64;
+        text.offset <- write_text(output, text.offset, if (i == 0:UInt64) { "[" } else { ", " });
+        case recipes[term:InterfaceRow].payload of {
+            RecipeBuiltin { val kind <-, val mode <-, } -> {
+                start <- write_mode(output, text.offset, mode);
+                (text.offset <- write_scalar_name(output, start, kind)):void
+            };
+            RecipeCallableKind { val kind <-, } -> {
+                (text.offset <- write_callable_kind(output, text.offset, kind)):void
+            };
+            RecipeTypeParameter { val binder <-, val mode <-, } -> {
+                slot <- type_argument_ordinal(recipes, text.first, text.past, binder);
+                if (slot >= text.arity) return false;
+                (text.offset <- write_substitution(output, text.offset, mode, values, text.arguments + slot,
+                    source, local, local_count, spellings, published, published_count, module)):void
+            };
+            RecipeNominal { val defining_module <-, val declaration <-, val mode <-, } -> {
+                start <- write_mode(output, text.offset, mode);
+                (text.offset <- write_nominal_name(output, start, source, local, local_count,
+                    spellings, published, published_count, module, defining_module, declaration)):void
+            };
+            RecipeApplication { val defining_module <-, val declaration <-, val arguments <-, val mode <-, } -> {
+                start <- write_mode(output, text.offset, mode);
+                text.offset <- write_nominal_name(output, start, source, local, local_count,
+                    spellings, published, published_count, module, defining_module, declaration);
+                if (text.offset == no_node() ||
+                    !write_type_arguments(output, recipes, values, source, local, local_count,
+                        spellings, published, published_count, module, arguments, text)) return false
+            };
+            _ -> { return false }
+        };
+        if (text.offset == no_node()) return false
+    };
+    if (count != 0:UInt64) { (text.offset <- write_text(output, text.offset, "]")):void };
+    return text.offset != no_node()
+}
+
+func render_alternative(output:SourceBytes in O, source:const SourceBytes in S, written_first:UInt64, written_past:UInt64,
+    keys:const SourceBytes in G, defining_path:const CanonicalKeyRange in K,
+    recipes:const ModuleInterfaces in I, member:UInt64, term:UInt64, count:UInt64,
+    text:ApplicationText in T, values:const TypeKeys in V, local:const ModuleInterfaces in L, local_count:UInt64,
+    published:const ModuleInterfaces in G, published_count:UInt64, spellings:const SourceBytes in G,
+    module:UInt64, defining:UInt64) -> UInt64
+    where {owner O, const owner S, const owner G, const owner K, const owner I, owner T, const owner V, const owner L} {
+    const val prefix <- write_text(output, 0:UInt64, "candidate member `");
+    text.offset <- copy_part(output, prefix, source, written_first, written_past);
+    text.term <- term;
+    if (!write_type_arguments(output, recipes, values, source, local, local_count, spellings, published,
+        published_count, module, count, text)) return no_node();
+    if (defining == module) return write_text(output, text.offset, "`");
+    text.offset <- write_text(output, text.offset, "` (canonical `");
+    text.offset <- copy_part(output, text.offset, keys, defining_path.first, defining_path.past);
+    text.offset <- write_text(output, text.offset, "::");
+    text.offset <- write_nominal_name(output, text.offset, source, local, local_count,
+        spellings, published, published_count, module, defining, member);
+    text.term <- term;
+    if (!write_type_arguments(output, recipes, values, source, local, local_count, spellings, published,
+        published_count, module, count, text)) return no_node();
+    return write_text(output, text.offset, "`)")
+}
+
+proc report_one_alternative(source:const SourceBytes in S, nodes:const ExprNodes in N, used:UInt64,
+    written:UInt64, position:const SourcePosition in P, handle diagnostic:DiagnosticDestination in D, finding:UInt64,
+    keys:const SourceBytes in G, key_first:UInt64, key_past:UInt64, defining_path:const CanonicalKeyRange in K,
+    alternatives:const ConstructorAlternatives in A, choice:UInt64,
+    recipes:const ModuleInterfaces in I, recipe_count:UInt64, values:const TypeKeys in V,
+    local:const ModuleInterfaces in L, local_count:UInt64, published:const ModuleInterfaces in G, published_count:UInt64,
+    spellings:const SourceBytes in G, module:UInt64, defining:UInt64) -> bool
+    where {const owner S, const owner N, const owner P, owner D, const owner G, const owner K, const owner A,
+        const owner I, const owner V, const owner L} {
+    const ref alternative = alternatives[choice];
+    val method <- alternative.method;
+    if (method >= recipe_count || alternative.arguments > values.size ||
+        alternative.arity > values.size - alternative.arguments) return true;
+    val first <- method + 1:UInt64;
+    val past <- first + recipes[method:InterfaceRow].entry_count;
+    val result <- constructor_result_row(recipes, first, past);
+    if (result >= past || result + 1:UInt64 >= past) return true;
+    val term <- result + 1:UInt64;
+    val member <- no_node();
+    val count <- 0:UInt64;
+    case recipes[term:InterfaceRow].payload of {
+        RecipeApplication { val defining_module <-, val declaration <-, val arguments <-, } | defining_module == defining -> {
+            member <- declaration;
+            (count <- arguments):void
+        };
+        _ -> { return true }
+    };
+    ref state = make ApplicationText {
+        first <- first; past <- past; term <- term + 1:UInt64; offset <- 0:UInt64;
+        arguments <- alternative.arguments; arity <- alternative.arity
+    };
+    ref empty = make SourceBytes(0:UInt64, 0:UInt8);
+    val written_first <- syntax_first(nodes, used, written);
+    val written_past <- syntax_past(nodes, used, written);
+    val size <- render_alternative(empty, source, written_first, written_past, keys, defining_path,
+        recipes, member, term + 1:UInt64, count, state, values, local, local_count, published,
+        published_count, spellings, module, defining);
+    if (size == no_node()) return true;
+    ref message = make SourceBytes(size, 0:UInt8);
+    if (render_alternative(message, source, written_first, written_past, keys, defining_path,
+        recipes, member, term + 1:UInt64, count, state, values, local, local_count, published,
+        published_count, spellings, module, defining) != size) return false;
+    return report_text_note(diagnostic, finding, keys, key_first, key_past, message, position.line, position.column)
+}
+
+export proc report_constructor_alternatives(source:const SourceBytes in S, lines:const SourceLines in S,
+    nodes:const ExprNodes in N, used:UInt64, at:UInt64, written:UInt64, handle diagnostic:DiagnosticDestination in D,
+    finding:UInt64, visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64,
+    keys:const SourceBytes in G, key_used:UInt64, key_first:UInt64, key_past:UInt64, spellings:const SourceBytes in G,
+    local:const ModuleInterfaces in L, local_count:UInt64, published:const ModuleInterfaces in G, published_count:UInt64,
+    module:UInt64, defining:UInt64, values:const TypeKeys in V, alternatives:const ConstructorAlternatives in A)
+    -> bool where {const owner S, const owner N, owner D, const owner G, const owner L, const owner V, const owner A} {
+    ref path = make CanonicalKeyRange { first <- key_first; past <- key_past };
+    if (defining != module && !published_module_key(visits, visit_count, key_used, defining, path)) return false;
+    ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
+    locate_source_position(source, lines, syntax_first(nodes, used, at), position);
+    for (choice in 0:UInt64 .. alternatives.size) {
+        if (alternatives[choice].competing && alternatives[choice].method != no_node()) {
+            if (defining == module) {
+                if (!report_one_alternative(source, nodes, used, written, position, diagnostic, finding,
+                    keys, key_first, key_past, path, alternatives, choice, local, local_count, values,
+                    local, local_count, published, published_count, spellings, module, defining)) return false
+            } else {
+                if (!report_one_alternative(source, nodes, used, written, position, diagnostic, finding,
+                    keys, key_first, key_past, path, alternatives, choice, published, published_count, values,
+                    local, local_count, published, published_count, spellings, module, defining)) return false
+            }
+        }
+    };
+    return true
+}

@@ -1,0 +1,217 @@
+using "cod/lang" Reuse;
+using "reuse/vector" { Offers, SavedExtent };
+using "./SourceStorage.cod" SourceBytes;
+using "./SourceAccess.cod" same_bytes;
+
+export type StringId =: UInt64
+export type StringBucket =: UInt64
+
+export data StringSpan { first:UInt64, past:UInt64, }
+export data StringEntry { first:UInt64, past:UInt64, hash:UInt64, }
+export array StringEntries[StringId]:StringEntry;
+export array StringBuckets[UInt64]:StringId;
+
+region StringTablePlacement { ref reuser:Reuse }
+export type StringTableStore = StringTablePlacement;
+
+export data StringTable[owner G:StringTablePlacement] {
+    const ref reuser:Reuse,
+    ref bytes:SourceBytes,
+    raw ref entries:StringEntries,
+    ref buckets:StringBuckets,
+    used:UInt64,
+    count:UInt64,
+    limit:UInt64,
+}
+
+export func no_string() -> StringId { return 18446744073709551615:StringId }
+
+export func text_hash(source:const SourceBytes in S, first:UInt64, past:UInt64) -> UInt64 where {const owner S} {
+    val hash <- 0:UInt64;
+    for (index in first .. past) {
+        # Keep the checked multiply in range. Exact bytes settle collisions.
+        (hash <- (hash * 131:UInt64 + (source[index]:UInt64) + 1:UInt64) % 72057594037927936:UInt64):void
+    };
+    return hash
+}
+
+func matching_entry(table:const StringTable in G, id:StringId, source:const SourceBytes in S,
+    first:UInt64, past:UInt64, hash:UInt64) -> bool where {const owner G, const owner S} {
+    if ((id:UInt64) >= table.count) return false;
+    ref entry = table.entries[id] : ref const StringEntry in G;
+    return entry.hash == hash && same_bytes(table.bytes, entry.first, entry.past, source, first, past)
+}
+
+func string_bucket(table:const StringTable in G, source:const SourceBytes in S,
+    first:UInt64, past:UInt64, hash:UInt64) -> UInt64 where {const owner G, const owner S} {
+    val capacity <- table.buckets.size;
+    if (capacity == 0:UInt64) return 0:UInt64;
+    val slot <- hash % capacity;
+    val id <- no_string();
+    for (probe in 0:UInt64 .. capacity) {
+        id <- table.buckets[slot];
+        if (id == no_string()) return slot;
+        if (matching_entry(table, id, source, first, past, hash)) return slot;
+        (slot <- (slot + 1:UInt64) % capacity):void
+    };
+    return capacity
+}
+
+export func path_bucket(table:const StringTable in G, source:const SourceBytes in S,
+    length:UInt64, hash:UInt64) -> StringBucket where {const owner G, const owner S} {
+    return string_bucket(table, source, 0:UInt64, length, hash):StringBucket
+}
+
+export func string_span(table:const StringTable in G, id:StringId, span:StringSpan in S)
+    -> bool where {const owner G, owner S} {
+    if ((id:UInt64) >= table.count) return false;
+    ref entry = table.entries[id] : ref const StringEntry in G;
+    span.first <- entry.first;
+    span.past <- entry.past;
+    return true
+}
+
+func growing_extent(current:UInt64, required:UInt64) -> UInt64 {
+    if (current >= required) return current;
+    if (current <= 9223372036854775807:UInt64 && current * 2:UInt64 > required) return current * 2:UInt64;
+    return required
+}
+
+func published_entry_hash(table:const StringTable in G, id:StringId) -> UInt64 where {const owner G} {
+    ref entry = table.entries[id] : ref const StringEntry in G;
+    return entry.hash
+}
+
+func vacant_bucket(buckets:const StringBuckets in G, hash:UInt64) -> UInt64 where {const owner G} {
+    val capacity <- buckets.size;
+    val slot <- hash % capacity;
+    for (probe in 0:UInt64 .. capacity) {
+        if (buckets[slot] == no_string()) return slot;
+        (slot <- (slot + 1:UInt64) % capacity):void
+    };
+    return capacity
+}
+
+export proc intern_string(table:StringTable in G, source:const SourceBytes in S,
+    first:UInt64, past:UInt64) -> StringId where {owner G, const owner S} {
+    if (first > past || past > source.size) return no_string();
+    val hash <- if (table.buckets.size == 0:UInt64) { 0:UInt64 } else { text_hash(source, first, past) };
+    val slot <- string_bucket(table, source, first, past, hash);
+    if (slot < table.buckets.size && table.buckets[slot] != no_string()) return table.buckets[slot];
+    return insert_string_miss(table, source, first, past, hash, slot)
+}
+
+proc claim_counted(manager:Offers in G, count:UInt64) -> raw ptr A in G where {A, owner G} {
+    case manager.donor:A(count) of {
+        null -> {};
+        raw ptr fitted -> {
+            if (fitted.prefix.nbytes == 0:UInt64 && fitted.leftover.nbytes == 0:UInt64) {
+                (manager.donor = null in G):void;
+                return fitted
+            }
+        }
+    };
+    case manager.retired of {
+        null -> { return null in G };
+        ref previous:SavedExtent in G -> {
+            case previous.span:A(count) of {
+                null -> { return null in G };
+                raw ptr fitted -> {
+                    if (fitted.prefix.nbytes != 0:UInt64 || fitted.leftover.nbytes != 0:UInt64) return null in G;
+                    (manager.retired = null in G):void;
+                    return fitted
+                }
+            }
+        }
+    }
+}
+
+proc submit_retirement(manager:Offers in G, pending:SavedExtent in G) -> void where {owner G} {
+    (manager.retired = pending):void
+}
+
+# The caller retains a miss for these same bytes and the unchanged table.
+export proc insert_string_miss(table:StringTable in G, source:const SourceBytes in S,
+    first:UInt64, past:UInt64, saved_hash:UInt64, saved_bucket:UInt64) -> StringId where {owner G, const owner S} {
+    if (table.count >= table.limit || table.count >= 4611686018427387903:UInt64) return no_string();
+    val count <- table.count + 1:UInt64;
+    val length <- past - first;
+    if (length >= 9223372036854775807:UInt64 - table.used) return no_string();
+    val required <- table.used + length + 1:UInt64;
+    val bucket_capacity <- table.buckets.size;
+    val hash <- if (bucket_capacity == 0:UInt64) { text_hash(source, first, past) } else { saved_hash };
+
+    const ref manager = table.reuser;
+    const val retaining <- case manager of {
+        ref offered:Offers in G -> { true };
+        _ -> { false }
+    };
+    ptr retired_bytes:SavedExtent in G = null in G;
+    ptr retired_entries:SavedExtent in G = null in G;
+    ptr retired_buckets:SavedExtent in G = null in G;
+    ref bytes = table.bytes;
+    ref entries = table.entries;
+    ref buckets = table.buckets;
+    const val grow_bytes <- bytes.size < required;
+    const val grow_entries <- entries.size < count;
+    const val grow_buckets <- bucket_capacity < count * 2:UInt64;
+    if (grow_bytes) {
+        if (retaining) {
+            const ref previous_bytes = make SavedExtent in G { span = table.bytes:raw ptr void in G };
+            (retired_bytes = previous_bytes):void
+        };
+        (bytes = make SourceBytes(growing_extent(bytes.size, required), 0:UInt8) in G by table.reuser):void;
+        for (index in 0:UInt64 .. table.used) { (bytes[index] <- table.bytes[index]):void };
+    };
+    if (grow_entries) {
+        if (retaining) {
+            const ref previous_entries = make SavedExtent in G { span = table.entries:raw ptr void in G };
+            (retired_entries = previous_entries):void
+        };
+        (entries = make StringEntries(growing_extent(entries.size, count), raw) in G by table.reuser):void;
+        for (index in 0:UInt64 .. table.count) {
+            (entries[index:StringId] <- table.entries[index:StringId] : ref const StringEntry in G):void
+        };
+    };
+    val slot <- saved_bucket;
+    if (grow_buckets) {
+        if (retaining) {
+            const ref previous_buckets = make SavedExtent in G { span = table.buckets:raw ptr void in G };
+            (retired_buckets = previous_buckets):void
+        };
+        (buckets = make StringBuckets(growing_extent(bucket_capacity, count * 2:UInt64), no_string()) in G by table.reuser):void;
+        for (index in 0:UInt64 .. table.count) {
+            (buckets[vacant_bucket(buckets, published_entry_hash(table, index:StringId))] <- index:StringId):void
+        };
+        (slot <- vacant_bucket(buckets, hash)):void
+    };
+
+    for (index in 0:UInt64 .. length) { (bytes[table.used + index] <- source[first + index]):void };
+    bytes[required - 1:UInt64] <- 0:UInt8;
+    val id <- table.count:StringId;
+    entries[id] <- make StringEntry { first <- table.used; past <- required - 1:UInt64; hash <- hash; };
+    buckets[slot] <- id;
+    table.bytes = bytes;
+    (table.entries = entries):void;
+    table.buckets = buckets;
+    table.used <- required;
+    table.count <- count;
+    case manager of {
+        ref offered:Offers in G -> {
+            case retired_bytes of {
+                ref prepared:SavedExtent in G -> { submit_retirement(offered, prepared) };
+                null -> {}
+            };
+            case retired_entries of {
+                ref prepared:SavedExtent in G -> { submit_retirement(offered, prepared) };
+                null -> {}
+            };
+            case retired_buckets of {
+                ref prepared:SavedExtent in G -> { submit_retirement(offered, prepared) };
+                null -> {}
+            }
+        };
+        _ -> {}
+    };
+    return id
+}

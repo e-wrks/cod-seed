@@ -1,0 +1,103 @@
+using "std:text-storage" { utf8_size, utf8_byte };
+
+export enum ExpressionKind:UInt8 { Name, Parenthesized, Missing }
+
+export data Expr {
+    kind:ExpressionKind,
+    first:UInt64,
+    past:UInt64,
+    ptr child:Expr,
+}
+
+export data ParseState { offset:UInt64 }
+export data Hints { expected:UInt8 }
+export data ParseError { offset:UInt64, expected:UInt8 }
+export data ParseSession {
+    state:ParseState,
+    hints:Hints,
+    error:ParseError,
+}
+export data AstArena { ptr root:Expr }
+
+export data ExprRule { binding:UInt8, opening:UInt8, closing:UInt8 }
+
+proc finish_error(session:ParseSession in P, expected:UInt8, offset:UInt64) -> void
+    where {const owner P} {
+    session.state.offset <- offset;
+    session.error.offset <- offset;
+    session.error.expected <- expected
+}
+
+# The stored receiver contains the grammar. The parser invocation owns its
+# cursor and its selected AST destination.
+proc (const ExprRule in G).(())(
+    here cok(value:const Expr in N, state:const ParseState in P, hints:const Hints in P) -> void,
+    here cerr(error:const ParseError in P, state:const ParseState in P) -> void,
+    here eok(value:const Expr in N, state:const ParseState in P, hints:const Hints in P) -> void,
+    here eerr(error:const ParseError in P, state:const ParseState in P) -> void,
+    input:const CString in I, session:ParseSession in P, out:AstArena in N
+) -> void where {const owner G, const owner I, owner P, owner N} {
+    val first <- session.state.offset;
+    val limit <- utf8_size(input);
+    val cursor <- first;
+    for (position in first .. limit) {
+        if (position == cursor && utf8_byte(input, position) == self.opening) {
+            (cursor <- cursor + 1:UInt64):void
+        }
+    };
+    val openings <- cursor - first;
+    if (cursor == limit || utf8_byte(input, cursor) != self.binding) {
+        finish_error(session, self.binding, cursor);
+        if (openings == 0:UInt64) { eerr(session.error, session.state) }
+        else { cerr(session.error, session.state) };
+        return
+    };
+    val name <- cursor;
+    cursor <- cursor + 1:UInt64;
+    for (depth in 0:UInt64 .. openings) {
+        if (cursor == limit || utf8_byte(input, cursor) != self.closing) {
+            finish_error(session, self.closing, cursor);
+            cerr(session.error, session.state);
+            return
+        };
+        (cursor <- cursor + 1:UInt64):void
+    };
+
+    ref tree = make Expr in N { kind <- (Name:ExpressionKind); first <- name; past <- name + 1:UInt64; child = null };
+    for (depth in 0:UInt64 .. openings) {{
+        val outside <- openings - depth - 1:UInt64;
+        ref parent = make Expr in N {
+            kind <- (Parenthesized:ExpressionKind)
+            first <- first + outside
+            past <- cursor - outside
+            child = tree
+        };
+        (tree = parent):void
+    }};
+    session.state.offset <- cursor;
+    out.root = tree;
+    cok(tree, session.state, session.hints)
+}
+
+export proc parse_expression(
+    here cok(value:const Expr in N, state:const ParseState in P, hints:const Hints in P) -> void,
+    here cerr(error:const ParseError in P, state:const ParseState in P) -> void,
+    here eok(value:const Expr in N, state:const ParseState in P, hints:const Hints in P) -> void,
+    here eerr(error:const ParseError in P, state:const ParseState in P) -> void,
+    rule:const ExprRule in G, input:const CString in I, session:ParseSession in P, out:AstArena in N, allow_missing:bool
+) -> void where {const owner G, const owner I, owner P, owner N} {
+    rule(cok, cerr, eok, (error, state) => {{
+        if (allow_missing && state.offset == utf8_size(input)) {
+            ref missing = make Expr in N {
+                kind <- (Missing:ExpressionKind)
+                first <- state.offset
+                past <- state.offset
+                child = null
+            };
+            out.root = missing;
+            eok(missing, state, session.hints)
+        } else {
+            eerr(error, state)
+        }
+    }}, input, session, out)
+}

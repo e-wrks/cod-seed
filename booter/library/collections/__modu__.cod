@@ -1,0 +1,571 @@
+using "std:text-storage" { utf8_size, utf8_byte };
+using "cod/lang" Reuse;
+using "reuse/vector" { Offers, SavedExtent, VectorCells };
+using "./TreeIndex.cod" {TreeIndex, TreeNode, lookup_tree, update_tree, remove_tree,
+    tree_length, first_tree_node, next_tree_node, first_readonly_tree_node, next_readonly_tree_node};
+
+export type map[K,V];
+export type set[K];
+export type sorted_map[K,V] <: map[K,V];
+export type sorted_set[K] <: set[K];
+
+export proc lookup(table:const map[K,V] in O, key:const K in S) -> ptr const V in O
+    where {K,V,const owner O,const owner S};
+
+export proc contains(table:const map[K,V] in O, key:const K in S) -> bool
+    where {K,V,const owner O,const owner S};
+
+export proc contains(checklist:const set[K] in O, key:const K in S) -> bool
+    where {K,const owner O,const owner S};
+
+export proc put(table:map[K,V] in O, key:const K in S, value:V) -> void
+    where {K,V,owner O,const owner S};
+
+export proc add(checklist:set[K] in O, key:const K in S) -> bool
+    where {K,owner O,const owner S};
+
+export proc remove(table:map[K,V] in O, key:const K in S) -> bool
+    where {K,V,const owner O,const owner S};
+
+export proc remove(checklist:set[K] in O, key:const K in S) -> bool
+    where {K,const owner O,const owner S};
+
+export proc len(table:const map[K,V] in O) -> UInt64 where {K,V,const owner O};
+export proc len(checklist:const set[K] in O) -> UInt64 where {K,const owner O};
+
+export proc visit(here member(ref key:const K in O, ref value:const V in O) -> void,
+    table:const map[K,V] in O) -> void where {K,V,const owner O};
+
+export proc visit(here member(ref key:const K in O, ref value:V in O) -> void,
+    table:map[K,V] in O) -> void where {K,V,const owner O};
+
+export proc visit(here member(ref key:const K in O) -> void,
+    checklist:const set[K] in O) -> void where {K,const owner O};
+
+region TableStore { ref reuser:Reuse }
+export type KeyedStore = TableStore;
+
+data Entry[K,V] {
+    const ref key:const K,
+    value:V,
+    hash:UInt64,
+    linked:bool,
+    ptr previous:Entry[K,V],
+    ptr next:Entry[K,V],
+}
+
+data HashIndex[K,V] {
+    ptr buckets:VectorCells[ptr Entry[K,V], UInt64],
+    ptr first:Entry[K,V],
+    ptr last:Entry[K,V],
+    length:UInt64,
+}
+
+export data dict[K,V,owner O:TableStore] <: map[K,V] {
+    const ref reuser:Reuse,
+    index:HashIndex[K,V],
+}
+
+export data hash_set[K,owner O:TableStore] <: set[K] {
+    const ref reuser:Reuse,
+    index:HashIndex[K,bool],
+}
+
+func dict() -> ref dict[K,V] in O where {K,V,owner O} {
+    (index.buckets = null in O):void;
+    (index.first = null in O):void;
+    (index.last = null in O):void;
+    (index.length <- 0:UInt64):void
+}
+
+func hash_set() -> ref hash_set[K] in O where {K,owner O} {
+    (index.buckets = null in O):void;
+    (index.first = null in O):void;
+    (index.last = null in O):void;
+    (index.length <- 0:UInt64):void
+}
+
+func claim_fixed(manager:Offers in O) -> raw ptr Entry[K,V] in O where {K,V,owner O} {
+    raw ptr offered = manager.donor;
+    case offered:Entry[K,V] of {
+        null -> { return null in O };
+        raw ptr fitted -> {
+            if (fitted.prefix.nbytes != 0:UInt64 || fitted.leftover.nbytes != 0:UInt64) return null in O;
+            (manager.donor = null in O):void;
+            return fitted
+        }
+    }
+}
+
+proc claim_counted(manager:Offers in O, count:UInt64) -> raw ptr VectorCells[E,I] in O
+    where {E,I,owner O} {
+    raw ptr offered = manager.donor;
+    case offered:VectorCells[E,I](count) of {
+        null -> {};
+        raw ptr fitted -> {
+            if (fitted.prefix.nbytes == 0:UInt64 && fitted.leftover.nbytes == 0:UInt64) {
+                (manager.donor = null in O):void;
+                return fitted
+            }
+        }
+    };
+    case manager.retired of {
+        null -> { return null in O };
+        ref retired:SavedExtent in O -> {
+            case retired.span:VectorCells[E,I](count) of {
+                null -> { return null in O };
+                raw ptr fitted -> {
+                    if (fitted.prefix.nbytes != 0:UInt64 || fitted.leftover.nbytes != 0:UInt64) return null in O;
+                    (manager.retired = null in O):void;
+                    return fitted
+                }
+            }
+        }
+    }
+}
+
+func text_hash(key:const String in S) -> UInt64 where {const owner S} {
+    val hash <- 0:UInt64;
+    for (index in 0:UInt64 .. utf8_size(key)) {
+        (hash <- (hash * 131:UInt64 + (utf8_byte(key, index):UInt64) + 1:UInt64) % 72057594037927936:UInt64):void
+    };
+    return hash
+}
+
+func equal_text(left:const String in L, right:const String in R) -> bool where {const owner L, const owner R} {
+    val length <- utf8_size(left);
+    if (length != utf8_size(right)) return false;
+    for (index in 0:UInt64 .. length) {
+        if (utf8_byte(left, index) != utf8_byte(right, index)) return false
+    };
+    return true
+}
+
+# A deleted entry remains available to previous value-slot loans. Its bucket
+# is a tombstone until a new key uses that slot or the index is rebuilt.
+func find_slot(buckets:const VectorCells[ptr Entry[String,V], UInt64] in O, key:const String in S, hash:UInt64)
+    -> UInt64 where {V,const owner O,const owner S} {
+    val capacity <- buckets.size;
+    val slot <- hash % capacity;
+    val vacant <- capacity;
+    for (probe in 0:UInt64 .. capacity) {
+        case buckets[slot] of {
+            null -> { return if (vacant == capacity) { slot } else { vacant } };
+            ref entry:const Entry[String,V] in O -> {
+                if (entry.linked) {
+                    if (entry.hash == hash && equal_text(entry.key, key)) return slot
+                } else {
+                    if (vacant == capacity) { (vacant <- slot):void }
+                }
+            }
+        };
+        (slot <- (slot + 1:UInt64) % capacity):void
+    };
+    return vacant
+}
+
+func empty_slot(buckets:const VectorCells[ptr Entry[K,V], UInt64] in O, hash:UInt64)
+    -> UInt64 where {K,V,const owner O} {
+    val capacity <- buckets.size;
+    val slot <- hash % capacity;
+    for (probe in 0:UInt64 .. capacity) {
+        case buckets[slot] of {
+            null -> { return slot };
+            _ -> {}
+        };
+        (slot <- (slot + 1:UInt64) % capacity):void
+    };
+    return capacity
+}
+
+func index_entry(buckets:VectorCells[ptr Entry[K,V], UInt64] in O, entry:Entry[K,V] in O) -> void
+    where {K,V,owner O} {
+    val hash <- entry.hash;
+    val slot <- empty_slot(buckets, hash);
+    (buckets[slot] = entry):void
+}
+
+func index_entries(table:HashIndex[K,V] in O, buckets:VectorCells[ptr Entry[K,V], UInt64] in O) -> void
+    where {K,V,owner O} {
+    ptr current:Entry[K,V] in O = table.first;
+    for (member in 0:UInt64 .. table.length) {
+        case current of {
+            null -> { return };
+            ref entry:Entry[K,V] in O -> {
+                # The index stores the original writable entry selection.
+                index_entry(buckets, entry);
+                (current = entry.next):void
+            }
+        }
+    }
+}
+
+func publish_entry(table:HashIndex[K,V] in O, buckets:VectorCells[ptr Entry[K,V], UInt64] in O,
+    added:Entry[K,V] in O, slot:UInt64) -> void where {K,V,owner O} {
+    val next_length <- table.length + 1:UInt64;
+    (buckets[slot] = added):void;
+    (table.buckets = buckets):void;
+    case table.last of {
+        null -> { (table.first = added):void };
+        ref tail:Entry[K,V] in O -> { (tail.next = added):void }
+    };
+    (table.last = added):void;
+    (table.length <- next_length):void
+}
+
+func install_first_entry(table:HashIndex[K,V] in O, manager:Reuse in O,
+    added:Entry[K,V] in O, hash:UInt64) -> void
+    where {K,V,owner O} {
+    val capacity <- 4:UInt64;
+    ref buckets = make VectorCells[ptr Entry[K,V], UInt64](capacity, null in O) in O by manager;
+    val slot <- hash % capacity;
+    publish_entry(table, buckets, added, slot)
+}
+
+func grow_index(table:HashIndex[K,V] in O, manager:Reuse in O,
+    previous:VectorCells[ptr Entry[K,V], UInt64] in O,
+    added:Entry[K,V] in O, hash:UInt64) -> void where {K,V,owner O} {
+    ptr staged:SavedExtent in O = null in O;
+    case manager of {
+        ref offered:Offers in O -> {
+            (staged = make SavedExtent in O { span = previous : raw ptr void in O }):void
+        };
+        _ -> {}
+    };
+    val capacity <- previous.size * 2:UInt64;
+    ref replacement = make VectorCells[ptr Entry[K,V], UInt64](capacity, null in O) in O by manager;
+    index_entries(table, replacement);
+    val slot <- empty_slot(replacement, hash);
+    publish_entry(table, replacement, added, slot);
+    case manager of {
+        ref offered:Offers in O -> {
+            case staged of {
+                null -> {};
+                ref prepared:SavedExtent in O -> { (offered.retired = prepared):void }
+            }
+        };
+        _ -> {}
+    }
+}
+
+func insert_entry(table:HashIndex[String,V] in O, manager:Reuse in O,
+    key:const String in S, value:V, hash:UInt64) -> void
+    where {V,owner O,const owner S} {
+    const ref stored = make String(key) in O;
+    ref added = make Entry[String,V] in O by manager {
+        key = stored;
+        value <- value;
+        hash <- hash;
+        linked <- true;
+        previous = table.last;
+        next = null
+    };
+    val slot <- 0:UInt64;
+    case table.buckets of {
+        null -> { install_first_entry(table, manager, added, hash) };
+        ref previous:VectorCells[ptr Entry[String,V], UInt64] in O -> {
+            if (table.length >= previous.size / 2:UInt64) {
+                grow_index(table, manager, previous, added, hash)
+            } else {
+                (slot <- find_slot(previous, key, hash)):void;
+                publish_entry(table, previous, added, slot)
+            }
+        }
+    }
+}
+
+func lookup_index(table:const HashIndex[String,V] in O, key:const String in S) -> ptr const V in O
+    where {V,const owner O,const owner S} {
+    val slot <- 0:UInt64;
+    case table.buckets of {
+        null -> { return null in O };
+        ref buckets:const VectorCells[ptr Entry[String,V], UInt64] in O -> {
+            (slot <- find_slot(buckets, key, text_hash(key))):void;
+            if (slot >= buckets.size) return null in O;
+            case buckets[slot] of {
+                null -> { return null in O };
+                ref entry:const Entry[String,V] in O -> {
+                    if (entry.linked) return entry.value;
+                    return null in O
+                }
+            }
+        }
+    }
+}
+
+func update_index(table:HashIndex[String,V] in O, manager:Reuse in O,
+    key:const String in S, value:V, replace:bool) -> bool
+    where {V,owner O,const owner S} {
+    val hash <- text_hash(key);
+    val slot <- 0:UInt64;
+    case table.buckets of {
+        null -> {};
+        ref buckets:VectorCells[ptr Entry[String,V], UInt64] in O -> {
+            (slot <- find_slot(buckets, key, hash)):void;
+            if (slot < buckets.size) {
+                case buckets[slot] of {
+                    null -> {};
+                    ref entry:Entry[String,V] in O -> {
+                        if (entry.linked) {
+                            if (replace) { (entry.value <- value):void };
+                            return false
+                        }
+                    }
+                }
+            }
+        }
+    };
+    insert_entry(table, manager, key, value, hash);
+    return true
+}
+
+export func lookup(table:const dict[String,V] in O, key:const String in S) -> ptr const V in O
+    where {V,const owner O,const owner S} {
+    return lookup_index(table.index, key)
+}
+
+export func put(table:dict[String,V] in O, key:const String in S, value:V) -> void
+    where {V,owner O,const owner S} {
+    update_index(table.index, table.reuser, key, value, true):void
+}
+
+func index_length(index:const HashIndex[K,V] in O) -> UInt64 where {K,V,const owner O} {
+    return index.length
+}
+
+export func len(table:const dict[K,V] in O) -> UInt64 where {K,V,const owner O} {
+    return index_length(table.index)
+}
+
+export func contains(table:const dict[String,V] in O, key:const String in S) -> bool
+    where {V,const owner O,const owner S} {
+    case lookup(table, key) of {
+        null -> { return false };
+        _ -> { return true }
+    }
+}
+
+func unlink(table:HashIndex[K,V] in O, entry:Entry[K,V] in O) -> void where {K,V,const owner O} {
+    val next_length <- table.length - 1:UInt64;
+    case entry.previous of {
+        null -> { (table.first = entry.next):void };
+        ref previous:Entry[K,V] in O -> { (previous.next = entry.next):void }
+    };
+    case entry.next of {
+        null -> { (table.last = entry.previous):void };
+        ref next:Entry[K,V] in O -> { (next.previous = entry.previous):void }
+    };
+    (entry.linked <- false):void;
+    (table.length <- next_length):void
+}
+
+func remove_index(table:HashIndex[String,V] in O, key:const String in S) -> bool
+    where {V,const owner O,const owner S} {
+    val slot <- 0:UInt64;
+    case table.buckets of {
+        null -> { return false };
+        ref buckets:VectorCells[ptr Entry[String,V], UInt64] in O -> {
+            (slot <- find_slot(buckets, key, text_hash(key))):void;
+            if (slot >= buckets.size) return false;
+            case buckets[slot] of {
+                null -> { return false };
+                ref entry:Entry[String,V] in O -> {
+                    if (entry.linked) {
+                        unlink(table, entry);
+                        return true
+                    };
+                    return false
+                }
+            }
+        }
+    }
+}
+
+export func remove(table:dict[String,V] in O, key:const String in S) -> bool
+    where {V,const owner O,const owner S} {
+    return remove_index(table.index, key)
+}
+
+export func visit(here member(ref key:const String in O, ref value:const V in O) -> void,
+    table:const dict[String,V] in O) -> void where {V,const owner O} {
+    const ref index:const HashIndex[String,V] in O = table.index;
+    ptr current:const Entry[String,V] in O = index.first;
+    for (position in 0:UInt64 .. index.length) {
+        case current of {
+            null -> { return };
+            ref entry:const Entry[String,V] in O -> {
+                member(entry.key, entry.value);
+                (current = entry.next):void
+            }
+        }
+    }
+}
+
+export func visit(here member(ref key:const String in O, ref value:V in O) -> void,
+    table:dict[String,V] in O) -> void where {V,const owner O} {
+    const ref index:HashIndex[String,V] in O = table.index;
+    ptr current:Entry[String,V] in O = index.first;
+    for (position in 0:UInt64 .. index.length) {
+        case current of {
+            null -> { return };
+            ref entry:Entry[String,V] in O -> {
+                member(entry.key, entry.value);
+                (current = entry.next):void
+            }
+        }
+    }
+}
+
+export func len(checklist:const hash_set[K] in O) -> UInt64 where {K,const owner O} {
+    return index_length(checklist.index)
+}
+
+export func contains(checklist:const hash_set[String] in O, key:const String in S) -> bool
+    where {const owner O,const owner S} {
+    case lookup_index(checklist.index, key) of {
+        null -> { return false };
+        _ -> { return true }
+    }
+}
+
+export func add(checklist:hash_set[String] in O, key:const String in S) -> bool
+    where {owner O,const owner S} {
+    return update_index(checklist.index, checklist.reuser, key, true, false)
+}
+
+export func remove(checklist:hash_set[String] in O, key:const String in S) -> bool
+    where {const owner O,const owner S} {
+    return remove_index(checklist.index, key)
+}
+
+export func visit(here member(ref key:const K in O) -> void,
+    checklist:const hash_set[K] in O) -> void where {K,const owner O} {
+    const ref index:const HashIndex[K,bool] in O = checklist.index;
+    ptr current:const Entry[K,bool] in O = index.first;
+    for (position in 0:UInt64 .. index.length) {
+        case current of {
+            null -> { return };
+            ref entry:const Entry[K,bool] in O -> {
+                member(entry.key);
+                (current = entry.next):void
+            }
+        }
+    }
+}
+
+export data tree_map[K,V,owner O:TableStore] <: sorted_map[K,V] {
+    const ref reuser:Reuse,
+    index:TreeIndex[K,V],
+}
+
+export data tree_set[K,owner O:TableStore] <: sorted_set[K] {
+    const ref reuser:Reuse,
+    index:TreeIndex[K,bool],
+}
+
+func tree_map() -> ref tree_map[K,V] in O where {K,V,owner O} {
+    (index.root = null in O):void;
+    (index.length <- 0:UInt64):void
+}
+
+func tree_set() -> ref tree_set[K] in O where {K,owner O} {
+    (index.root = null in O):void;
+    (index.length <- 0:UInt64):void
+}
+
+export func lookup(table:const tree_map[String,V] in O, key:const String in S) -> ptr const V in O
+    where {V,const owner O,const owner S} {
+    return lookup_tree(table.index, key)
+}
+
+export func put(table:tree_map[String,V] in O, key:const String in S, value:V) -> void
+    where {V,owner O,const owner S} {
+    update_tree(table.index, table.reuser, key, value, true):void
+}
+
+export func contains(table:const tree_map[String,V] in O, key:const String in S) -> bool
+    where {V,const owner O,const owner S} {
+    case lookup_tree(table.index, key) of {
+        null -> { return false };
+        _ -> { return true }
+    }
+}
+
+export func remove(table:tree_map[String,V] in O, key:const String in S) -> bool
+    where {V,const owner O,const owner S} {
+    return remove_tree(table.index, key)
+}
+
+export func len(table:const tree_map[K,V] in O) -> UInt64 where {K,V,const owner O} {
+    return tree_length(table.index)
+}
+
+export func visit(here member(ref key:const K in O, ref value:const V in O) -> void,
+    table:const tree_map[K,V] in O) -> void where {K,V,const owner O} {
+    const ref index:const TreeIndex[K,V] in O = table.index;
+    val length <- tree_length(index);
+    ptr current:const TreeNode[K,V] in O = first_readonly_tree_node(index);
+    for (position in 0:UInt64 .. length) {
+        case current of {
+            null -> { return };
+            ref entry:const TreeNode[K,V] in O -> {
+                member(entry.key, entry.value);
+                (current = next_readonly_tree_node(entry, length)):void
+            }
+        }
+    }
+}
+
+export func visit(here member(ref key:const K in O, ref value:V in O) -> void,
+    table:tree_map[K,V] in O) -> void where {K,V,const owner O} {
+    const ref index:TreeIndex[K,V] in O = table.index;
+    val length <- tree_length(index);
+    ptr current:TreeNode[K,V] in O = first_tree_node(index);
+    for (position in 0:UInt64 .. length) {
+        case current of {
+            null -> { return };
+            ref entry:TreeNode[K,V] in O -> {
+                member(entry.key, entry.value);
+                (current = next_tree_node(entry, length)):void
+            }
+        }
+    }
+}
+
+export func contains(checklist:const tree_set[String] in O, key:const String in S) -> bool
+    where {const owner O,const owner S} {
+    case lookup_tree(checklist.index, key) of {
+        null -> { return false };
+        _ -> { return true }
+    }
+}
+
+export func add(checklist:tree_set[String] in O, key:const String in S) -> bool
+    where {owner O,const owner S} {
+    return update_tree(checklist.index, checklist.reuser, key, true, false)
+}
+
+export func remove(checklist:tree_set[String] in O, key:const String in S) -> bool
+    where {const owner O,const owner S} {
+    return remove_tree(checklist.index, key)
+}
+
+export func len(checklist:const tree_set[K] in O) -> UInt64 where {K,const owner O} {
+    return tree_length(checklist.index)
+}
+
+export func visit(here member(ref key:const K in O) -> void, checklist:const tree_set[K] in O) -> void
+    where {K,const owner O} {
+    const ref index:const TreeIndex[K,bool] in O = checklist.index;
+    val length <- tree_length(index);
+    ptr current:const TreeNode[K,bool] in O = first_readonly_tree_node(index);
+    for (position in 0:UInt64 .. length) {
+        case current of {
+            null -> { return };
+            ref entry:const TreeNode[K,bool] in O -> {
+                member(entry.key);
+                (current = next_readonly_tree_node(entry, length)):void
+            }
+        }
+    }
+}

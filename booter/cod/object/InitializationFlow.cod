@@ -1,0 +1,197 @@
+using "./../syntax/ParserStorage.cod" no_node;
+using "./NativeCommands.cod" {
+    NativeCommands, NativePlan, initialization_access, place_address, load_target, store_target,
+    copy_word, position_block, word_constant, jump, branch_equal, branch_catchable,
+    begin_function, declare_function, native_entry, native_entry_parameter, return_outcome, finish_program, unreachable_block, host_process_exit, write_flow_flag, dbmr_schema,
+    branch_on_flow_flag, unbind_local, bind_local, use_local, require_initialized_place,
+    copy_completion, pending_category,
+};
+
+export enum InitializationAccess:UInt8 { NoAccess, ResetAccess, EstablishAccess, ReadPayload, ReadBinding, PromiseWrite, }
+export enum FlowFlagWrite:UInt8 { KeepFlags, SetFlag, CopyFlag, UnknownFailure, }
+
+export data InitializationOperation {
+    activation:UInt64,
+    first:UInt64,
+    second:UInt64,
+    labels:bool,
+    pending_guard:bool,
+    access:InitializationAccess,
+    tag:UInt64,
+    site:UInt64,
+    writes:FlowFlagWrite,
+    write_slot:UInt64,
+    write_input:UInt64,
+    guard_slot:UInt64,
+    guard_expected:UInt64,
+    known_guard:UInt64,
+}
+export array InitializationOperations[UInt64]:InitializationOperation;
+export array InitializationIndices[UInt64]:UInt64;
+export array InitializationTags[UInt64]:bool;
+
+export func initialization_obligation(access:InitializationAccess) -> bool {
+    return access == (ReadPayload:InitializationAccess) || access == (ReadBinding:InitializationAccess) || access == (PromiseWrite:InitializationAccess)
+}
+
+func access_kind(opcode:UInt8) -> InitializationAccess {
+    if (opcode == place_address() || opcode == unbind_local()) return (ResetAccess:InitializationAccess);
+    if (opcode == store_target() || opcode == bind_local()) return (EstablishAccess:InitializationAccess);
+    if (opcode == load_target() || opcode == copy_word()) return (ReadPayload:InitializationAccess);
+    if (opcode == use_local()) return (ReadBinding:InitializationAccess);
+    if (opcode == require_initialized_place()) return (PromiseWrite:InitializationAccess);
+    return (NoAccess:InitializationAccess)
+}
+
+func read_edges(opcode:UInt8, a:UInt64, b:UInt64, c:UInt64, d:UInt64, previous_slot:UInt64, previous_value:UInt64,
+                op:InitializationOperation in O) -> void where {owner O} {
+    if (opcode == jump()) {
+        op.labels <- true;
+        op.first <- a;
+        return
+    };
+    if (opcode == branch_catchable()) {
+        op.labels <- true;
+        op.first <- b;
+        op.second <- c;
+        return
+    };
+    if (opcode == branch_equal() || opcode == branch_on_flow_flag()) {
+        op.labels <- true;
+        op.first <- c;
+        op.second <- d;
+        op.guard_expected <- b;
+        op.pending_guard <- opcode == branch_equal() && a == pending_category();
+        if (opcode == branch_on_flow_flag() || op.pending_guard) { (op.guard_slot <- a):void };
+        if (opcode == branch_equal() && a == previous_slot && previous_slot != no_node())
+            { (op.known_guard <- previous_value):void };
+    }
+}
+
+func read_flag_write(opcode:UInt8, a:UInt64, b:UInt64, c:UInt64, op:InitializationOperation in O) -> void
+    where {owner O} {
+    if (opcode == write_flow_flag() || (opcode == word_constant() && a == pending_category())) {
+        op.writes <- (SetFlag:FlowFlagWrite);
+        op.write_slot <- a;
+        op.write_input <- b;
+        return
+    };
+    if (opcode == copy_completion()) {
+        op.writes <- if (c == 0:UInt64) { (CopyFlag:FlowFlagWrite) } else { (UnknownFailure:FlowFlagWrite) };
+        op.write_slot <- a;
+        (op.write_input <- b):void
+    }
+}
+
+func resolve_edge(labels:const InitializationIndices in L, operations:const InitializationOperations in O,
+                  reference:UInt64, from_label:bool, activation:UInt64) -> UInt64 where {const owner L, const owner O} {
+    if (reference == no_node()) return no_node();
+    if (from_label && reference >= labels.size) return no_node();
+    val target <- if (from_label) { (labels[reference]) } else { reference };
+    if (target >= operations.size || operations[target].activation != activation) return no_node();
+    return target
+}
+
+# Read the command prefix once. The second loop links recorded label operands.
+# Only the driver can pass these fresh rows to later phases as readonly inputs.
+func first_executable_command(code:const NativeCommands in C, used:UInt64) -> UInt64 where {const owner C} {
+    val at <- 0:UInt64;
+    for (unused in 0:UInt64 .. used) {
+        if (at == used || code[at].opcode != dbmr_schema()) return at;
+        if (code[at].c > used - at - 1:UInt64) return no_node();
+        (at <- at + 1:UInt64 + code[at].c):void
+    };
+    return at
+}
+
+export func extract_initialization_flow(
+    code:const NativeCommands in C, plan:const NativePlan in P,
+    operations:InitializationOperations in F, labels:InitializationIndices in F,
+    entries:InitializationIndices in F, reset_seen:InitializationTags in F, demanded:InitializationTags in F) -> bool
+    where {const owner C, const owner P, owner F} {
+    val used <- plan.used;
+    if (used > code.size || used != operations.size ||
+        used != entries.size || plan.labels != labels.size ||
+        reset_seen.size != demanded.size) return false;
+    val first_command <- first_executable_command(code, used);
+    if (first_command == no_node()) return false;
+    val activation <- no_node();
+    val constant_slot <- no_node();
+    val constant_value <- no_node();
+    val opcode <- 0:UInt8;
+    val a <- 0:UInt64;
+    val b <- 0:UInt64;
+    val c <- 0:UInt64;
+    val d <- 0:UInt64;
+    val access <- (NoAccess:InitializationAccess);
+    for (at in first_command .. used) {
+        opcode <- code[at].opcode;
+        a <- code[at].a;
+        b <- code[at].b;
+        c <- code[at].c;
+        d <- code[at].d;
+        if (opcode == begin_function()) {
+            if (b >= plan.labels) return false;
+            activation <- at;
+            (entries[at] <- b):void
+        } else {
+            if (opcode != declare_function() && opcode != native_entry() && opcode != native_entry_parameter()) {
+                if (activation == no_node()) return false;
+                operations[at].activation <- activation;
+                if (opcode == position_block()) {
+                    if (a >= plan.labels || labels[a] != no_node()) return false;
+                    (labels[a] <- at):void;
+                };
+                read_edges(opcode, a, b, c, d, constant_slot, constant_value, operations[at]);
+                if (operations[at].labels &&
+                    (operations[at].first == no_node() || (opcode != jump() && operations[at].second == no_node())))
+                    return false;
+                if (!operations[at].labels && opcode != return_outcome() && opcode != finish_program() &&
+                    opcode != unreachable_block() && opcode != host_process_exit())
+                    { (operations[at].first <- at + 1:UInt64):void };
+                read_flag_write(opcode, a, b, c, operations[at]);
+                if (initialization_access(opcode) && c != 0:UInt64) {
+                    if (c >= demanded.size) return false;
+                    access <- access_kind(opcode);
+                    operations[at].access <- access;
+                    operations[at].tag <- c;
+                    operations[at].site <- d;
+                    if (initialization_obligation(access)) { (demanded[c] <- true):void };
+                    if (access == (ResetAccess:InitializationAccess)) { (reset_seen[c] <- true):void };
+                }
+            }
+        };
+        if (opcode == word_constant()) {
+            constant_slot <- a;
+            (constant_value <- b):void;
+        } else { (constant_slot <- no_node()):void };
+    };
+    val root <- no_node();
+    val first <- no_node();
+    val second <- no_node();
+    val from_label <- false;
+    val frame <- no_node();
+    val resolved_first <- no_node();
+    val resolved_second <- no_node();
+    for (at in first_command .. used) {
+        if (entries[at] != no_node()) {
+            root <- resolve_edge(labels, operations, entries[at], true, at);
+            if (root == no_node()) return false;
+            (entries[at] <- root):void
+        };
+        first <- operations[at].first;
+        second <- operations[at].second;
+        from_label <- operations[at].labels;
+        frame <- operations[at].activation;
+        resolved_first <- resolve_edge(labels, operations, first, from_label, frame);
+        resolved_second <- resolve_edge(labels, operations, second, from_label, frame);
+        if ((first != no_node() && resolved_first == no_node()) ||
+            (second != no_node() && resolved_second == no_node())) return false;
+        operations[at].first <- resolved_first;
+        (operations[at].second <- resolved_second):void
+    };
+    for (tag in 1:UInt64 .. demanded.size) {
+        if (demanded[tag] && !reset_seen[tag]) return false
+    };
+    return true
+}

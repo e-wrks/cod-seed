@@ -1,0 +1,850 @@
+using "./GenericTypes.cod" { TypeKeys, TypeCategory { IncomingSymbolSet } };
+using "./NameResolution.cod" DefaultArgumentBinding { DefaultCallTarget };
+using "./../syntax/ParserStorage.cod" {
+    ExprNodes, no_node, syntax_first, syntax_past, first_module_item, first_module_postpon,
+    module_tail, module_startup_catches, block_tail, ungrouped, first_sequence_entry,
+    SequenceSyntax { ModuleSequence, BlockSequence, ClauseSequence },
+    SequenceEntry, inspect_sequence_entry, GuardClauseSites, inspect_guard_clause,
+    GuardClauseSyntax { HandlerClause }, HandlerSites, inspect_handler, DeferSites, inspect_defer,
+    DeferSyntax { DeferBody }, DirectCallSites, inspect_invocation,
+    InvocationSyntax { OrdinaryInvocation, EffectfulInvocation },
+    CallableSites, inspect_callable, CallableSyntax { ModuleCallable },
+};
+using "./../graph/ModuleExports.cod" error_root_identity;
+using "./../graph/ModuleExportStorage.cod" {
+    InterfaceRow, ModuleInterfaces, find_interface,
+    InterfacePayload { IncomingSymbolNeed, ReceiverCallMethod, RecipeActionSymbol },
+};
+using "./NameResolution.cod" { NameBindings, NameWork, enclosing_callable, shallow_spare_call, nominal_receiver_method_binding };
+using "./OperandChecking.cod" { OperandFacts, CallOwners, scopes_may_share_owner };
+using "./NativeDeclarations.cod" {
+    SuppliedViews, SuppliedView { ScalarSymbolRead, ScalarSymbolInstallation, ImportedOrdinaryValueCall, NamedProcedureActivation, NamedProcedureCall, IncomingProcedureCall, BoundGenericCall, ManagedClaimFamilies, PreparedFixedConstruction, PreparedArrayConstruction }, prepared_native_scalars_only,
+};
+using "./CompletionChecking.cod" {
+    CompletionSites, can_continue, checked_route, CheckedRoute { OpenCheckedRoute },
+    skipped_operand, possible_failure, definite_failure, invocation_reached,
+};
+
+data SymbolNeed {
+    root:UInt64, revision:UInt64, module:UInt64, identity:UInt64, procedure_symbol:bool, point:UInt64,
+}
+
+enum ScalarSupply:UInt8 { Unreached, Unsupplied, Supplied }
+
+func merge_supply(left:ScalarSupply, right:ScalarSupply) -> ScalarSupply {
+    if (left == (Unreached:ScalarSupply)) return right;
+    if (right == (Unreached:ScalarSupply) || left == right) return left;
+    return (Unsupplied:ScalarSupply)
+}
+
+func installation_of(views:const SuppliedViews in V, site:UInt64, need:const SymbolNeed in N) -> bool
+    where {const owner V, const owner N} {
+    return case views[site] of {
+        ScalarSymbolInstallation { val contract <-, } ->
+            !need.procedure_symbol && contract.module == need.module && contract.identity == need.identity;
+        NamedProcedureActivation { val module <-, val identity <-, } ->
+            need.procedure_symbol && module == need.module && identity == need.identity;
+        _ -> false
+    }
+}
+
+func prefix_supplies(names:const NameBindings in B, work:const NameWork in W,
+    views:const SuppliedViews in V, sites:const CompletionSites in C, need:const SymbolNeed in N,
+    scope:UInt64) -> bool where {const owner B, const owner W, const owner V, const owner C, const owner N} {
+    val cursor <- work[need.point].effect_prefix;
+    val previous <- no_node();
+    for (step in 0:UInt64 .. need.root) {
+        if (cursor >= need.root) return false;
+        if (sites[cursor].event != skipped_operand() && can_continue(sites, cursor) &&
+            (scope == no_node() || names[cursor].scope == scope) && installation_of(views, cursor, need))
+            return true;
+        previous <- work[cursor].effect_prefix;
+        if (previous >= cursor) return false;
+        (cursor <- previous):void
+    };
+    return false
+}
+
+func inside(nodes:const ExprNodes in N, used:UInt64, point:UInt64, first:UInt64, past:UInt64)
+    -> bool where {const owner N} {
+    return point < used && syntax_first(nodes, used, point) >= first && syntax_past(nodes, used, point) <= past
+}
+
+data ScalarSequence {
+    supply:ScalarSupply, at_point:ScalarSupply, found:bool,
+}
+
+# Read only the ordinary sequence links and completed outcomes. A successful
+# direct install in this sequence is sufficient at its following sibling.
+func sequence_supply(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    views:const SuppliedViews in V, sites:const CompletionSites in C, need:const SymbolNeed in K,
+    kind:SequenceSyntax, first:UInt64, incoming:ScalarSupply, result:ScalarSequence in R)
+    -> void where {const owner N, const owner B, const owner W, const owner V, const owner C, const owner K, owner R} {
+    val used <- need.root + 1:UInt64;
+    val item <- first;
+    val operation <- no_node();
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    result.supply <- incoming;
+    result.at_point <- (Unreached:ScalarSupply);
+    result.found <- false;
+    for (step in 0:UInt64 .. used) {
+        if (item == no_node()) return;
+        if (inspect_sequence_entry(nodes, need.revision, used, item, entry) != kind) {
+            (result.supply <- (Unsupplied:ScalarSupply)):void;
+            return
+        };
+        if (inside(nodes, used, need.point, syntax_first(nodes, used, entry.item), syntax_past(nodes, used, entry.item))) {
+            result.at_point <- result.supply;
+            (result.found <- true):void
+        };
+        if (result.supply != (Unreached:ScalarSupply) && names[entry.item].scope == need.root) {
+            if (!can_continue(sites, entry.item)) {
+                (result.supply <- (Unreached:ScalarSupply)):void
+            } else {
+                operation <- ungrouped(nodes, need.revision, used, entry.item);
+                if (operation < used && installation_of(views, operation, need)) {
+                    (result.supply <- (Supplied:ScalarSupply)):void
+                }
+            }
+        };
+        (item <- work[item].next):void
+    }
+}
+
+func block_sequence(nodes:const ExprNodes in N, need:const SymbolNeed in K, body:UInt64,
+    first:UInt64 in R) -> bool where {const owner N, const owner K, owner R} {
+    val used <- need.root + 1:UInt64;
+    ref tail = make UInt64 { no_node() };
+    return block_tail(nodes, need.revision, used, body, tail) &&
+        first_sequence_entry(nodes, need.revision, used, tail, BlockSequence:SequenceSyntax, first)
+}
+
+func startup_guarded(sites:const CompletionSites in C, at:UInt64, root:UInt64) -> bool
+    where {const owner C} {
+    val guard <- sites[at].guarded_by;
+    for (step in 0:UInt64 .. root + 1:UInt64) {
+        if (guard == root) return true;
+        if (guard >= root) return false;
+        (guard <- sites[guard].guarded_by):void
+    };
+    return false
+}
+
+# A completed exact origin is positive evidence. A still-open entered CoD
+# call can contribute an unchecked failure even with an empty throws clause.
+func handler_arrival(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    views:const SuppliedViews in V, sites:const CompletionSites in C, need:const SymbolNeed in K,
+    first:UInt64, past:UInt64, handler:UInt64, incoming:ScalarSupply) -> ScalarSupply
+    where {const owner N, const owner B, const owner W, const owner V, const owner C, const owner K} {
+    if (incoming == (Unreached:ScalarSupply)) return Unreached:ScalarSupply;
+    val used <- need.root + 1:UInt64;
+    val result <- (Unreached:ScalarSupply);
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    ref at_need = make SymbolNeed {
+        root <- need.root; revision <- need.revision; module <- need.module; identity <- need.identity; procedure_symbol <- need.procedure_symbol; point <- no_node()
+    };
+    val failed <- false;
+    val matched <- false;
+    val invocation <- OrdinaryInvocation;
+    val open <- false;
+    val supplied <- false;
+    for (at in 0:UInt64 .. need.root) {
+        if (sites[at].event != skipped_operand() && inside(nodes, used, at, first, past) &&
+            enclosing_callable(nodes, names, names[at].scope) == need.root) {
+            failed <- sites[at].event == possible_failure() || sites[at].event == definite_failure();
+            matched <- failed && sites[at].destination == handler;
+            invocation <- inspect_invocation(nodes, need.revision, used, at, call);
+            open <- startup_guarded(sites, at, need.root) && (checked_route(sites, at) == OpenCheckedRoute ||
+                (failed && sites[at].category_module == 0:UInt64 && sites[at].category == error_root_identity()) ||
+                ((invocation == OrdinaryInvocation || invocation == EffectfulInvocation) &&
+                 sites[at].registration == no_node() && !prepared_native_scalars_only(views, at) &&
+                 invocation_reached(nodes, sites, at, used, need.revision)));
+            if (matched || open) {
+                at_need.point <- at;
+                supplied <- incoming == (Supplied:ScalarSupply) || prefix_supplies(names, work, views, sites, at_need, need.root);
+                result <- merge_supply(result, if (supplied) { (Supplied:ScalarSupply) } else { (Unsupplied:ScalarSupply) });
+                if (result == (Unsupplied:ScalarSupply)) return result
+            }
+        }
+    };
+    return result
+}
+
+func recover_supply(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    views:const SuppliedViews in V, sites:const CompletionSites in C, need:const SymbolNeed in K,
+    clauses:UInt64, first:UInt64, past:UInt64, incoming:ScalarSupply, normal:ScalarSupply,
+    query:ScalarSequence in Q) -> ScalarSupply
+    where {const owner N, const owner B, const owner W, const owner V, const owner C, const owner K, owner Q} {
+    val used <- need.root + 1:UInt64;
+    val clause <- clauses;
+    val continuing <- normal;
+    val arrival <- (Unreached:ScalarSupply);
+    ref selected = make GuardClauseSites { target <- no_node(); previous <- no_node() };
+    ref handler = make HandlerSites { binding <- no_node(); body <- no_node() };
+    ref start = make UInt64 { no_node() };
+    ref exit = make ScalarSequence { supply <- (Unreached:ScalarSupply); at_point <- (Unreached:ScalarSupply); found <- false };
+    for (step in 0:UInt64 .. used) {
+        if (clause == no_node()) return continuing;
+        if (inspect_guard_clause(nodes, need.revision, used, clause, selected) != HandlerClause ||
+            !inspect_handler(nodes, need.revision, used, selected.target, handler) ||
+            !block_sequence(nodes, need, handler.body, start)) return Unsupplied:ScalarSupply;
+        arrival <- handler_arrival(nodes, names, work, views, sites, need, first, past, selected.target, incoming);
+        sequence_supply(nodes, names, work, views, sites, need, BlockSequence:SequenceSyntax, start, arrival, exit);
+        if (exit.found) {
+            query.at_point <- merge_supply(query.at_point, exit.at_point);
+            (query.found <- true):void
+        };
+        if (can_continue(sites, handler.body)) { (continuing <- merge_supply(continuing, exit.supply)):void };
+        (clause <- work[clause].next):void
+    };
+    return Unsupplied:ScalarSupply
+}
+
+func scheduled_supply(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    views:const SuppliedViews in V, sites:const CompletionSites in C, need:const SymbolNeed in K, entry:bool)
+    -> bool where {const owner N, const owner B, const owner W, const owner V, const owner C, const owner K} {
+    val used <- need.root + 1:UInt64;
+    ref prefix = make UInt64 { no_node() };
+    ref prefix_tail = make UInt64 { no_node() };
+    ref suffix = make UInt64 { no_node() };
+    ref tail = make UInt64 { no_node() };
+    ref clauses = make UInt64 { no_node() };
+    if (!first_module_item(nodes, need.revision, used, need.root, prefix) ||
+        !module_tail(nodes, need.revision, used, need.root, prefix_tail) ||
+        !first_module_postpon(nodes, need.revision, used, need.root, suffix) ||
+        !module_startup_catches(nodes, need.revision, used, need.root, tail) ||
+        !first_sequence_entry(nodes, need.revision, used, tail, ClauseSequence:SequenceSyntax, clauses)) return false;
+    ref normal = make ScalarSequence { supply <- (Unreached:ScalarSupply); at_point <- (Unreached:ScalarSupply); found <- false };
+    ref query = make ScalarSequence { supply <- (Unreached:ScalarSupply); at_point <- (Unreached:ScalarSupply); found <- false };
+    val supply <- (Unsupplied:ScalarSupply);
+    if (!entry && prefix != no_node()) {
+        sequence_supply(nodes, names, work, views, sites, need, ModuleSequence:SequenceSyntax, prefix, supply, normal);
+        if (normal.found) return normal.at_point != (Unsupplied:ScalarSupply);
+        supply <- recover_supply(nodes, names, work, views, sites, need, clauses, 0:UInt64,
+            syntax_past(nodes, used, prefix_tail), supply, normal.supply, query)
+    };
+    val block <- suffix;
+    ref item = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref first = make UInt64 { no_node() };
+    val normal_exit <- (Unreached:ScalarSupply);
+    for (step in 0:UInt64 .. used) {
+        if (block != no_node()) {
+            if (inspect_sequence_entry(nodes, need.revision, used, block, item) != ModuleSequence ||
+                !block_sequence(nodes, need, item.item, first)) return false;
+            sequence_supply(nodes, names, work, views, sites, need, BlockSequence:SequenceSyntax, first, supply, normal);
+            if (normal.found) return normal.at_point != (Unsupplied:ScalarSupply);
+            normal_exit <- if (can_continue(sites, item.item)) { normal.supply } else { (Unreached:ScalarSupply) };
+            supply <- recover_supply(nodes, names, work, views, sites, need, clauses, syntax_first(nodes, used, item.item),
+                syntax_past(nodes, used, item.item), supply, normal_exit, query);
+            (block <- work[block].next):void
+        }
+    };
+    if (query.found) return query.at_point != (Unsupplied:ScalarSupply);
+    if (!entry) return false;
+    sequence_supply(nodes, names, work, views, sites, need, ModuleSequence:SequenceSyntax, prefix, supply, normal);
+    return normal.found && normal.at_point != (Unsupplied:ScalarSupply)
+}
+
+array SymbolFamilies[UInt64]:bool;
+
+func same_path_policy(policy_module:UInt64, policy_symbol:UInt64, home:UInt64, module:UInt64,
+    identity:UInt64) -> bool {
+    return policy_module != 0:UInt64 && policy_symbol == identity &&
+        policy_module == (if (module == 0:UInt64) { home } else { module })
+}
+
+func select_path_policy(policy_module:UInt64 in P, policy_symbol:UInt64 in P, module:UInt64,
+    identity:UInt64) -> bool where {owner P} {
+    if (policy_module != 0:UInt64) return policy_module == module && policy_symbol == identity;
+    (policy_module <- module):void;
+    (policy_symbol <- identity):void;
+    return true
+}
+
+# Deferred method selection already has the selected family view. Its
+# requirement is available before the call has a concrete method entry.
+func imported_symbol_requirement_header(work:const NameWork in W, views:const SuppliedViews in V,
+    at:UInt64) -> UInt64 where {const owner W, const owner V} {
+    if (at < views.size) {
+        case views[at] of {
+            ImportedOrdinaryValueCall { val family <-, } -> { return family };
+            BoundGenericCall { val header <-, } -> { return header };
+            NamedProcedureActivation { val family <-, } -> { return family };
+            NamedProcedureCall { val family <-, val replay <-, } -> {
+                return if (replay) { no_node() } else { family }
+            };
+            _ -> {}
+        }
+    };
+    return work[at].imported_interface:UInt64
+}
+
+export func discover_path_policy(work:const NameWork in W, views:const SuppliedViews in V,
+    interfaces:const ModuleInterfaces in I, count:UInt64, used:UInt64,
+    home:UInt64, default_site:UInt64, policy_module:UInt64 in P, policy_symbol:UInt64 in P,
+    has_symbol_needs:bool in P)
+    -> bool where {const owner W, const owner V, const owner I, owner P} {
+    if (default_site < used) {
+        case views[default_site] of {
+            ScalarSymbolInstallation { val contract <-, } -> {
+                if (!select_path_policy(policy_module, policy_symbol, home, contract.identity)) return false
+            };
+            _ -> { return false }
+        }
+    };
+    val header <- no_node();
+    val first <- 0:UInt64;
+    val length <- 0:UInt64;
+    for (at in 0:UInt64 .. used) {
+        if (shallow_spare_call(work, at)) { (has_symbol_needs <- true):void };
+        header <- imported_symbol_requirement_header(work, views, at);
+        if (header < count && interfaces[header:InterfaceRow].symbol_needs_count != 0:UInt64) {
+            first <- interfaces[header:InterfaceRow].symbol_needs_first;
+            length <- interfaces[header:InterfaceRow].symbol_needs_count;
+            if (first >= count || length > count - first) return false;
+            has_symbol_needs <- true;
+            for (item in first .. first + length) {
+                case interfaces[item:InterfaceRow].payload of {
+                    IncomingSymbolNeed { val module <-, val identity <-, val command_default <-, } -> {
+                        if (command_default && !select_path_policy(policy_module, policy_symbol, module, identity))
+                            return false
+                    };
+                    _ -> { return false }
+                }
+            }
+        };
+        case views[at] of {
+            IncomingProcedureCall -> { (has_symbol_needs <- true):void };
+            ScalarSymbolRead { val contract <-, } -> {
+                if (contract.command_default &&
+                    !select_path_policy(policy_module, policy_symbol, contract.module, contract.identity))
+                    return false
+            };
+            _ -> {}
+        }
+    };
+    return true
+}
+
+data SymbolUse {
+    caller:UInt64,
+    next_call:UInt64,
+    next_preparation:UInt64,
+    direct:bool,
+    supplied:bool,
+    command_body:bool,
+}
+array SymbolUses[UInt64]:SymbolUse;
+
+func scoped_symbol_supply(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    views:const SuppliedViews in V, sites:const CompletionSites in X, need:SymbolNeed in K, at:UInt64,
+    caller:UInt64, entry:bool, command_default:bool) -> bool
+    where {const owner N, const owner B, const owner W, const owner V, const owner X, owner K} {
+    if (sites[at].supplied_body != no_node()) return false;
+    need.point <- at;
+    val action <- sites[at].delayed_action;
+    if (action != no_node()) {
+        ref deferred = make DeferSites { operand <- no_node(); invocation <- no_node(); clauses <- no_node() };
+        if (action >= need.root || names[action].repeated_defer ||
+            inspect_defer(nodes, need.revision, need.root + 1:UInt64, action, deferred) != DeferBody)
+            return false;
+        need.point <- action
+    };
+    val scope <- if (action == no_node()) { no_node() } else { names[action].scope };
+    if (prefix_supplies(names, work, views, sites, need, scope)) return true;
+    if (need.procedure_symbol || caller != need.root) return false;
+    # A published dependency prefix supplies the command and its shutdown.
+    # The defining module still checks its own prefix in written order.
+    return (command_default && need.module != 0:UInt64) || scheduled_supply(nodes, names, work, views, sites, need, entry)
+}
+
+func symbol_family(names:const NameBindings in B, method:UInt64) -> UInt64 where {const owner B} {
+    if (names[method].kind == nominal_receiver_method_binding()) return method;
+    return names[method].declaration
+}
+
+func record_symbol_use(nodes:const ExprNodes in N, names:const NameBindings in B,
+    uses:const SymbolUses in U, mode_families:SymbolFamilies in F,
+    queue:UInt64Rows in Q, count:UInt64 in C, startup:UInt64 in C, at:UInt64, root:UInt64, revision:UInt64)
+    -> bool where {const owner N, const owner B, const owner U, owner F, owner Q, owner C} {
+    if (uses[at].supplied) return true;
+    if (uses[at].command_body) {
+        if (at < startup) { (startup <- at):void };
+        return true
+    };
+    val caller <- uses[at].caller;
+    ref definition = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    if (caller >= root || inspect_callable(nodes, revision, root + 1:UInt64, caller, definition) != ModuleCallable)
+        return false;
+    val family <- symbol_family(names, caller);
+    if (family >= root) return false;
+    if (!mode_families[family]) {
+        mode_families[family] <- true;
+        queue[count] <- family;
+        (count <- count + 1:UInt64):void
+    };
+    return true
+}
+
+array UInt64Rows[UInt64]:UInt64;
+
+func propagate_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in B,
+    uses:const SymbolUses in U, mode_families:SymbolFamilies in F,
+    queue:UInt64Rows in Q, count:UInt64 in C, startup:UInt64 in C, first:UInt64, root:UInt64, revision:UInt64)
+    -> UInt64 where {const owner N, const owner B, const owner U, owner F, owner Q, owner C} {
+    val edge <- first;
+    val site <- no_node();
+    val used <- uses.size;
+    for (step in 0:UInt64 .. used * 2:UInt64) {
+        if (edge == no_node()) return no_node();
+        site <- if (edge < used) { edge } else { edge - used };
+        if (!record_symbol_use(nodes, names, uses, mode_families, queue, count, startup, site, root, revision)) return site;
+        (edge <- if (edge < used) { (uses[site].next_call) } else { (uses[site].next_preparation) }):void
+    };
+    return if (edge < used || edge == no_node()) { edge } else { edge - used }
+}
+
+func symbol_call_header(work:const NameWork in W, facts:const OperandFacts in F, views:const SuppliedViews in V,
+    at:UInt64) -> UInt64 where {const owner W, const owner F, const owner V} {
+    val imported <- imported_symbol_requirement_header(work, views, at);
+    return if (imported == no_node()) { (facts[at].shallow_spare:UInt64) } else { imported }
+}
+
+func requires_symbol(interfaces:const ModuleInterfaces in I, count:UInt64, header:UInt64, module:UInt64,
+    identity:UInt64, procedure_symbol:bool) -> bool where {const owner I} {
+    val first <- interfaces[header:InterfaceRow].symbol_needs_first;
+    val length <- interfaces[header:InterfaceRow].symbol_needs_count;
+    if (first > count || length > count - first) return false;
+    for (row in first .. first + length) {
+        if (case interfaces[row:InterfaceRow].payload of {
+            IncomingSymbolNeed { val required_module <- module, val required <- identity, val is_procedure <- procedure_symbol, } ->
+                module == required_module && identity == required && procedure_symbol == is_procedure;
+            _ -> false
+        }) return true
+    };
+    return false
+}
+
+data ManagedScope {
+    site:UInt64, owner:UInt64, first:UInt64, past:UInt64, manager_first:UInt64, manager_past:UInt64,
+}
+array ManagedScopes[UInt64]:ManagedScope;
+
+data ManagedOwnerUse {
+    first_use:UInt64, next_use:UInt64, formal:UInt64, inherited:bool,
+}
+array ManagedOwnerUses[UInt64]:ManagedOwnerUse;
+
+func scopes_at_use(nodes:const ExprNodes in N, scopes:const ManagedScopes in S, site:UInt64,
+    owner_site:UInt64, used:UInt64) -> bool where {const owner N, const owner S} {
+    if (owner_site >= used) return false;
+    val first <- syntax_first(nodes, used, site);
+    val past <- syntax_past(nodes, used, site);
+    for (i in 0:UInt64 .. scopes.size) {
+        if (scopes_may_share_owner(nodes, scopes[i].owner, owner_site) &&
+            (site == scopes[i].site || (first >= scopes[i].first && past <= scopes[i].past &&
+             !(first >= scopes[i].manager_first && past <= scopes[i].manager_past)))) return true
+    };
+    return false
+}
+
+func activated_manager(views:const SuppliedViews in V, sites:const CompletionSites in X, at:UInt64)
+    -> UInt64 where {const owner V, const owner X} {
+    if (sites[at].event == skipped_operand()) return no_node();
+    val manager <- case views[at] of {
+        PreparedFixedConstruction { val reuser <-, } -> reuser;
+        PreparedArrayConstruction { val reuser <-, } -> reuser;
+        _ -> no_node()
+    };
+    return if (manager < at && can_continue(sites, manager)) { manager } else { no_node() }
+}
+
+func collect_managed_scopes(nodes:const ExprNodes in N, views:const SuppliedViews in V, facts:const OperandFacts in F,
+    sites:const CompletionSites in X, scopes:ManagedScopes in M, root:UInt64) -> void
+    where {const owner N, const owner V, const owner F, const owner X, owner M} {
+    val used <- root + 1:UInt64;
+    val manager <- no_node();
+    val count <- 0:UInt64;
+    for (at in 0:UInt64 .. root) {
+        manager <- activated_manager(views, sites, at);
+        if (manager != no_node()) {
+            scopes[count] <- make ManagedScope {
+                site <- at; owner <- facts[manager].owner;
+                first <- syntax_first(nodes, used, at); past <- syntax_past(nodes, used, at);
+                manager_first <- syntax_first(nodes, used, manager); manager_past <- syntax_past(nodes, used, manager)
+            };
+            (count <- count + 1:UInt64):void
+        }
+    }
+}
+
+func enqueue_managed_role(roles:ManagedOwnerUses in R, pending:UInt64Rows in Q, length:UInt64 in C,
+    role:UInt64) -> void where {owner R, owner Q, owner C} {
+    if (roles[role].inherited) return;
+    roles[role].inherited <- true;
+    pending[length] <- role;
+    (length <- length + 1:UInt64):void
+}
+
+func collect_managed_owner_uses(nodes:const ExprNodes in N, facts:const OperandFacts in F, owners:const CallOwners in F,
+    sites:const CompletionSites in X, scopes:const ManagedScopes in S, roles:ManagedOwnerUses in R,
+    pending:UInt64Rows in Q, length:UInt64 in C, formal:UInt64, used:UInt64, revision:UInt64) -> void
+    where {const owner N, const owner F, const owner X, const owner S, owner R, owner Q, owner C} {
+    val argument <- owners[formal].uses;
+    val call_site <- no_node();
+    val actual <- no_node();
+    for (edge in 0:UInt64 .. used) {
+        if (argument >= used) return;
+        call_site <- owners[argument].argument_invocation;
+        actual <- facts[argument].owner;
+        if (actual < used && call_site < used && invocation_reached(nodes, sites, call_site, used, revision)) {
+            roles[argument].formal <- formal;
+            roles[argument].next_use <- roles[actual].first_use;
+            roles[actual].first_use <- argument;
+            if (scopes_at_use(nodes, scopes, call_site, actual, used)) {
+                enqueue_managed_role(roles, pending, length, formal)
+            }
+        };
+        (argument <- facts[argument].owner_use_next):void
+    }
+}
+
+func forward_managed_role(roles:ManagedOwnerUses in R, pending:UInt64Rows in Q,
+    length:UInt64 in C, actual:UInt64, used:UInt64) -> void where {owner R, owner Q, owner C} {
+    val argument <- roles[actual].first_use;
+    for (edge in 0:UInt64 .. used) {
+        if (argument >= used) return;
+        enqueue_managed_role(roles, pending, length, roles[argument].formal);
+        (argument <- roles[argument].next_use):void
+    }
+}
+
+# Each checked owner argument contributes an edge from its actual owner to
+# the callee role. Seed traversal at calls inside an active by construction.
+func close_inherited_managers(nodes:const ExprNodes in N, facts:const OperandFacts in F, owners:const CallOwners in F,
+    sites:const CompletionSites in X, scopes:const ManagedScopes in S, roles:ManagedOwnerUses in R,
+    used:UInt64, revision:UInt64) -> void
+    where {const owner N, const owner F, const owner X, const owner S, owner R} {
+    if (scopes.size == 0:UInt64) return;
+    ref pending = make UInt64Rows(used, no_node());
+    ref length = make UInt64 { 0:UInt64 };
+    for (formal in 0:UInt64 .. used) {
+        collect_managed_owner_uses(nodes, facts, owners, sites, scopes, roles, pending, length, formal, used, revision)
+    };
+    for (item in 0:UInt64 .. used) {
+        if (item == length) return;
+        forward_managed_role(roles, pending, length, pending[item], used)
+    }
+}
+
+func effect_call_definition(nodes:const ExprNodes in N, names:const NameBindings in B,
+    views:const SuppliedViews in V, facts:const OperandFacts in F, scopes:const ManagedScopes in S,
+    roles:const ManagedOwnerUses in R, at:UInt64, root:UInt64, revision:UInt64) -> UInt64
+    where {const owner N, const owner B, const owner V, const owner F, const owner S, const owner R} {
+    val definition <- facts[at].call_definition;
+    if (definition >= root) return definition;
+    val fixed <- case views[root] of {
+        ManagedClaimFamilies { val fixed <-, } -> fixed;
+        _ -> no_node()
+    };
+    if (names[definition].declaration != fixed) return definition;
+    val owner_site <- facts[at].allocation_owner;
+    val used <- root + 1:UInt64;
+    if ((owner_site < roles.size && roles[owner_site].inherited) ||
+        scopes_at_use(nodes, scopes, at, owner_site, used)) return definition;
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    val syntax <- inspect_invocation(nodes, revision, used, at, call);
+    return if (syntax == OrdinaryInvocation || syntax == EffectfulInvocation) { definition } else { no_node() }
+}
+
+# Incoming symbol needs use the completed call relations and pass
+# through each selected local family once. Explicit installations satisfy
+# an edge before its caller receives any requirement.
+func action_requires_symbol(arguments:const TypeKeys in T, count:UInt64, first:UInt64,
+    module:UInt64, identity:UInt64, procedure_symbol:bool) -> bool where {const owner T} {
+    if (first >= count || arguments[first].category != (IncomingSymbolSet:TypeCategory)) return false;
+    val entries <- arguments[first].identity;
+    if (entries >= count - first) return false;
+    for (at in first + 1:UInt64 .. first + 1:UInt64 + entries) {
+        if (arguments[at].module == module && arguments[at].identity == identity &&
+            (arguments[at].mode != 0:UInt8) == procedure_symbol) return true
+    };
+    return false
+}
+
+func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in B,
+    work:const NameWork in W, views:const SuppliedViews in V, interfaces:const ModuleInterfaces in I,
+    count:UInt64, facts:const OperandFacts in D, sites:const CompletionSites in X,
+    scopes:const ManagedScopes in S, roles:const ManagedOwnerUses in R,
+    arguments:const TypeKeys in T, argument_count:UInt64, policy_module:UInt64, policy_symbol:UInt64, procedure_symbol:bool, mode_families:SymbolFamilies in F, home:UInt64,
+    root:UInt64, revision:UInt64, entry:bool, command_default:bool, startup:UInt64 in O) -> UInt64
+    where {const owner N, const owner B, const owner W, const owner V, const owner I, const owner D,
+        const owner X, const owner S, const owner R, const owner T, owner F, owner O} {
+    if (policy_module == 0:UInt64) return no_node();
+    val used <- root + 1:UInt64;
+    ref need = make SymbolNeed {
+        root <- root; revision <- revision;
+        module <- if (!procedure_symbol && home == policy_module) { 0:UInt64 } else { policy_module };
+        identity <- policy_symbol; procedure_symbol <- procedure_symbol; point <- no_node()
+    };
+    ref uses = make SymbolUses(used, make SymbolUse {
+        caller <- no_node(); next_call <- no_node(); next_preparation <- no_node();
+        direct <- false; supplied <- false; command_body <- false
+    });
+    ref callers = make UInt64Rows(used, no_node());
+    val header <- no_node();
+    val definition <- no_node();
+    val family <- no_node();
+    val preparation <- no_node();
+    val direct <- false;
+    val caller <- no_node();
+    for (at in 0:UInt64 .. root) {
+        if (facts[at].scalar_recipe_call || sites[at].event != skipped_operand()) {
+            direct <- case views[at] of {
+                ScalarSymbolRead { val contract <-, } ->
+                    !procedure_symbol && same_path_policy(policy_module, policy_symbol, home, contract.module, contract.identity);
+                IncomingProcedureCall { val module <-, val identity <-, } ->
+                    procedure_symbol && module == policy_module && identity == policy_symbol;
+                _ -> false
+            };
+            if (work[at].action_incoming < argument_count &&
+                invocation_reached(nodes, sites, at, used, revision) &&
+                action_requires_symbol(arguments, argument_count, work[at].action_incoming,
+                    policy_module, policy_symbol, procedure_symbol)) {
+                (direct <- true):void
+            };
+            header <- symbol_call_header(work, facts, views, at);
+            definition <- effect_call_definition(nodes, names, views, facts, scopes, roles, at, root, revision);
+            family <- if (facts[at].scalar_family < root) { (facts[at].scalar_family) } else {
+                case views[at] of {
+                    BoundGenericCall { val local_definition <-, } -> local_definition;
+                    _ -> no_node()
+                }
+            };
+            if ((family < root || definition < root || header < count) &&
+                (facts[at].scalar_recipe_call || invocation_reached(nodes, sites, at, used, revision))) {
+                if (header < count && requires_symbol(interfaces, count, header, policy_module, policy_symbol, procedure_symbol)) {
+                    (direct <- true):void
+                };
+                if (definition < root) { (family <- symbol_family(names, definition)):void }
+            } else { (family <- no_node()):void };
+            preparation <- no_node();
+            if (facts[at].first_call_target < facts[at].past_call_target &&
+                invocation_reached(nodes, sites, at, used, revision)) {
+                case work[at].default_argument of {
+                    DefaultCallTarget { val callee <-, } | callee < root -> (preparation <- names[callee].declaration):void;
+                    _ -> {}
+                };
+            };
+            if (direct || family < root || preparation < root) {
+                caller <- enclosing_callable(nodes, names, names[at].scope);
+                uses[at].caller <- caller;
+                uses[at].direct <- direct;
+                uses[at].command_body <- procedure_symbol && caller == root &&
+                    sites[at].registration == no_node() && sites[at].supplied_body == no_node();
+                uses[at].supplied <- scoped_symbol_supply(nodes, names, work, views, sites, need, at, caller, entry, command_default);
+                if (family < root) {
+                    uses[at].next_call <- callers[family];
+                    (callers[family] <- at):void
+                };
+                if (preparation < root && preparation != family) {
+                    uses[at].next_preparation <- callers[preparation];
+                    (callers[preparation] <- used + at):void
+                };
+            }
+        }
+    };
+    ref queue = make UInt64Rows(used, no_node());
+    ref pending = make UInt64 { 0:UInt64 };
+    # Keep the earliest unsupplied module-body use for command composition.
+    # Ordinary reusable callables still publish their own requirement.
+    ref module_use = make UInt64 { no_node() };
+    for (at in 0:UInt64 .. root) {
+        if (uses[at].direct && !record_symbol_use(nodes, names, uses, mode_families, queue, pending, module_use, at, root, revision))
+            return at
+    };
+    val problem <- no_node();
+    for (index in 0:UInt64 .. root) {
+        if (index == pending) {
+            startup <- module_use;
+            return no_node()
+        };
+        problem <- propagate_symbol_family(nodes, names, uses, mode_families, queue, pending, module_use, callers[queue[index]],
+            root, revision);
+        if (problem != no_node()) return problem
+    };
+    startup <- module_use;
+    return no_node()
+}
+
+export data SymbolRequirement {
+    family:UInt64, module:UInt64, identity:UInt64, procedure_symbol:bool, startup_use:UInt64,
+}
+export type SymbolRequirementId =: UInt64
+export array SymbolRequirementRows[SymbolRequirementId]:SymbolRequirement;
+
+func receiver_declares_symbol(interfaces:const ModuleInterfaces in I, count:UInt64, header:UInt64,
+    module:UInt64, identity:UInt64) -> bool where {const owner I} {
+    if (header >= count) return false;
+    val entries <- interfaces[header:InterfaceRow].entry_count;
+    val effects <- case interfaces[header:InterfaceRow].payload of {
+        ReceiverCallMethod { val effects <-, } -> effects;
+        _ -> no_node()
+    };
+    if (effects > entries || entries >= count - header) return false;
+    val past <- header + 1:UInt64 + entries;
+    for (row in past - effects .. past) {
+        if (case interfaces[row:InterfaceRow].payload of {
+            RecipeActionSymbol { val defining_module <-, val declared <- identity, } ->
+                defining_module == module && declared == identity;
+            _ -> false
+        }) return true
+    };
+    return false
+}
+
+export func first_uncovered_receiver_symbol(names:const NameBindings in B,
+    requirements:const SymbolRequirementRows in R, used:UInt64,
+    local:const ModuleInterfaces in I, count:UInt64, home:UInt64) -> UInt64
+    where {const owner B, const owner R, const owner I} {
+    val method <- no_node();
+    for (index in 0:UInt64 .. used) {
+        method <- requirements[index:SymbolRequirementId].family;
+        if (names[method].kind == nominal_receiver_method_binding() &&
+            !receiver_declares_symbol(local, count, find_interface(local, count, home, method):UInt64,
+                requirements[index:SymbolRequirementId].module, requirements[index:SymbolRequirementId].identity))
+            return method
+    };
+    return no_node()
+}
+
+func push_requirement(ref var rows:SymbolRequirementRows in R, count:UInt64 in R,
+    family:UInt64, module:UInt64, identity:UInt64, procedure_symbol:bool, startup_use:UInt64) -> bool where {owner R} {
+    val used <- count;
+    if (used == rows.size) {
+        val next <- if (used == 0:UInt64) { 8:UInt64 } else {
+            if (used > no_node() / 2:UInt64) { no_node() } else { used * 2:UInt64 }
+        };
+        if (next == no_node()) return false;
+        const ref previous = rows;
+        ref replacement = make SymbolRequirementRows(next, make SymbolRequirement {
+            family <- no_node(); module <- 0:UInt64; identity <- no_node(); procedure_symbol <- false; startup_use <- no_node()
+        }) in R;
+        for (i in 0:UInt64 .. used) { (replacement[i:SymbolRequirementId] <- previous[i:SymbolRequirementId]):void };
+        (rows = replacement):void
+    };
+    rows[used:SymbolRequirementId] <- make SymbolRequirement {
+        family <- family; module <- module; identity <- identity; procedure_symbol <- procedure_symbol; startup_use <- startup_use
+    };
+    (count <- used + 1:UInt64):void;
+    return true
+}
+
+func note_required_symbol(ref var symbols:SymbolRequirementRows in R, count:UInt64 in R,
+    module:UInt64, identity:UInt64, procedure_symbol:bool) -> bool where {owner R} {
+    for (i in 0:UInt64 .. count) {
+        if (symbols[i:SymbolRequirementId].module == module && symbols[i:SymbolRequirementId].identity == identity &&
+            symbols[i:SymbolRequirementId].procedure_symbol == procedure_symbol) return true
+    };
+    return push_requirement(symbols, count, no_node(), module, identity, procedure_symbol, no_node())
+}
+
+# Complete requirement sets before object emission. Each locally supplied
+# use is covered before it can add a symbol to the visible family.
+export func check_symbol_requirements(nodes:const ExprNodes in N, names:const NameBindings in B,
+    work:const NameWork in W, views:const SuppliedViews in V, interfaces:const ModuleInterfaces in I, count:UInt64,
+    facts:const OperandFacts in D, owners:const CallOwners in D, sites:const CompletionSites in X,
+    arguments:const TypeKeys in T, argument_count:UInt64, ref var requirements:SymbolRequirementRows in R, requirement_count:UInt64 in R,
+    root:UInt64, revision:UInt64, entry:bool, home:UInt64, policy_module:UInt64, policy_symbol:UInt64,
+    missing_procedure:bool in P) -> UInt64
+    where {const owner N, const owner B, const owner W, const owner V, const owner I, const owner D, const owner X, const owner T, owner R, owner P} {
+    ref symbols = make SymbolRequirementRows(0:UInt64, make SymbolRequirement {
+        family <- no_node(); module <- 0:UInt64; identity <- no_node(); procedure_symbol <- false; startup_use <- no_node()
+    });
+    ref symbol_count = make UInt64 { 0:UInt64 };
+    val used <- root + 1:UInt64;
+    val origin <- 0:UInt64;
+    val identity <- no_node();
+    val header <- no_node();
+    val first <- 0:UInt64;
+    val length <- 0:UInt64;
+    val activated <- 0:UInt64;
+    missing_procedure <- false;
+    for (at in 0:UInt64 .. root) {
+        if (facts[at].scalar_recipe_call || sites[at].event != skipped_operand()) {
+            if (activated_manager(views, sites, at) != no_node()) {
+                (activated <- activated + 1:UInt64):void
+            };
+            case views[at] of {
+                ScalarSymbolRead { val contract <-, } -> {
+                    origin <- if (contract.module == 0:UInt64) { home } else { (contract.module) };
+                    if (!note_required_symbol(symbols, symbol_count, origin, contract.identity, false)) return at
+                };
+                IncomingProcedureCall { val module <-, val identity <-, } -> {
+                    if (!note_required_symbol(symbols, symbol_count, module, identity, true)) return at
+                };
+                _ -> {}
+            };
+            first <- work[at].action_incoming;
+            if (first < argument_count && invocation_reached(nodes, sites, at, used, revision)) {
+                length <- arguments[first].identity;
+                if (arguments[first].category != (IncomingSymbolSet:TypeCategory) || length >= argument_count - first)
+                    return at;
+                for (item in first + 1:UInt64 .. first + 1:UInt64 + length) {
+                    if (!note_required_symbol(symbols, symbol_count, arguments[item].module,
+                        arguments[item].identity, arguments[item].mode != 0:UInt8)) return at
+                }
+            };
+            header <- symbol_call_header(work, facts, views, at);
+            if (header < count && interfaces[header:InterfaceRow].symbol_needs_count != 0:UInt64 &&
+                (facts[at].scalar_recipe_call || invocation_reached(nodes, sites, at, used, revision))) {
+                first <- interfaces[header:InterfaceRow].symbol_needs_first;
+                length <- interfaces[header:InterfaceRow].symbol_needs_count;
+                if (first >= count || length > count - first) return at;
+                for (item in first .. first + length) {
+                    case interfaces[item:InterfaceRow].payload of {
+                        IncomingSymbolNeed { val module <-, val identity <-, val procedure_symbol <-, } -> {
+                            if (!note_required_symbol(symbols, symbol_count, module, identity, procedure_symbol)) return at
+                        };
+                        _ -> { return at }
+                    }
+                }
+            }
+        }
+    };
+    if (symbol_count == 0:UInt64) return no_node();
+    ref scopes = make ManagedScopes(activated, make ManagedScope {
+        site <- no_node(); owner <- no_node(); first <- 0:UInt64; past <- 0:UInt64;
+        manager_first <- 0:UInt64; manager_past <- 0:UInt64
+    });
+    ref roles = make ManagedOwnerUses(if (activated == 0:UInt64) { 0:UInt64 } else { used }, make ManagedOwnerUse {
+        first_use <- no_node(); next_use <- no_node(); formal <- no_node(); inherited <- false
+    });
+    if (activated != 0:UInt64) { collect_managed_scopes(nodes, views, facts, sites, scopes, root) };
+    close_inherited_managers(nodes, facts, owners, sites, scopes, roles, used, revision);
+    ref families = make SymbolFamilies(used, false);
+    val problem <- no_node();
+    val procedure_symbol <- false;
+    ref startup = make UInt64 { no_node() };
+    for (i in 0:UInt64 .. symbol_count) {
+        for (at in 0:UInt64 .. used) { (families[at] <- false):void };
+        origin <- symbols[i:SymbolRequirementId].module;
+        identity <- symbols[i:SymbolRequirementId].identity;
+        procedure_symbol <- symbols[i:SymbolRequirementId].procedure_symbol;
+        startup <- no_node();
+        problem <- check_symbol_family(nodes, names, work, views, interfaces, count, facts, sites, scopes, roles,
+            arguments, argument_count, origin, identity, procedure_symbol, families, home, root, revision, entry,
+            !procedure_symbol && origin == policy_module && identity == policy_symbol, startup);
+        if (problem != no_node()) {
+            missing_procedure <- procedure_symbol;
+            return problem
+        };
+        if (startup != no_node() &&
+            !push_requirement(requirements, requirement_count, root, origin, identity, true, startup)) return startup;
+        for (family in 0:UInt64 .. root) {
+            if (families[family] &&
+                !push_requirement(requirements, requirement_count, family, origin, identity, procedure_symbol, no_node())) return family
+        }
+    };
+    return no_node()
+}

@@ -1,0 +1,1350 @@
+using "ASCII" ASCII {
+    LEFT_PAREN, COMMA, MINUS, PERIOD, COLON, SEMICOLON, LESS_THAN, EQUAL, LEFT_BRACKET,
+    RIGHT_BRACKET, LEFT_BRACE, PIPE, RIGHT_BRACE, RIGHT_PAREN, GREATER_THAN
+};
+using "./Lexer.cod" {
+    own_word, quoted_text, multiline_text, identifier, using_word, as_word, symbol_word, symbol_name,
+    from_word, proc_word, func_word, ref_word, ptr_word, where_word, const_word, in_word, catch_word,
+    data_word, array_word, export_word, handle_word, c_linkage, enum_word,
+    import_word, type_word, region_word, default_word, mixin_word, var_word, val_word, valid_module_path,
+        invalid_module_path_escape,
+};
+using "./ExpressionParser.cod" {
+    callable_local_head, forwarding_callable_head, parse_callable, parse_next_expression, parse_enum_integer_literal, parse_block,
+    parse_catch_clause, catch_all_must_be_last,
+};
+using "./ParserInput.cod" {
+    parse_symbol,
+    ParseResult, punct_at, punct_pair_at, append_syntax_node, append_module_item, append_module, parse_identifier,
+    parse_module_name, parse_resource_name, parenthesized_action_operator, reset_parse_result, expected_name, expected_type,
+    expected_c_linkage,
+    closing_token, recover_syntax, recover_syntax_until, seed_lexical_reports, parse_type_parameters, parse_product_parameters,
+    parse_named_type, append_type_item, starts_postpon,
+};
+using "./CallableSyntax.cod" {
+    expected_owner_clause, parse_constraints, parse_parameter, parse_procedure_symbol_type
+};
+using "./ParserStorage.cod" {
+    AstRow, Tokens, ExprNodes, NodeId, len as token_len, no_node, syntax_first, syntax_past, ModuleSelectionMode,
+    BindingSites, FormalSites, SignatureSites, inspect_binding, inspect_formal, inspect_signature, braced_reference_group,
+};
+using "./ParserStorage.cod" AstSlot { Vacant, Occupied };
+using "./ParserStorage.cod" SyntaxRole { ModuleItemRole, ModuleSelectionItemRole };
+using "./ParserStorage.cod" ExprPayload {
+    CallableDefinition, GroupedModuleMethods, CEntryDefinition, ModulePathSyntax, ModuleSelection, AllMembers, ChosenMembers, ChosenMember,
+    HandleType, NominalParent, RecordDefinition, GenericRecordDefinition, AbstractType, GenericAbstractType, TypeSynonym, ScalarBrand,
+    HandleSymbol, ValueSymbol, ReferenceSymbol, Publication,
+    ArrayDefinition, GenericArrayDefinition, EnumMember, EnumDefinition, SumDefinition, SumArm, RegionDefinition,
+    BulkModuleSelection, DefaultPublicSet, DefaultMark, NumericDefaults, CompilerDefault,
+};
+using "./ParserStorage.cod" FormalSyntax { OrdinaryFormal };
+using "./ParserStorage.cod" FormalMode { ValueFormal, HandleFormal, RetainedHandleFormal };
+using "./ParserStorage.cod" BindingSyntax { TypedBinding };
+using "./ParserStorage.cod" SignatureSyntax { OwnerSignatureClause };
+using "./ParserStorage.cod" NodeLink { NoLink, LinkTo };
+using "./ParserStorage.cod" ModuleSelectionMode {
+    UseResource, ImportResource, ReexportResource, MixinResource, IdentityResource
+};
+using "./ParserStorage.cod" {
+    ResourceNature, ResourceNature { OrdinaryResource, VariableResource, ProcedureResource }
+};
+using "./ParserStorage.cod" { PublicView, PublicView { DefaultPublic, CompletePublic } };
+using "./../SourceStorage.cod" SourceBytes;
+using "./../SourceAccess.cod" { len as source_len, same_bytes };
+
+func expected_module_path() -> UInt8 { return 22:UInt8; }
+func expected_module_separator() -> UInt8 { return 25:UInt8; }
+func expected_record_fields() -> UInt8 { return 30:UInt8; }
+func expected_array_shape() -> UInt8 { return 31:UInt8; }
+func expected_group_delimiter() -> UInt8 { return 44:UInt8; }
+func expected_enum_member() -> UInt8 { return 45:UInt8; }
+
+func append_selected_member(nodes:ExprNodes in A, result:ParseResult in R, preceding:UInt64, item:UInt64) -> void
+    where {owner A, owner R} {
+    ref previous = make NoLink {};
+    if (preceding != no_node()) {
+        previous = make LinkTo { node <- make NodeId { revision <- result.revision; index <- preceding; }; };
+        {};
+    };
+    append_syntax_node(nodes, result, syntax_first(nodes, result.used, item), syntax_past(nodes, result.used, item),
+                       make ChosenMember {
+                           previous <- previous;
+                           member <- make NodeId { revision <- result.revision; index <- item; };
+                       });
+}
+
+func append_chosen_members(nodes:ExprNodes in A, result:ParseResult in R, first:UInt64, past:UInt64,
+                           tail:UInt64, opening:UInt64) -> void where {owner A, owner R} {
+    append_syntax_node(nodes, result, first, past, make ChosenMembers {
+        items <- make NodeId { revision <- result.revision; index <- tail; };
+        opening <- opening;
+    });
+}
+
+func parse_member_selector(source:const SourceBytes in S, tokens:const Tokens in T,
+                           nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, name:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    if (punct_pair_at(source, tokens, result.next, past, PERIOD, PERIOD)) {
+        result.next <- result.next + 1:UInt64;
+        if (punct_at(source, tokens, result.next, past) != RIGHT_BRACE) {
+            result.diagnostic <- expected_group_delimiter();
+            return;
+        } else {};
+        append_syntax_node(nodes, result, syntax_first(nodes, result.used, name), tokens[result.next].past,
+                           make AllMembers { opening <- first; });
+        result.next <- result.next + 1:UInt64;
+        return;
+    } else {};
+    val last <- no_node();
+    val item <- no_node();
+    val delimiter <- 0:UInt8;
+    for (unused in result.next .. past) {
+        if (!parse_module_name(source, tokens, nodes, result, past)) return;
+        item <- result.root;
+        append_selected_member(nodes, result, last, item);
+        if (result.diagnostic != 0:UInt8) return;
+        last <- result.root;
+        delimiter <- punct_at(source, tokens, result.next, past);
+        if (delimiter == COMMA) { (result.next <- result.next + 1:UInt64):void; } else {};
+        if (punct_at(source, tokens, result.next, past) == RIGHT_BRACE) {
+            append_chosen_members(nodes, result, syntax_first(nodes, result.used, name), tokens[result.next].past, last, first);
+            result.next <- result.next + 1:UInt64;
+            return;
+        } else {};
+        if (delimiter != COMMA) { result.diagnostic <- expected_group_delimiter(); return; } else {};
+    };
+    (result.diagnostic <- expected_group_delimiter()):void;
+}
+
+func selector_nature(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64,
+    past:UInt64) -> ResourceNature
+    where {const owner S, const owner T} {
+    if (at + 1:UInt64 >= past || tokens[at + 1:UInt64].kind != symbol_name()) return OrdinaryResource;
+    if (var_word(source, tokens[at])) return VariableResource;
+    if (proc_word(source, tokens[at])) return ProcedureResource;
+    return OrdinaryResource
+}
+
+func parse_selection(source:const SourceBytes in S, tokens:const Tokens in T,
+                     nodes:ExprNodes in A, result:ParseResult in R,
+                     past:UInt64, first:UInt64, path:UInt64, mode:ModuleSelectionMode, symbolic:bool) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val nature <- if (symbolic) { OrdinaryResource } else { selector_nature(source, tokens,
+        result.next, past) };
+    val selected_symbol <- symbolic || nature != OrdinaryResource;
+    if (nature != OrdinaryResource) { (result.next <- result.next + 1:UInt64):void };
+    if (selected_symbol) {
+        if (!parse_symbol(tokens, nodes, result, past)) return;
+    } else {
+        if (!parse_resource_name(source, tokens, nodes, result, past)) return;
+    };
+    val selection <- result.root;
+    ref renamed = make NoLink {};
+    if (result.next < past && as_word(source, tokens[result.next])) {
+        result.next <- result.next + 1:UInt64;
+        if (selected_symbol) {
+            if (!parse_symbol(tokens, nodes, result, past)) return;
+        } else {
+            if (!parse_resource_name(source, tokens, nodes, result, past)) return;
+        };
+        renamed = make LinkTo { node <- make NodeId { revision <- result.revision; index <- result.root; }; };
+        {};
+    } else {};
+    val end <- syntax_past(nodes, result.used, result.root);
+    ref members = make NoLink {};
+    if (!selected_symbol && mode != ReexportResource && mode != IdentityResource && punct_at(source,
+        tokens, result.next, past) == LEFT_BRACE) {
+        parse_member_selector(source, tokens, nodes, result, past, selection);
+        if (result.diagnostic != 0:UInt8) return;
+        members = make LinkTo { node <- make NodeId { revision <- result.revision; index <- result.root; }; };
+        (end <- syntax_past(nodes, result.used, result.root)):void;
+    } else {};
+    append_syntax_node(nodes, result, first, end, make ModuleSelection {
+        path <- make NodeId { revision <- result.revision; index <- path; };
+        resource <- make NodeId { revision <- result.revision; index <- selection; };
+        renamed <- renamed; members <- members; mode <- mode; nature <- nature;
+    });
+}
+
+func finish_selection_item(source:const SourceBytes in S, tokens:const Tokens in T,
+                           nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, first:UInt64,
+                           preceding:UInt64, form:UInt64, published:bool,
+                               closed_group:bool) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val separator <- punct_at(source, tokens, result.next, past) == SEMICOLON;
+    if (!separator && !closed_group) {
+        result.diagnostic <- expected_module_separator();
+        return false;
+    };
+    val end <- if (separator) { tokens[result.next].past } else { tokens[result.next - 1:UInt64].past };
+    append_module_item(nodes, result, first, end, preceding, form, published, false);
+    if (result.diagnostic != 0:UInt8) return false;
+    if (separator) { (result.next <- result.next + 1:UInt64):void; };
+    return true;
+}
+
+func emit_bulk_selection(source:const SourceBytes in S, tokens:const Tokens in T,
+                         nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, first:UInt64,
+                             end:UInt64,
+                         previous:UInt64, path:UInt64, mode:ModuleSelectionMode, view:PublicView,
+                             exported:bool) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    append_syntax_node(nodes, result, first, end, make BulkModuleSelection {
+        path <- make NodeId { revision <- result.revision; index <- path; }; mode <- mode; view <-
+            view;
+    });
+    if (result.diagnostic != 0:UInt8) return false;
+    val item_end <- end;
+    if (punct_at(source, tokens, result.next, past) == SEMICOLON) {
+        item_end <- tokens[result.next].past;
+        (result.next <- result.next + 1:UInt64):void
+    };
+    append_module_item(nodes, result, first, item_end, previous, result.root, exported, false);
+    return result.diagnostic == 0:UInt8
+}
+
+func compiler_default_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64,
+    past:UInt64) -> bool where {const owner S, const owner T} {
+    return at < past && default_word(source, tokens[at]) &&
+        punct_at(source, tokens, at + 1:UInt64, past) == LEFT_PAREN
+}
+
+func numeric_default_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64,
+    past:UInt64) -> bool where {const owner S, const owner T} {
+    return at + 1:UInt64 < past && default_word(source, tokens[at]) &&
+        tokens[at + 1:UInt64].kind == identifier() && !export_word(source, tokens[at + 1:UInt64])
+}
+
+func selection_boundary(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64,
+    past:UInt64) -> bool
+    where {const owner S, const owner T} {
+    if (at >= past || punct_at(source, tokens, at, past) == SEMICOLON) return true;
+    if (selector_nature(source, tokens, at, past) == ProcedureResource &&
+        punct_at(source, tokens, at + 2:UInt64, past) != LEFT_PAREN) return false;
+    return export_word(source, tokens[at]) || using_word(source, tokens[at]) || import_word(source,
+        tokens[at]) ||
+        mixin_word(source, tokens[at]) || compiler_default_head(source, tokens, at, past) ||
+        numeric_default_head(source, tokens, at, past) ||
+        module_doclet_target(source, tokens, at, past) ||
+        (tokens[at].kind == multiline_text() && module_doclet_target(source, tokens, at + 1:UInt64,
+            past))
+}
+
+func parse_selection_items(source:const SourceBytes in S, tokens:const Tokens in T,
+                           nodes:ExprNodes in A, result:ParseResult in R,
+                           past:UInt64, previous:UInt64, mode:ModuleSelectionMode, exported:bool) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val start <- result.next;
+    val first <- tokens[start].first;
+    val explicit_prefix <- mode == ReexportResource || mode == IdentityResource;
+    result.next <- start + if (explicit_prefix || exported) { 2:UInt64 } else { 1:UInt64 };
+    val symbolic <- mode == UseResource && result.next < past && symbol_word(source, tokens[result.next]);
+    if (symbolic) { (result.next <- result.next + 1:UInt64):void; } else {};
+    val path <- result.next;
+    if (path >= past || tokens[path].kind != quoted_text()) {
+        result.diagnostic <- expected_module_path();
+        return false;
+    } else {};
+    if (!valid_module_path(source, tokens[path])) {
+        result.diagnostic <- invalid_module_path_escape();
+        return false;
+    } else {};
+    append_syntax_node(nodes, result, tokens[path].first, tokens[path].past, make ModulePathSyntax {});
+    if (result.diagnostic != 0:UInt8) return false;
+    val path_node <- result.root;
+    result.next <- path + 1:UInt64;
+    if (explicit_prefix) {
+        (symbolic <- mode == IdentityResource || (result.next < past &&
+            tokens[result.next].kind == symbol_name())):void;
+    } else {};
+    val grouped <- mode != ReexportResource && punct_at(source, tokens, result.next, past) == LEFT_BRACE;
+    if (grouped && punct_pair_at(source, tokens, result.next + 1:UInt64, past, PERIOD, PERIOD)) {
+        result.next <- result.next + 2:UInt64;
+        if (explicit_prefix || symbolic || punct_at(source, tokens, result.next, past) != RIGHT_BRACE) {
+            result.diagnostic <- expected_group_delimiter();
+            return false
+        };
+        val end <- tokens[result.next].past;
+        result.next <- result.next + 1:UInt64;
+        return emit_bulk_selection(source, tokens, nodes, result, past, first, end, previous,
+            path_node,
+                                   mode, CompletePublic, exported)
+    };
+    if (!explicit_prefix && !symbolic && !grouped && selection_boundary(source, tokens, result.next,
+        past))
+        return emit_bulk_selection(source, tokens, nodes, result, past, first, tokens[path].past,
+            previous, path_node,
+                                   mode, DefaultPublic, exported);
+    val group_close <- if (grouped) { closing_token(tokens, result.next, past) } else { no_node() };
+    if (grouped) { (result.next <- result.next + 1:UInt64):void; } else {};
+    val tail <- previous;
+    val item_first <- first;
+    val form <- no_node();
+    val delimiter <- 0:UInt8;
+    val published <- exported;
+    val item_start <- result.next;
+    for (unused in result.next .. past) {
+        item_start <- result.next;
+        if (grouped) { (item_first <- tokens[item_start].first):void; } else {};
+        published <- exported;
+        parse_selection(source, tokens, nodes, result, past, item_first, path_node, mode, symbolic);
+        if (result.diagnostic != 0:UInt8) {
+            if (group_close == no_node() ||
+                !recover_syntax(source, tokens, nodes, result, item_start, group_close,
+                    ModuleSelectionItemRole)) return false;
+            (published <- false):void
+        };
+        form <- result.root;
+        if (!grouped)
+            return finish_selection_item(
+                source, tokens, nodes, result, past, item_first, tail, form, exported, false);
+        delimiter <- punct_at(source, tokens, result.next, past);
+        if (delimiter == COMMA) { (result.next <- result.next + 1:UInt64):void; };
+        if (punct_at(source, tokens, result.next, past) == RIGHT_BRACE) {
+            result.next <- result.next + 1:UInt64;
+            return finish_selection_item(source, tokens, nodes, result, past, item_first,
+                tail, form, published, true);
+        };
+        if (delimiter != COMMA) {
+            result.diagnostic <- expected_group_delimiter();
+            return false;
+        };
+        append_module_item(nodes, result, item_first, syntax_past(nodes, result.used, form), tail,
+            form, published, false);
+        if (result.diagnostic != 0:UInt8) return false;
+        tail <- result.root;
+    };
+    result.diagnostic <- expected_module_separator();
+    return false;
+}
+
+func skip_member_doclet(tokens:const Tokens in T, result:ParseResult in R, past:UInt64) -> void
+    where {const owner T, owner R} {
+    if (result.next < past && tokens[result.next].kind == multiline_text()) {
+        (result.next <- result.next + 1:UInt64):void
+    };
+}
+
+# A record links its fields in source order through the preceding field.
+func parse_record_fields(source:const SourceBytes in S, tokens:const Tokens in T,
+                         nodes:ExprNodes in A, result:ParseResult in R,
+                         past:UInt64, native:bool) -> UInt64
+    where {const owner S, const owner T, owner A, owner R} {
+    if (punct_at(source, tokens, result.next, past) != LEFT_BRACE) {
+        result.diagnostic <- expected_record_fields();
+        return no_node();
+    } else {};
+    result.next <- result.next + 1:UInt64;
+    val last <- no_node();
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal; };
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false;
+    };
+    val delimiter <- 0:UInt8;
+    for (unused in result.next .. past) {
+        if (punct_at(source, tokens, result.next, past) == RIGHT_BRACE) {
+            if (native && last == no_node()) {
+                result.diagnostic <- expected_record_fields();
+                return no_node();
+            } else {};
+            result.next <- result.next + 1:UInt64;
+            return last;
+        } else {};
+        skip_member_doclet(tokens, result, past);
+        if (!parse_parameter(source, tokens, nodes, result, past, last, true)) return no_node();
+        last <- result.root;
+        if (inspect_formal(nodes, result.revision, result.used, last, formal) != OrdinaryFormal ||
+            inspect_binding(nodes, result.revision, result.used, formal.binding, binding) != TypedBinding ||
+            formal.mode == HandleFormal || formal.mode == RetainedHandleFormal || binding.owner_name != no_node()) {
+            result.diagnostic <- expected_record_fields();
+            return no_node();
+        } else {};
+        delimiter <- punct_at(source, tokens, result.next, past);
+        if (delimiter == RIGHT_BRACE) { result.next <- result.next + 1:UInt64; return last; } else {};
+        if (delimiter != COMMA) { result.diagnostic <- expected_record_fields(); return no_node(); } else {};
+        result.next <- result.next + 1:UInt64;
+    };
+    result.diagnostic <- expected_record_fields();
+    return no_node();
+}
+
+func parse_sum_arm(source:const SourceBytes in S, tokens:const Tokens in T,
+                   nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, previous:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    skip_member_doclet(tokens, result, past);
+    if (!parse_module_name(source, tokens, nodes, result, past)) return false;
+    val name <- result.root;
+    val first <- syntax_first(nodes, result.used, name);
+    val fields <- parse_record_fields(source, tokens, nodes, result, past, false);
+    if (result.diagnostic != 0:UInt8) return false;
+    ref preceding = make NoLink {};
+    if (previous != no_node()) {
+        preceding = make LinkTo { node <- make NodeId { revision <- result.revision; index <- previous; }; };
+        {};
+    };
+    ref contents = make NoLink {};
+    if (fields != no_node()) {
+        contents = make LinkTo { node <- make NodeId { revision <- result.revision; index <- fields; }; };
+        {};
+    };
+    append_syntax_node(nodes, result, first, tokens[result.next - 1:UInt64].past, make SumArm {
+        name <- make NodeId { revision <- result.revision; index <- name; };
+        previous <- preceding;
+        fields <- contents;
+    });
+    return result.diagnostic == 0:UInt8;
+}
+
+func append_sum_declaration(nodes:ExprNodes in A, result:ParseResult in R, first:UInt64, heading:UInt64, last:UInt64) -> void
+    where {owner A, owner R} {
+    append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, last), make SumDefinition {
+        heading <- make NodeId { revision <- result.revision; index <- heading; };
+        last_arm <- make NodeId { revision <- result.revision; index <- last; };
+    });
+}
+
+func parse_sum_declaration(source:const SourceBytes in S, tokens:const Tokens in T,
+                           nodes:ExprNodes in A, result:ParseResult in R, first:UInt64, past:UInt64, heading:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    result.next <- result.next + 1:UInt64;
+    val last <- no_node();
+    val delimiter <- 0:UInt8;
+    for (unused in 0:UInt64 .. past) {
+        if (!parse_sum_arm(source, tokens, nodes, result, past, last)) return;
+        last <- result.root;
+        delimiter <- punct_at(source, tokens, result.next, past);
+        if (delimiter == SEMICOLON) {
+            append_sum_declaration(nodes, result, first, heading, last);
+            return;
+        };
+        if (delimiter != PIPE) {
+            result.diagnostic <- expected_module_separator();
+            return;
+        };
+        result.next <- result.next + 1:UInt64;
+    };
+    result.diagnostic <- expected_name();
+    return;
+}
+
+func handle_type_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64) -> bool
+    where {const owner S, const owner T} {
+    return at + 1:UInt64 < past && handle_word(source, tokens[at]) && type_word(source, tokens[at + 1:UInt64]);
+}
+
+func parse_handle_type(source:const SourceBytes in S, tokens:const Tokens in T,
+                       nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 2:UInt64;
+    if (!parse_module_name(source, tokens, nodes, result, past)) return;
+    val name <- result.root;
+    if (result.next < past && in_word(source, tokens[result.next])) {
+        val in_at <- tokens[result.next].first;
+        result.next <- result.next + 1:UInt64;
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return;
+        val owner_type <- result.root;
+        append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, owner_type), make HandleType {
+            name <- make NodeId { revision <- result.revision; index <- name; };
+            parent_type <- make LinkTo { node <- make NodeId { revision <- result.revision; index <- owner_type; }; };
+            parent_at <- in_at;
+        });
+        return;
+    } else {};
+    append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, name), make HandleType {
+        name <- make NodeId { revision <- result.revision; index <- name; };
+        parent_type <- make NoLink {};
+        parent_at <- first;
+    });
+}
+
+func parse_region_definition(source:const SourceBytes in S, tokens:const Tokens in T,
+                             nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    if (!parse_module_name(source, tokens, nodes, result, past)) return;
+    val name <- result.root;
+    val fields <- parse_record_fields(source, tokens, nodes, result, past, false);
+    if (result.diagnostic != 0:UInt8) return;
+    ref entries = make NoLink {};
+    if (fields != no_node()) {
+        entries = make LinkTo { node <- make NodeId { revision <- result.revision; index <- fields; }; };
+        {};
+    };
+    append_syntax_node(nodes, result, first, tokens[result.next - 1:UInt64].past, make RegionDefinition {
+        name <- make NodeId { revision <- result.revision; index <- name; };
+        fields <- entries;
+    });
+}
+
+func parse_nominal_type(source:const SourceBytes in S, tokens:const Tokens in T,
+                        nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    val abstract <- type_word(source, tokens[result.next]);
+    result.next <- result.next + 1:UInt64;
+    val native <- !abstract && result.next < past && tokens[result.next].kind == quoted_text();
+    if (native) {
+        if (!c_linkage(source, tokens[result.next])) { result.diagnostic <- expected_c_linkage(); return; } else {};
+        (result.next <- result.next + 1:UInt64):void;
+    } else {};
+    if (!abstract && !native && parenthesized_action_operator(source, tokens, result.next, past)) {
+        if (!parse_resource_name(source, tokens, nodes, result, past)) return
+    } else {
+        if (!parse_module_name(source, tokens, nodes, result, past)) return
+    };
+    val name <- result.root;
+    val generic <- !native && punct_at(source, tokens, result.next, past) == LEFT_BRACKET;
+    if (generic) {
+        if (abstract) {
+            if (!parse_type_parameters(source, tokens, nodes, result, past)) return
+        } else {
+            if (!parse_product_parameters(source, tokens, nodes, result, past)) return
+        }
+    };
+    val parameters <- result.root;
+    if (!generic && !native && punct_pair_at(source, tokens, result.next, past, EQUAL, COLON)) {
+        result.next <- result.next + 1:UInt64;
+        val brand_target <- result.next;
+        if (brand_target < past && module_doclet_target(source, tokens, brand_target, past)) {
+            result.diagnostic <- expected_type();
+            return
+        }
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return;
+        val backing <- result.root;
+        append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, backing), make ScalarBrand {
+            name <- make NodeId { revision <- result.revision; index <- name };
+            backing <- make NodeId { revision <- result.revision; index <- backing };
+            numeric <- abstract
+        });
+        return
+    }
+    if (abstract && punct_at(source, tokens, result.next, past) == EQUAL) {
+        if (generic) { result.diagnostic <- expected_type(); return };
+        result.next <- result.next + 1:UInt64;
+        val at <- result.next;
+        if (at < past &&
+            ((export_word(source, tokens[at]) && module_doclet_target(source, tokens, at, past)) ||
+             (type_word(source, tokens[at]) && punct_at(source, tokens, at + 2:UInt64, past) == EQUAL))) {
+            result.diagnostic <- expected_type();
+            return
+        };
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return;
+        val target <- result.root;
+        append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, target), make TypeSynonym {
+            name <- make NodeId { revision <- result.revision; index <- name; };
+            target <- make NodeId { revision <- result.revision; index <- target; };
+        });
+        return
+    };
+    val descriptor <- name;
+    ref parent_link = make NoLink {};
+    if (punct_pair_at(source, tokens, result.next, past, LESS_THAN, COLON)) { # '<:'
+        val parent_at <- tokens[result.next].first;
+        result.next <- result.next + 1:UInt64;
+        if (generic) {
+            if (!parse_named_type(source, tokens, nodes, result, past)) return;
+            parent_link = make LinkTo { node <- make NodeId { revision <- result.revision; index <- result.root } };
+            {}
+        } else {
+            if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return;
+            val parent <- result.root;
+            append_syntax_node(nodes, result, syntax_first(nodes, result.used, name), syntax_past(nodes, result.used, parent),
+                               make NominalParent {
+                name <- make NodeId { revision <- result.revision; index <- name; };
+                parent_type <- make NodeId { revision <- result.revision; index <- parent; };
+                anchor <- parent_at;
+            });
+            if (result.diagnostic != 0:UInt8) return;
+            (descriptor <- result.root):void
+        };
+    } else {};
+    if (abstract) {
+        if (generic) {
+            append_syntax_node(nodes, result, first, tokens[result.next - 1:UInt64].past, make GenericAbstractType {
+                name <- make NodeId { revision <- result.revision; index <- name };
+                parameters <- make NodeId { revision <- result.revision; index <- parameters };
+                parent_type <- parent_link
+            });
+            return
+        };
+        append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, descriptor), make AbstractType {
+            heading <- make NodeId { revision <- result.revision; index <- descriptor; };
+        });
+        return;
+    };
+    if (!generic && !native && punct_at(source, tokens, result.next, past) == EQUAL) {
+        parse_sum_declaration(source, tokens, nodes, result, first, past, descriptor);
+        return;
+    };
+    val fields <- parse_record_fields(source, tokens, nodes, result, past, native);
+    if (result.diagnostic != 0:UInt8) return;
+    ref entries = make NoLink {};
+    if (fields != no_node()) {
+        entries = make LinkTo { node <- make NodeId { revision <- result.revision; index <- fields; }; };
+        {};
+    };
+    val end <- tokens[result.next - 1:UInt64].past;
+    if (generic) {
+        append_syntax_node(nodes, result, first, end, make GenericRecordDefinition {
+            name <- make NodeId { revision <- result.revision; index <- name };
+            parameters <- make NodeId { revision <- result.revision; index <- parameters };
+            parent_type <- parent_link;
+            fields <- entries;
+        });
+        return
+    };
+    append_syntax_node(nodes, result, first, end, make RecordDefinition {
+        heading <- make NodeId { revision <- result.revision; index <- descriptor; };
+        fields <- entries;
+        native <- native;
+    });
+}
+
+func value_symbol_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64)
+    -> bool where {const owner S, const owner T} {
+    return at + 1:UInt64 < past && val_word(source, tokens[at]) && symbol_word(source, tokens[at + 1:UInt64])
+}
+
+func parse_symbol_declaration(source:const SourceBytes in S, tokens:const Tokens in T,
+                              nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    val explicit_value <- value_symbol_head(source, tokens, result.next, past);
+    result.next <- result.next + (if (explicit_value) { 2:UInt64 } else { 1:UInt64 });
+    if (!parse_symbol(tokens, nodes, result, past)) return;
+    val name <- result.root;
+    val colon <- result.next;
+    if (punct_at(source, tokens, colon, past) != COLON) {
+        result.diagnostic <- expected_type();
+        return
+    };
+    val qualifier <- colon + 1:UInt64;
+    if (!explicit_value && qualifier < past && proc_word(source, tokens[qualifier]) &&
+        punct_at(source, tokens, qualifier + 1:UInt64, past) == LEFT_PAREN) {
+        result.next <- qualifier;
+        parse_procedure_symbol_type(source, tokens, nodes, result, past, first, name);
+        return
+    };
+    if (!explicit_value && qualifier + 1:UInt64 < past &&
+        own_word(source, tokens[qualifier]) && handle_word(source, tokens[qualifier + 1:UInt64])) {
+        result.next <- qualifier + 2:UInt64;
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return;
+        val marker <- result.root;
+        append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, marker), make HandleSymbol {
+            name <- make NodeId { revision <- result.revision; index <- name; };
+            marker <- make NodeId { revision <- result.revision; index <- marker; };
+        });
+        return
+    };
+    result.next <- qualifier;
+    if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return;
+    val annotation <- result.root;
+    append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, annotation), make ValueSymbol {
+        name <- make NodeId { revision <- result.revision; index <- name; };
+        annotation <- make NodeId { revision <- result.revision; index <- annotation; };
+    });
+    return
+}
+
+func reference_symbol_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64) -> bool
+    where {const owner S, const owner T} {
+    return at + 1:UInt64 < past && (ref_word(source, tokens[at]) || ptr_word(source, tokens[at])) &&
+        symbol_word(source, tokens[at + 1:UInt64]);
+}
+
+func parse_reference_symbol(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+                            result:ParseResult in R, past:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val at <- result.next;
+    val first <- tokens[at].first;
+    val nullable <- ptr_word(source, tokens[at]);
+    result.next <- at + 2:UInt64;
+    if (!parse_symbol(tokens, nodes, result, past)) return;
+    val name <- result.root;
+    if (punct_at(source, tokens, result.next, past) != COLON) { result.diagnostic <- expected_type(); return; };
+    result.next <- result.next + 1:UInt64;
+    val readonly <- result.next < past && const_word(source, tokens[result.next]);
+    if (readonly) { (result.next <- result.next + 1:UInt64):void; };
+    if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return;
+    val target <- result.root;
+    if (result.next >= past || !in_word(source, tokens[result.next])) { result.diagnostic <- expected_owner_clause(); return; };
+    result.next <- result.next + 1:UInt64;
+    if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return;
+    val owner <- result.root;
+    if (result.next >= past || !where_word(source, tokens[result.next])) { result.diagnostic <- expected_owner_clause(); return; };
+    result.root <- no_node();
+    parse_constraints(source, tokens, nodes, result, past, false);
+    if (result.diagnostic != 0:UInt8) return;
+    ref constraint = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false;
+    };
+    if (inspect_signature(nodes, result.revision, result.used, result.root, constraint) != OwnerSignatureClause ||
+        constraint.previous != no_node()) {
+        result.diagnostic <- expected_owner_clause();
+        return;
+    };
+    val parameter <- constraint.annotation;
+    if (!same_bytes(source, syntax_first(nodes, result.used, owner), syntax_past(nodes, result.used, owner),
+                    source, syntax_first(nodes, result.used, parameter), syntax_past(nodes, result.used, parameter))) {
+        result.diagnostic <- expected_owner_clause();
+        return;
+    };
+    append_syntax_node(nodes, result, first, tokens[result.next - 1:UInt64].past, make ReferenceSymbol {
+        name <- make NodeId { revision <- result.revision; index <- name; };
+        target <- make NodeId { revision <- result.revision; index <- target; };
+        owner_name <- make NodeId { revision <- result.revision; index <- owner; };
+        readonly <- readonly || constraint.readonly;
+        nullable <- nullable;
+    });
+}
+
+func parse_publication(source:const SourceBytes in S, tokens:const Tokens in T,
+                       nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    val nature <- selector_nature(source, tokens, result.next, past);
+    if (nature != OrdinaryResource) { (result.next <- result.next + 1:UInt64):void };
+    if (result.next < past && tokens[result.next].kind == symbol_name()) {
+        if (!parse_symbol(tokens, nodes, result, past)) return;
+    } else {
+        if (!parse_resource_name(source, tokens, nodes, result, past)) return;
+    };
+    val name <- result.root;
+    append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, name), make Publication {
+        name <- make NodeId { revision <- result.revision; index <- name; }; nature <- nature;
+    });
+}
+
+func parse_array(source:const SourceBytes in S, tokens:const Tokens in T,
+                 nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    if (!parse_module_name(source, tokens, nodes, result, past)) return;
+    val name <- result.root;
+    if (punct_at(source, tokens, result.next, past) != LEFT_BRACKET) {
+        result.diagnostic <- expected_array_shape();
+        return;
+    } else {};
+    val first_close <- closing_token(tokens, result.next, past);
+    val generic <- first_close != no_node() &&
+        punct_at(source, tokens, first_close + 1:UInt64, past) == LEFT_BRACKET;
+    val parameters <- no_node();
+    if (generic) {
+        if (!parse_type_parameters(source, tokens, nodes, result, past)) return;
+        (parameters <- result.root):void
+    };
+    val shape_first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    if (generic) {
+        if (!parse_named_type(source, tokens, nodes, result, past)) return
+    } else {
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return
+    };
+    val index <- result.root;
+    if (punct_at(source, tokens, result.next, past) != RIGHT_BRACKET ||
+        punct_at(source, tokens, result.next + 1:UInt64, past) != COLON) {
+        result.diagnostic <- expected_array_shape();
+        return
+    };
+    result.next <- result.next + 2:UInt64;
+    if (generic) {
+        if (!parse_named_type(source, tokens, nodes, result, past)) return
+    } else {
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return
+    };
+    val element <- result.root;
+    if (generic) {
+        append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, element), make GenericArrayDefinition {
+            name <- make NodeId { revision <- result.revision; index <- name };
+            parameters <- make NodeId { revision <- result.revision; index <- parameters };
+            index_type <- make NodeId { revision <- result.revision; index <- index };
+            element_type <- make NodeId { revision <- result.revision; index <- element };
+        });
+        return
+    };
+    append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, element), make ArrayDefinition {
+        name <- make NodeId { revision <- result.revision; index <- name; };
+        index_type <- make NodeId { revision <- result.revision; index <- index; };
+        element_type <- make NodeId { revision <- result.revision; index <- element; };
+        dimension_at <- shape_first;
+    });
+}
+
+func parse_enum_initializer(source:const SourceBytes in S, tokens:const Tokens in T,
+                            nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    if (parse_enum_integer_literal(source, tokens, nodes, result, past)) return true;
+    if (result.diagnostic != 0:UInt8) return false;
+    if (punct_at(source, tokens, result.next, past) != MINUS)
+        return parse_module_name(source, tokens, nodes, result, past);
+    result.diagnostic <- expected_enum_member();
+    return false;
+}
+
+func parse_enum_member(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+                       result:ParseResult in R, past:UInt64, previous:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    skip_member_doclet(tokens, result, past);
+    if (!parse_module_name(source, tokens, nodes, result, past)) return false;
+    val name <- result.root;
+    val initializer <- no_node();
+    if (punct_at(source, tokens, result.next, past) == EQUAL) {
+        result.next <- result.next + 1:UInt64;
+        if (!parse_enum_initializer(source, tokens, nodes, result, past)) return false;
+        (initializer <- result.root):void;
+    } else {};
+    val delimiter <- punct_at(source, tokens, result.next, past);
+    if (delimiter != COMMA && delimiter != RIGHT_BRACE) {
+        result.diagnostic <- expected_enum_member();
+        return false;
+    };
+    ref preceding = make NoLink {};
+    if (previous != no_node()) {
+        preceding = make LinkTo { node <- make NodeId { revision <- result.revision; index <- previous; }; };
+        {};
+    };
+    ref input = make NoLink {};
+    if (initializer != no_node()) {
+        input = make LinkTo { node <- make NodeId { revision <- result.revision; index <- initializer; }; };
+        {};
+    };
+    val first <- syntax_first(nodes, result.used, name);
+    val last <- if (initializer == no_node()) { syntax_past(nodes, result.used, name) }
+        else { syntax_past(nodes, result.used, initializer) };
+    append_syntax_node(nodes, result, first, last, make EnumMember {
+        previous <- preceding;
+        name <- make NodeId { revision <- result.revision; index <- name; };
+        initializer <- input;
+    });
+    if (delimiter == COMMA) { (result.next <- result.next + 1:UInt64):void };
+    return result.diagnostic == 0:UInt8;
+}
+
+func append_enum(nodes:ExprNodes in A, result:ParseResult in R, first:UInt64, past:UInt64,
+                  name:UInt64, backing:UInt64, member:UInt64) -> void where {owner A, owner R} {
+    append_syntax_node(nodes, result, first, past, make EnumDefinition {
+        name <- make NodeId { revision <- result.revision; index <- name; };
+        backing <- make NodeId { revision <- result.revision; index <- backing; };
+        member_tail <- make NodeId { revision <- result.revision; index <- member; };
+    });
+}
+
+func parse_enum(source:const SourceBytes in S, tokens:const Tokens in T,
+                nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    if (!parse_module_name(source, tokens, nodes, result, past)) return;
+    val name <- result.root;
+    if (punct_at(source, tokens, result.next, past) != COLON) {
+        result.diagnostic <- expected_type();
+        return;
+    } else {};
+    result.next <- result.next + 1:UInt64;
+    if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return;
+    val backing <- result.root;
+    if (punct_at(source, tokens, result.next, past) != LEFT_BRACE) {
+        result.diagnostic <- expected_enum_member();
+        return;
+    } else {};
+    result.next <- result.next + 1:UInt64;
+    val member <- no_node();
+    for (unused in result.next .. past) {
+        if (punct_at(source, tokens, result.next, past) == RIGHT_BRACE) {
+            if (member == no_node()) { result.diagnostic <- expected_enum_member(); return; } else {};
+            append_enum(nodes, result, first, tokens[result.next].past, name, backing, member);
+            result.next <- result.next + 1:UInt64;
+            return;
+        } else {};
+        if (!parse_enum_member(source, tokens, nodes, result, past, member)) return;
+        member <- result.root;
+    };
+    (result.diagnostic <- expected_enum_member()):void;
+}
+
+func data_definition_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64)
+    -> bool where {const owner S, const owner T} {
+    if (at + 1:UInt64 >= past || !data_word(source, tokens[at])) return false;
+    val kind <- tokens[at + 1:UInt64].kind;
+    return kind == identifier() || kind == quoted_text() ||
+        parenthesized_action_operator(source, tokens, at + 1:UInt64, past)
+}
+
+func parse_module_form(source:const SourceBytes in S, tokens:const Tokens in T,
+                       nodes:ExprNodes in A, result:ParseResult in R, past:UInt64,
+                       previous:UInt64, published:bool, defaulted:bool) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val at <- result.next;
+    val forwarding <- forwarding_callable_head(source, tokens, at, past);
+    val keyword <- if (forwarding) { at + 1:UInt64 } else { at };
+    val function_form <- func_word(source, tokens[keyword]);
+    if ((function_form || proc_word(source, tokens[keyword])) && !callable_local_head(source, tokens, keyword, past)) {
+        parse_callable(source, tokens, nodes, result, past, function_form, false, previous, published, defaulted);
+        return;
+    } else {};
+    val named_declaration <- at + 1:UInt64 < past && tokens[at + 1:UInt64].kind == identifier();
+    if (reference_symbol_head(source, tokens, at, past)) {
+        parse_reference_symbol(source, tokens, nodes, result, past);
+        return;
+    };
+    if (symbol_word(source, tokens[at]) || value_symbol_head(source, tokens, at, past)) {
+        parse_symbol_declaration(source, tokens, nodes, result, past);
+        return;
+    } else {};
+    if (handle_type_head(source, tokens, at, past)) {
+        parse_handle_type(source, tokens, nodes, result, past);
+        return;
+    } else {};
+    if (named_declaration && region_word(source, tokens[at]) && punct_at(source, tokens, at + 2:UInt64, past) == LEFT_BRACE) {
+        parse_region_definition(source, tokens, nodes, result, past);
+        return;
+    };
+    if (data_definition_head(source, tokens, at, past) || (type_word(source, tokens[at]) && named_declaration)) {
+        parse_nominal_type(source, tokens, nodes, result, past);
+        return;
+    } else {};
+    if (array_word(source, tokens[at]) && named_declaration) {
+        parse_array(source, tokens, nodes, result, past);
+        return;
+    } else {};
+    if (enum_word(source, tokens[at]) && named_declaration) {
+        parse_enum(source, tokens, nodes, result, past);
+        return;
+    } else {};
+    if (export_word(source, tokens[at])) {
+        parse_publication(source, tokens, nodes, result, past);
+        return;
+    } else {};
+    parse_next_expression(source, tokens, nodes, result, past);
+}
+
+func named_definition_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64) -> bool
+    where {const owner S, const owner T} {
+    if (at + 1:UInt64 >= past) return false;
+    val next_kind <- tokens[at + 1:UInt64].kind;
+    return handle_type_head(source, tokens, at, past) ||
+        reference_symbol_head(source, tokens, at, past) ||
+        (symbol_word(source, tokens[at]) && next_kind == symbol_name()) ||
+        value_symbol_head(source, tokens, at, past) ||
+        forwarding_callable_head(source, tokens, at, past) ||
+        ((func_word(source, tokens[at]) || proc_word(source, tokens[at])) &&
+            !callable_local_head(source, tokens, at, past)) ||
+        data_definition_head(source, tokens, at, past) ||
+        ((type_word(source, tokens[at]) || array_word(source, tokens[at]) || enum_word(source, tokens[at])) && next_kind == identifier());
+}
+
+func module_doclet_target(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64) -> bool
+    where {const owner S, const owner T} {
+    if (at >= past) return false;
+    if (at + 1:UInt64 < past && default_word(source, tokens[at]) && export_word(source,
+        tokens[at + 1:UInt64]))
+        return named_definition_head(source, tokens, at + 2:UInt64, past);
+    if (export_word(source, tokens[at])) return named_definition_head(source, tokens, at + 1:UInt64, past);
+    return named_definition_head(source, tokens, at, past) ||
+        (at + 1:UInt64 < past && region_word(source, tokens[at]) && tokens[at + 1:UInt64].kind == identifier() &&
+         punct_at(source, tokens, at + 2:UInt64, past) == LEFT_BRACE)
+}
+
+func braced_callable_definition(nodes:const ExprNodes in N, used:UInt64, at:UInt64) -> bool where {const owner N} {
+    if (at >= used) return false;
+    return case nodes[at:AstRow] of {
+        (Vacant) -> { false };
+        (Occupied { val syntax <- node, }) -> {
+            case syntax.payload of {
+                (CallableDefinition) -> { true };
+                (CEntryDefinition) -> { true };
+                (_) -> { false };
+            }
+        };
+    };
+}
+
+func append_default_mark(nodes:ExprNodes in A, result:ParseResult in R, preceding:UInt64, name:UInt64,
+                         first:UInt64, end:UInt64, nature:ResourceNature, members:const NodeLink in M) -> void
+    where {owner A, owner R, const owner M} {
+    ref previous = make NoLink {};
+    if (preceding != no_node()) {
+        previous = make LinkTo { node <- make NodeId { revision <- result.revision; index <-
+            preceding; }; };
+        {}
+    };
+    append_syntax_node(nodes, result, first, end,
+        make DefaultMark {
+        previous <- previous; name <- make NodeId { revision <- result.revision; index <- name; };
+            nature <- nature; members <- members;
+    })
+}
+
+func finish_default_mark(source:const SourceBytes in S, tokens:const Tokens in T,
+                         nodes:ExprNodes in A, result:ParseResult in R, past:UInt64,
+                         preceding:UInt64, first:UInt64, nature:ResourceNature) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val name <- result.root;
+    ref members = make NoLink {};
+    if (nature == OrdinaryResource && punct_at(source, tokens, result.next, past) == LEFT_BRACE) {
+        parse_member_selector(source, tokens, nodes, result, past, name);
+        if (result.diagnostic != 0:UInt8) return;
+        members = make LinkTo { node <- make NodeId { revision <- result.revision; index <- result.root; } };
+        {};
+    };
+    append_default_mark(nodes, result, preceding, name, first, syntax_past(nodes, result.used, result.root),
+                        nature, members);
+}
+
+func finish_default_marks(source:const SourceBytes in S, tokens:const Tokens in T,
+                          nodes:ExprNodes in A, result:ParseResult in R, past:UInt64,
+                          first:UInt64, previous:UInt64, tail:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    ref marks = make NoLink {};
+    if (tail != no_node()) {
+        marks = make LinkTo { node <- make NodeId { revision <- result.revision; index <- tail; };
+            };
+        {}
+    };
+    val end <- tokens[result.next].past;
+    result.next <- result.next + 1:UInt64;
+    append_syntax_node(nodes, result, first, end, make DefaultPublicSet { marks <- marks; });
+    if (result.diagnostic != 0:UInt8) return false;
+    if (punct_at(source, tokens, result.next, past) == SEMICOLON) {
+        end <- tokens[result.next].past;
+        (result.next <- result.next + 1:UInt64):void
+    };
+    append_module_item(nodes, result, first, end, previous, result.root, false, false);
+    return result.diagnostic == 0:UInt8
+}
+
+func parse_default_marks(source:const SourceBytes in S, tokens:const Tokens in T,
+                         nodes:ExprNodes in A, result:ParseResult in R, past:UInt64,
+                             previous:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 2:UInt64;
+    val tail <- no_node();
+    val nature <- OrdinaryResource:ResourceNature;
+    val selector_first <- 0:UInt64;
+    for (unused in result.next .. past + 1:UInt64) {
+        if (punct_at(source, tokens, result.next, past) == RIGHT_BRACE)
+            return finish_default_marks(source, tokens, nodes, result, past, first, previous, tail);
+        if (result.next >= past) {
+            result.diagnostic <- expected_group_delimiter();
+            return false
+        };
+        selector_first <- tokens[result.next].first;
+        nature <- selector_nature(source, tokens, result.next, past);
+        if (nature != OrdinaryResource) {
+            result.next <- result.next + 1:UInt64;
+            if (!parse_symbol(tokens, nodes, result, past)) return false
+        } else {
+            if (!parse_resource_name(source, tokens, nodes, result, past)) return false
+        };
+        finish_default_mark(source, tokens, nodes, result, past, tail, selector_first, nature);
+        if (result.diagnostic != 0:UInt8) return false;
+        tail <- result.root;
+        if (punct_at(source, tokens, result.next, past) == RIGHT_BRACE)
+            return finish_default_marks(source, tokens, nodes, result, past, first, previous, tail);
+        if (punct_at(source, tokens, result.next, past) != COMMA) {
+            result.diagnostic <- expected_group_delimiter();
+            return false
+        };
+        (result.next <- result.next + 1:UInt64):void
+    };
+    result.diagnostic <- expected_group_delimiter();
+    return false
+}
+
+func parse_compiler_default(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+    result:ParseResult in R, past:UInt64, previous:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 2:UInt64;
+    parse_next_expression(source, tokens, nodes, result, past);
+    if (result.diagnostic != 0:UInt8) return false;
+    val value <- result.root;
+    if (!punct_pair_at(source, tokens, result.next, past, MINUS, GREATER_THAN)) {
+        result.diagnostic <- 238:UInt8;
+        return false
+    };
+    result.next <- result.next + 1:UInt64;
+    if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return false;
+    val key <- result.root;
+    if (punct_at(source, tokens, result.next, past) != RIGHT_PAREN) {
+        result.diagnostic <- 238:UInt8;
+        return false
+    };
+    val end <- tokens[result.next].past;
+    result.next <- result.next + 1:UInt64;
+    {{
+        append_syntax_node(nodes, result, first, end, make CompilerDefault {
+            key <- make NodeId { revision <- result.revision; index <- key };
+            value <- make NodeId { revision <- result.revision; index <- value }
+        })
+    }};
+    if (result.diagnostic != 0:UInt8) return false;
+    if (punct_at(source, tokens, result.next, past) == SEMICOLON) {
+        end <- tokens[result.next].past;
+        (result.next <- result.next + 1:UInt64):void
+    };
+    append_module_item(nodes, result, first, end, previous, result.root, false, false);
+    return result.diagnostic == 0:UInt8
+}
+
+func parse_numeric_defaults(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+    result:ParseResult in R, past:UInt64, previous:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    val tail <- no_node();
+    val end <- first;
+    for (ordinal in 0:UInt64 .. past - result.next) {
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return false;
+        append_type_item(nodes, result, tail, result.root, no_node(), ordinal + 1:UInt64, ordinal + 1:UInt64,
+            syntax_first(nodes, result.used, result.root), 0:UInt8, 0:UInt8, false);
+        if (result.diagnostic != 0:UInt8) return false;
+        tail <- result.root;
+        if (punct_at(source, tokens, result.next, past) == COMMA) {
+            (result.next <- result.next + 1:UInt64):void
+        } else {
+            end <- syntax_past(nodes, result.used, tail);
+            {{
+                append_syntax_node(nodes, result, first, end, make NumericDefaults {
+                    types <- make NodeId { revision <- result.revision; index <- tail }
+                })
+            }};
+            if (result.diagnostic != 0:UInt8) return false;
+            if (punct_at(source, tokens, result.next, past) == SEMICOLON) {
+                end <- tokens[result.next].past;
+                (result.next <- result.next + 1:UInt64):void
+            };
+            append_module_item(nodes, result, first, end, previous, result.root, false, false);
+            return result.diagnostic == 0:UInt8
+        }
+    };
+    result.diagnostic <- expected_type();
+    return false
+}
+
+func parse_module_item(source:const SourceBytes in S, tokens:const Tokens in T,
+                       nodes:ExprNodes in A, result:ParseResult in R,
+                       past:UInt64, previous:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    if (tokens[result.next].kind == multiline_text() && module_doclet_target(source, tokens, result.next + 1:UInt64, past)) {
+        (result.next <- result.next + 1:UInt64):void
+    };
+    val at <- result.next;
+    if (using_word(source, tokens[at]))
+        return parse_selection_items(source, tokens, nodes, result, past, previous, UseResource, false);
+    if (import_word(source, tokens[at]))
+        return parse_selection_items(source, tokens, nodes, result, past, previous, ImportResource, false);
+    if (mixin_word(source, tokens[at]))
+        return parse_selection_items(source, tokens, nodes, result, past, previous, MixinResource,
+            false);
+    if (symbol_word(source, tokens[at]) && at + 2:UInt64 < past && from_word(source,
+        tokens[at + 1:UInt64]) &&
+        tokens[at + 2:UInt64].kind == quoted_text())
+        return parse_selection_items(source, tokens, nodes, result, past, previous,
+            IdentityResource, false);
+    if (default_word(source, tokens[at]) && punct_at(source, tokens, at + 1:UInt64, past) == LEFT_BRACE)
+        return parse_default_marks(source, tokens, nodes, result, past, previous);
+    if (compiler_default_head(source, tokens, at, past))
+        return parse_compiler_default(source, tokens, nodes, result, past, previous);
+    if (numeric_default_head(source, tokens, at, past))
+        return parse_numeric_defaults(source, tokens, nodes, result, past, previous);
+    val defaulted <- at + 1:UInt64 < past && default_word(source, tokens[at]) && export_word(source,
+        tokens[at + 1:UInt64]);
+    if (defaulted && !named_definition_head(source, tokens, at + 2:UInt64, past)) {
+        result.diagnostic <- expected_name();
+        return false
+    };
+    val export_prefix <- export_word(source, tokens[at]);
+
+    if (export_prefix && at + 2:UInt64 < past && from_word(source, tokens[at + 1:UInt64]) &&
+        tokens[at + 2:UInt64].kind == quoted_text())
+        return parse_selection_items(source, tokens, nodes, result, past, previous, ReexportResource, false);
+    if (export_prefix && at + 1:UInt64 < past && import_word(source, tokens[at + 1:UInt64]))
+        return parse_selection_items(source, tokens, nodes, result, past, previous, ImportResource, true);
+    val qualified_selector <- export_prefix && selector_nature(source, tokens, at + 1:UInt64,
+        past) != OrdinaryResource &&
+        punct_at(source, tokens, at + 3:UInt64, past) != LEFT_PAREN;
+    val public_definition <- defaulted || (export_prefix && !qualified_selector &&
+        named_definition_head(source, tokens, at + 1:UInt64, past));
+    if (public_definition) { (result.next <- at + (if (defaulted) { 2:UInt64 } else { 1:UInt64 })):void; }
+        else {};
+    val definition_start <- result.next;
+    parse_module_form(source, tokens, nodes, result, past, previous, public_definition, defaulted);
+    if (result.diagnostic != 0:UInt8) return false;
+    val form <- result.root;
+    val group_tail <- case nodes[form:AstRow] of {
+        (Occupied { val syntax <- node, }) -> {
+            case syntax.payload of {
+                (GroupedModuleMethods { val tail <- tail, }) -> { tail.index };
+                _ -> no_node()
+            }
+        };
+        Vacant -> no_node()
+    };
+    if (group_tail != no_node()) {
+        result.root <- group_tail;
+        if (punct_at(source, tokens, result.next, past) == SEMICOLON) { (result.next <- result.next + 1:UInt64):void };
+        return true
+    };
+    val end <- syntax_past(nodes, result.used, form);
+    if (punct_at(source, tokens, result.next, past) == SEMICOLON) { # ';'
+        end <- tokens[result.next].past;
+        (result.next <- result.next + 1:UInt64):void;
+    } else {
+        val braced_type <- definition_start + 1:UInt64 < result.next &&
+            punct_at(source, tokens, result.next - 1:UInt64, past) == RIGHT_BRACE &&
+            (((enum_word(source, tokens[definition_start]) || region_word(source, tokens[definition_start])) &&
+              tokens[definition_start + 1:UInt64].kind == identifier()) ||
+             data_definition_head(source, tokens, definition_start, past));
+        val starts_marks <- result.next < past && default_word(source, tokens[result.next]) &&
+            punct_at(source, tokens, result.next + 1:UInt64, past) == LEFT_BRACE;
+        val synonym <- type_word(source, tokens[definition_start]) &&
+            punct_at(source, tokens, definition_start + 2:UInt64, past) == EQUAL &&
+            (starts_marks || selection_boundary(source, tokens, result.next, past));
+        val brand <- (type_word(source, tokens[definition_start]) || data_word(source, tokens[definition_start])) &&
+            punct_pair_at(source, tokens, definition_start + 2:UInt64, past, EQUAL, COLON) &&
+            (starts_marks || selection_boundary(source, tokens, result.next, past));
+        val named_array <- array_word(source, tokens[definition_start]) &&
+            definition_start + 1:UInt64 < result.next && tokens[definition_start + 1:UInt64].kind == identifier() &&
+            (starts_marks || selection_boundary(source, tokens, result.next, past));
+        val delimited <- starts_postpon(source, tokens, result.next, past) ||
+            synonym || brand || named_array || braced_type || braced_callable_definition(nodes, result.used, form) ||
+            braced_reference_group(nodes, result.revision, result.used, form) ||
+            (qualified_selector && (starts_marks || selection_boundary(source, tokens, result.next,
+                past)));
+        if (!delimited) { result.diagnostic <- expected_module_separator(); return false; } else {};
+    };
+    val first <- tokens[at].first;
+    append_module_item(nodes, result, first, end, previous, form, public_definition, defaulted);
+    return result.diagnostic == 0:UInt8;
+}
+
+func parse_postpon_item(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+    result:ParseResult in R, past:UInt64, previous:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    val opening <- result.next + 1:UInt64;
+    result.next <- opening;
+    if (punct_at(source, tokens, opening, past) != LEFT_BRACE) {
+        result.diagnostic <- 204:UInt8;
+        return false
+    };
+    if (punct_at(source, tokens, opening + 1:UInt64, past) == LEFT_BRACE &&
+        tokens[opening + 1:UInt64].first == tokens[opening].past) {
+        result.diagnostic <- 205:UInt8;
+        return false
+    };
+    parse_block(source, tokens, nodes, result, past);
+    if (result.diagnostic != 0:UInt8) return false;
+    val body <- result.root;
+    val end <- syntax_past(nodes, result.used, body);
+    if (punct_at(source, tokens, result.next, past) == SEMICOLON) {
+        end <- tokens[result.next].past;
+        (result.next <- result.next + 1:UInt64):void
+    };
+    append_module_item(nodes, result, first, end, previous, body, false, false);
+    return result.diagnostic == 0:UInt8
+}
+
+# Only this grammar owns module item starts. End a damaged declaration
+# before a following definition or selection at the same delimiter depth.
+func module_recovery_boundary(source:const SourceBytes in S, tokens:const Tokens in T,
+                              first:UInt64, past:UInt64) -> UInt64 where {const owner S, const owner T} {
+    val head <- first;
+    if (head + 1:UInt64 < past && default_word(source, tokens[head]) && export_word(source, tokens[head + 1:UInt64]))
+        { (head <- head + 1:UInt64):void };
+    if (head < past && export_word(source, tokens[head])) { (head <- head + 1:UInt64):void };
+    # Skip the modifiers of this definition before looking for the next one.
+    val at <- if (value_symbol_head(source, tokens, head, past) ||
+                  forwarding_callable_head(source, tokens, head, past)) { head + 2:UInt64 } else { first };
+    val close <- no_node();
+    val delimiter <- 0:UInt8;
+    for (unused in first .. past) {
+        if (at >= past) return past;
+        if (at != first &&
+            (named_definition_head(source, tokens, at, past) || compiler_default_head(source, tokens, at, past) ||
+             numeric_default_head(source, tokens, at, past) ||
+             export_word(source, tokens[at]) ||
+             import_word(source, tokens[at]) || using_word(source, tokens[at]) || starts_postpon(source, tokens, at, past) ||
+             (tokens[at].kind == multiline_text() && module_doclet_target(source, tokens, at + 1:UInt64, past))))
+            return at;
+        delimiter <- punct_at(source, tokens, at, past);
+        if (delimiter == SEMICOLON || delimiter == RIGHT_BRACE) return at;
+        close <- closing_token(tokens, at, past);
+        at <- if (close == no_node()) { at + 1:UInt64 } else { close + 1:UInt64 }
+    };
+    return past
+}
+
+export func parse_module(source:const SourceBytes in S, tokens:const Tokens in T,
+                         nodes:ExprNodes in A, past:UInt64, result:ParseResult in R) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    reset_parse_result(0:UInt64, result);
+    if (past >= token_len(tokens)) { result.diagnostic <- expected_module_separator(); return; };
+    if (!seed_lexical_reports(tokens, nodes, result, 0:UInt64, past)) return;
+    val last <- no_node();
+    val suffix <- no_node();
+    val handlers <- no_node();
+    val catch_all <- false;
+    val start <- 0:UInt64;
+    val boundary <- 0:UInt64;
+    val delimiter <- 0:UInt8;
+    val postponed <- false;
+    val handler <- false;
+    val preceding <- no_node();
+    val parsed <- false;
+    for (unused in 0:UInt64 .. past + 1:UInt64) {
+        if (result.next >= past) {
+            append_module(nodes, result, source_len(source), last, suffix, handlers);
+            return;
+        } else {};
+        start <- result.next;
+        postponed <- starts_postpon(source, tokens, start, past);
+        handler <- postponed && catch_word(source, tokens[start + 1:UInt64]);
+        preceding <- if (postponed) { suffix } else { last };
+        if (handler) {
+            result.next <- start + 1:UInt64;
+            if (catch_all) {
+                (result.diagnostic <- catch_all_must_be_last()):void
+            } else {
+                (catch_all <- parse_catch_clause(source, tokens, nodes, result, past, handlers)):void
+            };
+            parsed <- result.diagnostic == 0:UInt8;
+            if (parsed && punct_at(source, tokens, result.next, past) == SEMICOLON) {
+                (result.next <- result.next + 1:UInt64):void
+            };
+        } else {
+            if (postponed) {
+                (parsed <- parse_postpon_item(source, tokens, nodes, result, past, preceding)):void
+            } else {
+                if (suffix != no_node() || handlers != no_node()) {
+                    result.diagnostic <- 202:UInt8;
+                    (parsed <- false):void
+                } else {
+                    (parsed <- parse_module_item(source, tokens, nodes, result, past, preceding)):void
+                }
+            };
+        };
+        if (!parsed) {
+            result.supplied_here <- false;
+            result.case_control <- false;
+            boundary <- module_recovery_boundary(source, tokens, start, past);
+            if (!recover_syntax_until(tokens, nodes, result, start, boundary, past, ModuleItemRole)) return;
+            append_module_item(nodes, result, tokens[start].first, tokens[boundary].first, preceding,
+                result.root, false, false);
+            if (result.diagnostic != 0:UInt8) return;
+            delimiter <- punct_at(source, tokens, boundary, past);
+            if (delimiter == SEMICOLON || delimiter == RIGHT_BRACE) { (result.next <- boundary + 1:UInt64):void; }
+        };
+        if (handler && parsed) { (handlers <- result.root):void }
+        else { if (postponed) { (suffix <- result.root):void } else { (last <- result.root):void } };
+    };
+    (result.diagnostic <- expected_module_separator()):void;
+}

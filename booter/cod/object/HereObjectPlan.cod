@@ -1,0 +1,791 @@
+using "./../semantics/OperandChecking.cod" { uses_c_record_storage };
+using "./../semantics/OperandChecking.cod" { array_slot_alias, storage_locator_operand, OwnerRequirement { LexicalAllocator } };
+using "./../syntax/ParserInput.cod" ParseResult;
+using "./../syntax/ParserStorage.cod" {
+    ExprNodes, no_node, is_here_formal, direct_invocation, DirectCallSites,
+    CallableSites, inspect_callable, first_sequence_entry, signature_formals, SequenceEntry, inspect_sequence_entry,
+    HereSites, inspect_here_invocation, inspect_here_actual,
+    name_syntax, ReturningSites, inspect_returning, ReturningMode { InferredReturnMode },
+    LocalBindingSites, inspect_local_binding, LocalMode { ReferenceLocal },
+    DirectInvocationSyntax { DirectInvocationReady },
+    CallableSyntax { ModuleCallable },
+    HereSyntax { HereReady },
+    SequenceSyntax { ArgumentSequence, HereReceiverSequence },
+    NameSyntax { OrdinaryName },
+};
+using "./../semantics/NameResolution.cod" LocalRuntimeState { GuardsInitialization };
+using "./../semantics/NameResolution.cod" {
+    NameBindings, NameWork, local_binding, formal_binding, handle_binding, loop_index, here_receiver_binding, return_pattern_binding,
+};
+using "./../semantics/NativeDeclarations.cod" {
+    SuppliedViews, checked_native_supplier_owner, mixed_native_here_call,
+    SuppliedView { OrdinaryHereCall, OrdinaryHereArgument, OrdinaryHereInvocation,
+        OrdinaryHereBody, OrdinaryHereWrapper, ImportedHereCall, ImportedOrdinaryHereCall, ImportedOrdinaryHereArgument,
+        PreparedObjectNativeHere, BoundGenericCall,
+        ManagedHereArrayReceiver, OrdinaryHereRecordReceiver },
+};
+using "./../semantics/OperandChecking.cod" {
+    OperandFacts, has_bits_product, scalar_kind, independent_value, local_place, source_array_loan, source_handle_loan,
+    product_kind, source_product_loan, generic_member_loan, borrowed_ref, present_target, immutable_text_kind
+};
+using "./../semantics/CompletionChecking.cod" CompletionSites;
+using "./../semantics/CaseSchemas.cod" {
+    ConstructorCaseFacts, ConstructorCaseFact {
+        StoredArrayField, StoredProductReference, ProductMemberFormal, RegionRootField, ConstructedProductReference,
+        RegionLocalAcquisition, RegionLocalTransfer, RegionParameter
+    },
+};
+using "./NativeCommands.cod" slot;
+using "./LexicalSpanPlan.cod" { LexicalSpanSites, callback_span_owner };
+
+export data HereObjectOperation =
+    OrdinaryObjectSite {} |
+    HereLaunch { target:UInt64, receiver:UInt64, written:UInt64, formal_order:UInt64, trailing:UInt64, } |
+    HereEnter { callee:UInt64, formal:UInt64, offers:UInt64, } |
+    HereOperand { value:UInt64, descriptor:bool, } |
+    HereOutline { body:UInt64, first_offer:UInt64, offers:UInt64, full_scope:bool, result:UInt8, } |
+    HereWrappedLaunch { call:UInt64, } |
+    HereCaptureUse {
+        place:UInt64, offset:UInt64, requires_binding:bool, indirect:bool, initializes_word:bool,
+    };
+export data HereObjectSite {
+    operation:HereObjectOperation,
+    next:UInt64,
+    receiver_outline:UInt64,
+    first_capture:UInt64,
+    capture_count:UInt64,
+    capture_words:UInt64,
+    first_relay:UInt64,
+    relay_words:UInt64,
+    inherits_return:bool,
+    first_owner:UInt64,
+    owners:UInt64,
+    owner_seen_by:UInt64,
+    supplier_drain:bool,
+    reads_supplier_return:bool,
+    lends_return_view:bool,
+    captured_slot:bool,
+    record_offers:bool,
+    # The reference slot stores its array header's offset in the actual region.
+    regional_array_slot:bool,
+    regional_record_slot:bool,
+}
+export array HereObjectSites[UInt64]:HereObjectSite;
+
+# An enclosing outline relays a binding's original slot to a nested supplier.
+export data HereSlotRelay {
+    place:UInt64, offset:UInt64, next:UInt64, indirect:bool, needs_word:bool,
+}
+export array HereSlotRelays[UInt64]:HereSlotRelay;
+
+export data HereOwnerStorage =
+    CapturedOwnerWord { word:UInt64, } |
+    CapturedRegionController { owner_site:UInt64, };
+export data HereOwnerCapture { storage:HereOwnerStorage, next:UInt64, }
+export array HereOwnerCaptures[UInt64]:HereOwnerCapture;
+
+export func needs_here_outcomes(nodes:const ExprNodes in N, views:const SuppliedViews in V, used:UInt64)
+    -> bool where {const owner N, const owner V} {
+    for (at in 0:UInt64 .. used) {
+        if (is_here_formal(nodes, used, at)) return true;
+        if (case views[at] of {
+            ImportedHereCall -> true;
+            ImportedOrdinaryHereCall -> true;
+            PreparedObjectNativeHere -> true;
+            BoundGenericCall { val supplier <-, } -> supplier != no_node();
+            _ -> false
+        }) return true;
+    };
+    return false
+}
+
+func record_here_receivers(links:const NameWork in L, views:const SuppliedViews in V, here:HereObjectSites in H,
+    first:UInt64, outline:UInt64, used:UInt64) -> UInt64 where {const owner L, const owner V, owner H} {
+    val next <- first;
+    for (count in 0:UInt64 .. used) {
+        if (next == no_node()) return count;
+        here[next].receiver_outline <- outline;
+        if (case views[next] of { OrdinaryHereRecordReceiver -> true; _ -> false }) {
+            (here[outline].record_offers <- true):void
+        };
+        next <- links[next].next
+    };
+    return used
+}
+
+func group_literal(here:const HereObjectSites in H, at:UInt64) -> bool where {const owner H} {
+    if (at >= here.size) return false;
+    return case here[at].operation of {
+        HereOutline { val full <- full_scope, } -> !full;
+        _ -> false
+    }
+}
+
+func deferred_native_group(views:const SuppliedViews in V, completes:const CompletionSites in S,
+    outline:UInt64, call:UInt64) -> bool where {const owner V, const owner S} {
+    # Completion has already checked the successful owning acquisition and
+    # the delayed call's custody. The same descriptor carries its return cell.
+    return completes[outline].delayed_action != no_node() && completes[outline].replacing_try == no_node() &&
+        checked_native_supplier_owner(views, call, no_node()) != no_node()
+}
+
+func bind_written_actuals(nodes:const ExprNodes in N, views:const SuppliedViews in V,
+    links:const NameWork in L, map:HereArgumentMap in M, here:HereObjectSites in H,
+    first:UInt64, used:UInt64, deferred:bool) -> bool
+    where {const owner N, const owner V, const owner L, owner M, owner H} {
+    val argument <- first;
+    for (unused in 0:UInt64 .. used) {
+        if (argument == no_node()) return true;
+        case views[argument] of {
+            OrdinaryHereArgument { val formal <- formal, val input <- operand, } -> {
+                if (formal >= used || (deferred && group_literal(here, input))) return false;
+                map[formal] <- argument;
+                (here[argument].operation <- make HereOperand {
+                    value <- input; descriptor <- is_here_formal(nodes, used, formal)
+                }):void
+            };
+            _ -> { return false }
+        };
+        argument <- links[argument].next;
+    };
+    return false
+}
+
+func formal_order(links:const NameWork in L, map:HereArgumentMap in M, here:HereObjectSites in H,
+    first:UInt64, used:UInt64) -> UInt64 where {const owner L, owner M, owner H} {
+    val formal <- first;
+    val head <- no_node();
+    val previous <- no_node();
+    val actual <- no_node();
+    for (unused in 0:UInt64 .. used) {
+        if (formal == no_node()) return head;
+        actual <- map[formal];
+        if (actual >= used) return no_node();
+        if (previous == no_node()) {
+            (head <- actual):void
+        } else {
+            (here[previous].next <- actual):void
+        };
+        map[formal] <- no_node();
+        previous <- actual;
+        formal <- links[formal].next;
+    };
+    return no_node()
+}
+
+array HereArgumentMap[UInt64]:UInt64;
+
+func capturable_place(nodes:const ExprNodes in N, facts:const OperandFacts in F,
+    cases:const ConstructorCaseFacts in C, used:UInt64, revision:UInt64, place:UInt64, binding:UInt8,
+    imported:bool, mixed_native:bool) -> bool where {const owner N, const owner F, const owner C} {
+    if (is_here_formal(nodes, used, place)) return true;
+    if (facts[place].kind == source_handle_loan()) {
+        # The existing handle borrow descriptor carries the payload and native owner.
+        return (binding == formal_binding() || (mixed_native && binding == handle_binding())) &&
+            facts[place].reception == borrowed_ref()
+    };
+    if (immutable_text_kind(facts[place].kind)) {
+        return binding == formal_binding() && facts[place].reception == borrowed_ref() &&
+            facts[place].target_readonly != 0:UInt8
+    };
+    if (facts[place].kind == source_array_loan()) {
+        return imported && facts[place].reception == borrowed_ref()
+    };
+    if (facts[place].kind == generic_member_loan()) {
+        val origin <- facts[place].selection;
+        if (binding != local_binding() || facts[place].reception != borrowed_ref() ||
+            facts[place].target_presence != present_target() || origin >= place ||
+            !(case cases[origin] of { ProductMemberFormal -> true; _ -> false })) return false;
+        ref local = make LocalBindingSites {
+            binding <- no_node(); initializer <- no_node(); mode <- ReferenceLocal; declaration_const <- false
+        };
+        return inspect_local_binding(nodes, revision, used, place, local) &&
+            local.mode == ReferenceLocal && local.declaration_const
+    };
+    if (facts[place].kind == source_product_loan()) {
+        return facts[place].reception == borrowed_ref() && !uses_c_record_storage(facts, place) &&
+            (imported || (mixed_native && binding == formal_binding() && storage_locator_operand(facts, place)))
+    };
+    if (facts[place].kind == product_kind()) {
+        # The formal already holds a live address of the checked flat product.
+        val type <- facts[place].identity;
+        return imported && binding == formal_binding() && facts[place].reception == borrowed_ref() &&
+            facts[place].target_readonly != 0:UInt8 && facts[place].identity_module == 0:UInt64 &&
+            type < used && has_bits_product(facts, type)
+    };
+    return scalar_kind(facts[place].kind) &&
+        (facts[place].reception == independent_value() || facts[place].reception == local_place() ||
+         (imported && facts[place].reception == borrowed_ref() && facts[place].target_readonly != 0:UInt8))
+}
+
+func regional_here_owner(cases:const ConstructorCaseFacts in C, owner_site:UInt64) -> bool
+    where {const owner C} {
+    return owner_site < cases.size &&
+        (case cases[owner_site] of {
+            RegionLocalAcquisition -> true;
+            RegionLocalTransfer -> true;
+            RegionParameter -> true;
+            _ -> false
+        })
+}
+
+func add_here_owner(cases:const ConstructorCaseFacts in I, facts:const OperandFacts in F,
+    here:HereObjectSites in H, owners:HereOwnerCaptures in H,
+    count:UInt64 in C, outline:UInt64, owner_site:UInt64, capture_controller:bool) -> bool
+    where {const owner I, const owner F, owner H, owner C} {
+    val chain <- facts[owner_site].owner_chain;
+    val regional <- regional_here_owner(cases, owner_site);
+    # Traversal can visit another outline between uses in this one.
+    if (here[owner_site].owner_seen_by != no_node() &&
+        has_captured_owner(here, owners, outline, owner_site, chain)) {
+        here[owner_site].owner_seen_by <- outline;
+        return true
+    };
+    if (count >= owners.size || (if (regional) { !capture_controller } else { chain == no_node() }))
+        return false;
+    if (regional) {
+        (owners[count] <- make HereOwnerCapture {
+            storage <- make CapturedRegionController { owner_site <- owner_site }; next <- here[outline].first_owner
+        }):void
+    } else {
+        (owners[count] <- make HereOwnerCapture {
+            storage <- make CapturedOwnerWord { word <- slot(chain) }; next <- here[outline].first_owner
+        }):void
+    };
+    here[owner_site].owner_seen_by <- outline;
+    here[outline].first_owner <- count;
+    here[outline].owners <- here[outline].owners + 1:UInt64;
+    (count <- count + 1:UInt64):void;
+    return true
+}
+
+func capture_here_owner(cases:const ConstructorCaseFacts in I, facts:const OperandFacts in F,
+    completes:const CompletionSites in S, here:HereObjectSites in H, owners:HereOwnerCaptures in H,
+    count:UInt64 in C, outline:UInt64, owner_site:UInt64, used:UInt64, capture_controller:bool) -> bool
+    where {const owner I, const owner F, const owner S, owner H, owner C} {
+    if (owner_site == no_node()) return true;
+    if (owner_site >= used) return false;
+    val activation <- outline;
+    for (unused in 0:UInt64 .. used) {
+        if (activation == no_node() || owner_site == activation ||
+            completes[owner_site].supplied_body == activation) return true;
+        if (activation >= used ||
+            !(case here[activation].operation of { HereOutline -> true; _ -> false })) return false;
+        if (here[owner_site].owner_seen_by == activation) return true;
+        if (!add_here_owner(cases, facts, here, owners, count, activation, owner_site, capture_controller)) return false;
+        activation <- completes[activation].supplied_body
+    };
+    return false
+}
+
+func has_captured_owner(here:const HereObjectSites in H, owners:const HereOwnerCaptures in H,
+    outline:UInt64, owner_site:UInt64, chain:UInt64) -> bool where {const owner H} {
+    val row <- here[outline].first_owner;
+    for (unused in 0:UInt64 .. here[outline].owners) {
+        if (case owners[row].storage of {
+            CapturedRegionController { val owner <- owner_site, } -> owner == owner_site;
+            CapturedOwnerWord { val word <-, } -> chain != no_node() && word == slot(chain)
+        }) return true;
+        row <- owners[row].next
+    };
+    return false
+}
+
+data ScalarCapture { outline:UInt64, offset:UInt64, }
+array ScalarCaptures[UInt64]:ScalarCapture;
+
+# Keep the bound occurrence links available to lowering. Assign one word to
+# each represented scalar slot, with its first occurrence initializing it.
+func complete_capture_layout(facts:const OperandFacts in F, cases:const ConstructorCaseFacts in I,
+    completes:const CompletionSites in C, here:HereObjectSites in H, owners:HereOwnerCaptures in H,
+    owner_count:UInt64 in O, scalars:ScalarCaptures in S, spans:const LexicalSpanSites in P,
+    outline:UInt64, used:UInt64) -> UInt64
+    where {const owner F, const owner I, const owner C, owner H, owner O, owner S, const owner P} {
+    val use <- here[outline].first_capture;
+    val words <- 0:UInt64;
+    val offset <- no_node();
+    val owner_site <- no_node();
+    val is_scalar <- false;
+    val initializes_word <- false;
+    val aggregate_placement <- false;
+    for (unused in 0:UInt64 .. here[outline].capture_count) {
+        case here[use].operation of {
+            HereCaptureUse { val place <-, val requires_binding <-, val indirect <-, } -> {
+                owner_site <- facts[place].owner;
+                aggregate_placement <- (facts[place].kind == source_array_loan() ||
+                    facts[place].kind == generic_member_loan()) && owner_site < used &&
+                    (regional_here_owner(cases, owner_site) || callback_span_owner(spans, owner_site) ||
+                        (facts[owner_site].passes_owner != 0:UInt8 && facts[owner_site].owner_chain != no_node() &&
+                            facts[owner_site].owner_requirement != LexicalAllocator));
+                if (aggregate_placement || storage_locator_operand(facts, place)) {
+                    if (!capture_here_owner(cases, facts, completes, here, owners, owner_count,
+                            outline, owner_site, used, true)) return use;
+                };
+                is_scalar <- scalar_kind(facts[place].kind);
+                initializes_word <- !is_scalar || scalars[place].outline != outline;
+                if (initializes_word) {
+                    offset <- 3:UInt64 + words;
+                    words <- words + 1:UInt64;
+                    if (is_scalar) {
+                        (scalars[place] <- make ScalarCapture { outline <- outline; offset <- offset }):void
+                    }
+                } else {
+                    (offset <- scalars[place].offset):void
+                };
+                (here[use].operation <- make HereCaptureUse {
+                    place <- place; offset <- offset; requires_binding <- requires_binding;
+                    indirect <- indirect; initializes_word <- initializes_word
+                }):void
+            };
+            _ -> { return use }
+        };
+        use <- here[use].next
+    };
+    here[outline].capture_words <- words;
+    return no_node()
+}
+
+func bound_capture_offset(here:const HereObjectSites in H, outline:UInt64, place:UInt64) -> UInt64
+    where {const owner H} {
+    val use <- here[outline].first_capture;
+    for (unused in 0:UInt64 .. here[outline].capture_count) {
+        case here[use].operation of {
+            HereCaptureUse { val source <- place, val offset <-, } | source == place -> { return offset };
+            _ -> {}
+        };
+        use <- here[use].next
+    };
+    return no_node()
+}
+
+func has_slot_relay(here:const HereObjectSites in H, relays:const HereSlotRelays in H,
+    outline:UInt64, place:UInt64) -> bool where {const owner H} {
+    val row <- here[outline].first_relay;
+    for (unused in 0:UInt64 .. relays.size) {
+        if (row == no_node()) return false;
+        if (relays[row].place == place) return true;
+        row <- relays[row].next
+    };
+    return false
+}
+
+func grow_slot_relays(ref var relays:HereSlotRelays in H, count:UInt64) -> bool where {owner H} {
+    if (count < relays.size) return true;
+    if (count >= no_node() / 2:UInt64) return false;
+    val capacity <- if (count == 0:UInt64) { 8:UInt64 } else { count * 2:UInt64 };
+    ref next = make HereSlotRelays(capacity, make HereSlotRelay {
+        place <- no_node(); offset <- no_node(); next <- no_node(); indirect <- false; needs_word <- false
+    }) in H;
+    for (row in 0:UInt64 .. count) { (next[row] <- relays[row]):void };
+    relays = next;
+    return true
+}
+
+func binding_outline(completes:const CompletionSites in C, here:const HereObjectSites in H, place:UInt64)
+    -> UInt64 where {const owner C, const owner H} {
+    val receiver <- here[place].receiver_outline;
+    if (receiver == no_node()) return completes[place].supplied_body;
+    return receiver
+}
+
+func relay_captured_slot(completes:const CompletionSites in C, here:HereObjectSites in H,
+    ref var relays:HereSlotRelays in H, count:UInt64 in R, outline:UInt64,
+    place:UInt64, indirect:bool, requires_binding:bool, used:UInt64) -> bool
+    where {const owner C, owner H, owner R} {
+    val parent <- completes[outline].supplied_body;
+    val origin <- binding_outline(completes, here, place);
+    val offset <- no_node();
+    val needs_word <- false;
+    for (unused in 0:UInt64 .. used) {
+        if (parent == origin) return true;
+        # A relay supplies the place only. Guarded initialization across
+        # outlined frames needs separate readiness evidence.
+        if (parent >= used || requires_binding || !(case here[parent].operation of { HereOutline -> true; _ -> false }))
+            return false;
+        if (has_slot_relay(here, relays, parent, place)) return true;
+        if (!grow_slot_relays(relays, count)) return false;
+        offset <- bound_capture_offset(here, parent, place);
+        needs_word <- offset == no_node();
+        if (needs_word) {
+            offset <- 3:UInt64 + here[parent].capture_words + here[parent].relay_words;
+            (here[parent].relay_words <- here[parent].relay_words + 1:UInt64):void
+        };
+        relays[count] <- make HereSlotRelay {
+            place <- place; offset <- offset; next <- here[parent].first_relay;
+            indirect <- indirect; needs_word <- needs_word
+        };
+        here[parent].first_relay <- count;
+        count <- count + 1:UInt64;
+        (parent <- completes[parent].supplied_body):void
+    };
+    return false
+}
+
+func complete_here_slot_relays(completes:const CompletionSites in C, here:HereObjectSites in H,
+    ref var relays:HereSlotRelays in H, first_outline:UInt64, used:UInt64) -> UInt64 where {const owner C, owner H} {
+    ref count = make UInt64 { 0:UInt64 };
+    val outline <- first_outline;
+    val use <- no_node();
+    for (index in 0:UInt64 .. used) {
+        if (outline == no_node()) return no_node();
+        if (completes[outline].supplied_body != no_node()) {
+            use <- here[outline].first_capture;
+            for (unused in 0:UInt64 .. here[outline].capture_count) {
+                case here[use].operation of {
+                    HereCaptureUse { val place <-, val indirect <-, val requires_binding <-, } -> {
+                        if (!relay_captured_slot(completes, here, relays, count, outline,
+                            place, indirect, requires_binding, used)) return use
+                    };
+                    _ -> { return use }
+                };
+                (use <- here[use].next):void
+            }
+        };
+        (outline <- here[outline].next):void
+    };
+    return no_node()
+}
+
+func complete_here_capture_layouts(facts:const OperandFacts in F, cases:const ConstructorCaseFacts in I,
+    completes:const CompletionSites in C, here:HereObjectSites in H, owners:HereOwnerCaptures in H,
+    owner_count:UInt64 in O, spans:const LexicalSpanSites in P, first_outline:UInt64, used:UInt64) -> UInt64
+    where {const owner F, const owner I, const owner C, owner H, owner O, const owner P} {
+    if (first_outline == no_node()) return no_node();
+    ref scalars = make ScalarCaptures(used, make ScalarCapture { outline <- no_node(); offset <- no_node() });
+    val outline <- first_outline;
+    val problem <- no_node();
+    for (index in 0:UInt64 .. used) {
+        if (outline == no_node()) return no_node();
+        problem <- complete_capture_layout(facts, cases, completes, here, owners, owner_count, scalars, spans, outline, used);
+        if (problem != no_node()) return problem;
+        (outline <- here[outline].next):void
+    };
+    return no_node()
+}
+
+export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseResult in T,
+    names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
+    completes:const CompletionSites in S, views:const SuppliedViews in V, cases:const ConstructorCaseFacts in C,
+    here:HereObjectSites in H, owners:HereOwnerCaptures in H, ref var relays:HereSlotRelays in H,
+    spans:const LexicalSpanSites in P, base:UInt64) -> UInt64
+    where {const owner N, const owner T, const owner B, const owner L, const owner F, const owner S,
+           const owner V, const owner C, owner H, const owner P} {
+    val used <- tree.used;
+    val revision <- tree.revision;
+    ref here_syntax = make HereSites { call <- no_node(); supplied <- no_node(); receivers <- no_node(); body <- no_node(); full_scope <- false };
+    ref direct = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    ref first = make UInt64 { no_node() };
+    ref returning = make ReturningSites {
+        binding <- no_node(); owner_name <- no_node(); mode <- InferredReturnMode; declaration_const <- false
+    };
+    val order <- no_node();
+    val outline <- no_node();
+    val binding <- 0:UInt8;
+    val place <- no_node();
+    val first_capture_outline <- no_node();
+    val trailing <- no_node();
+    val wrapper <- no_node();
+    val deferred <- false;
+    val ordinary <- false;
+    val supplier_scope <- no_node();
+    val pattern_guard <- no_node();
+    val local_pattern <- false;
+    val delayed <- no_node();
+    val imported <- false;
+    val mixed_native <- false;
+    val regional_array <- false;
+    val regional_record <- false;
+    val span_array <- false;
+    val requires_binding <- false;
+    val actual_owner <- no_node();
+    val generic_supply <- false;
+    val argument <- no_node();
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref owner_count = make UInt64 { 0:UInt64 };
+    ref trailing_sites = make HereArgumentMap(used, no_node());
+
+    for (at in 0:UInt64 .. used) {
+        case views[at] of {
+            OrdinaryHereWrapper | !names[at].object_body_deferred -> {
+                if (inspect_here_invocation(nodes, revision, used, at, here_syntax) != HereReady) return at;
+                if (!names[here_syntax.call].object_body_deferred) {
+                    trailing_sites[here_syntax.call] <- at;
+                    here[at].next <- here_syntax.supplied;
+                    (here[at].operation <- make HereWrappedLaunch { call <- here_syntax.call }):void
+                }
+            };
+            OrdinaryHereBody { val result <- result_kind, val call <-, } | !names[at].object_body_deferred -> {
+                ordinary <- case views[call] of {
+                    OrdinaryHereCall -> true;
+                    ImportedOrdinaryHereCall -> true;
+                    BoundGenericCall { val supplier <-, } -> supplier == at;
+                    _ -> false
+                };
+                if (!inspect_here_actual(nodes, revision, used, at, here_syntax)) return at;
+                # The recipe owns a template's supplied body. A supplier syntax
+                # node need not have the same scope marker as its body.
+                if (!names[call].object_body_deferred && !names[here_syntax.body].object_body_deferred) {
+                    if ((!here_syntax.full_scope && !ordinary && !deferred_native_group(views, completes, at, call) &&
+                            (completes[at].delayed_action != no_node() || completes[at].replacing_try != no_node())) ||
+                        !first_sequence_entry(nodes, revision, used, here_syntax.receivers, HereReceiverSequence, first))
+                        return at;
+                    (here[at].operation <- make HereOutline {
+                        body <- here_syntax.body; first_offer <- first; offers <- record_here_receivers(links, views, here, first, at, used);
+                        full_scope <- here_syntax.full_scope; result <- result
+                    }):void
+                }
+            };
+            _ -> {}
+        };
+    };
+    ref mapping = make HereArgumentMap(used, no_node());
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    ref parameters = make UInt64 { no_node() };
+    for (at in 0:UInt64 .. used) {
+        case views[at] of {
+            OrdinaryHereRecordReceiver { val owner <-, } | here[at].receiver_outline != no_node() -> {
+                if ((regional_here_owner(cases, owner) || facts[owner].owner_chain != no_node() ||
+                     callback_span_owner(spans, owner)) &&
+                    !capture_here_owner(cases, facts, completes, here, owners, owner_count,
+                        here[at].receiver_outline, owner, used, true)) return at
+            };
+            _ -> {}
+        };
+        outline <- completes[at].supplied_body;
+        if (group_literal(here, at) && group_literal(here, outline)) {
+            supplier_scope <- case here[outline].operation of {
+                HereOutline { val body <-, } -> names[body].scope;
+                _ -> no_node()
+            };
+            (here[at].inherits_return <- case here[at].operation of {
+                HereOutline { val body <-, } -> names[body].scope == supplier_scope;
+                _ -> false
+            }):void
+        };
+        case views[at] of {
+            BoundGenericCall { val arguments <-, val supplier <-, } |
+                supplier != no_node() && !names[at].object_body_deferred -> {
+                wrapper <- trailing_sites[at];
+                if (wrapper == no_node() || here[wrapper].next != supplier ||
+                    completes[at].registration != no_node() || completes[wrapper].registration != no_node() ||
+                    facts[at].object_callee == no_node() ||
+                    !first_sequence_entry(nodes, revision, used, arguments, ArgumentSequence, first)) return at;
+                argument <- first;
+                for (unused in 0:UInt64 .. used) {
+                    if (argument != no_node()) {
+                        if (inspect_sequence_entry(nodes, revision, used, argument, entry) != ArgumentSequence) return at;
+                        here[argument].operation <- make HereOperand { value <- entry.item; descriptor <- false };
+                        here[argument].next <- links[argument].next;
+                        (argument <- links[argument].next):void
+                    }
+                };
+                if (argument != no_node()) return at;
+                (here[at].operation <- make HereLaunch {
+                    target <- facts[at].object_callee; receiver <- no_node(); written <- first; formal_order <- first; trailing <- supplier
+                }):void
+            };
+            OrdinaryHereCall { val definition <- definition, val receiver <-, } | !names[at].object_body_deferred -> {
+                if (direct_invocation(nodes, revision, used, at, direct) != DirectInvocationReady ||
+                    inspect_callable(nodes, revision, used, definition, callable) != ModuleCallable ||
+                    !signature_formals(nodes, revision, used, callable.signature, parameters) ||
+                    !first_sequence_entry(nodes, revision, used, direct.arguments, ArgumentSequence, first))
+                    return at;
+                wrapper <- trailing_sites[at];
+                trailing <- if (wrapper != no_node()) { (here[wrapper].next) } else { no_node() };
+                deferred <- completes[at].registration != no_node() ||
+                    (wrapper != no_node() && completes[wrapper].registration != no_node());
+                if (trailing != no_node()) { (parameters <- links[parameters].next):void };
+                # A group supplied by the deferred expression can have a
+                # handler that has already exited when the action runs.
+                if ((deferred && group_literal(here, trailing)) ||
+                    !bind_written_actuals(nodes, views, links, mapping, here, first, used, deferred)) return at;
+                order <- formal_order(links, mapping, here, parameters, used);
+                if (parameters != no_node() && order == no_node()) return at;
+                (here[at].operation <- make HereLaunch {
+                    target <- base + definition; receiver <- receiver; written <- first; formal_order <- order; trailing <- trailing
+                }):void
+            };
+            ImportedOrdinaryHereCall { val ordered <-, val trailing <-, } | !names[at].object_body_deferred -> {
+                if (direct_invocation(nodes, revision, used, at, direct) != DirectInvocationReady ||
+                    !first_sequence_entry(nodes, revision, used, direct.arguments, ArgumentSequence, first) ||
+                    facts[at].object_callee == no_node() || completes[at].registration != no_node()) return at;
+                argument <- first;
+                for (unused in 0:UInt64 .. used) {
+                    if (argument != no_node()) {
+                        case views[argument] of {
+                            ImportedOrdinaryHereArgument { val operand <-, val next <-, val descriptor <-, } -> {
+                                here[argument].operation <- make HereOperand { value <- operand; descriptor <- descriptor };
+                                (here[argument].next <- next):void
+                            };
+                            _ -> { return at }
+                        };
+                        (argument <- links[argument].next):void
+                    }
+                };
+                if (argument != no_node()) return at;
+                (here[at].operation <- make HereLaunch {
+                    target <- facts[at].object_callee; receiver <- no_node(); written <- first; formal_order <- ordered; trailing <- trailing
+                }):void
+            };
+            ImportedHereCall { val supplier <-, } | !names[at].object_body_deferred -> {
+                wrapper <- trailing_sites[at];
+                if (wrapper == no_node() || here[wrapper].next == no_node() ||
+                    completes[wrapper].registration != no_node() || facts[at].object_callee == no_node() ||
+                    direct_invocation(nodes, revision, used, at, direct) != DirectInvocationReady ||
+                    !first_sequence_entry(nodes, revision, used, direct.arguments, ArgumentSequence, first) ||
+                    first == no_node() || links[first].next != no_node()) return at;
+                (here[first].operation <- make HereOperand { value <- supplier; descriptor <- false }):void;
+                (here[at].operation <- make HereLaunch {
+                    target <- facts[at].object_callee; receiver <- no_node();
+                    written <- first; formal_order <- first; trailing <- here[wrapper].next
+                }):void
+            };
+            OrdinaryHereInvocation { val parameter <- formal, } | !names[at].object_body_deferred -> {
+                if (direct_invocation(nodes, revision, used, at, direct) != DirectInvocationReady ||
+                    !first_sequence_entry(nodes, revision, used, direct.arguments, ArgumentSequence, first))
+                    return at;
+                (here[at].operation <- make HereEnter { callee <- direct.callee; formal <- parameter; offers <- first }):void
+            };
+            _ -> {}
+        };
+        outline <- if (names[at].object_body_deferred) { no_node() } else { (completes[at].supplied_body) };
+        delayed <- completes[at].delayed_action;
+        # A supplier-delayed entry is emitted in the owning frame. It
+        # uses the bound places there after the group has returned.
+        if (outline != no_node() && (case here[outline].operation of { HereOutline -> true; _ -> false }) &&
+            (delayed >= used || completes[delayed].supplied_body != outline || !group_literal(here, outline))) {
+            if (names[at].repeated_defer) {
+                if (!group_literal(here, outline)) return at;
+                (here[outline].supplier_drain <- true):void
+            };
+            imported <- case views[outline] of {
+                OrdinaryHereBody { val call <-, } ->
+                    case views[call] of { ImportedHereCall -> true; ImportedOrdinaryHereCall -> true; _ -> false };
+                _ -> false
+            };
+            mixed_native <- case views[outline] of {
+                OrdinaryHereBody { val call <-, } -> mixed_native_here_call(views, call);
+                _ -> false
+            };
+            generic_supply <- case views[outline] of {
+                OrdinaryHereBody { val call <-, } ->
+                    case views[call] of { BoundGenericCall { val supplier <-, } -> supplier == outline; _ -> false };
+                _ -> false
+            };
+            if (group_literal(here, outline) && inspect_returning(nodes, revision, used, at, returning)) {
+                supplier_scope <- case here[outline].operation of {
+                    HereOutline { val body <-, } -> (names[body].scope);
+                    _ -> no_node()
+                };
+                if (supplier_scope >= used) return at;
+                if (names[at].scope == supplier_scope) {
+                    ordinary <- case views[outline] of {
+                        OrdinaryHereBody { val call <-, } ->
+                            (case views[call] of { OrdinaryHereCall -> true; ImportedOrdinaryHereCall -> true; BoundGenericCall -> generic_supply; _ -> false }) ||
+                                deferred_native_group(views, completes, outline, call);
+                        _ -> false
+                    };
+                    if (!ordinary) return at;
+                    here[outline].reads_supplier_return <- true;
+                    here[supplier_scope].lends_return_view <- true;
+                    if (facts[at].owner != no_node() &&
+                        (!capture_here_owner(cases, facts, completes, here, owners, owner_count, outline, facts[at].owner, used, mixed_native) ||
+                         !capture_here_owner(cases, facts, completes, here, owners, owner_count, outline, facts[at].selection, used, mixed_native)))
+                        return at
+                }
+            };
+            # Forward the actual owner for a prepared placement argument,
+            # including a target received from the supplier in this scope.
+            actual_owner <- if (facts[at].owner_chain == no_node()) { no_node() } else { (facts[at].owner) };
+            if (names[at].kind == here_receiver_binding() && storage_locator_operand(facts, at) &&
+                (generic_supply || (names[at].declaration < views.size &&
+                    (case views[names[at].declaration] of { ManagedHereArrayReceiver -> true; _ -> false })))) {
+                actual_owner <- facts[at].owner;
+                if (actual_owner < used && (regional_here_owner(cases, actual_owner) || facts[actual_owner].owner_chain != no_node()) &&
+                    !capture_here_owner(cases, facts, completes, here, owners, owner_count, outline, actual_owner, used, true)) return at
+            } else { if (actual_owner != no_node() && facts[at].owner_requirement != LexicalAllocator) {
+                if (!capture_here_owner(cases, facts, completes, here, owners, owner_count, outline, actual_owner, used, true))
+                    return at
+            } else { if (imported || mixed_native || group_literal(here, outline)) {
+                if (!capture_here_owner(cases, facts, completes, here, owners, owner_count, outline, actual_owner, used, mixed_native))
+                    return at
+            } } };
+            if (imported || mixed_native || generic_supply || group_literal(here, outline)) {
+                if ((imported || mixed_native || generic_supply) && !capture_here_owner(cases, facts, completes, here, owners, owner_count, outline,
+                    facts[at].allocation_owner, used, mixed_native || generic_supply)) return at;
+                if (at < cases.size) {
+                    actual_owner <- case cases[at] of {
+                        StoredArrayField { val owner_site <-, val formal_owner <-, } ->
+                            if (formal_owner || regional_here_owner(cases, owner_site)) { owner_site } else { no_node() };
+                        StoredProductReference { val owner_site <-, val formal_owner <-, } ->
+                            if (formal_owner || regional_here_owner(cases, owner_site)) { owner_site } else { no_node() };
+                        RegionRootField { val owner_site <-, } -> owner_site;
+                        _ -> no_node()
+                    };
+                    if (!capture_here_owner(cases, facts, completes, here, owners, owner_count,
+                        outline, actual_owner, used, mixed_native)) return at
+                }
+            };
+            if (name_syntax(nodes, used, at) == OrdinaryName) {
+                binding <- names[at].kind;
+                if (binding == local_binding() || binding == formal_binding() ||
+                    binding == loop_index() || binding == here_receiver_binding() ||
+                    (binding == handle_binding() && mixed_native)) {
+                    place <- names[at].declaration;
+                    if (place >= used) return at;
+                    pattern_guard <- names[place].guard_site;
+                    local_pattern <- pattern_guard < used && completes[pattern_guard].supplied_body == outline &&
+                        names[pattern_guard].kind == return_pattern_binding() && names[pattern_guard].declaration == place;
+                    if (!local_pattern && binding_outline(completes, here, place) != outline &&
+                        !(generic_supply && binding == here_receiver_binding() && storage_locator_operand(facts, place))) {
+                        regional_array <- mixed_native && binding == local_binding() &&
+                            facts[place].kind == source_array_loan() && facts[place].reception == borrowed_ref() &&
+                            regional_here_owner(cases, facts[place].owner);
+                        regional_record <- mixed_native && binding == local_binding() &&
+                            facts[place].kind == source_product_loan() && facts[place].reception == borrowed_ref() &&
+                            facts[place].target_presence == present_target() && regional_here_owner(cases, facts[place].owner) &&
+                            (case cases[place] of { ConstructedProductReference -> true; _ -> false });
+                        if (regional_record) {{
+                            ref local = make LocalBindingSites {
+                                binding <- no_node(); initializer <- no_node(); mode <- ReferenceLocal; declaration_const <- false
+                            };
+                            (regional_record <- inspect_local_binding(nodes, revision, used, place, local) &&
+                                local.mode == ReferenceLocal && local.declaration_const):void;
+                        }};
+                        span_array <- facts[place].kind == source_array_loan() &&
+                            facts[place].reception == borrowed_ref() && callback_span_owner(spans, facts[place].owner);
+                        if (facts[place].reservation != no_node() ||
+                            (!regional_array && !regional_record && !span_array && !capturable_place(nodes, facts, cases, used, revision, place, binding,
+                                imported, mixed_native || generic_supply || here[outline].record_offers)))
+                            return at;
+                        if (regional_array) {
+                            (here[place].regional_array_slot <- true):void
+                        };
+                        if (regional_record) {
+                            if (!capture_here_owner(cases, facts, completes, here, owners, owner_count,
+                                outline, facts[place].owner, used, true)) return at;
+                            (here[place].regional_record_slot <- true):void
+                        };
+                        requires_binding <- names[place].runtime_state == GuardsInitialization;
+                        if (requires_binding && !imported && !regional_array && !regional_record && !span_array) return at;
+                        if (here[outline].first_capture == no_node()) {
+                            here[outline].next <- first_capture_outline;
+                            (first_capture_outline <- outline):void
+                        };
+                        here[at].operation <- make HereCaptureUse {
+                            place <- place; offset <- no_node(); requires_binding <- requires_binding;
+                            indirect <- array_slot_alias(facts, place); initializes_word <- false
+                        };
+                        here[place].captured_slot <- true;
+                        here[at].next <- here[outline].first_capture;
+                        here[outline].first_capture <- at;
+                        (here[outline].capture_count <- here[outline].capture_count + 1:UInt64):void;
+                    };
+                };
+            };
+        };
+    };
+    val problem <- complete_here_capture_layouts(facts, cases, completes, here, owners, owner_count, spans, first_capture_outline, used);
+    if (problem != no_node()) return problem;
+    return complete_here_slot_relays(completes, here, relays, first_capture_outline, used)
+}

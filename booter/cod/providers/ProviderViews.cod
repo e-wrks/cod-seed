@@ -1,0 +1,229 @@
+using "string" { StringBuilder, emit, emitStr };
+using symbol "string" @sout;
+using "./../SourceStorage.cod" SourceBytes;
+using "./../syntax/ParserStorage.cod" no_node;
+using "./../graph/ModuleExportStorage.cod" { InterfaceRow, ModuleInterfaces, find_interface };
+using "./../semantics/NameResolution.cod" {
+    array_type, record_type, builtin_bool, builtin_u8, builtin_u32, builtin_u64, builtin_i64, builtin_i32, builtin_f32, builtin_f64,
+};
+using "./ProviderTargetLayout.cod" { ABITypeLayouts, host_record_alignment };
+using "./ProviderRecordLayout.cod" {
+    ABIRecordLayout, ABIStorageRows, ABIStorageRow, describe_abi_fields, finish_layout
+};
+using "./ProviderNames.cod" emit_provider_member;
+
+enum ScalarSpelling:UInt8 { UnsupportedScalar, Unsigned8, Unsigned32, Unsigned64, Signed64, Binary32, Binary64, Signed32, }
+
+func scalar_spelling(kind:UInt8) -> ScalarSpelling {
+    if (kind == builtin_bool() || kind == builtin_u8()) return (Unsigned8:ScalarSpelling);
+    if (kind == builtin_u32()) return (Unsigned32:ScalarSpelling);
+    if (kind == builtin_u64()) return (Unsigned64:ScalarSpelling);
+    if (kind == builtin_i64()) return (Signed64:ScalarSpelling);
+    if (kind == builtin_i32()) return (Signed32:ScalarSpelling);
+    if (kind == builtin_f32()) return (Binary32:ScalarSpelling);
+    if (kind == builtin_f64()) return (Binary64:ScalarSpelling);
+    return (UnsupportedScalar:ScalarSpelling);
+}
+
+proc emit_scalar(representation:ScalarSpelling) -> void {
+    case representation of {
+        (Unsigned8) -> { emit("uint8_t"); };
+        (Unsigned32) -> { emit("uint32_t"); };
+        (Unsigned64) -> { emit("uint64_t"); };
+        (Signed64) -> { emit("int64_t"); };
+        (Signed32) -> { emit("int32_t"); };
+        (Binary32) -> { emit("float"); };
+        (Binary64) -> { emit("double"); };
+        (UnsupportedScalar) -> {};
+    };
+    return;
+}
+
+export proc emit_provider_scalar_type(kind:UInt8) -> bool {
+    val representation <- scalar_spelling(kind);
+    if (representation == (UnsupportedScalar:ScalarSpelling)) return false;
+    emit_scalar(representation);
+    return true;
+}
+
+proc emit_view_name(name:const String in N, index:UInt64, row:bool) -> void where {const owner N} {
+    emit("cod_native_");
+    emit(name);
+    if (row) { emit("_row"); } else { emit("_view"); };
+    emitStr(index);
+    return;
+}
+
+proc emit_c_row(name:const String in N, index:UInt64, spellings:const SourceBytes in G, spelling_used:UInt64,
+                interfaces:const ModuleInterfaces in G, head:UInt64) -> bool where {const owner N, const owner G} {
+    emit("typedef struct ");
+    emit_view_name(name, index, true);
+    emit(" {\n");
+    for (field in head + 1:UInt64 .. head + 1:UInt64 + interfaces[head:InterfaceRow].entry_count) {
+        if (interfaces[field:InterfaceRow].name_past > spelling_used) return false;
+        emit("    ");
+        emit_scalar(scalar_spelling(interfaces[field:InterfaceRow].value_kind));
+        emit(" ");
+        if (!emit_provider_member(spellings, spelling_used, interfaces[field:InterfaceRow].name_first, interfaces[field:InterfaceRow].name_past)) return false;
+        emit(";\n");
+    };
+    emit("} ");
+    emit_view_name(name, index, true);
+    emit(";\n");
+    return true;
+}
+
+proc emit_row_layout(name:const String in N, index:UInt64, spellings:const SourceBytes in G,
+                     spelling_used:UInt64, interfaces:const ModuleInterfaces in G, head:UInt64, offsets:const ABIStorageRows in R,
+                     size:UInt64, alignment:UInt64) -> bool where {const owner N, const owner G, const owner R} {
+    emit("_Static_assert(sizeof(");
+    emit_view_name(name, index, true);
+    emit(") == ");
+    emitStr(size);
+    emit(" && _Alignof(");
+    emit_view_name(name, index, true);
+    emit(") == ");
+    emitStr(alignment);
+    emit(", \"unexpected native row layout\");\n");
+    val field <- 0:UInt64;
+    for (i in 0:UInt64 .. interfaces[head:InterfaceRow].entry_count) {
+        field <- head + 1:UInt64 + i;
+        emit("_Static_assert(offsetof(");
+        emit_view_name(name, index, true);
+        emit(", ");
+        if (!emit_provider_member(spellings, spelling_used, interfaces[field:InterfaceRow].name_first, interfaces[field:InterfaceRow].name_past)) return false;
+        emit(") == ");
+        emitStr(offsets[i].offset);
+        emit(", \"unexpected native row offset\");\n");
+    };
+    return true;
+}
+
+proc emit_view_element(name:const String in N, index:UInt64, representation:ScalarSpelling)
+    -> void where {const owner N} {
+    if (representation == (UnsupportedScalar:ScalarSpelling)) { emit_view_name(name, index, true); }
+    else { emit_scalar(representation); }
+}
+
+proc emit_view_data_signature(view:const String in V, element:const String in E, readonly:bool)
+    -> void where {const owner V, const owner E} {
+    if (readonly) { emit("const ") };
+    emit(element);
+    emit(" *");
+    emit(view);
+    emit("_data(");
+    emit(view);
+    emit(" loan)");
+}
+
+proc emit_view_header(view:const String in V, element:const String in E, readonly:bool, outbound:bool)
+    -> void where {const owner V, const owner E} {
+    emit("typedef struct ");
+    emit(view);
+    emit(" {\n    ");
+    if (readonly) { emit("const "); };
+    emit(element);
+    if (outbound) {
+        emit(" *native_base;\n    uint64_t count;\n    void *owner;\n    uint64_t offset;\n    uint64_t storage;\n} ")
+    } else { emit(" *base;\n    uint64_t count;\n} ") };
+    emit(view);
+    emit(";\n");
+    if (outbound) {
+        emit_view_data_signature(view, element, readonly);
+        emit(";\n")
+    };
+    return;
+}
+
+proc emit_view_layout(view:const String in V, element:const String in E, readonly:bool, outbound:bool)
+    -> void where {const owner V, const owner E} {
+    emit("_Static_assert(sizeof(");
+    emit(view);
+    emit(if (outbound) { ") == 5 * sizeof(uint64_t) && offsetof(" } else { ") == 2 * sizeof(uint64_t) && offsetof(" });
+    emit(view);
+    emit(", count) == sizeof(uint64_t)");
+    if (outbound) {
+        emit(" && offsetof(");
+        emit(view);
+        emit(", owner) == 2 * sizeof(uint64_t) && offsetof(");
+        emit(view);
+        emit(", offset) == 3 * sizeof(uint64_t) && offsetof(");
+        emit(view);
+        emit(", storage) == 4 * sizeof(uint64_t), \"unexpected native loan layout\");\n");
+        emit_view_data_signature(view, element, readonly);
+        emit(" {\n    return ");
+        if (!readonly) {
+            emit("(");
+            emit(element);
+            emit(" *)")
+        };
+        emit("cod_array_data(loan.native_base, loan.count, loan.owner, loan.offset, loan.storage,\n");
+        emit("                          sizeof(*loan.native_base), _Alignof(");
+        emit(element);
+        emit("));\n}\n");
+    } else { emit(", \"unexpected native view layout\");\n"); };
+    return;
+}
+
+export proc emit_outbound_word_view(view:const String in V, declaration:bool)
+    -> void where {const owner V} {
+    if (declaration) { emit_view_header(view, "uint64_t", true, true) }
+    else { emit_view_layout(view, "uint64_t", true, true) }
+}
+
+export proc write_provider_view(header:StringBuilder in H, stubs:StringBuilder in S,
+                               target_layouts:const ABITypeLayouts in L,
+                               name:const String in N, index:UInt64, readonly:bool, outbound:bool,
+                               interfaces:const ModuleInterfaces in G, used:UInt64, type_row:UInt64,
+                               spellings:const SourceBytes in G, spelling_used:UInt64) -> bool
+    where {owner H, owner S, const owner L, const owner N, const owner G} {
+    if (used > interfaces.size || spelling_used > spellings.size || type_row >= used) return false;
+    val entry <- interfaces[type_row:InterfaceRow].value_kind;
+    val byte <- outbound && readonly && entry == builtin_u8();
+    if (!byte && entry != 0:UInt8) return false;
+    val kind <- if (byte) { builtin_u8() } else { (interfaces[type_row:InterfaceRow].interface_kind) };
+    if (kind == array_type()) {
+        if (interfaces[type_row:InterfaceRow].entry_count != 0:UInt64) return false
+    } else { if (!byte && (!outbound || kind != record_type())) return false };
+    val element <- if (byte || kind == record_type()) { kind } else { (interfaces[type_row:InterfaceRow].element_kind) };
+    if (outbound && !readonly && (kind != array_type() || element != builtin_u8())) return false;
+    val representation <- scalar_spelling(element);
+    if (element == record_type()) {
+        val record <- if (kind == record_type()) { type_row } else {
+            (find_interface(interfaces, used, interfaces[type_row:InterfaceRow].type_module,
+                interfaces[type_row:InterfaceRow].type_identity)):UInt64
+        };
+        if (record == no_node() || interfaces[record:InterfaceRow].interface_kind != record_type() ||
+            interfaces[record:InterfaceRow].entry_count == 0:UInt64) return false;
+        val record_alignment <- host_record_alignment(target_layouts);
+        if (record_alignment == 0:UInt64) return false;
+        ref layout = make ABIRecordLayout { size <- 0:UInt64; alignment <- record_alignment; };
+        ref offsets = make ABIStorageRows(interfaces[record:InterfaceRow].entry_count, make ABIStorageRow { offset <- 0:UInt64; size <- 0:UInt64; alignment <- 0:UInt64 });
+        if (!describe_abi_fields(target_layouts, interfaces, record, layout, offsets, 0:UInt64)) return false;
+        val size <- finish_layout(layout);
+        if (size == no_node()) return false;
+        val rendered <- false;
+        {{
+            effect @sout = header;
+            (rendered <- emit_c_row(name, index, spellings, spelling_used, interfaces, record)):void;
+        }};
+        if (!rendered) return false;
+        {{
+            effect @sout = stubs;
+            (rendered <- emit_row_layout(name, index, spellings, spelling_used, interfaces, record, offsets,
+                                         size, layout.alignment)):void;
+        }};
+        if (!rendered) return false;
+    } else {
+        if (representation == (UnsupportedScalar:ScalarSpelling)) return false;
+    };
+    ref view_spelling = make StringBuilder();
+    ref element_spelling = make StringBuilder();
+    {{ effect @sout = view_spelling; emit_view_name(name, index, false); }};
+    {{ effect @sout = element_spelling; emit_view_element(name, index, representation); }};
+    ref view = make String(view_spelling);
+    ref element_type = make String(element_spelling);
+    {{ effect @sout = header; emit_view_header(view, element_type, readonly, outbound); }};
+    {{ effect @sout = stubs; emit_view_layout(view, element_type, readonly, outbound); }};
+    return true;
+}

@@ -1,0 +1,378 @@
+using "std:text-storage" {utf8_size, utf8_byte};
+using "cod/lang" Reuse;
+using "reuse/vector" Offers;
+
+export data TreeNode[K,V] {
+    const ref key:const K,
+    value:V,
+    ptr left:TreeNode[K,V],
+    ptr right:TreeNode[K,V],
+    ptr parent:TreeNode[K,V],
+    height:UInt64,
+    right_child:bool,
+}
+
+export data TreeIndex[K,V] {
+    ptr root:TreeNode[K,V],
+    length:UInt64,
+}
+
+func claim_fixed(manager:Offers in O) -> raw ptr TreeNode[K,V] in O where {K,V,owner O} {
+    raw ptr offered = manager.donor;
+    case offered:TreeNode[K,V] of {
+        null -> { return null in O };
+        raw ptr fitted -> {
+            if (fitted.prefix.nbytes != 0:UInt64 || fitted.leftover.nbytes != 0:UInt64) return null in O;
+            (manager.donor = null in O):void;
+            return fitted
+        }
+    }
+}
+
+enum KeyOrder:UInt8 { BeforeKey, SameKey, AfterKey, }
+
+func spelling_order(left:const String in L, right:const String in R) -> KeyOrder
+    where {const owner L,const owner R} {
+    val left_size <- utf8_size(left);
+    val right_size <- utf8_size(right);
+    val common <- if (left_size < right_size) { left_size } else { right_size };
+    val a <- 0:UInt8;
+    val b <- 0:UInt8;
+    for (index in 0:UInt64 .. common) {
+        a <- utf8_byte(left, index);
+        b <- utf8_byte(right, index);
+        if (a < b) return BeforeKey:KeyOrder;
+        if (a > b) return AfterKey:KeyOrder
+    };
+    if (left_size < right_size) return BeforeKey:KeyOrder;
+    if (left_size > right_size) return AfterKey:KeyOrder;
+    return SameKey:KeyOrder
+}
+
+# A non-root node records its position in its parent. Link changes maintain
+# the pointer and that position together, without comparing keys during repair.
+func attach_child(parent:TreeNode[K,V] in O, ptr child:TreeNode[K,V] in O, right:bool)
+    -> void where {K,V,const owner O} {
+    if (right) { (parent.right = child):void } else { (parent.left = child):void };
+    case child of {
+        null -> {};
+        ref node:TreeNode[K,V] in O -> {
+            (node.parent = parent):void;
+            (node.right_child <- right):void
+        }
+    }
+}
+
+func replace_node(tree:TreeIndex[K,V] in O, previous:TreeNode[K,V] in O,
+    ptr replacement:TreeNode[K,V] in O) -> void where {K,V,const owner O} {
+    case previous.parent of {
+        null -> {
+            (tree.root = replacement):void;
+            case replacement of {
+                null -> {};
+                ref root:TreeNode[K,V] in O -> {
+                    (root.parent = null):void;
+                    (root.right_child <- false):void
+                }
+            }
+        };
+        ref parent:TreeNode[K,V] in O -> { attach_child(parent, replacement, previous.right_child) }
+    }
+}
+
+func child_height(node:const TreeNode[K,V] in O, right:bool) -> UInt64 where {K,V,const owner O} {
+    ptr child:const TreeNode[K,V] in O = node.left;
+    if (right) { (child = node.right):void };
+    case child of {
+        null -> { return 0:UInt64 };
+        ref selected:const TreeNode[K,V] in O -> { return selected.height }
+    }
+}
+
+func update_height(node:TreeNode[K,V] in O) -> void where {K,V,const owner O} {
+    val left <- child_height(node, false);
+    val right <- child_height(node, true);
+    (node.height <- 1:UInt64 + (if (left > right) { left } else { right })):void
+}
+
+func rotate(tree:TreeIndex[K,V] in O, top:TreeNode[K,V] in O, left:bool)
+    -> void where {K,V,const owner O} {
+    ptr rising:TreeNode[K,V] in O = top.left;
+    if (left) { (rising = top.right):void };
+    ptr middle:TreeNode[K,V] in O = null in O;
+    case rising of {
+        null -> { return };
+        ref pivot:TreeNode[K,V] in O -> {
+            (middle = pivot.right):void;
+            if (left) { (middle = pivot.left):void };
+            replace_node(tree, top, pivot);
+            attach_child(top, middle, left);
+            attach_child(pivot, top, !left);
+            update_height(top);
+            update_height(pivot)
+        }
+    }
+}
+
+func repair_node(tree:TreeIndex[K,V] in O, node:TreeNode[K,V] in O) -> void
+    where {K,V,const owner O} {
+    val left <- child_height(node, false);
+    val right <- child_height(node, true);
+    if (left > right + 1:UInt64) {
+        case node.left of {
+            null -> {};
+            ref heavy:TreeNode[K,V] in O -> {
+                if (child_height(heavy, true) > child_height(heavy, false)) {
+                    rotate(tree, heavy, true)
+                };
+                rotate(tree, node, false)
+            }
+        };
+        return
+    };
+    if (right > left + 1:UInt64) {
+        case node.right of {
+            null -> {};
+            ref heavy:TreeNode[K,V] in O -> {
+                if (child_height(heavy, false) > child_height(heavy, true)) {
+                    rotate(tree, heavy, false)
+                };
+                rotate(tree, node, true)
+            }
+        };
+        return
+    };
+    (node.height <- 1:UInt64 + (if (left > right) { left } else { right })):void
+}
+
+func repair_to_root(tree:TreeIndex[K,V] in O, ptr start:TreeNode[K,V] in O) -> void
+    where {K,V,const owner O} {
+    ptr current:TreeNode[K,V] in O = start;
+    for (step in 0:UInt64 .. tree.length) {
+        case current of {
+            null -> { return };
+            ref node:TreeNode[K,V] in O -> {
+                (current = node.parent):void;
+                repair_node(tree, node)
+            }
+        }
+    }
+}
+
+# A missing key selects its insertion parent, or null in an empty tree.
+func search_parent(tree:TreeIndex[String,V] in O, key:const String in S)
+    -> ptr TreeNode[String,V] in O where {V,const owner O,const owner S} {
+    ptr current:TreeNode[String,V] in O = tree.root;
+    ptr parent:TreeNode[String,V] in O = null in O;
+    val order <- SameKey:KeyOrder;
+    for (step in 0:UInt64 .. tree.length) {
+        case current of {
+            null -> { return parent };
+            ref node:TreeNode[String,V] in O -> {
+                (parent = node):void;
+                (order <- spelling_order(key, node.key)):void;
+                if (order == (SameKey:KeyOrder)) return node;
+                if (order == (BeforeKey:KeyOrder)) {
+                    (current = node.left):void
+                } else {
+                    (current = node.right):void
+                }
+            }
+        }
+    };
+    return parent
+}
+
+export func lookup_tree(tree:const TreeIndex[String,V] in O, key:const String in S)
+    -> ptr const V in O where {V,const owner O,const owner S} {
+    ptr current:const TreeNode[String,V] in O = tree.root;
+    val order <- SameKey:KeyOrder;
+    for (step in 0:UInt64 .. tree.length) {
+        case current of {
+            null -> { return null in O };
+            ref node:const TreeNode[String,V] in O -> {
+                (order <- spelling_order(key, node.key)):void;
+                if (order == (SameKey:KeyOrder)) return node.value;
+                if (order == (BeforeKey:KeyOrder)) {
+                    (current = node.left):void
+                } else {
+                    (current = node.right):void
+                }
+            }
+        }
+    };
+    return null in O
+}
+
+func insert_node(tree:TreeIndex[String,V] in O, manager:Reuse in O, ptr parent:TreeNode[String,V] in O,
+    right:bool, key:const String in S, value:V) -> void where {V,owner O,const owner S} {
+    val grown_length <- tree.length + 1:UInt64;
+    const ref stored = make String(key) in O;
+    ref added = make TreeNode[String,V] in O by manager {
+        key = stored;
+        value <- value;
+        left = null;
+        right = null;
+        parent = parent;
+        height <- 1:UInt64;
+        right_child <- right
+    };
+    case parent of {
+        null -> { (tree.root = added):void };
+        ref selected:TreeNode[String,V] in O -> {
+            attach_child(selected, added, right);
+            repair_to_root(tree, selected)
+        }
+    };
+    (tree.length <- grown_length):void
+}
+
+export func update_tree(tree:TreeIndex[String,V] in O, manager:Reuse in O,
+    key:const String in S, value:V, replace:bool) -> bool where {V,owner O,const owner S} {
+    val order <- SameKey:KeyOrder;
+    case search_parent(tree, key) of {
+        null -> { insert_node(tree, manager, null in O, false, key, value) };
+        ref parent:TreeNode[String,V] in O -> {
+            (order <- spelling_order(key, parent.key)):void;
+            if (order == (SameKey:KeyOrder)) {
+                if (replace) { (parent.value <- value):void };
+                return false
+            };
+            insert_node(tree, manager, parent, order == (AfterKey:KeyOrder), key, value)
+        }
+    };
+    return true
+}
+
+func leftmost(start:TreeNode[K,V] in O, limit:UInt64) -> ref TreeNode[K,V] in O
+    where {K,V,const owner O} {
+    ref current:TreeNode[K,V] in O = start;
+    for (step in 0:UInt64 .. limit) {
+        case current.left of {
+            null -> { return current };
+            ref child:TreeNode[K,V] in O -> { (current = child):void }
+        }
+    };
+    return current
+}
+
+func readonly_leftmost(start:const TreeNode[K,V] in O, limit:UInt64) -> ref const TreeNode[K,V] in O
+    where {K,V,const owner O} {
+    ref current:const TreeNode[K,V] in O = start;
+    for (step in 0:UInt64 .. limit) {
+        case current.left of {
+            null -> { return current };
+            ref child:const TreeNode[K,V] in O -> { (current = child):void }
+        }
+    };
+    return current
+}
+
+func replace_with_child(tree:TreeIndex[K,V] in O, removed:TreeNode[K,V] in O, ptr child:TreeNode[K,V] in O)
+    -> void where {K,V,const owner O} {
+    ptr repair_from:TreeNode[K,V] in O = removed.parent;
+    replace_node(tree, removed, child);
+    repair_to_root(tree, repair_from)
+}
+
+func transplant_successor(tree:TreeIndex[K,V] in O, removed:TreeNode[K,V] in O,
+    left:TreeNode[K,V] in O, right:TreeNode[K,V] in O) -> void where {K,V,const owner O} {
+    const ref successor:TreeNode[K,V] in O = leftmost(right, tree.length);
+    ptr repair_from:TreeNode[K,V] in O = successor;
+    if (!successor.right_child) {
+        (repair_from = successor.parent):void;
+        replace_node(tree, successor, successor.right);
+        attach_child(successor, right, true)
+    };
+    attach_child(successor, left, false);
+    replace_node(tree, removed, successor);
+    repair_to_root(tree, repair_from)
+}
+
+func remove_node(tree:TreeIndex[K,V] in O, removed:TreeNode[K,V] in O) -> void
+    where {K,V,const owner O} {
+    case removed.left of {
+        null -> { replace_with_child(tree, removed, removed.right) };
+        ref left:TreeNode[K,V] in O -> {
+            case removed.right of {
+                null -> { replace_with_child(tree, removed, left) };
+                ref right:TreeNode[K,V] in O -> { transplant_successor(tree, removed, left, right) }
+            }
+        }
+    };
+    # Existing value-slot loans keep their original target after removal.
+    (removed.left = null):void;
+    (removed.right = null):void;
+    (removed.parent = null):void;
+    (tree.length <- tree.length - 1:UInt64):void
+}
+
+export func remove_tree(tree:TreeIndex[String,V] in O, key:const String in S) -> bool
+    where {V,const owner O,const owner S} {
+    case search_parent(tree, key) of {
+        null -> { return false };
+        ref candidate:TreeNode[String,V] in O -> {
+            if (spelling_order(key, candidate.key) != (SameKey:KeyOrder)) return false;
+            remove_node(tree, candidate);
+            return true
+        }
+    }
+}
+
+export func first_tree_node(tree:TreeIndex[K,V] in O) -> ptr TreeNode[K,V] in O
+    where {K,V,const owner O} {
+    case tree.root of {
+        null -> { return null in O };
+        ref root:TreeNode[K,V] in O -> { return leftmost(root, tree.length) }
+    }
+}
+
+export func first_readonly_tree_node(tree:const TreeIndex[K,V] in O) -> ptr const TreeNode[K,V] in O
+    where {K,V,const owner O} {
+    case tree.root of {
+        null -> { return null in O };
+        ref root:const TreeNode[K,V] in O -> { return readonly_leftmost(root, tree.length) }
+    }
+}
+
+export func next_tree_node(node:TreeNode[K,V] in O, limit:UInt64) -> ptr TreeNode[K,V] in O
+    where {K,V,const owner O} {
+    case node.right of {
+        null -> {};
+        ref right:TreeNode[K,V] in O -> { return leftmost(right, limit) }
+    };
+    ref current:TreeNode[K,V] in O = node;
+    for (step in 0:UInt64 .. limit) {
+        case current.parent of {
+            null -> { return null in O };
+            ref parent:TreeNode[K,V] in O -> {
+                if (!current.right_child) return parent;
+                (current = parent):void
+            }
+        }
+    };
+    return null in O
+}
+
+export func next_readonly_tree_node(node:const TreeNode[K,V] in O, limit:UInt64) -> ptr const TreeNode[K,V] in O
+    where {K,V,const owner O} {
+    case node.right of {
+        null -> {};
+        ref right:const TreeNode[K,V] in O -> { return readonly_leftmost(right, limit) }
+    };
+    ref current:const TreeNode[K,V] in O = node;
+    for (step in 0:UInt64 .. limit) {
+        case current.parent of {
+            null -> { return null in O };
+            ref parent:const TreeNode[K,V] in O -> {
+                if (!current.right_child) return parent;
+                (current = parent):void
+            }
+        }
+    };
+    return null in O
+}
+
+export func tree_length(tree:const TreeIndex[K,V] in O) -> UInt64 where {K,V,const owner O} {
+    return tree.length
+}

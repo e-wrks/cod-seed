@@ -1,0 +1,958 @@
+using "ASCII" ASCII {
+    LEFT_PAREN, RIGHT_PAREN, COMMA, MINUS, COLON, SEMICOLON, GREATER_THAN, LEFT_BRACE,
+    RIGHT_BRACE, LESS_THAN, UNDERSCORE
+};
+using "./Lexer.cod" {
+    const_word, exception_word, func_word, handle_word, identifier, init_word, in_word, not_word, own_word, owner_word,
+    ptr_word, raw_word, ref_word, region_word, reserved_lexical_binder, reserved_module_name, throws_word, val_word, var_word,
+    where_word, within_word, bottom_token, action_word, throwing_word, bits_word, of_word,
+};
+using "./ParserInput.cod" {
+    ParseResult, append_syntax_node, append_qualified_type, exception_binder_width, parse_symbol,
+    expected_name, expected_type, parse_binding_name,
+    parse_identifier, parse_named_type, parse_module_name, parse_resource_name, ellipsis_at, punct_at, punct_pair_at,
+    finish_owner_constraint, read_element_modes, closing_token,
+    parse_action_binding, append_procedure_input, parse_invocation_effect_clauses,
+    starts_mirrored_slice_pattern, parse_mirrored_slice_pattern, unsupported_case_pattern,
+};
+using "./ParserStorage.cod" {
+    ExprNodes, Tokens, NodeId, syntax_first, syntax_past, exception_result_node, no_node, ref_result_node,
+    result_clause_node, throws_clause_node, BindingSites, inspect_binding, pointer_result_node,
+    formal_variadic_at, formal_binding_is_fixed, formal_raw_target, FormalSites, inspect_formal, find_signature_clause, SignatureSites, inspect_signature,
+    SequenceEntry, inspect_sequence_entry, AstRow, name_syntax,
+};
+using "./ParserStorage.cod" FormalSyntax { OrdinaryFormal };
+using "./ParserStorage.cod" NameSyntax { OrdinaryName };
+using "./ParserStorage.cod" AstSlot { Occupied, Vacant };
+using "./ParserStorage.cod" SequenceSyntax { FormalSequence };
+using "./ParserStorage.cod" SignatureSyntax { SignatureHead };
+using "./ParserStorage.cod" NodeLink { NoLink, LinkTo };
+using "./ParserStorage.cod" ExprPayload {
+    CallableHeader, ValueResult, BorrowedResult, PointerResult, FittedResult, ExceptionResult, OwningRegionResult, ThrowsClause, Formal, HereFormal, MirroredSliceFormal,
+    OwnerConstraint, TypeConstraint, ProcedureSymbol, ProcedureTypeAnnotation, FunctionValueType,
+    NameReference, AnnotatedBinding, OwnerQualifiedType,
+};
+using "./ParserStorage.cod" FormalMode {
+    ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal, PlaceFormal, InitializingPlaceFormal,
+    HandleFormal, RetainedHandleFormal, ExceptionFormal, ReferenceSlotFormal, IdentityOnlyRefFormal,
+    OwningRegionFormal,
+};
+using "./ParserStorage.cod" BindingSyntax { TypedBinding };
+using "./../SourceStorage.cod" SourceBytes;
+
+export func expected_parameter_list() -> UInt8 { return 23:UInt8; }
+export func expected_owner_clause() -> UInt8 { return 24:UInt8; }
+func invalid_exception_owner() -> UInt8 { return 35:UInt8; }
+func invalid_value_parameter_owner() -> UInt8 { return 41:UInt8; }
+func invalid_value_result_owner() -> UInt8 { return 53:UInt8; }
+func expected_identity_reference() -> UInt8 { return 50:UInt8; }
+
+func direct_place_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64) -> bool
+    where {const owner S, const owner T} {
+    return at + 2:UInt64 < past && val_word(source, tokens[at]) && var_word(source, tokens[at + 1:UInt64]) &&
+        punct_at(source, tokens, at + 2:UInt64, past) != COLON;
+}
+
+export data ParameterPrefix {
+    binding:UInt64, first:UInt64, past:UInt64, mode:FormalMode,
+    binding_const:bool, field:bool, raw_target:bool, variadic_at:UInt64,
+}
+
+export func parse_parameter_prefix(source:const SourceBytes in S, tokens:const Tokens in T,
+                     nodes:ExprNodes in A, result:ParseResult in R,
+                     past:UInt64, field:bool, prefix:ParameterPrefix in P) -> bool
+    where {const owner S, const owner T, owner A, owner R, owner P} {
+    val at <- result.next;
+    if (at >= past) { result.diagnostic <- expected_name(); return false; } else {};
+    if (at + 1:UInt64 < past && action_word(source, tokens[at]) && tokens[at + 1:UInt64].kind == identifier()) {
+        if (!parse_action_binding(source, tokens, nodes, result, past, true, field)) return false;
+        prefix.binding <- result.root;
+        prefix.first <- tokens[at].first;
+        prefix.past <- syntax_past(nodes, result.used, result.root);
+        prefix.mode <- ValueFormal;
+        prefix.binding_const <- false;
+        prefix.field <- field;
+        prefix.raw_target <- false;
+        prefix.variadic_at <- no_node();
+        return true
+    };
+    val kind <- ValueFormal;
+    val owned_region <- !field && at + 1:UInt64 < past &&
+        own_word(source, tokens[at]) && region_word(source, tokens[at + 1:UInt64]);
+    val identity_only <- !field && at + 1:UInt64 < past && not_word(source, tokens[at]) &&
+        init_word(source, tokens[at + 1:UInt64]);
+    val width <- exception_binder_width(source, tokens, at, past);
+    val reference_slot <- !field && at + 1:UInt64 < past && ref_word(source, tokens[at]) && var_word(source, tokens[at + 1:UInt64]);
+    val const_prefix <- at + 1:UInt64 < past && const_word(source, tokens[at]);
+    val field_head <- if (field && const_prefix) { at + 1:UInt64 } else { at };
+    val raw_target <- field && field_head + 1:UInt64 < past &&
+        raw_word(source, tokens[field_head]) && ref_word(source, tokens[field_head + 1:UInt64]);
+    val extent_head <- if (field) { field_head } else { at };
+    val raw_extent <- extent_head + 1:UInt64 < past &&
+        raw_word(source, tokens[extent_head]) && ptr_word(source, tokens[extent_head + 1:UInt64]);
+    val fixed_field <- field && const_prefix &&
+        (ref_word(source, tokens[at + 1:UInt64]) || ptr_word(source, tokens[at + 1:UInt64]));
+    val fixed_value <- !field && const_prefix && val_word(source, tokens[at + 1:UInt64]);
+    val fixed_reference <- !field && const_prefix && !fixed_value && punct_at(source, tokens, at + 2:UInt64, past) == COLON;
+    val binding_const <- fixed_value || fixed_reference || fixed_field ||
+        (field && const_prefix && (raw_target || raw_extent));
+    if (owned_region || raw_extent) {
+        kind <- if (owned_region) { OwningRegionFormal } else { PointerFormal };
+        (result.next <- extent_head + 2:UInt64):void
+    } else { if (identity_only || reference_slot || binding_const || raw_target) {
+        if (identity_only) {
+            result.next <- at + 2:UInt64;
+            if (result.next >= past || !ref_word(source, tokens[result.next])) {
+                result.diagnostic <- expected_identity_reference();
+                return false
+            };
+            kind <- IdentityOnlyRefFormal;
+            (result.next <- at + 3:UInt64):void
+        } else {
+            kind <- if (reference_slot) { ReferenceSlotFormal } else {
+                if (fixed_value) { ExplicitValueFormal } else {
+                    if (fixed_field && ptr_word(source, tokens[at + 1:UInt64])) { PointerFormal } else { ReferenceFormal }
+                }
+            };
+            (result.next <- (if (raw_target) { field_head + 2:UInt64 }
+                else { at + (if (fixed_reference) { 1:UInt64 } else { 2:UInt64 }) })):void
+        }
+    } else {
+        if (width != 0:UInt64) {
+            kind <- ExceptionFormal;
+            (result.next <- at + width):void;
+        } else {
+            if (!field && init_word(source, tokens[at]) && direct_place_head(source, tokens, at + 1:UInt64, past)) {
+                kind <- InitializingPlaceFormal;
+                (result.next <- at + 3:UInt64):void;
+            } else {
+                if (!field && direct_place_head(source, tokens, at, past)) {
+                    kind <- PlaceFormal;
+                    (result.next <- at + 2:UInt64):void;
+                } else {
+                    if (ref_word(source, tokens[at])) { (kind <- ReferenceFormal):void; } else {};
+                    if (ptr_word(source, tokens[at])) { (kind <- PointerFormal):void; } else {};
+                    if (val_word(source, tokens[at])) { (kind <- ExplicitValueFormal):void; } else {};
+                    if (handle_word(source, tokens[at]) && punct_at(source, tokens, at + 1:UInt64, past) != COLON) {
+                        (kind <- HandleFormal):void;
+                    } else {};
+                    if (kind != ValueFormal) { (result.next <- at + 1:UInt64):void; } else {};
+                };
+            };
+        };
+    } };
+    if (!parse_binding_name(source, tokens, nodes, result, past, true, true, field))
+        return false;
+    val binding <- result.root;
+    ref sites = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false;
+    };
+    if (inspect_binding(nodes, result.revision, result.used, binding, sites) != TypedBinding) {
+        result.diagnostic <- expected_type();
+        return false;
+    };
+    val qualified <- sites.owner_name != no_node();
+    if ((fixed_reference || (raw_extent && !field)) && !qualified) {
+        result.diagnostic <- expected_owner_clause();
+        return false;
+    };
+    if (kind == ExceptionFormal && qualified) {
+        result.diagnostic <- invalid_exception_owner();
+        return false;
+    } else {};
+    if (kind == ExplicitValueFormal && qualified) {
+        result.diagnostic <- invalid_value_parameter_owner();
+        return false;
+    } else {};
+    if (!field && kind == ValueFormal && qualified) { (kind <- ReferenceFormal):void; } else {};
+    val first <- tokens[at].first;
+    if (kind == HandleFormal && !qualified && within_word(source, tokens[at + 1:UInt64])) {
+        (kind <- RetainedHandleFormal):void;
+    };
+    val suffix <- no_node();
+    val end <- syntax_past(nodes, result.used, binding);
+    if (!field && ellipsis_at(source, tokens, result.next, past)) {
+        suffix <- tokens[result.next].first;
+        end <- tokens[result.next].past;
+        (result.next <- result.next + 1:UInt64):void
+    };
+    prefix.binding <- binding;
+    prefix.first <- first;
+    prefix.past <- end;
+    prefix.mode <- kind;
+    prefix.binding_const <- binding_const;
+    prefix.field <- field;
+    prefix.raw_target <- raw_target || raw_extent;
+    prefix.variadic_at <- suffix;
+    return true
+}
+
+export func finish_parameter(nodes:ExprNodes in A, result:ParseResult in R, prefix:const ParameterPrefix in P,
+    previous:UInt64, default_initializer:UInt64) -> bool where {owner A, owner R, const owner P} {
+    ref preceding = make NoLink {};
+    if (previous != no_node()) {
+        preceding = make LinkTo { node <- make NodeId { revision <- result.revision; index <- previous; }; };
+        {};
+    };
+    ref initializer = make NoLink {};
+    val end <- prefix.past;
+    if (default_initializer != no_node()) {
+        initializer = make LinkTo { node <- make NodeId { revision <- result.revision; index <- default_initializer } };
+        (end <- syntax_past(nodes, result.used, default_initializer)):void
+    };
+    append_syntax_node(nodes, result, prefix.first, end, make Formal {
+        previous <- preceding;
+        binding <- make NodeId { revision <- result.revision; index <- prefix.binding; };
+        mode <- prefix.mode;
+        binding_const <- prefix.binding_const;
+        raw_target <- prefix.raw_target;
+        field <- prefix.field;
+        variadic_at <- prefix.variadic_at;
+        default_initializer <- initializer;
+    });
+    return result.diagnostic == 0:UInt8;
+}
+
+export func parse_parameter(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+    result:ParseResult in R, past:UInt64, previous:UInt64, field:bool) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    ref prefix = make ParameterPrefix {
+        binding <- no_node(); first <- 0:UInt64; past <- 0:UInt64; mode <- ValueFormal;
+        binding_const <- false; field <- false; raw_target <- false; variadic_at <- no_node()
+    };
+    if (!parse_parameter_prefix(source, tokens, nodes, result, past, field, prefix)) return false;
+    return finish_parameter(nodes, result, prefix, previous, no_node())
+}
+
+export func parameter_delimiter(source:const SourceBytes in S, tokens:const Tokens in T, nodes:const ExprNodes in A,
+    result:ParseResult in R, past:UInt64, last:UInt64, allow_variadic:bool) -> UInt8
+    where {const owner S, const owner T, const owner A, owner R} {
+    val delimiter <- punct_at(source, tokens, result.next, past);
+    if ((formal_variadic_at(nodes, result.revision, result.used, last) != no_node() &&
+         (!allow_variadic || delimiter != RIGHT_PAREN)) ||
+        (delimiter != RIGHT_PAREN && delimiter != COMMA)) {
+        result.diagnostic <- expected_parameter_list();
+        return 0:UInt8
+    };
+    if (delimiter == COMMA) { (result.next <- result.next + 1:UInt64):void };
+    return delimiter
+}
+
+export func parse_mirrored_formal(source:const SourceBytes in S, tokens:const Tokens in T,
+    nodes:ExprNodes in A, result:ParseResult in R, opening:UInt64, close:UInt64, previous:UInt64, public_binding:UInt64, mode:FormalMode) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    result.next <- opening + 1:UInt64;
+    parse_mirrored_slice_pattern(source, tokens, nodes, result, close);
+    if (result.diagnostic != 0:UInt8) return false;
+    if (result.next != close) {
+        result.diagnostic <- unsupported_case_pattern();
+        return false
+    };
+    val pattern <- result.root;
+    ref preceding = make NoLink {};
+    if (previous != no_node()) {
+        preceding = make LinkTo { node <- make NodeId { revision <- result.revision; index <- previous } };
+        {}
+    };
+    ref binding = make NoLink {};
+    if (public_binding != no_node()) {
+        binding = make LinkTo { node <- make NodeId { revision <- result.revision; index <- public_binding } };
+        {}
+    };
+    result.next <- close + 1:UInt64;
+    append_syntax_node(nodes, result, tokens[opening].first, tokens[close].past, make MirroredSliceFormal {
+        previous <- preceding;
+        binding <- binding;
+        mode <- mode;
+        pattern <- make NodeId { revision <- result.revision; index <- pattern }
+    });
+    return result.diagnostic == 0:UInt8
+}
+
+func parse_here_parameters(source:const SourceBytes in S, tokens:const Tokens in T,
+    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64)
+    -> UInt64 where {const owner S, const owner T, owner A, owner R} {
+    if (punct_at(source, tokens, result.next, past) == RIGHT_PAREN) return no_node();
+    val last <- no_node();
+    val delimiter <- 0:UInt8;
+    for (unused in result.next .. past) {
+        if (!parse_parameter(source, tokens, nodes, result, past, last, false)) return no_node();
+        last <- result.root;
+        delimiter <- parameter_delimiter(source, tokens, nodes, result, past, last, false);
+        if (delimiter == RIGHT_PAREN) return last;
+        if (delimiter != COMMA) return no_node()
+    };
+    result.diagnostic <- expected_parameter_list();
+    return no_node()
+}
+
+export func start_parameter_list(source:const SourceBytes in S, tokens:const Tokens in T,
+                          nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, lexical:bool, operators:bool, symbolic:bool) -> UInt64
+    where {const owner S, const owner T, owner A, owner R} {
+    val at <- result.next;
+    val reserved <- at < past && (if (lexical) { reserved_lexical_binder(source, tokens[at]) }
+                                  else { reserved_module_name(source, tokens[at]) });
+    if (reserved) { result.diagnostic <- expected_name(); return no_node(); } else {};
+    val named <- if (symbolic) { parse_symbol(tokens, nodes, result, past) } else {
+        if (operators) { parse_resource_name(source, tokens, nodes, result, past) }
+        else { parse_identifier(source, tokens, nodes, result, past, expected_name()) }
+    };
+    if (!named) return no_node();
+    val name <- result.root;
+    val open <- result.next;
+    if (punct_at(source, tokens, open, past) != LEFT_PAREN) { # '('
+        result.diagnostic <- expected_parameter_list();
+        return no_node();
+    } else {};
+    result.next <- open + 1:UInt64;
+    return name;
+}
+
+export func finish_callable_head(tokens:const Tokens in T, nodes:ExprNodes in A, result:ParseResult in R,
+                          name:UInt64, parameters:UInt64, open:UInt64) -> void
+    where {const owner T, owner A, owner R} {
+    val close <- result.next;
+    ref entries = make NoLink {};
+    if (parameters != no_node()) {
+        entries = make LinkTo { node <- make NodeId { revision <- result.revision; index <- parameters; }; };
+        {};
+    };
+    append_syntax_node(nodes, result, syntax_first(nodes, result.used, name), tokens[close].past, make CallableHeader {
+        name <- make NodeId { revision <- result.revision; index <- name; };
+        parameters <- entries;
+        opening <- open;
+    });
+    if (result.diagnostic == 0:UInt8) { (result.next <- close + 1:UInt64):void; } else {};
+}
+
+# Each header clause links to the preceding header node and its own operand.
+func parse_bottom_result(tokens:const Tokens in T, nodes:ExprNodes in A,
+                         result:ParseResult in R) -> bool where {const owner T, owner A, owner R} {
+    val at <- result.next;
+    append_syntax_node(nodes, result, tokens[at].first, tokens[at].past, make NameReference {});
+    if (result.diagnostic != 0:UInt8) return false;
+    result.next <- at + 1:UInt64;
+    return true
+}
+
+func parse_owning_region_result(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+                                result:ParseResult in R, previous:UInt64, first:UInt64, past:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val end <- tokens[result.next + 1:UInt64].past;
+    result.next <- result.next + 2:UInt64;
+    val readonly <- false;
+    ref schema = make NoLink {};
+    if (punct_at(source, tokens, result.next, past) == COLON) {
+        result.next <- result.next + 1:UInt64;
+        if (result.next < past && const_word(source, tokens[result.next])) {
+            readonly <- true;
+            (result.next <- result.next + 1:UInt64):void;
+        };
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return false;
+        schema = make LinkTo { node <- make NodeId { revision <- result.revision; index <- result.root; }; };
+        (end <- syntax_past(nodes, result.used, result.root)):void;
+    };
+    if (result.next < past && tokens[result.next].kind == identifier() &&
+        !throws_word(source, tokens[result.next]) && !where_word(source, tokens[result.next])) {
+        result.diagnostic <- expected_type();
+        return false;
+    };
+    append_syntax_node(nodes, result, first, end, make OwningRegionResult {
+        previous <- make NodeId { revision <- result.revision; index <- previous; };
+        schema <- schema; readonly <- readonly;
+    });
+    return result.diagnostic == 0:UInt8;
+}
+
+func parse_type_clause(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+                       result:ParseResult in R, past:UInt64, kind:UInt8) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val previous <- result.root;
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    val clause_kind <- kind;
+    val explicit_value <- false;
+    val fitted <- kind == result_clause_node() && result.next + 1:UInt64 < past &&
+        raw_word(source, tokens[result.next]) && ptr_word(source, tokens[result.next + 1:UInt64]);
+    if (fitted) {
+        result.next <- result.next + 2:UInt64;
+        (clause_kind <- pointer_result_node()):void
+    } else { if (kind == result_clause_node() && result.next < past) {
+        val at <- result.next;
+        if (at + 1:UInt64 < past && own_word(source, tokens[at]) && region_word(source, tokens[at + 1:UInt64]))
+            return parse_owning_region_result(source, tokens, nodes, result, previous, first, past);
+        val width <- 0:UInt64;
+        if (exception_word(source, tokens[at]) && punct_at(source, tokens, at + 1:UInt64, past) == COLON) {
+            (width <- 1:UInt64):void;
+        } else {
+            if (own_word(source, tokens[at]) && at + 1:UInt64 < past && exception_word(source, tokens[at + 1:UInt64])) {
+                (width <- 2:UInt64):void;
+            } else {};
+        };
+        if (width != 0:UInt64) {
+            result.next <- at + width;
+            if (punct_at(source, tokens, result.next, past) != COLON) { result.diagnostic <- expected_type(); return false; } else {};
+            result.next <- result.next + 1:UInt64;
+            (clause_kind <- exception_result_node()):void;
+        } else {
+            if (val_word(source, tokens[at])) {
+                result.next <- at + 1:UInt64;
+                (explicit_value <- true):void;
+            } else {
+                if (ref_word(source, tokens[at])) {
+                    result.next <- at + 1:UInt64;
+                    (clause_kind <- ref_result_node()):void;
+                } else {
+                    if (ptr_word(source, tokens[at])) {
+                        result.next <- at + 1:UInt64;
+                        (clause_kind <- pointer_result_node()):void
+                    }
+                };
+            };
+        };
+    } };
+    val readonly <- kind == result_clause_node() && result.next < past && const_word(source, tokens[result.next]);
+    if (readonly) { (result.next <- result.next + 1:UInt64):void; } else {};
+    val bottom <- result.next < past && tokens[result.next].kind == bottom_token();
+    if (bottom) {
+        if (clause_kind != result_clause_node() || readonly || explicit_value) {
+            result.diagnostic <- expected_type();
+            return false
+        };
+        if (!parse_bottom_result(tokens, nodes, result)) return false;
+    } else {
+        if (clause_kind == result_clause_node() && result.next < past && func_word(source, tokens[result.next])) {
+            if (!parse_function_value_type(source, tokens, nodes, result, past)) return false;
+        } else {
+            if (clause_kind == throws_clause_node() || clause_kind == exception_result_node()) {
+                if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return false
+            } else {
+                if (!parse_named_type(source, tokens, nodes, result, past)) return false
+            }
+        }
+    };
+    val annotation <- result.root;
+    if (clause_kind == result_clause_node() && result.next < past && in_word(source, tokens[result.next])) {
+        if (explicit_value || bottom) {
+            result.diagnostic <- invalid_value_result_owner();
+            return false
+        };
+        (clause_kind <- ref_result_node()):void;
+    } else {};
+    if (clause_kind == ref_result_node() || clause_kind == pointer_result_node()) {
+        if (result.next >= past || !in_word(source, tokens[result.next])) {
+            result.diagnostic <- expected_owner_clause();
+            return false;
+        } else {};
+        val site <- tokens[result.next].first;
+        result.next <- result.next + 1:UInt64;
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return false;
+        val owner_name <- result.root;
+        append_qualified_type(nodes, result, annotation, owner_name, site);
+        if (result.diagnostic != 0:UInt8) return false;
+        (annotation <- result.root):void;
+    } else {};
+    val end <- syntax_past(nodes, result.used, annotation);
+    ref previous_item = make NodeId { revision <- result.revision; index <- previous; };
+    ref selected_type = make NodeId { revision <- result.revision; index <- annotation; };
+    if (clause_kind == pointer_result_node()) {
+        if (fitted) {
+            append_syntax_node(nodes, result, first, end, make FittedResult {
+                previous <- previous_item; owner_qualified_type <- selected_type; readonly <- readonly;
+            })
+        } else {
+            append_syntax_node(nodes, result, first, end, make PointerResult {
+                previous <- previous_item; owner_qualified_type <- selected_type; readonly <- readonly;
+            })
+        };
+        return result.diagnostic == 0:UInt8
+    };
+    if (clause_kind == throws_clause_node()) {
+        append_syntax_node(nodes, result, first, end, make ThrowsClause {
+            previous <- previous_item; exception_type <- selected_type;
+        });
+    } else {
+        if (clause_kind == ref_result_node()) {
+            append_syntax_node(nodes, result, first, end, make BorrowedResult {
+                previous <- previous_item; owner_qualified_type <- selected_type; readonly <- readonly;
+            });
+        } else {
+            if (clause_kind == exception_result_node()) {
+                append_syntax_node(nodes, result, first, end, make ExceptionResult {
+                    previous <- previous_item; type_name <- selected_type; readonly <- readonly;
+                });
+            } else {
+                append_syntax_node(nodes, result, first, end, make ValueResult {
+                    previous <- previous_item; type_name <- selected_type; readonly <- readonly;
+                    explicit_value <- explicit_value;
+                });
+            };
+        };
+    };
+    return result.diagnostic == 0:UInt8;
+}
+
+export func parse_here_parameter(source:const SourceBytes in S, tokens:const Tokens in T,
+                          nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, previous:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    val name <- start_parameter_list(source, tokens, nodes, result, past, true, false, false);
+    if (name == no_node()) return;
+    val open <- tokens[result.next - 1:UInt64].first;
+    val parameters <- parse_here_parameters(source, tokens, nodes, result, past);
+    if (result.diagnostic != 0:UInt8) return;
+    finish_callable_head(tokens, nodes, result, name, parameters, open);
+    if (result.diagnostic != 0:UInt8) return;
+    if (!punct_pair_at(source, tokens, result.next, past, MINUS, GREATER_THAN)) {
+        result.diagnostic <- expected_type();
+        return;
+    } else {};
+    if (!parse_type_clause(source, tokens, nodes, result, past, result_clause_node())) return;
+    if (result.next < past && throws_word(source, tokens[result.next])) {
+        if (!parse_type_clause(source, tokens, nodes, result, past, throws_clause_node())) return;
+    } else {};
+    val signature <- result.root;
+    ref preceding = make NoLink {};
+    if (previous != no_node()) {
+        preceding = make LinkTo { node <- make NodeId { revision <- result.revision; index <- previous; }; };
+        {};
+    };
+    append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, signature), make HereFormal {
+        previous <- preceding;
+        signature <- make NodeId { revision <- result.revision; index <- signature; };
+    });
+}
+
+func parse_owner_clause(source:const SourceBytes in S, tokens:const Tokens in T,
+                        nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val at <- result.next;
+    val readonly <- at < past && const_word(source, tokens[at]);
+    val owner_at <- if (readonly) { at + 1:UInt64 } else { at };
+    if (owner_at >= past || !owner_word(source, tokens[owner_at])) {
+        result.diagnostic <- expected_owner_clause();
+        return false;
+    } else {};
+    val previous <- result.root;
+    result.next <- owner_at + 1:UInt64;
+    if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return false;
+    return finish_owner_constraint(source, tokens, nodes, result, past, previous, tokens[at].first, readonly)
+}
+
+func parse_constraint(source:const SourceBytes in S, tokens:const Tokens in T,
+                      nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, ordinary:bool) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val at <- result.next;
+    if (!ordinary || at >= past || owner_word(source, tokens[at]) || const_word(source, tokens[at]))
+        return parse_owner_clause(source, tokens, nodes, result, past);
+    val previous <- result.root;
+    val modes <- if (punct_at(source, tokens, at, past) == LEFT_PAREN) {
+        read_element_modes(source, tokens, result, past)
+    } else { 0:UInt8 };
+    if (result.diagnostic != 0:UInt8) return false;
+    val bits_at <- result.next;
+    val after_bits <- bits_at + 1:UInt64;
+    # A binder named bits can end an unbraced clause before an arm group.
+    val bits_required <- after_bits < past && bits_word(source, tokens[bits_at]) &&
+        tokens[after_bits].kind == identifier() &&
+        !(of_word(source, tokens[after_bits]) && punct_at(source, tokens, after_bits + 1:UInt64, past) == LEFT_BRACE);
+    if (bits_required) { (result.next <- after_bits):void };
+    if (!parse_module_name(source, tokens, nodes, result, past)) return false;
+    val name <- result.root;
+    ref upper = make NoLink {};
+    val end <- name;
+    if (punct_pair_at(source, tokens, result.next, past, LESS_THAN, COLON)) {
+        result.next <- result.next + 1:UInt64;
+        if (!parse_named_type(source, tokens, nodes, result, past)) return false;
+        end <- result.root;
+        upper = make LinkTo { node <- make NodeId { revision <- result.revision; index <- end } };
+        {}
+    };
+    val first <- if (bits_required) { tokens[bits_at].first } else { syntax_first(nodes, result.used, name) };
+    append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, end),
+                       make TypeConstraint {
+        previous <- make NodeId { revision <- result.revision; index <- previous; };
+        type_name <- make NodeId { revision <- result.revision; index <- name; };
+        modes <- modes;
+        upper_bound <- upper;
+        bits_required <- bits_required;
+    });
+    return result.diagnostic == 0:UInt8;
+}
+
+export func parse_constraints(source:const SourceBytes in S, tokens:const Tokens in T,
+                       nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, ordinary:bool) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    result.next <- result.next + 1:UInt64;
+    if (punct_at(source, tokens, result.next, past) != LEFT_BRACE) { # '{'
+        if (ordinary) { parse_constraint(source, tokens, nodes, result, past, ordinary):void; return; };
+        result.diagnostic <- expected_owner_clause();
+        return;
+    } else {};
+    result.next <- result.next + 1:UInt64;
+    val delimiter <- 0:UInt8;
+    for (unused in result.next .. past) {
+        if (!parse_constraint(source, tokens, nodes, result, past, ordinary)) return;
+        delimiter <- punct_at(source, tokens, result.next, past);
+        if (delimiter == RIGHT_BRACE) { result.next <- result.next + 1:UInt64; return; } else {}; # '}'
+        if (delimiter != COMMA) { result.diagnostic <- expected_owner_clause(); return; } else {}; # ','
+        result.next <- result.next + 1:UInt64;
+    };
+    (result.diagnostic <- expected_owner_clause()):void;
+}
+
+export func parse_signature_clauses(source:const SourceBytes in S, tokens:const Tokens in T,
+                             nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, native:bool) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    if (punct_pair_at(source, tokens, result.next, past, MINUS, GREATER_THAN)) { # '->'
+        if (!parse_type_clause(source, tokens, nodes, result, past, result_clause_node())) return;
+    } else {};
+    val leading_throws <- result.next < past && throws_word(source, tokens[result.next]);
+    if (leading_throws) {
+        if (!parse_type_clause(source, tokens, nodes, result, past, throws_clause_node())) return;
+        if (result.next < past && throwing_word(source, tokens[result.next])) {
+            result.diagnostic <- expected_type();
+            return
+        };
+    } else {};
+    if (!parse_invocation_effect_clauses(source, tokens, nodes, result, past)) return;
+    if (result.next < past && where_word(source, tokens[result.next])) {
+        parse_constraints(source, tokens, nodes, result, past, !native);
+        if (result.diagnostic != 0:UInt8) return;
+    } else {};
+    if (!leading_throws && result.next < past && throws_word(source, tokens[result.next])) {
+        if (!parse_type_clause(source, tokens, nodes, result, past, throws_clause_node())) return;
+    } else {};
+}
+
+func parse_procedure_type(source:const SourceBytes in S, tokens:const Tokens in T,
+                          nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, output:bool) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val at <- result.next;
+    if (at >= past) { result.diagnostic <- expected_type(); return false; };
+    val mode <- ValueFormal;
+    if (ref_word(source, tokens[at])) { (mode <- ReferenceFormal):void; } else {
+        if (ptr_word(source, tokens[at])) { (mode <- PointerFormal):void; } else {
+            if (val_word(source, tokens[at])) { (mode <- ExplicitValueFormal):void; } else {};
+        };
+    };
+    if (mode != ValueFormal) { (result.next <- at + 1:UInt64):void; } else {};
+    val readonly <- result.next < past && const_word(source, tokens[result.next]);
+    if (readonly) { (result.next <- result.next + 1:UInt64):void; } else {};
+    if (result.next < past && region_word(source, tokens[result.next])) {
+        result.diagnostic <- expected_type();
+        return false;
+    };
+    if (output && result.next < past && tokens[result.next].kind == bottom_token() &&
+        mode == ValueFormal && !readonly) {
+        if (!parse_bottom_result(tokens, nodes, result)) return false
+    } else {
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_type())) return false
+    };
+    val type_name <- result.root;
+    append_syntax_node(nodes, result, tokens[at].first, syntax_past(nodes, result.used, type_name), make ProcedureTypeAnnotation {
+        type_name <- make NodeId { revision <- result.revision; index <- type_name; };
+        mode <- mode;
+        readonly <- readonly;
+    });
+    return result.diagnostic == 0:UInt8;
+}
+
+func parse_procedure_inputs(source:const SourceBytes in S, tokens:const Tokens in T,
+                            nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> UInt64
+    where {const owner S, const owner T, owner A, owner R} {
+    val tail <- no_node();
+    if (punct_at(source, tokens, result.next, past) == RIGHT_PAREN) return tail; # ')'
+    val delimiter <- 0:UInt8;
+    for (unused in result.next .. past) {
+        if (!parse_procedure_type(source, tokens, nodes, result, past, false)) return no_node();
+        append_procedure_input(nodes, result, tail);
+        if (result.diagnostic != 0:UInt8) return no_node();
+        tail <- result.root;
+        delimiter <- punct_at(source, tokens, result.next, past);
+        if (delimiter == RIGHT_PAREN) return tail;
+        if (delimiter != COMMA) { result.diagnostic <- expected_parameter_list(); return no_node(); };
+        result.next <- result.next + 1:UInt64;
+    };
+    result.diagnostic <- expected_parameter_list();
+    return no_node();
+}
+
+func parse_function_value_type(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+    result:ParseResult in R, past:UInt64) -> bool where {const owner S, const owner T, owner A, owner R} {
+    val start <- result.next;
+    val open <- start + 1:UInt64;
+    if (punct_at(source, tokens, open, past) != LEFT_PAREN) {
+        result.next <- open;
+        result.diagnostic <- expected_parameter_list();
+        return false
+    };
+    result.next <- open + 1:UInt64;
+    val tail <- parse_procedure_inputs(source, tokens, nodes, result, past);
+    if (result.diagnostic != 0:UInt8) return false;
+    val arrow <- result.next + 1:UInt64;
+    result.next <- arrow;
+    if (!punct_pair_at(source, tokens, arrow, past, MINUS, GREATER_THAN)) {
+        result.diagnostic <- expected_type();
+        return false
+    };
+    result.next <- arrow + 1:UInt64;
+    if (!parse_procedure_type(source, tokens, nodes, result, past, true)) return false;
+    val output <- result.root;
+    ref inputs = make NoLink {};
+    if (tail != no_node()) {
+        inputs = make LinkTo { node <- make NodeId { revision <- result.revision; index <- tail } };
+        {}
+    };
+    append_syntax_node(nodes, result, tokens[start].first, syntax_past(nodes, result.used, output), make FunctionValueType {
+        input_types <- inputs; result_type <- make NodeId { revision <- result.revision; index <- output };
+    });
+    return result.diagnostic == 0:UInt8
+}
+
+export func parse_procedure_symbol_type(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+                                        result:ParseResult in R, past:UInt64, first:UInt64, name:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    result.next <- result.next + 2:UInt64; # 'proc('
+    val tail <- parse_procedure_inputs(source, tokens, nodes, result, past);
+    if (result.diagnostic != 0:UInt8) return;
+    val arrow <- result.next + 1:UInt64;
+    result.next <- arrow;
+    if (!punct_pair_at(source, tokens, arrow, past, MINUS, GREATER_THAN)) { result.diagnostic <- expected_type(); return; };
+    val arrow_first <- tokens[arrow].first;
+    result.next <- arrow + 1:UInt64;
+    if (!parse_procedure_type(source, tokens, nodes, result, past, true)) return;
+    val output <- result.root;
+    ref inputs = make NoLink {};
+    if (tail != no_node()) {
+        inputs = make LinkTo { node <- make NodeId { revision <- result.revision; index <- tail; }; };
+        {};
+    };
+    append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, output), make ProcedureSymbol {
+        name <- make NodeId { revision <- result.revision; index <- name; };
+        input_types <- inputs;
+        result_type <- make NodeId { revision <- result.revision; index <- output; };
+        arrow <- arrow_first;
+    });
+}
+
+# Each method binds its own parameter names. Shared source spans and the public
+# signature describe the same contract for every arm.
+func copy_group_name(nodes:ExprNodes in A, result:ParseResult in R, name:UInt64) -> UInt64
+    where {owner A, owner R} {
+    if (name_syntax(nodes, result.used, name) != OrdinaryName) {
+        result.diagnostic <- expected_name();
+        return no_node()
+    };
+    append_syntax_node(nodes, result, syntax_first(nodes, result.used, name),
+        syntax_past(nodes, result.used, name), make NameReference {});
+    return result.root
+}
+
+func copy_group_type(nodes:ExprNodes in A, result:ParseResult in R, annotation:UInt64) -> UInt64
+    where {owner A, owner R} {
+    val type <- no_node();
+    val owner_name <- no_node();
+    return case nodes[annotation:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            OwnerQualifiedType { val target <-, val declared_owner <-, val anchor <-, } -> {
+                type <- copy_group_name(nodes, result, target.index);
+                if (result.diagnostic != 0:UInt8) return no_node();
+                owner_name <- copy_group_name(nodes, result, declared_owner.index);
+                if (result.diagnostic != 0:UInt8) return no_node();
+                append_syntax_node(nodes, result, syntax_first(nodes, result.used, annotation),
+                    syntax_past(nodes, result.used, annotation), make OwnerQualifiedType {
+                        target <- make NodeId { revision <- result.revision; index <- type };
+                        declared_owner <- make NodeId { revision <- result.revision; index <- owner_name };
+                        anchor <- anchor
+                    });
+                result.root
+            };
+            _ -> { copy_group_name(nodes, result, annotation) }
+        };
+        Vacant -> { result.diagnostic <- expected_type(); no_node() }
+    }
+}
+
+func copy_group_binding(nodes:ExprNodes in A, result:ParseResult in R, binding:UInt64) -> UInt64
+    where {owner A, owner R} {
+    val local_name <- no_node();
+    val local_type <- no_node();
+    return case nodes[binding:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            AnnotatedBinding { val name <-, val annotation <-, val readonly <-, val colon <-, } -> {
+                local_name <- copy_group_name(nodes, result, name.index);
+                if (result.diagnostic != 0:UInt8) return no_node();
+                local_type <- copy_group_type(nodes, result, annotation.index);
+                if (result.diagnostic != 0:UInt8) return no_node();
+                append_syntax_node(nodes, result, syntax_first(nodes, result.used, binding),
+                    syntax_past(nodes, result.used, binding), make AnnotatedBinding {
+                        name <- make NodeId { revision <- result.revision; index <- local_name };
+                        annotation <- make NodeId { revision <- result.revision; index <- local_type };
+                        readonly <- readonly;
+                        colon <- colon
+                    });
+                result.root
+            };
+            _ -> { result.diagnostic <- expected_type(); no_node() }
+        };
+        Vacant -> { result.diagnostic <- expected_type(); no_node() }
+    }
+}
+
+func group_parameter(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+    result:ParseResult in R, past:UInt64, formal:UInt64, previous:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val at <- result.next;
+    if (at >= past) return false;
+    ref sites = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal };
+    if (inspect_formal(nodes, result.revision, result.used, formal, sites) != OrdinaryFormal ||
+        formal_variadic_at(nodes, result.revision, result.used, formal) != no_node() ||
+        formal_binding_is_fixed(nodes, result.revision, result.used, formal) ||
+        formal_raw_target(nodes, result.revision, result.used, formal)) return false;
+    val binding <- copy_group_binding(nodes, result, sites.binding);
+    if (result.diagnostic != 0:UInt8) return false;
+    val first <- tokens[at].first;
+    val end <- tokens[at].past;
+    if (end - first == 1:UInt64 && source[first] == UNDERSCORE) {
+        ref preceding = make NoLink {};
+        if (previous != no_node()) {
+            preceding = make LinkTo { node <- make NodeId { revision <- result.revision; index <- previous } };
+            {}
+        };
+        result.next <- at + 1:UInt64;
+        append_syntax_node(nodes, result, first, end, make Formal {
+            previous <- preceding;
+            binding <- make NodeId { revision <- result.revision; index <- binding };
+            mode <- sites.mode;
+            binding_const <- false;
+            field <- false;
+            raw_target <- false;
+            variadic_at <- no_node();
+            default_initializer <- make NoLink {}
+        });
+        return result.diagnostic == 0:UInt8
+    };
+    if (punct_at(source, tokens, at, past) != LEFT_PAREN) return false;
+    if (sites.mode != ValueFormal && sites.mode != ReferenceFormal) return false;
+    val close <- closing_token(tokens, at, past);
+    return close != no_node() && starts_mirrored_slice_pattern(source, tokens, at + 1:UInt64, close) &&
+        parse_mirrored_formal(source, tokens, nodes, result, at, close, previous, binding, sites.mode)
+}
+
+func copy_group_clause(nodes:ExprNodes in A, result:ParseResult in R, original:UInt64, preceding:UInt64) -> bool
+    where {owner A, owner R} {
+    val first <- syntax_first(nodes, result.used, original);
+    val end <- syntax_past(nodes, result.used, original);
+    ref previous = make NodeId { revision <- result.revision; index <- preceding };
+    val selected <- no_node();
+    return case nodes[original:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            OwnerConstraint { val declared_owner <-, val readonly <-, } -> {
+                selected <- copy_group_name(nodes, result, declared_owner.index);
+                if (result.diagnostic != 0:UInt8) return false;
+                append_syntax_node(nodes, result, first, end, make OwnerConstraint {
+                    previous <- make LinkTo { node <- previous };
+                    declared_owner <- make NodeId { revision <- result.revision; index <- selected };
+                    readonly <- readonly
+                });
+                result.diagnostic == 0:UInt8
+            };
+            ValueResult { val type_name <-, val readonly <-, val explicit_value <-, } -> {
+                selected <- copy_group_type(nodes, result, type_name.index);
+                if (result.diagnostic != 0:UInt8) return false;
+                append_syntax_node(nodes, result, first, end, make ValueResult {
+                    previous <- previous;
+                    type_name <- make NodeId { revision <- result.revision; index <- selected };
+                    readonly <- readonly;
+                    explicit_value <- explicit_value
+                });
+                result.diagnostic == 0:UInt8
+            };
+            ThrowsClause { val exception_type <-, } -> {
+                selected <- copy_group_type(nodes, result, exception_type.index);
+                if (result.diagnostic != 0:UInt8) return false;
+                append_syntax_node(nodes, result, first, end, make ThrowsClause {
+                    previous <- previous;
+                    exception_type <- make NodeId { revision <- result.revision; index <- selected }
+                });
+                result.diagnostic == 0:UInt8
+            };
+            _ -> { false }
+        };
+        Vacant -> { false }
+    }
+}
+
+func collect_group_parameters(nodes:const ExprNodes in N, revision:UInt64, used:UInt64,
+    tail:UInt64, order:array[UInt64, UInt64] in O) -> UInt64 where {const owner N, owner O} {
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    val cursor <- tail;
+    for (i in 0:UInt64 .. order.size) {
+        if (cursor == no_node()) return i;
+        if (inspect_sequence_entry(nodes, revision, used, cursor, entry) != FormalSequence) return no_node();
+        order[i] <- cursor;
+        (cursor <- entry.previous):void
+    };
+    return no_node()
+}
+
+func collect_group_clauses(nodes:const ExprNodes in N, revision:UInt64, used:UInt64,
+    tail:UInt64, head:UInt64, order:array[UInt64, UInt64] in O) -> UInt64 where {const owner N, owner O} {
+    ref sites = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    val cursor <- tail;
+    for (i in 0:UInt64 .. order.size) {
+        if (cursor == head) return i;
+        if (cursor >= used) return no_node();
+        inspect_signature(nodes, revision, used, cursor, sites);
+        order[i] <- cursor;
+        (cursor <- sites.previous):void
+    };
+    return no_node()
+}
+
+export func parse_group_method_head(source:const SourceBytes in S, tokens:const Tokens in T,
+    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, header:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val opening <- result.next;
+    if (punct_at(source, tokens, opening, past) != LEFT_PAREN) return false;
+    val close <- closing_token(tokens, opening, past);
+    if (close == no_node()) return false;
+    ref sites = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    ref head = make UInt64 { no_node() };
+    if (!find_signature_clause(nodes, result.revision, result.used, header, SignatureHead, head) ||
+        inspect_signature(nodes, result.revision, result.used, head, sites) != SignatureHead) return false;
+    val name <- copy_group_name(nodes, result, sites.name);
+    if (result.diagnostic != 0:UInt8) return false;
+    ref order = make array[UInt64, UInt64](header - sites.name + 1:UInt64, no_node());
+    val count <- collect_group_parameters(nodes, result.revision, result.used, sites.parameter_tail, order);
+    if (count == no_node()) return false;
+    result.next <- opening + 1:UInt64;
+    val previous <- no_node();
+    for (unused in 0:UInt64 .. count) {
+        count <- count - 1:UInt64;
+        if (!group_parameter(source, tokens, nodes, result, close, order[count], previous)) return false;
+        previous <- result.root;
+        if (count != 0:UInt64) {
+            if (punct_at(source, tokens, result.next, close) != COMMA) return false;
+            (result.next <- result.next + 1:UInt64):void
+        }
+    };
+    if (result.next != close) return false;
+    finish_callable_head(tokens, nodes, result, name, previous, tokens[opening].first);
+    if (result.diagnostic != 0:UInt8) return false;
+    previous <- result.root;
+    count <- collect_group_clauses(nodes, result.revision, result.used, header, head, order);
+    if (count == no_node()) return false;
+    for (unused in 0:UInt64 .. count) {
+        count <- count - 1:UInt64;
+        if (!copy_group_clause(nodes, result, order[count], previous)) return false;
+        (previous <- result.root):void
+    };
+    return true
+}

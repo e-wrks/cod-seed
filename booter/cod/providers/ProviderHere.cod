@@ -1,0 +1,287 @@
+using "reuse/vector" { vector };
+using "string" { StringBuilder, emit, emitStr };
+using symbol "string" @sout;
+using "./../SourceStorage.cod" SourceBytes;
+using "./../graph/ModuleIndex.cod" { VisitSlot, VisitId };
+using "./../graph/ModuleExportStorage.cod" {
+    InterfaceRow, ModuleInterfaces, enum_type, native_here_offer_count, native_here_managed_offer,
+};
+using "./../semantics/NameResolution.cod" { c_operation, c_handle_type, array_type, record_type, builtin_u8 };
+using "./ProviderTypeNames.cod" {
+    ProviderPrefixes, find_provider_handle, emit_provider_handle_type
+};
+using "./ProviderCalls.cod" {
+    emit_indexed_name, native_argument_array, emit_invalid_view, emit_outbound_array_failure,
+    emit_single_view_failure, emit_provider_result_type
+};
+using "./ProviderTargetLayout.cod" ABITypeLayouts;
+using "./ProviderViews.cod" write_provider_view;
+using "./ProviderGraph.cod" { GraphChild, GraphChildren, graph_children_capacity, write_provider_graph_children, write_provider_graph_view };
+using "./../syntax/ParserStorage.cod" no_node;
+
+proc emit_here_name(name:const String in N, ending:const String in E) -> void where {const owner N, const owner E} {
+    emit("cod_native_");
+    emit(name);
+    emit(ending);
+    return;
+}
+
+proc emit_outbound_parameters(name:const String in N, offers:UInt64, outbound:UInt64, indirect:bool)
+    -> void where {const owner N} {
+    for (index in 0:UInt64 .. outbound) {
+        emit(if (indirect) { ", const " } else { ", " });
+        emit_indexed_name(name, "_view", offers + index);
+        emit(if (indirect) { " *arg" } else { " arg" });
+        emitStr(index)
+    }
+}
+
+proc emit_call_signature(name:const String in N, handle_type:const String in H, feedback:const String in V,
+    offers:UInt64, outbound:UInt64)
+    -> void where {const owner N, const owner H, const owner V} {
+    emit("cod_native_status ");
+    emit_here_name(name, "_call(const ");
+    emit(handle_type);
+    emit(" *handle");
+    emit_outbound_parameters(name, offers, outbound, true);
+    emit(", ");
+    emit_here_name(name, "_callback body, void *context, cod_native_here_step *completion, ");
+    emit(feedback);
+    emit(" *value)");
+    return;
+}
+
+proc emit_here_declarations(name:const String in N, handle_type:const String in H, feedback:const String in V,
+    count:UInt64, outbound:UInt64)
+    -> void where {const owner N, const owner H, const owner V} {
+    emit("typedef struct ");
+    emit_here_name(name, "_arrays {\n");
+    for (index in 0:UInt64 .. count) {
+        emit("    ");
+        emit_indexed_name(name, "_view", index);
+        emit(" array");
+        emitStr(index);
+        emit(";\n");
+    };
+    emit("} ");
+    emit_here_name(name, "_arrays;\n");
+    emit("typedef cod_native_here_step (*");
+    emit_here_name(name, "_callback)(void *context, const ");
+    emit_here_name(name, "_arrays *views, ");
+    emit(feedback);
+    emit(" *feedback);\n");
+    emit_call_signature(name, handle_type, feedback, count, outbound);
+    emit(";\ncod_native_status ");
+    emit_here_name(name, "_impl(");
+    emit(handle_type);
+    emit(" handle");
+    emit_outbound_parameters(name, count, outbound, false);
+    emit(", ");
+    emit_here_name(name, "_callback run, void *loan, ");
+    emit(feedback);
+    emit(" *value);\nint ");
+    emit_here_name(name, "_validate_impl(");
+    emit(handle_type);
+    emit(" handle, const ");
+    emit_here_name(name, "_arrays *views);\n\n");
+    return;
+}
+
+proc emit_here_runner(name:const String in N, handle_type:const String in H, feedback:const String in V,
+                      rows:const ModuleInterfaces in G, used:UInt64, head:UInt64, count:UInt64,
+                      checked_feedback:bool, managed:bool)
+    -> bool where {const owner N, const owner H, const owner V, const owner G} {
+    for (index in 0:UInt64 .. if (managed) { 0:UInt64 } else { count }) {
+        emit("_Static_assert(offsetof(");
+        emit_here_name(name, "_arrays, array");
+        emitStr(index);
+        emit(") == ");
+        emitStr(index);
+        emit(" * 2 * sizeof(uint64_t), \"unexpected native array offset\");\n");
+    };
+    emit("typedef struct ");
+    emit_here_name(name, "_state {\n    ");
+    emit(handle_type);
+    emit(" handle;\n    ");
+    emit_here_name(name, "_callback body;\n    void *context;\n    cod_native_here_step completion;\n");
+    if (managed) {
+        emit("    const ");
+        emit_here_name(name, "_view0 *original;\n")
+    };
+    emit("} ");
+    emit_here_name(name, "_state;\n\nstatic cod_native_here_step ");
+    emit_here_name(name, "_run(void *context, const ");
+    emit_here_name(name, "_arrays *views, ");
+    emit(feedback);
+    emit(" *feedback) {\n    ");
+    emit_here_name(name, "_state *state = context;\n");
+    emit("    if (state->completion != COD_NATIVE_HERE_VALUE) return state->completion;\n");
+    emit("    if (!views || !feedback) return state->completion = COD_NATIVE_HERE_INVALID;\n");
+    if (managed) {
+        emit("    const ");
+        emit_here_name(name, "_view0 *original = state->original;\n");
+        emit("    if (views->array0.storage != original->storage || views->array0.owner != original->owner ||\n");
+        emit("        views->array0.offset != original->offset || views->array0.count != original->count ||\n");
+        emit("        views->array0.native_base != original->native_base)\n");
+        emit("        return state->completion = COD_NATIVE_HERE_INVALID;\n")
+    } else {
+        val array_head <- no_node();
+        for (index in 0:UInt64 .. count) {
+            array_head <- native_argument_array(rows, used, head + 2:UInt64 + index);
+            if (array_head == no_node()) return false;
+            emit("    if (");
+            if (!emit_invalid_view(name, index, rows[array_head:InterfaceRow].element_kind, true)) return false;
+            emit(") return state->completion = COD_NATIVE_HERE_INVALID;\n");
+        }
+    };
+    emit("    if (!");
+    emit_here_name(name, "_validate_impl(state->handle, views)) return state->completion = COD_NATIVE_HERE_INVALID;\n");
+    if (checked_feedback) {
+        emit("    ");
+        emit(feedback);
+        emit(" normal = 0;\n    state->completion = state->body(state->context, views, &normal);\n");
+        emit("    if (state->completion != COD_NATIVE_HERE_VALUE) return state->completion;\n    if (!");
+        emit(feedback);
+        emit("_valid(normal)) return state->completion = COD_NATIVE_HERE_INVALID;\n");
+        emit("    *feedback = normal;\n    return COD_NATIVE_HERE_VALUE;\n}\n\n");
+    } else {
+        emit("    return state->completion = state->body(state->context, views, feedback);\n}\n\n");
+    };
+    return true;
+}
+
+proc emit_here_call(name:const String in N, handle_type:const String in H, feedback:const String in V,
+                    rows:const ModuleInterfaces in G, head:UInt64, count:UInt64, outbound:UInt64,
+                    checked_feedback:bool, managed:bool)
+    -> void where {const owner N, const owner H, const owner V, const owner G} {
+    emit_call_signature(name, handle_type, feedback, count, outbound);
+    emit(" {\n    if (!handle || !body || !context || !completion || !value)\n");
+    emit("        return COD_NATIVE_BOUNDARY_ERROR;\n");
+    val input <- head + 2:UInt64 + count;
+    for (index in 0:UInt64 .. outbound) {
+        emit("    if (!arg");
+        emitStr(index);
+        if (rows[input:InterfaceRow].value_kind == record_type() && rows[input:InterfaceRow].regional_owner_required) {
+            emit(" || !");
+            emit_indexed_name(name, "_view", count + index);
+            emit("_valid(*arg"); emitStr(index); emit(")")
+        } else { if (rows[input:InterfaceRow].value_kind == builtin_u8()) {
+            emit_single_view_failure(name, count + index, index)
+        } else { emit_outbound_array_failure(name, count + index, index) } };
+        emit(") return COD_NATIVE_BOUNDARY_ERROR;\n");
+        input <- input + 1:UInt64
+    };
+    if (managed) {
+        emit("    if (arg0->storage != COD_NATIVE_STORAGE_REGION && arg0->storage != COD_NATIVE_STORAGE_LEXICAL)");
+        emit(" return COD_NATIVE_BOUNDARY_ERROR;\n")
+    };
+    emit("    ");
+    emit_here_name(name, "_state state = {*handle, body, context, COD_NATIVE_HERE_VALUE");
+    if (managed) { emit(", arg0") };
+    emit("};\n    ");
+    emit(feedback);
+    emit(" result = 0;\n    const cod_native_status status = ");
+    emit_here_name(name, "_impl(*handle");
+    for (index in 0:UInt64 .. outbound) {
+        emit(", *arg");
+        emitStr(index)
+    };
+    emit(", ");
+    emit_here_name(name, "_run, &state, &result);\n");
+    if (checked_feedback) {
+        emit("    if (state.completion == COD_NATIVE_HERE_VALUE && status == COD_NATIVE_OK && !");
+        emit(feedback);
+        emit("_valid(result))\n        state.completion = COD_NATIVE_HERE_INVALID;\n");
+    };
+    emit("    *completion = state.completion;\n");
+    emit("    if (state.completion == COD_NATIVE_HERE_VALUE && status == COD_NATIVE_OK) *value = result;\n");
+    emit("    return state.completion == COD_NATIVE_HERE_INVALID ? COD_NATIVE_BOUNDARY_ERROR : status;\n}\n\n");
+    return;
+}
+
+export proc write_provider_here(header:StringBuilder in H, stubs:StringBuilder in S,
+                                target_layouts:const ABITypeLayouts in L,
+                                name:const String in N, visits:const vector[VisitSlot, VisitId] in G, keys:const SourceBytes in G,
+                                spellings:const SourceBytes in G, rows:const ModuleInterfaces in G,
+                                prefix:const ProviderPrefixes in R, head:UInt64)
+    -> bool where {owner H, owner S, const owner L, const owner N, const owner G, const owner R} {
+    if (prefix.interfaces > rows.size || head >= prefix.interfaces ||
+        rows[head:InterfaceRow].interface_kind != c_operation() || rows[head:InterfaceRow].has_here == 0:UInt8 ||
+        rows[head:InterfaceRow].value_kind != 0:UInt8 || rows[head:InterfaceRow].entry_count < 2:UInt64 ||
+        rows[head:InterfaceRow].entry_count >= prefix.interfaces - head) return false;
+    val supplier <- head + 1:UInt64;
+    if (rows[supplier:InterfaceRow].value_kind != c_handle_type()) return false;
+    val borrowed <- find_provider_handle(rows, prefix.interfaces, rows[supplier:InterfaceRow].type_module, rows[supplier:InterfaceRow].type_identity);
+    if (borrowed == no_node()) return false;
+    val result <- rows[head:InterfaceRow].result_kind;
+    if (result != builtin_u8() && result != enum_type()) return false;
+    val checked_feedback <- result == enum_type();
+    ref supplier_name = make StringBuilder();
+    ref feedback_name = make StringBuilder();
+    val ready <- false;
+    {{
+        effect @sout = supplier_name;
+        (ready <- emit_provider_handle_type(spellings, prefix.spellings, rows, borrowed)):void;
+    }};
+    if (!ready) return false;
+    {{
+        effect @sout = feedback_name;
+        (ready <- emit_provider_result_type(visits, keys, spellings, rows, prefix, head)):void;
+    }};
+    if (!ready) return false;
+    ref handle_type = make String(supplier_name);
+    ref feedback = make String(feedback_name);
+    val input <- 0:UInt64;
+    val array_head <- no_node();
+    val entries <- rows[head:InterfaceRow].entry_count - 1:UInt64;
+    val offers <- native_here_offer_count(rows[head:InterfaceRow]);
+    if (offers == 0:UInt64 || offers > entries) return false;
+    val outbound <- entries - offers;
+    val managed <- native_here_managed_offer(rows, head);
+    val first <- if (managed) { offers } else { 0:UInt64 };
+    val graph_first <- head + 2:UInt64 + offers;
+    val graph_past <- head + 2:UInt64 + entries;
+    val child_capacity <- graph_children_capacity(rows, prefix.interfaces, graph_first, graph_past);
+    if (child_capacity == no_node()) return false;
+    ref children = make GraphChildren(child_capacity, make GraphChild {
+        target <- no_node(); readonly_view <- false; writable_view <- false
+    });
+    ref child_count = make UInt64 { 0:UInt64 };
+    if (!write_provider_graph_children(header, stubs, name, rows, prefix.interfaces,
+        graph_first, graph_past, children, child_count)) return false;
+    for (index in first .. entries) {
+        input <- head + 2:UInt64 + index;
+        if (index >= offers && rows[input:InterfaceRow].value_kind == record_type() && rows[input:InterfaceRow].regional_owner_required) {
+            if (!write_provider_graph_view(header, stubs, name, index, rows, prefix.interfaces, input,
+                spellings, prefix.spellings, children, child_count))
+                return false;
+        } else {
+            if (index >= offers && rows[input:InterfaceRow].value_kind == builtin_u8()) {
+                (array_head <- input):void
+            } else {
+                if (rows[input:InterfaceRow].value_kind != array_type()) return false;
+                (array_head <- native_argument_array(rows, prefix.interfaces, input)):void
+            };
+            if (array_head == no_node() ||
+                !write_provider_view(header, stubs, target_layouts, name, index, rows[input:InterfaceRow].target_readonly != 0:UInt8,
+                                     index >= offers, rows, prefix.interfaces, array_head, spellings, prefix.spellings)) return false;
+        };
+    };
+    {{
+        effect @sout = header;
+        if (managed) {
+            emit("typedef ");
+            emit_here_name(name, "_view1 ");
+            emit_here_name(name, "_view0;\n#define ");
+            emit_here_name(name, "_view0_data ");
+            emit_here_name(name, "_view1_data\n")
+        };
+        emit_here_declarations(name, handle_type, feedback, offers, outbound);
+    }};
+    {{
+        effect @sout = stubs;
+        (ready <- emit_here_runner(name, handle_type, feedback, rows, prefix.interfaces, head, offers, checked_feedback, managed)):void;
+        if (ready) { emit_here_call(name, handle_type, feedback, rows, head, offers, outbound, checked_feedback, managed); };
+    }};
+    return ready;
+}

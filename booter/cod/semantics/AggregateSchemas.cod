@@ -1,0 +1,732 @@
+using "./../syntax/ParserStorage.cod" {
+    AstRow, ExprNodes, no_node, DeclarationSites, inspect_declaration, FormalSites, inspect_formal, BindingSites, inspect_binding,
+    SumArmSites, inspect_sum_arm, first_sequence_entry, SequenceEntry, inspect_sequence_entry,
+    formal_binding_is_fixed, formal_raw_target, DeclarationSyntax { NominalRecord, NativeRecord, NominalSum, NamedRegion },
+    SequenceSyntax { FormalSequence, SumSequence },
+    FormalSyntax { OrdinaryFormal }, BindingSyntax { TypedBinding },
+    FormalMode { ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal },
+};
+using "./NameResolution.cod" {
+    NameBindings, NameWork, record_type, array_type, ordinary_selection, native_scalar, builtin_string,
+    has_exception_parent, lexical_builder_record, builtin_bool, builtin_u8, builtin_u32, builtin_u64, builtin_void, brand_type, slice_selector_type,
+    closed_product_binding, abstract_type_binding,
+    builtin_i32, builtin_i64, builtin_f32, builtin_f64, fixed_raw_field_target,
+};
+using "./../graph/ModuleExports.cod" { SelectedExports, record_export, array_export, enum_export, sum_export, brand_export, abstract_type_export };
+using "./../graph/ModuleExportStorage.cod" {
+    InterfaceRow,
+    ModuleInterfaces, find_interface, checked_aggregate_storage, enum_type, sum_type, BackedLayout,
+    AggregateStorage { UnprovedAggregate, CoDBitsAggregate, CLayoutBitsRecord, NonBitsAggregate },
+};
+
+# Geometry for the private CoD object representation. A zero extent is
+# unavailable. A field row is usable only with its completed enclosing layout.
+export data AggregateFact { storage:AggregateStorage, words:UInt64, offset:UInt64, backed:BackedLayout, declared_c:bool, }
+export array AggregateFacts[UInt64]:AggregateFact;
+
+enum SchemaKind:UInt8 { NoSchema, ProductSchema, NativeSchema, SumSchema, RegionSchema, }
+data SchemaDeclaration { kind:SchemaKind, referent:bool, entries:UInt64, private_words:bool, exception_payload:bool, }
+array SchemaDeclarations[UInt64]:SchemaDeclaration;
+
+# Steps are indexed by their original declaration, arm or field site.
+data SchemaStep =
+    NoSchemaStep {} |
+    InvalidSchemaStart {} |
+    SchemaStart { arm:UInt64, field:UInt64, storage:AggregateStorage, native:bool, object_layout:bool, } |
+    ArmSuccessor { arm:UInt64, field:UInt64, } |
+    FieldInput {
+        site:UInt64, next:UInt64, next_valid:bool, storage:AggregateStorage, dependency:UInt64, words:UInt64,
+        size32:UInt64, align32:UInt64, size64:UInt64, align64:UInt64,
+    };
+array SchemaSteps[UInt64]:SchemaStep;
+
+enum SchemaProgress:UInt8 { Unvisited, Active, Complete, }
+data SchemaCursor {
+    progress:SchemaProgress, parent:UInt64, arm:UInt64, field:UInt64, storage:AggregateStorage, native:bool,
+    object_layout:bool, extent:UInt64, widest:UInt64,
+    backed:BackedLayout, widest32:UInt64, widest64:UInt64,
+}
+array SchemaCursors[UInt64]:SchemaCursor;
+
+export data SchemaCheck { diagnostic:UInt8, node:UInt64, }
+
+func reject_schema(check:SchemaCheck in R, at:UInt64, cycle:bool) -> bool where {owner R} {
+    check.diagnostic <- if (cycle) { 18:UInt8 } else { 17:UInt8 };
+    check.node <- at;
+    return false;
+}
+
+func imported_storage(interfaces:const ModuleInterfaces in I, interface_used:UInt64,
+                       selected:const SelectedExports in E, selection:UInt64) -> AggregateStorage
+    where {const owner I, const owner E} {
+    if (selection >= selected.size) return UnprovedAggregate;
+    val kind <- selected[selection:AstRow].kind;
+    if (kind == enum_export()) return CoDBitsAggregate;
+    val type_kind <- 0:UInt8;
+    if (kind == record_export()) { (type_kind <- record_type()):void; };
+    if (kind == sum_export()) { (type_kind <- sum_type()):void; };
+    if (type_kind == 0:UInt8 || selected[selection:AstRow].origin_module == 0:UInt64) return UnprovedAggregate;
+    return checked_aggregate_storage(interfaces, interface_used, selected[selection:AstRow].origin_module,
+                                     selected[selection:AstRow].identity, type_kind);
+}
+
+func imported_array_referent(interfaces:const ModuleInterfaces in I, interface_used:UInt64,
+                             selected:const SelectedExports in E, selection:UInt64) -> bool
+    where {const owner I, const owner E} {
+    if (selection >= selected.size || selected[selection:AstRow].kind != array_export() ||
+        selected[selection:AstRow].origin_module == 0:UInt64) return false;
+    val head <- (find_interface(interfaces, interface_used, selected[selection:AstRow].origin_module,
+        selected[selection:AstRow].identity)):UInt64;
+    return head < interface_used && interfaces[head:InterfaceRow].interface_kind == array_type() &&
+        interfaces[head:InterfaceRow].entry_count == 0:UInt64;
+}
+
+func imported_word_extent(interfaces:const ModuleInterfaces in I, used:UInt64,
+    selected:const SelectedExports in E, selection:UInt64) -> UInt64 where {const owner I, const owner E} {
+    if (selection >= selected.size) return 0:UInt64;
+    val kind <- selected[selection:AstRow].kind;
+    if (kind == enum_export()) return 1:UInt64;
+    if (kind != sum_export() && kind != record_export()) return 0:UInt64;
+    val header <- (find_interface(interfaces, used, selected[selection:AstRow].origin_module, selected[selection:AstRow].identity)):UInt64;
+    if (header == no_node()) return 0:UInt64;
+    if (interfaces[header:InterfaceRow].interface_kind != (if (kind == sum_export()) { sum_type() } else { record_type() }))
+        return 0:UInt64;
+    return interfaces[header:InterfaceRow].object_words
+}
+
+export func array_element_storage(names:const NameBindings in B, selected:const SelectedExports in E,
+                                   interfaces:const ModuleInterfaces in I, interface_used:UInt64,
+                                   facts:const AggregateFacts in F, marker:UInt64)
+    -> AggregateStorage where {const owner B, const owner E, const owner I, const owner F} {
+    val kind <- names[marker].kind;
+    val target <- names[marker].declaration;
+    if (native_scalar(kind)) return CLayoutBitsRecord;
+    if (kind == enum_type()) return CoDBitsAggregate;
+    if (kind == ordinary_selection()) return imported_storage(interfaces, interface_used, selected, target);
+    if ((kind == record_type() || kind == sum_type()) && target < facts.size) return facts[target].storage;
+    return UnprovedAggregate;
+}
+
+func combined_storage(outer:AggregateStorage, field:AggregateStorage) -> AggregateStorage {
+    if (outer == NonBitsAggregate || field == NonBitsAggregate) return NonBitsAggregate;
+    if (outer == CoDBitsAggregate || field == CoDBitsAggregate) return CoDBitsAggregate;
+    return CLayoutBitsRecord;
+}
+
+func next_field(nodes:const ExprNodes in N, work:const NameWork in W, revision:UInt64, field:UInt64, tail:UInt64,
+                result:UInt64 in R) -> bool where {const owner N, const owner W, owner R} {
+    val following <- work[field].next;
+    if (field > tail || (following == no_node()) != (field == tail)) return false;
+    if (following != no_node()) {
+        ref entry = make SequenceEntry { previous <- no_node(); item <- no_node(); };
+        if (following <= field || following > tail ||
+            inspect_sequence_entry(nodes, revision, tail + 1:UInt64, following, entry) != FormalSequence ||
+            entry.previous != field) return false;
+    };
+    result <- following;
+    return true;
+}
+
+func collect_schema_declarations(nodes:const ExprNodes in N, names:const NameBindings in B,
+    declarations:SchemaDeclarations in D, used:UInt64, revision:UInt64) -> void
+    where {const owner N, const owner B, owner D} {
+    ref sites = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false;
+    };
+    val shape <- NominalRecord;
+    val parent <- no_node();
+    val exception_payload <- false;
+    for (at in 0:UInt64 .. used) {
+        shape <- inspect_declaration(nodes, revision, used, at, sites);
+        if (shape == NominalSum || shape == NamedRegion) {
+            declarations[at] <- make SchemaDeclaration {
+                kind <- if (shape == NamedRegion) { (RegionSchema:SchemaKind) } else { (SumSchema:SchemaKind) };
+                referent <- shape == NominalSum; entries <- sites.entries;
+                private_words <- shape == NamedRegion || sites.parent_type == no_node();
+                exception_payload <- false
+            }
+        } else {
+            if ((shape == NominalRecord || shape == NativeRecord) &&
+                !lexical_builder_record(nodes, names, at, revision, used)) {
+                parent <- sites.parent_type;
+                exception_payload <- has_exception_parent(nodes, names, at, revision, used);
+                # A nominal abstract parent supplies conformance without fields.
+                declarations[at] <- make SchemaDeclaration {
+                    kind <- if (shape == NativeRecord) { (NativeSchema:SchemaKind) } else { (ProductSchema:SchemaKind) };
+                    referent <- !exception_payload;
+                    entries <- sites.entries;
+                    private_words <- parent == no_node() ||
+                        (shape == NominalRecord && (names[parent].kind == slice_selector_type() ||
+                         names[parent].kind == abstract_type_binding() ||
+                         (names[parent].kind == ordinary_selection() &&
+                          names[names[parent].declaration].imported_kind == abstract_type_export())));
+                    exception_payload <- shape == NominalRecord && exception_payload
+                }
+            }
+        }
+    };
+    return
+}
+
+data SchemaFieldReceipt {
+    site:UInt64, next:UInt64, next_valid:bool, storage:AggregateStorage, dependency:UInt64, words:UInt64,
+    backed:BackedLayout,
+}
+
+func private_brand_backing(work:const NameWork in W, interfaces:const ModuleInterfaces in I, published:UInt64,
+    selected:const SelectedExports in E, kind:UInt8, identity:UInt64) -> UInt8
+    where {const owner W, const owner I, const owner E} {
+    val backing <- 0:UInt8;
+    if (brand_type(kind)) {
+        if (identity >= work.size) return 0:UInt8;
+        (backing <- work[identity].scalar_backing):void
+    } else {
+        if (kind != ordinary_selection() || identity >= selected.size ||
+            selected[identity:AstRow].kind != brand_export() || !brand_type(selected[identity:AstRow].shape)) return 0:UInt8;
+        val header <- (find_interface(interfaces, published, selected[identity:AstRow].origin_module,
+            selected[identity:AstRow].identity)):UInt64;
+        if (header == no_node() || interfaces[header:InterfaceRow].interface_kind != selected[identity:AstRow].shape ||
+            interfaces[header:InterfaceRow].entry_count != 0:UInt64) return 0:UInt8;
+        (backing <- interfaces[header:InterfaceRow].element_kind):void
+    };
+    return if (backing == builtin_u8() || backing == builtin_u32() || backing == builtin_u64()) { backing } else { 0:UInt8 }
+}
+
+export func graph_scalar_size(kind:UInt8) -> UInt64 {
+    if (kind == builtin_u8() || kind == builtin_bool()) return 1:UInt64;
+    if (kind == builtin_u32() || kind == builtin_i32() || kind == builtin_f32()) return 4:UInt64;
+    if (kind == builtin_u64() || kind == builtin_i64() || kind == builtin_f64()) return 8:UInt64;
+    return 0:UInt64
+}
+
+func scalar_graph_layout(receipt:SchemaFieldReceipt in L, size:UInt64) -> void where {owner L} {
+    receipt.backed.size32 <- size;
+    receipt.backed.size64 <- size;
+    receipt.backed.align32 <- size;
+    receipt.backed.align64 <- size;
+    return
+}
+
+func edge_graph_layout(receipt:SchemaFieldReceipt in L) -> void where {owner L} {
+    receipt.backed.size32 <- 4:UInt64;
+    receipt.backed.align32 <- 4:UInt64;
+    receipt.backed.size64 <- 8:UInt64;
+    receipt.backed.align64 <- 8:UInt64;
+    return
+}
+
+func selected_value_geometry(work:const NameWork in W, interfaces:const ModuleInterfaces in I, published:UInt64,
+    selected:const SelectedExports in E, kind:UInt8, identity:UInt64, receipt:SchemaFieldReceipt in L) -> void
+    where {const owner W, const owner I, const owner E, owner L} {
+    if (kind == enum_type() && identity < work.size) {
+        scalar_graph_layout(receipt, graph_scalar_size(work[identity].scalar_backing));
+        return
+    };
+    if (kind != ordinary_selection() || identity >= selected.size) {
+        scalar_graph_layout(receipt, graph_scalar_size(kind));
+        return
+    };
+    val header <- (find_interface(interfaces, published, selected[identity:AstRow].origin_module,
+        selected[identity:AstRow].identity)):UInt64;
+    if (header == no_node()) return;
+    val category <- interfaces[header:InterfaceRow].interface_kind;
+    if (category == enum_type()) {
+        scalar_graph_layout(receipt, graph_scalar_size(interfaces[header:InterfaceRow].element_kind))
+    } else { if (category == record_type() || category == sum_type()) {
+        receipt.backed.size32 <- interfaces[header:InterfaceRow].backed.size32;
+        receipt.backed.align32 <- interfaces[header:InterfaceRow].backed.align32;
+        receipt.backed.size64 <- interfaces[header:InterfaceRow].backed.size64;
+        (receipt.backed.align64 <- interfaces[header:InterfaceRow].backed.align64):void
+    } };
+    return
+}
+
+func collect_field_input(nodes:const ExprNodes in N, names:const NameBindings in B,
+    work:const NameWork in W, selected:const SelectedExports in E, interfaces:const ModuleInterfaces in I, interface_used:UInt64,
+    declarations:const SchemaDeclarations in D, field:UInt64, schema:UInt64, used:UInt64, revision:UInt64, object_layout:bool,
+    receipt:SchemaFieldReceipt in R) -> void
+    where {const owner N, const owner B, const owner W, const owner E, const owner I, const owner D, owner R} {
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal; };
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false;
+    };
+    receipt.site <- field;
+    receipt.storage <- UnprovedAggregate;
+    receipt.dependency <- no_node();
+    receipt.words <- 0:UInt64;
+    receipt.backed.size32 <- 0:UInt64;
+    receipt.backed.align32 <- 0:UInt64;
+    receipt.backed.size64 <- 0:UInt64;
+    receipt.backed.align64 <- 0:UInt64;
+    if (inspect_formal(nodes, revision, used, field, formal) != OrdinaryFormal ||
+        inspect_binding(nodes, revision, field, formal.binding, binding) != TypedBinding) return;
+    val at <- binding.target_type;
+    receipt.site <- at;
+    val kind <- names[at].kind;
+    val target <- names[at].declaration;
+    val reference <- formal.mode == ReferenceFormal || formal.mode == PointerFormal;
+    if ((!reference && formal.mode != ValueFormal && formal.mode != ExplicitValueFormal) || binding.owner_name != no_node())
+        return;
+    if (formal.mode == ReferenceFormal && !formal_raw_target(nodes, revision, used, field) &&
+        declarations[schema].kind == (RegionSchema:SchemaKind) &&
+        (kind == abstract_type_binding() || (kind == ordinary_selection() && target < selected.size &&
+            selected[target:AstRow].kind == abstract_type_export()))) {
+        receipt.storage <- NonBitsAggregate;
+        if (object_layout) {
+            # The owner-format offset precedes one aligned discriminator word.
+            receipt.words <- 2:UInt64;
+            receipt.backed.size32 <- 16:UInt64;
+            receipt.backed.align32 <- 8:UInt64;
+            receipt.backed.size64 <- 16:UInt64;
+            (receipt.backed.align64 <- 8:UInt64):void
+        };
+        return
+    };
+    # The edge layout depends only on the owner format. Generic member
+    # completion separately checks the bound target term.
+    if (formal.mode == ReferenceFormal && kind == closed_product_binding() &&
+        !formal_raw_target(nodes, revision, used, field) &&
+        (declarations[schema].kind == (ProductSchema:SchemaKind) ||
+         declarations[schema].kind == (RegionSchema:SchemaKind))) {
+        receipt.storage <- NonBitsAggregate;
+        if (object_layout) {
+            receipt.words <- 1:UInt64;
+            edge_graph_layout(receipt)
+        };
+        return
+    };
+    val backing <- if (reference) { 0:UInt8 } else { private_brand_backing(work, interfaces, interface_used, selected, kind, target) };
+    if (backing != 0:UInt8) {
+        receipt.storage <- CoDBitsAggregate;
+        if (object_layout) {
+            receipt.words <- 1:UInt64;
+            scalar_graph_layout(receipt, graph_scalar_size(backing))
+        };
+        return
+    };
+    if (formal.mode == PointerFormal && (kind == builtin_void() || fixed_raw_field_target(names, at)) &&
+        formal_raw_target(nodes, revision, used, field)) {
+        if (declarations[schema].kind == (ProductSchema:SchemaKind)) {
+            receipt.storage <- NonBitsAggregate;
+            if (object_layout) {
+                if (kind == builtin_void()) {
+                    receipt.words <- 2:UInt64;
+                    receipt.backed.size32 <- 16:UInt64;
+                    receipt.backed.size64 <- 16:UInt64;
+                    receipt.backed.align32 <- 8:UInt64;
+                    (receipt.backed.align64 <- 8:UInt64):void
+                } else {
+                    receipt.words <- 1:UInt64;
+                    edge_graph_layout(receipt)
+                }
+            }
+        };
+        return
+    };
+    # A stored array reference stops here. Local array declarations still
+    # undergo their own index and element checks before publication.
+    if (reference && ((kind == array_type() && target < used) ||
+        (kind == ordinary_selection() && imported_array_referent(interfaces, interface_used, selected, target)))) {
+        receipt.storage <- NonBitsAggregate;
+        if (object_layout) {
+            edge_graph_layout(receipt);
+            if (formal.mode == ReferenceFormal) { (receipt.words <- 1:UInt64):void }
+        };
+        return;
+    };
+    val storage <- UnprovedAggregate;
+    if (native_scalar(kind)) { (storage <- CLayoutBitsRecord):void; };
+    if (kind == builtin_string() && !reference && declarations[schema].exception_payload) {
+        receipt.storage <- NonBitsAggregate;
+        return
+    };
+    if (kind == builtin_string() && !reference && declarations[schema].referent) {
+        storage <- NonBitsAggregate;
+        if (declarations[schema].kind == (ProductSchema:SchemaKind)) {
+            receipt.storage <- storage;
+            if (object_layout) {
+                receipt.words <- 1:UInt64;
+                edge_graph_layout(receipt)
+            };
+            return
+        };
+        if (declarations[schema].kind == (SumSchema:SchemaKind)) {
+            receipt.storage <- storage;
+            if (object_layout) { (receipt.words <- 1:UInt64):void };
+            return
+        }
+    };
+    if (kind == enum_type()) { (storage <- CoDBitsAggregate):void; };
+    if (kind == ordinary_selection())
+        { (storage <- imported_storage(interfaces, interface_used, selected, target)):void; };
+    if ((kind == record_type() || kind == sum_type()) && target < used && declarations[target].referent) {
+        val target_kind <- declarations[target].kind;
+        if ((kind == sum_type() && target_kind == (SumSchema:SchemaKind)) ||
+            (kind == record_type() && (target_kind == (ProductSchema:SchemaKind) || target_kind == (NativeSchema:SchemaKind)))) {
+            if (!reference) { receipt.dependency <- target; return; };
+            (storage <- NonBitsAggregate):void;
+        }
+    };
+    if (storage != UnprovedAggregate && reference) {
+        if (object_layout) {
+            edge_graph_layout(receipt);
+            val imported_record <- kind == ordinary_selection() && target < selected.size &&
+                selected[target:AstRow].kind == record_export();
+            if (formal.mode == ReferenceFormal && (kind == record_type() || imported_record)) {
+                val local_product <- kind == record_type() && target < used &&
+                    declarations[target].kind == (ProductSchema:SchemaKind);
+                val imported_product <- false;
+                if (declarations[schema].kind == (ProductSchema:SchemaKind) && imported_record &&
+                    (storage == CoDBitsAggregate || storage == CLayoutBitsRecord)) {
+                    val head <- find_interface(interfaces, interface_used, selected[target:AstRow].origin_module,
+                        selected[target:AstRow].identity):UInt64;
+                    (imported_product <- head != no_node() && !interfaces[head:InterfaceRow].declared_c):void
+                };
+                # The private word slot is independent of the target's layout.
+                if (declarations[schema].kind == (RegionSchema:SchemaKind) ||
+                    (declarations[schema].kind == (ProductSchema:SchemaKind) && (local_product || imported_product)) ||
+                    (binding.readonly && formal_binding_is_fixed(nodes, revision, used, field))) {
+                    (receipt.words <- 1:UInt64):void
+                }
+            }
+        };
+        (storage <- NonBitsAggregate):void
+    };
+    if (object_layout && formal.mode == PointerFormal && kind == record_type() &&
+        declarations[schema].kind == (ProductSchema:SchemaKind) && storage == NonBitsAggregate) {
+        (receipt.words <- 1:UInt64):void
+    };
+    receipt.storage <- storage;
+    if (object_layout && !reference) {
+        selected_value_geometry(work, interfaces, interface_used, selected, kind, target, receipt);
+        if (graph_scalar_size(kind) != 0:UInt64 || kind == enum_type())
+            { (receipt.words <- 1:UInt64):void };
+        if (kind == ordinary_selection())
+            { (receipt.words <- imported_word_extent(interfaces, interface_used, selected, target)):void }
+    };
+    return
+}
+
+func collect_fields(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    selected:const SelectedExports in E, interfaces:const ModuleInterfaces in I, interface_used:UInt64,
+    declarations:const SchemaDeclarations in D, steps:SchemaSteps in T, schema:UInt64,
+    first_field:UInt64, tail:UInt64, used:UInt64, revision:UInt64, object_layout:bool) -> void
+    where {const owner N, const owner B, const owner W, const owner E, const owner I, const owner D, owner T} {
+    ref receipt = make SchemaFieldReceipt {
+        site <- no_node(); next <- no_node(); next_valid <- false; storage <- UnprovedAggregate; dependency <- no_node(); words <- 0:UInt64;
+        backed <- make BackedLayout {
+            size32 <- 0:UInt64; align32 <- 0:UInt64; offset32 <- 0:UInt64;
+            size64 <- 0:UInt64; align64 <- 0:UInt64; offset64 <- 0:UInt64
+        }
+    };
+    val field <- first_field;
+    for (unused in 0:UInt64 .. used) {
+        if (field == no_node()) return;
+        collect_field_input(nodes, names, work, selected, interfaces, interface_used,
+            declarations, field, schema, used, revision, object_layout, receipt);
+        receipt.next <- no_node();
+        receipt.next_valid <- next_field(nodes, work, revision, field, tail, receipt.next);
+        steps[field] <- make FieldInput {
+            site <- receipt.site; next <- receipt.next; next_valid <- receipt.next_valid;
+            storage <- receipt.storage; dependency <- receipt.dependency; words <- receipt.words;
+            size32 <- receipt.backed.size32; align32 <- receipt.backed.align32;
+            size64 <- receipt.backed.size64; align64 <- receipt.backed.align64;
+        };
+        if (!receipt.next_valid) return;
+        field <- receipt.next;
+    };
+    return
+}
+
+func collect_schema_steps(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    selected:const SelectedExports in E, interfaces:const ModuleInterfaces in I, interface_used:UInt64,
+    declarations:const SchemaDeclarations in D, steps:SchemaSteps in T, schema:UInt64, used:UInt64, revision:UInt64,
+    object_output:bool) -> void
+    where {const owner N, const owner B, const owner W, const owner E, const owner I, const owner D, owner T} {
+    val kind <- declarations[schema].kind;
+    val object_layout <- object_output && declarations[schema].private_words;
+    val entries <- declarations[schema].entries;
+    ref first = make UInt64 { no_node() };
+    ref arm = make UInt64 { no_node() };
+    ref sites = make SumArmSites { name <- no_node(); previous <- no_node(); fields <- no_node() };
+    if (kind == (SumSchema:SchemaKind)) {
+        if (!first_sequence_entry(nodes, revision, schema, entries, SumSequence, arm) || arm == no_node() ||
+            !inspect_sum_arm(nodes, revision, schema, arm, sites) ||
+            !first_sequence_entry(nodes, revision, arm, sites.fields, FormalSequence, first)) {
+            steps[schema] <- make InvalidSchemaStart {};
+            return;
+        }
+    } else {
+        if (!first_sequence_entry(nodes, revision, schema, entries, FormalSequence, first)) {
+            steps[schema] <- make InvalidSchemaStart {};
+            return;
+        };
+        (sites.fields <- entries):void;
+    };
+    steps[schema] <- make SchemaStart {
+        arm <- arm; field <- first; native <- kind == (NativeSchema:SchemaKind);
+        storage <- if (kind == (SumSchema:SchemaKind)) { CoDBitsAggregate } else { CLayoutBitsRecord };
+        object_layout <- object_layout
+    };
+    val next <- no_node();
+    for (unused in 0:UInt64 .. used) {
+        collect_fields(nodes, names, work, selected, interfaces, interface_used,
+            declarations, steps, schema, first, sites.fields, used, revision, object_layout);
+        if (arm == no_node()) return;
+        next <- work[arm].next;
+        if (arm > entries || (next == no_node()) != (arm == entries)) return;
+        if (next == no_node()) {
+            steps[arm] <- make ArmSuccessor { arm <- no_node(); field <- no_node() };
+            return;
+        };
+        if (next <= arm || next > entries || !inspect_sum_arm(nodes, revision, schema, next, sites) ||
+            sites.previous != arm ||
+            !first_sequence_entry(nodes, revision, next, sites.fields, FormalSequence, first)) return;
+        steps[arm] <- make ArmSuccessor { arm <- next; field <- first };
+        arm <- next;
+    };
+    return
+}
+
+func begin_schema(steps:const SchemaSteps in T, cursors:SchemaCursors in C, schema:UInt64, parent:UInt64)
+    -> bool where {const owner T, owner C} {
+    val tag <- 0:UInt64;
+    val alignment <- 0:UInt64;
+    return case steps[schema] of {
+        SchemaStart { val arm <-, val field <-, val storage <-, val native <-, val object_layout <-, } -> {
+            tag <- if (object_layout && arm != no_node()) { 8:UInt64 } else { 0:UInt64 };
+            alignment <- if (object_layout) { if (tag == 0:UInt64) { 1:UInt64 } else { tag } } else { 0:UInt64 };
+            cursors[schema] <- make SchemaCursor {
+                progress <- (Active:SchemaProgress); parent <- parent; arm <- arm; field <- field; storage <- storage; native <- native;
+                object_layout <- object_layout;
+                extent <- if (object_layout && (arm != no_node() || (field == no_node() && !native))) {
+                    1:UInt64
+                } else { 0:UInt64 };
+                widest <- 0:UInt64;
+                backed <- make BackedLayout {
+                    size32 <- tag; align32 <- alignment; offset32 <- 0:UInt64;
+                    size64 <- tag; align64 <- alignment; offset64 <- 0:UInt64
+                };
+                widest32 <- 0:UInt64; widest64 <- 0:UInt64
+            };
+            true
+        };
+        _ -> false
+    }
+}
+
+export func align_graph_size(bytes:UInt64, alignment:UInt64) -> UInt64 {
+    if (alignment != 0:UInt64 && bytes <= 9223372036854775807:UInt64) {
+        val remainder <- bytes % alignment;
+        val padding <- if (remainder == 0:UInt64) { 0:UInt64 } else { alignment - remainder };
+        return if (padding <= 9223372036854775807:UInt64 - bytes) { bytes + padding } else { no_node() }
+    };
+    return no_node()
+}
+
+func append_graph_field(cursors:SchemaCursors in C, schema:UInt64, facts:AggregateFacts in F, field:UInt64)
+    -> void where {owner C, owner F} {
+    if (facts[field].backed.size32 == 0:UInt64 || facts[field].backed.size64 == 0:UInt64) {
+        cursors[schema].backed.align32 <- 0:UInt64;
+        return
+    };
+    val at32 <- align_graph_size(cursors[schema].backed.size32, facts[field].backed.align32);
+    val at64 <- align_graph_size(cursors[schema].backed.size64, facts[field].backed.align64);
+    if (at32 == no_node() || at64 == no_node() ||
+        facts[field].backed.size32 > 9223372036854775807:UInt64 - at32 ||
+        facts[field].backed.size64 > 9223372036854775807:UInt64 - at64) {
+        cursors[schema].backed.align32 <- 0:UInt64;
+        return
+    };
+    facts[field].backed.offset32 <- at32;
+    facts[field].backed.offset64 <- at64;
+    cursors[schema].backed.size32 <- at32 + facts[field].backed.size32;
+    cursors[schema].backed.size64 <- at64 + facts[field].backed.size64;
+    if (facts[field].backed.align32 > cursors[schema].backed.align32) {
+        (cursors[schema].backed.align32 <- facts[field].backed.align32):void
+    };
+    if (facts[field].backed.align64 > cursors[schema].backed.align64) {
+        (cursors[schema].backed.align64 <- facts[field].backed.align64):void
+    };
+    return
+}
+
+func finish_graph_layout(cursors:const SchemaCursors in C, schema:UInt64, facts:AggregateFacts in F)
+    -> void where {const owner C, owner F} {
+    if (cursors[schema].backed.align32 == 0:UInt64) return;
+    val bytes32 <- cursors[schema].backed.size32;
+    val bytes64 <- cursors[schema].backed.size64;
+    val align32 <- cursors[schema].backed.align32;
+    val align64 <- cursors[schema].backed.align64;
+    # An empty nominal product occupies a byte so it can be addressed.
+    val size32 <- if (bytes32 == 0:UInt64) { 1:UInt64 } else { align_graph_size(bytes32, align32) };
+    val size64 <- if (bytes64 == 0:UInt64) { 1:UInt64 } else { align_graph_size(bytes64, align64) };
+    if (size32 == no_node() || size64 == no_node()) return;
+    facts[schema].backed.size32 <- size32;
+    facts[schema].backed.align32 <- align32;
+    facts[schema].backed.size64 <- size64;
+    facts[schema].backed.align64 <- align64;
+    return
+}
+
+func advance_schema_field(steps:const SchemaSteps in T, cursors:SchemaCursors in C, facts:AggregateFacts in F,
+    schema:UInt64 in A, check:SchemaCheck in R) -> bool
+    where {const owner T, owner C, owner F, owner A, owner R} {
+    val field <- cursors[schema].field;
+    val resolved <- UnprovedAggregate;
+    val width <- 0:UInt64;
+    val offset <- cursors[schema].extent;
+    return case steps[field] of {
+        FieldInput { val site <-, val next <-, val next_valid <-, val storage <-, val dependency <-, val words <-,
+                     val size32 <-, val align32 <-, val size64 <-, val align64 <-, } -> {
+            resolved <- storage;
+            width <- words;
+            if (dependency != no_node()) {
+                case cursors[dependency].progress of {
+                    Active -> { return reject_schema(check, site, true); };
+                    Complete -> {
+                        resolved <- facts[dependency].storage;
+                        if (cursors[schema].object_layout) { (width <- facts[dependency].words):void }
+                    };
+                    Unvisited -> {
+                        if (!begin_schema(steps, cursors, dependency, schema)) return reject_schema(check, site, false);
+                        schema <- dependency;
+                        return true;
+                    };
+                }
+            };
+            if (resolved == UnprovedAggregate || (resolved != CLayoutBitsRecord && cursors[schema].native))
+                return reject_schema(check, site, false);
+            if (!next_valid) return reject_schema(check, field, false);
+            cursors[schema].storage <- combined_storage(cursors[schema].storage, resolved);
+            if (cursors[schema].backed.align32 != 0:UInt64) {
+                if (dependency == no_node()) {
+                    facts[field].backed.size32 <- size32;
+                    facts[field].backed.align32 <- align32;
+                    facts[field].backed.size64 <- size64;
+                    (facts[field].backed.align64 <- align64):void
+                } else {
+                    facts[field].backed.size32 <- facts[dependency].backed.size32;
+                    facts[field].backed.align32 <- facts[dependency].backed.align32;
+                    facts[field].backed.offset32 <- facts[dependency].backed.offset32;
+                    facts[field].backed.size64 <- facts[dependency].backed.size64;
+                    facts[field].backed.align64 <- facts[dependency].backed.align64;
+                    (facts[field].backed.offset64 <- facts[dependency].backed.offset64):void
+                };
+                append_graph_field(cursors, schema, facts, field)
+            };
+            if (cursors[schema].object_layout) {
+                # The backend allocates words in a signed pointer-difference extent.
+                if (width == 0:UInt64 || width > 1152921504606846975:UInt64 - offset) {
+                    (cursors[schema].object_layout <- false):void
+                } else {
+                    facts[field].words <- width;
+                    facts[field].offset <- offset;
+                    (cursors[schema].extent <- offset + width):void
+                }
+            };
+            cursors[schema].field <- next;
+            true
+        };
+        _ -> reject_schema(check, field, false)
+    }
+}
+
+func advance_schema_arm(steps:const SchemaSteps in T, cursors:SchemaCursors in C, schema:UInt64) -> bool
+    where {const owner T, owner C} {
+    return case steps[cursors[schema].arm] of {
+        ArmSuccessor { val arm <-, val field <-, } -> {
+            if (cursors[schema].object_layout) {
+                if (cursors[schema].extent > cursors[schema].widest) {
+                    (cursors[schema].widest <- cursors[schema].extent):void
+                };
+                (cursors[schema].extent <- if (arm == no_node()) { (cursors[schema].widest) } else { 1:UInt64 }):void
+            };
+            if (cursors[schema].backed.align32 != 0:UInt64) {
+                if (cursors[schema].backed.size32 > cursors[schema].widest32) {
+                    (cursors[schema].widest32 <- cursors[schema].backed.size32):void
+                };
+                if (cursors[schema].backed.size64 > cursors[schema].widest64) {
+                    (cursors[schema].widest64 <- cursors[schema].backed.size64):void
+                };
+                cursors[schema].backed.size32 <- if (arm == no_node()) { (cursors[schema].widest32) } else { 8:UInt64 };
+                (cursors[schema].backed.size64 <- if (arm == no_node()) { (cursors[schema].widest64) } else { 8:UInt64 }):void
+            };
+            cursors[schema].arm <- arm;
+            cursors[schema].field <- field;
+            true
+        };
+        _ -> false
+    }
+}
+
+func complete_schema(steps:const SchemaSteps in T, cursors:SchemaCursors in C, facts:AggregateFacts in F,
+    root:UInt64, used:UInt64, check:SchemaCheck in R) -> bool
+    where {const owner T, owner C, owner F, owner R} {
+    if (!begin_schema(steps, cursors, root, no_node())) return reject_schema(check, root, false);
+    val schema <- root;
+    for (step in 0:UInt64 .. 3:UInt64 * used + 1:UInt64) {
+        if (schema == no_node()) return true;
+        if (cursors[schema].field == no_node()) {
+            if (cursors[schema].arm != no_node() && !advance_schema_arm(steps, cursors, schema))
+                return reject_schema(check, schema, false);
+            if (cursors[schema].arm == no_node()) {
+                facts[schema].storage <- cursors[schema].storage;
+                facts[schema].declared_c <- cursors[schema].native;
+                finish_graph_layout(cursors, schema, facts);
+                if (cursors[schema].object_layout) {
+                    (facts[schema].words <- cursors[schema].extent):void
+                };
+                cursors[schema].progress <- (Complete:SchemaProgress);
+                (schema <- cursors[schema].parent):void;
+            }
+        } else {
+            if (!advance_schema_field(steps, cursors, facts, schema, check)) return false;
+        };
+    };
+    return reject_schema(check, root, false)
+}
+
+func complete_aggregate_schemas(steps:const SchemaSteps in T, facts:AggregateFacts in F, used:UInt64,
+    check:SchemaCheck in R) -> bool where {const owner T, owner F, owner R} {
+    ref cursors = make SchemaCursors(used, make SchemaCursor {
+        progress <- (Unvisited:SchemaProgress); parent <- no_node(); arm <- no_node(); field <- no_node();
+        storage <- UnprovedAggregate; native <- false;
+        object_layout <- false; extent <- 0:UInt64; widest <- 0:UInt64;
+        backed <- make BackedLayout {
+            size32 <- 0:UInt64; align32 <- 0:UInt64; offset32 <- 0:UInt64;
+            size64 <- 0:UInt64; align64 <- 0:UInt64; offset64 <- 0:UInt64
+        };
+        widest32 <- 0:UInt64; widest64 <- 0:UInt64
+    });
+    for (root in 0:UInt64 .. used) {
+        if ((case steps[root] of { SchemaStart -> true; InvalidSchemaStart -> true; _ -> false }) &&
+            cursors[root].progress != (Complete:SchemaProgress) &&
+            !complete_schema(steps, cursors, facts, root, used, check)) return false;
+    };
+    return true
+}
+
+export func check_aggregate_schemas(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    selected:const SelectedExports in E, interfaces:const ModuleInterfaces in I, interface_used:UInt64,
+    facts:AggregateFacts in F, used:UInt64, revision:UInt64, object_output:bool, check:SchemaCheck in R)
+    -> bool where {const owner N, const owner B, const owner W, const owner E, const owner I, owner F, owner R} {
+    if (used > facts.size || used > nodes.size || used > 6148914691236517204:UInt64)
+        return reject_schema(check, no_node(), false);
+    ref steps = make SchemaSteps(used, make NoSchemaStep {});
+    {
+        ref declarations = make SchemaDeclarations(used, make SchemaDeclaration {
+            kind <- (NoSchema:SchemaKind); referent <- false; entries <- no_node(); private_words <- false;
+            exception_payload <- false
+        });
+        collect_schema_declarations(nodes, names, declarations, used, revision);
+        for (schema in 0:UInt64 .. used) {
+            if (declarations[schema].kind != (NoSchema:SchemaKind)) {
+                collect_schema_steps(nodes, names, work, selected, interfaces, interface_used, declarations,
+                    steps, schema, used, revision, object_output)
+            }
+        }
+    };
+    return complete_aggregate_schemas(steps, facts, used, check)
+}

@@ -1,0 +1,303 @@
+using "reuse/vector" { vector };
+using "string" { StringBuilder, append };
+using symbol "string" @sout;
+using "./../SourceStorage.cod" SourceBytes;
+using "./../SourceAccess.cod" same_bytes;
+using "./../graph/ModuleIndex.cod" { VisitSlot, VisitId, CanonicalKeyRange, checked_module_key };
+using "./../graph/ModuleExportStorage.cod" { InterfaceRow, ModuleInterfaces, enum_type, find_interface };
+using "./../semantics/NameResolution.cod" {
+    c_constructor, c_entry, c_operation, c_handle_type, array_type, record_type
+};
+using "./ProviderTypeNames.cod" {
+    ProviderPrefixes, emit_provider_interface_name, find_provider_handle
+};
+using "./ProviderNames.cod" provider_member_error;
+using "./ProviderText.cod" { ProviderPreamble, prepare_provider_preamble, write_provider_preamble,
+                           write_provider_borrow, finish_provider_header };
+using "./ProviderTargetLayout.cod" ABITypeLayouts;
+using "./ProviderEnums.cod" write_provider_enum;
+using "./ProviderConstructors.cod" write_provider_constructor;
+using "./ProviderCalls.cod" {
+    native_argument_array, write_provider_call_views, write_provider_callable
+};
+using "./ProviderHere.cod" write_provider_here;
+using "./../syntax/ParserStorage.cod" no_node;
+
+data ProviderTypeUse { seen:bool, borrowed:bool, }
+array ProviderTypeUses[UInt64]:ProviderTypeUse;
+
+func native_group(ordinal:UInt64) -> UInt8 {
+    if (ordinal == 0:UInt64) return c_constructor();
+    if (ordinal == 1:UInt64) return c_entry();
+    return c_operation();
+}
+
+export func provider_record_layout_needed(rows:const ModuleInterfaces in G, used:UInt64) -> bool
+    where {const owner G} {
+    if (used > rows.size) return false;
+    val head <- 0:UInt64;
+    val count <- 0:UInt64;
+    val array_head <- no_node();
+    for (unused in 0:UInt64 .. used) {
+        if (head == used) return false;
+        count <- rows[head:InterfaceRow].entry_count;
+        if (rows[head:InterfaceRow].value_kind != 0:UInt8 || count >= used - head) return false;
+        if (rows[head:InterfaceRow].interface_kind == c_operation()) {
+            for (input in head + 1:UInt64 .. head + 1:UInt64 + count) {
+                if (rows[input:InterfaceRow].value_kind == record_type()) return true;
+                if (rows[input:InterfaceRow].value_kind == array_type()) {
+                    array_head <- native_argument_array(rows, used, input);
+                    if (array_head != no_node() && rows[array_head:InterfaceRow].element_kind == record_type()) return true;
+                };
+            };
+        };
+        head <- head + 1:UInt64 + count;
+    };
+    return false;
+}
+
+func same_native_name(rows:const ModuleInterfaces in G, spellings:const SourceBytes in G,
+                      left:UInt64, right:UInt64, used:UInt64) -> bool where {const owner G} {
+    return rows[left:InterfaceRow].name_past <= used && rows[right:InterfaceRow].name_past <= used &&
+        same_bytes(spellings, rows[left:InterfaceRow].name_first, rows[left:InterfaceRow].name_past,
+                   spellings, rows[right:InterfaceRow].name_first, rows[right:InterfaceRow].name_past);
+}
+
+func register_handle_name(rows:const ModuleInterfaces in G, spellings:const SourceBytes in G,
+                          prefix:const ProviderPrefixes in R, types:ProviderTypeUses in T, head:UInt64)
+    -> bool where {const owner G, const owner R, owner T} {
+    if (types[head].seen) return true;
+    for (prior in 0:UInt64 .. prefix.interfaces) {
+        if (types[prior].seen && (rows[prior:InterfaceRow].interface_kind == c_handle_type() || rows[prior:InterfaceRow].interface_kind == c_constructor()) &&
+            same_native_name(rows, spellings, head, prior, prefix.spellings)) return false;
+    };
+    types[head].seen <- true;
+    return true;
+}
+
+proc emit_borrow_once(header:StringBuilder in H, stubs:StringBuilder in S,
+                       rows:const ModuleInterfaces in G, spellings:const SourceBytes in G, prefix:const ProviderPrefixes in R,
+                       types:ProviderTypeUses in T, module:UInt64, identity:UInt64, wrote_borrow:bool in B)
+    -> bool where {owner H, owner S, const owner G, const owner R, owner T, owner B} {
+    val head <- find_provider_handle(rows, prefix.interfaces, module, identity);
+    if (head == no_node() || !register_handle_name(rows, spellings, prefix, types, head)) return false;
+    if (types[head].borrowed) return true;
+    ref spelling = make StringBuilder();
+    const val ready:bool <- {{
+        effect @sout = spelling;
+        emit_provider_interface_name(spellings, prefix.spellings, rows, head)
+    }};
+    if (!ready) return false;
+    write_provider_borrow(header, stubs, make String(spelling));
+    types[head].borrowed <- true;
+    wrote_borrow <- true;
+    return true;
+}
+
+proc emit_enum_once(header:StringBuilder in H, stubs:StringBuilder in S, visits:const vector[VisitSlot, VisitId] in G,
+                     keys:const SourceBytes in G, spellings:const SourceBytes in G, rows:const ModuleInterfaces in G,
+                     prefix:const ProviderPrefixes in R, types:ProviderTypeUses in T, module:UInt64, identity:UInt64)
+    -> bool where {owner H, owner S, const owner G, const owner R, owner T} {
+    val head <- (find_interface(rows, prefix.interfaces, module, identity)):UInt64;
+    if (head == no_node() || rows[head:InterfaceRow].interface_kind != enum_type()) return false;
+    if (types[head].seen) return true;
+    ref entry = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64; };
+    ref origin = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64; };
+    if (!checked_module_key(visits, prefix.modules, prefix.keys, 1:UInt64, entry) ||
+        !checked_module_key(visits, prefix.modules, prefix.keys, module, origin) ||
+        !write_provider_enum(header, stubs, keys, prefix.keys, entry.first, entry.past, origin.first, origin.past,
+                             spellings, prefix.spellings, rows, head, prefix.interfaces)) return false;
+    types[head].seen <- true;
+    return true;
+}
+
+proc emit_group_enums(header:StringBuilder in H, stubs:StringBuilder in S, visits:const vector[VisitSlot, VisitId] in G,
+                       keys:const SourceBytes in G, spellings:const SourceBytes in G, rows:const ModuleInterfaces in G,
+                       prefix:const ProviderPrefixes in R, types:ProviderTypeUses in T, group:UInt8)
+    -> bool where {owner H, owner S, const owner G, const owner R, owner T} {
+    val head <- 0:UInt64;
+    val past <- 0:UInt64;
+    for (unused in 0:UInt64 .. prefix.interfaces) {
+        if (head == prefix.interfaces) return true;
+        past <- head + 1:UInt64 + rows[head:InterfaceRow].entry_count;
+        if (rows[head:InterfaceRow].interface_kind == group) {
+            for (input in head + 1:UInt64 .. past) {
+                if (rows[input:InterfaceRow].value_kind == enum_type() &&
+                    !emit_enum_once(header, stubs, visits, keys, spellings, rows, prefix, types,
+                                    rows[input:InterfaceRow].type_module, rows[input:InterfaceRow].type_identity)) return false;
+            };
+            if (group != c_constructor() && rows[head:InterfaceRow].result_kind == enum_type() &&
+                !emit_enum_once(header, stubs, visits, keys, spellings, rows, prefix, types,
+                                rows[head:InterfaceRow].type_module, rows[head:InterfaceRow].type_identity)) return false;
+        };
+        head <- past;
+    };
+    return head == prefix.interfaces;
+}
+
+proc emit_group_borrows(header:StringBuilder in H, stubs:StringBuilder in S, spellings:const SourceBytes in G,
+                         rows:const ModuleInterfaces in G, prefix:const ProviderPrefixes in R, types:ProviderTypeUses in T,
+                         group:UInt8, wrote_borrow:bool in B)
+    -> bool where {owner H, owner S, const owner G, const owner R, owner T, owner B} {
+    val head <- 0:UInt64;
+    val past <- 0:UInt64;
+    for (unused in 0:UInt64 .. prefix.interfaces) {
+        if (head == prefix.interfaces) return true;
+        past <- head + 1:UInt64 + rows[head:InterfaceRow].entry_count;
+        if (rows[head:InterfaceRow].interface_kind == group) {
+            if (group == c_constructor()) {
+                if (!register_handle_name(rows, spellings, prefix, types, head)) return false;
+                if (rows[head:InterfaceRow].type_module != 0:UInt64 &&
+                    !emit_borrow_once(header, stubs, rows, spellings, prefix, types,
+                                      rows[head:InterfaceRow].type_module, rows[head:InterfaceRow].type_identity, wrote_borrow)) return false;
+            };
+            for (input in head + 1:UInt64 .. past) {
+                if (rows[input:InterfaceRow].value_kind == c_handle_type() &&
+                    !emit_borrow_once(header, stubs, rows, spellings, prefix, types,
+                                      rows[input:InterfaceRow].type_module, rows[input:InterfaceRow].type_identity, wrote_borrow)) return false;
+            };
+        };
+        head <- past;
+    };
+    return head == prefix.interfaces;
+}
+
+func unique_callable_name(rows:const ModuleInterfaces in G, spellings:const SourceBytes in G,
+                          head:UInt64, spelling_used:UInt64) -> bool where {const owner G} {
+    val earlier <- 0:UInt64;
+    for (unused in 0:UInt64 .. head) {
+        if (earlier == head) return true;
+        if (rows[earlier:InterfaceRow].interface_kind == rows[head:InterfaceRow].interface_kind &&
+            same_native_name(rows, spellings, head, earlier, spelling_used)) return false;
+        earlier <- earlier + 1:UInt64 + rows[earlier:InterfaceRow].entry_count;
+    };
+    return earlier == head;
+}
+
+func check_provider_record(rows:const ModuleInterfaces in G, spellings:const SourceBytes in G,
+                           prefix:const ProviderPrefixes in R, module:UInt64, identity:UInt64)
+    -> UInt32 where {const owner G, const owner R} {
+    val head <- (find_interface(rows, prefix.interfaces, module, identity)):UInt64;
+    if (head == no_node() || rows[head:InterfaceRow].interface_kind != record_type()) return 2:UInt32;
+    val status <- 0:UInt32;
+    for (field in head + 1:UInt64 .. head + 1:UInt64 + rows[head:InterfaceRow].entry_count) {
+        status <- provider_member_error(spellings, prefix.spellings, rows[field:InterfaceRow].name_first, rows[field:InterfaceRow].name_past);
+        if (status != 0:UInt32) return status;
+    };
+    return 0:UInt32;
+}
+
+export func provider_boundary_error(rows:const ModuleInterfaces in G, spellings:const SourceBytes in G,
+                                    prefix:const ProviderPrefixes in R) -> UInt32
+    where {const owner G, const owner R} {
+    if (prefix.interfaces > rows.size || prefix.spellings > spellings.size) return 2:UInt32;
+    val head <- 0:UInt64;
+    val past <- 0:UInt64;
+    val status <- 0:UInt32;
+    val array_head <- no_node();
+    for (unused in 0:UInt64 .. prefix.interfaces) {
+        if (head == prefix.interfaces) return 0:UInt32;
+        if (rows[head:InterfaceRow].value_kind != 0:UInt8 || rows[head:InterfaceRow].entry_count >= prefix.interfaces - head) return 2:UInt32;
+        past <- head + 1:UInt64 + rows[head:InterfaceRow].entry_count;
+        if (rows[head:InterfaceRow].interface_kind == c_constructor() && rows[head:InterfaceRow].failure_module != 0:UInt64) {
+            status <- check_provider_record(rows, spellings, prefix, rows[head:InterfaceRow].failure_module, rows[head:InterfaceRow].failure_identity);
+            if (status != 0:UInt32) return status;
+        };
+        if (rows[head:InterfaceRow].interface_kind == c_entry() || rows[head:InterfaceRow].interface_kind == c_operation()) {
+            if (!unique_callable_name(rows, spellings, head, prefix.spellings)) return 1:UInt32;
+        };
+        if (rows[head:InterfaceRow].interface_kind == c_operation()) {
+            for (input in head + 1:UInt64 .. past) {
+                if (rows[input:InterfaceRow].value_kind == record_type()) {
+                    status <- check_provider_record(rows, spellings, prefix, rows[input:InterfaceRow].type_module,
+                                                    rows[input:InterfaceRow].type_identity);
+                    if (status != 0:UInt32) return status
+                };
+                if (rows[input:InterfaceRow].value_kind == array_type()) {
+                    array_head <- native_argument_array(rows, prefix.interfaces, input);
+                    if (array_head == no_node()) return 2:UInt32;
+                    if (rows[array_head:InterfaceRow].element_kind == record_type()) {
+                        status <- check_provider_record(rows, spellings, prefix, rows[array_head:InterfaceRow].type_module,
+                                                        rows[array_head:InterfaceRow].type_identity);
+                        if (status != 0:UInt32) return status;
+                    };
+                };
+            };
+        };
+        head <- past;
+    };
+    return if (head == prefix.interfaces) { 0:UInt32 } else { 2:UInt32 };
+}
+
+proc emit_callable(header:StringBuilder in H, stubs:StringBuilder in S,
+                    target_layouts:const ABITypeLayouts in L, visits:const vector[VisitSlot, VisitId] in G,
+                    keys:const SourceBytes in G, spellings:const SourceBytes in G, rows:const ModuleInterfaces in G,
+                    prefix:const ProviderPrefixes in R, head:UInt64)
+    -> bool where {owner H, owner S, const owner L, const owner G, const owner R} {
+    ref spelling = make StringBuilder();
+    const val ready:bool <- {{
+        effect @sout = spelling;
+        emit_provider_interface_name(spellings, prefix.spellings, rows, head)
+    }};
+    if (!ready) return false;
+    ref name = make String(spelling);
+    if (rows[head:InterfaceRow].has_here != 0:UInt8)
+        return write_provider_here(header, stubs, target_layouts, name, visits, keys,
+                                   spellings, rows, prefix, head);
+    if (rows[head:InterfaceRow].interface_kind == c_operation() &&
+        !write_provider_call_views(header, stubs, target_layouts, name, spellings, rows, prefix, head))
+        return false;
+    return write_provider_callable(header, stubs, name, visits, keys, spellings, rows, prefix, head);
+}
+
+proc emit_group_adapters(header:StringBuilder in H, stubs:StringBuilder in S,
+                          target_layouts:const ABITypeLayouts in L, visits:const vector[VisitSlot, VisitId] in G,
+                          keys:const SourceBytes in G, spellings:const SourceBytes in G, rows:const ModuleInterfaces in G,
+                          prefix:const ProviderPrefixes in R, group:UInt8)
+    -> bool where {owner H, owner S, const owner L, const owner G, const owner R} {
+    val head <- 0:UInt64;
+    for (unused in 0:UInt64 .. prefix.interfaces) {
+        if (head == prefix.interfaces) return true;
+        if (rows[head:InterfaceRow].interface_kind == group) {
+            if (group == c_constructor()) {
+                if (!write_provider_constructor(header, stubs, visits, keys, spellings, rows, prefix, head)) return false;
+            } else {
+                if (!emit_callable(header, stubs, target_layouts, visits, keys, spellings, rows, prefix, head))
+                    return false;
+            };
+        };
+        head <- head + 1:UInt64 + rows[head:InterfaceRow].entry_count;
+    };
+    return head == prefix.interfaces;
+}
+
+export proc render_provider_pair(header:StringBuilder in H, stubs:StringBuilder in S,
+                                 target_layouts:const ABITypeLayouts in L, visits:const vector[VisitSlot, VisitId] in G,
+                                 keys:const SourceBytes in G, spellings:const SourceBytes in G, rows:const ModuleInterfaces in G,
+                                 prefix:const ProviderPrefixes in R)
+    -> bool where {owner H, owner S, const owner L, const owner G, const owner R} {
+    if (prefix.modules > visits.length || prefix.keys > keys.size ||
+        prefix.spellings > spellings.size) return false;
+    ref features = make ProviderPreamble {
+        boolean_results <- false;
+        here_steps <- false; incoming_loans <- false; outgoing_array_loans <- false; outgoing_graph_loans <- false; incoming_text <- false;
+        bounded_text_output <- false; c_string_output <- false;
+    };
+    if (!prepare_provider_preamble(rows, prefix.interfaces, features)) return false;
+    write_provider_preamble(header, stubs, features);
+    ref types = make ProviderTypeUses(prefix.interfaces, make ProviderTypeUse { seen <- false; borrowed <- false; });
+    for (group in 0:UInt64 .. 3:UInt64) {
+        if (!emit_group_enums(header, stubs, visits, keys, spellings, rows, prefix, types, native_group(group))) return false;
+    };
+    ref wrote_borrow = make bool { false };
+    for (group in 0:UInt64 .. 3:UInt64) {
+        if (!emit_group_borrows(header, stubs, spellings, rows, prefix, types, native_group(group), wrote_borrow)) return false;
+    };
+    if (wrote_borrow) { append(stubs, "\n"); };
+    for (group in 0:UInt64 .. 3:UInt64) {
+        if (!emit_group_adapters(header, stubs, target_layouts, visits, keys, spellings, rows, prefix,
+                                 native_group(group))) return false;
+    };
+    finish_provider_header(header);
+    return true;
+}

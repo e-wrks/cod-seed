@@ -1,0 +1,618 @@
+using "./CompilerSettings.cod" CompilerSettings;
+using "./syntax" { FrontendResult, ScanResult };
+using "./syntax/ParserInput.cod" ParseResult;
+using "./syntax/ParserStorage.cod" AstSlot { Vacant };
+using "./syntax/ParserStorage.cod" ExprNodes;
+using "./graph/ModuleExportStorage.cod" BackedLayout;
+using "./NativeProviderLayout.cod" { ProviderLayout, ProviderLayoutException };
+using "./graph/ModuleExportStorage.cod" SourceWriter { NoSourceWriter };
+using "./graph/ModuleExportStorage.cod" ByteArrayFailures;
+using "./graph/ModuleExportStorage.cod" ArrayReadCompletion { NoArrayRead };
+using "std:exceptions" { OutOfMemoryError, RegionCapacityExceededError };
+using "std:compiler-workspace" workspace_limit;
+using "string" StringBuilder;
+using "./NativeSource.cod" { Path, HostLaunchCapture, stage_host_launch };
+using "./NativeDiagnostics.cod" {
+    DiagnosticRun, DiagnosticRuns, diagnostic_limit, report_source_open_error,
+    DiagnosticDestination, report_backend_error, report_scratch_error, report_provider_error
+};
+using "./SourceStorage.cod" SourceBytes;
+using "./syntax/ParserStorage.cod" { no_node, FormalMode { ValueFormal } };
+using "./graph/ModuleExportStorage.cod" FamilyMembership { UnprovedMembership };
+using "./graph/ModuleExportStorage.cod" ExceptionSchema { OrdinarySchema };
+using "./graph/ModuleExportStorage.cod" {
+    InterfaceRow,
+    CallableObjectView { NoCallableObjectView },
+    ModuleExport, ModuleExports, ModuleInterfaceRow, ModuleInterfaces,
+    RelativeExport, RelativeExports, ImportedSelectionUse, ImportedSelectionUses,
+};
+using "./graph/ModuleExportStorage.cod" {
+    InterfacePayload { NoInterfacePayload }, AggregateStorage { UnprovedAggregate }
+};
+using "./graph/ModuleExportStorage.cod" InterfaceCallableKind { NoCallableKind };
+using "reuse/vector" { PublicStore as VectorStore, SavedExtent, VectorCells, vector };
+using "./graph/ModuleIndex.cod" { VisitId, ModuleIndex, ModuleIndexStore, PathVisits, no_visit, CanonicalKeyRange, checked_module_key };
+using "./StringTable.cod" { StringTable, StringTableStore, StringEntries, StringBuckets, StringSpan, intern_string, no_string, string_span };
+using "./graph/ModuleIndex.cod" VisitSlot;
+using "./object/NativeCommands.cod" {
+    NativeCommand, NativeCommands, NativeUnitRow, NativeUnitRows, NativeLiteralRange, NativeLiteralRanges,
+    NativeInitializers, NativeInitializer, DbmrSchemaIds,
+};
+using "./graph" {
+    compile_graph, complete_graph_profile, ModulePublications, ObjectPublications, GraphPurpose { Declarations, NativeObject, HostedRun, ProviderDeclarations }
+};
+using "./graph/ModuleGraph.cod" {
+    first_source_revision, prepare_command_read, read_command, VisitWorkspacePlan, VisitWorkspacePlans,
+};
+using "./graph/ModuleWorkspace.cod" { ModuleWorkspacePlan, SourceScratchPlan };
+using "./NativeSource.cod" { PathOwner, SourceRevision, SourceOpenException, PathStorageException };
+using "./NativeSourceUse.cod" prepare_source_revision;
+using symbol "./NativeLLVM.cod" @llvmSession;
+using "./NativeLLVM.cod" {
+    LLVMSession, LLVMOpenException, llvm_construct_units, llvm_verify, llvm_emit_object
+};
+using "./providers" {
+    ABITypeLayouts, ABITypeLayout, host_layout_entries, measure_provider_types,
+    ProviderPrefixes, provider_record_layout_needed, provider_boundary_error, render_provider_pair,
+}
+using "./NativeProviderOutput.cod" publish_provider_pair;
+using "./CompilerStatus.cod" CompilerStatus {
+    Complete, Rejected, OpenFailed, LoweringFailed, FinishFailed, SourceOpenFailed, ScratchFailed, DiagnosticsIncomplete
+};
+using "./graph/ModuleExportStorage.cod" { DefaultExportRef, DefaultExportRefs, DefaultMemberRange, ExportRow };
+using "./syntax/ParserStorage.cod" ResourceNature { OrdinaryResource };
+
+using "./packages/PackageInputs.cod" { PackageInputs, PackageSourceRoots, PackageSourceRoot };
+using "./semantics/GenericBodyChecking.cod" { GenericBodyOperations, GenericBodyOperation { NoGenericOperation } };
+using "./semantics/GenericTypes.cod" { GenericMethodEntries, GenericMethodEntry, GenericMethodKey, TypeKeys, TypeKey, TypeCategory { UnknownType } }
+
+region GraphRoot {
+    ref strings:StringTable,
+    ref index:ModuleIndex,
+    ref packages:PackageInputs,
+    ref published:ModulePublications,
+    ref objects:ObjectPublications,
+}
+
+proc verify_active() -> UInt8 {
+    return llvm_verify(@llvmSession)
+}
+
+proc write_object(commands:const NativeCommands in G, units:const NativeUnitRows in G,
+                  literals:const NativeLiteralRanges in G, spellings:const SourceBytes in G,
+                  names:const SourceBytes in G, command_count:UInt64, unit_count:UInt64, literal_count:UInt64,
+                  spelling_size:UInt64, name_size:UInt64, functions:UInt64, handle output:Path in Z,
+                  handle diagnostic:DiagnosticDestination in D) -> CompilerStatus
+    where {const owner G, const owner Z, owner D} {
+    proc report_failure(code:UInt8, status:CompilerStatus) -> CompilerStatus {
+        report_backend_error(diagnostic, code);
+        return status;
+    };
+
+    try {
+        effect @llvmSession <- make own handle LLVMSession();
+        val constructed <- llvm_construct_units(@llvmSession, commands, units, literals, spellings, names,
+                                                 command_count, unit_count, literal_count, spelling_size, name_size, functions);
+        if (constructed != 0:UInt8) return report_failure(constructed, LoweringFailed);
+        val verified <- verify_active();
+        if (verified != 0:UInt8) return report_failure(verified, FinishFailed);
+        val emitted <- llvm_emit_object(@llvmSession, output);
+        if (emitted != 0:UInt8) return report_failure(emitted, FinishFailed);
+        return Complete;
+    } catch (error:const LLVMOpenException) {
+        return report_failure(error.status, OpenFailed);
+    }
+}
+
+proc finish_provider_pair(here publish() -> UInt64, here report(code:UInt32) -> void) -> CompilerStatus {
+    val published <- publish();
+    if (published == 0:UInt64) return Complete;
+    report(if (published == 4:UInt64) { 4:UInt32 } else { 3:UInt32 });
+    return Rejected
+}
+
+proc publish_rendered_providers(here report(code:UInt32) -> void, handle directory:Path in P,
+                                 header:const String in H, stubs:const String in S) -> CompilerStatus
+    where {const owner P, const owner H, const owner S} {
+    return finish_provider_pair(
+        () => {{ return publish_provider_pair(directory, header, stubs); }},
+        report);
+}
+
+proc render_providers(here report(code:UInt32) -> void,
+                      visits:const vector[VisitSlot, VisitId] in G, keys:const SourceBytes in G, spellings:const SourceBytes in G,
+                      interfaces:const ModuleInterfaces in G, visits_used:UInt64, keys_used:UInt64,
+                      spellings_used:UInt64, interfaces_used:UInt64, handle directory:Path in P)
+    -> CompilerStatus where {const owner G, const owner P} {
+    try {
+        ref prefix = make ProviderPrefixes {
+            modules <- visits_used; keys <- keys_used; spellings <- spellings_used; interfaces <- interfaces_used;
+        };
+        val malformed <- provider_boundary_error(interfaces, spellings, prefix);
+        if (malformed != 0:UInt32) { report(malformed); return Rejected; };
+        ref target_layouts = make ABITypeLayouts(host_layout_entries(), make ABITypeLayout { size <- 0:UInt64; alignment <- 0:UInt64 });
+        if (provider_record_layout_needed(interfaces, interfaces_used)) {
+            own handle layout:ProviderLayout <- make own handle ProviderLayout();
+            if (measure_provider_types(layout, target_layouts) == 0:UInt64) {
+                report(2:UInt32);
+                return Rejected
+            }
+        };
+        ref header = make StringBuilder();
+        ref stubs = make StringBuilder();
+        if (!render_provider_pair(header, stubs, target_layouts, visits, keys, spellings, interfaces, prefix)) {
+            report(2:UInt32);
+            return Rejected;
+        };
+        return publish_rendered_providers(report, directory, make String(header), make String(stubs));
+    } catch (error:const ProviderLayoutException) {
+        report(if (error.status == 4:UInt8) { 4:UInt32 } else { 2:UInt32 });
+        return Rejected;
+    } catch (error:const OutOfMemoryError) {
+        report(4:UInt32);
+        return Rejected;
+    }
+}
+
+proc write_providers(visits:const vector[VisitSlot, VisitId] in G, keys:const SourceBytes in G, spellings:const SourceBytes in G,
+                     interfaces:const ModuleInterfaces in G, visits_used:UInt64, keys_used:UInt64,
+                     spellings_used:UInt64, interfaces_used:UInt64, handle directory:Path in P,
+                     handle diagnostic:DiagnosticDestination in D)
+    -> CompilerStatus where {const owner G, const owner P, owner D} {
+    return render_providers(visits, keys, spellings, interfaces, visits_used, keys_used, spellings_used,
+        interfaces_used, directory) (code) => { report_provider_error(diagnostic, code); continue; };
+}
+
+func fresh_graph(graph_budget:UInt64, string_limit:UInt64) -> own region :GraphRoot {
+    return make region(workspace_limit(graph_budget) -> max_backing_size) preparing:GraphRoot {
+        const ref initial_bytes = make SourceBytes(0:UInt64, 0:UInt8) in preparing;
+        const ref initial_entries = make StringEntries(0:UInt64, raw) in preparing;
+        const ref initial_buckets = make StringBuckets(0:UInt64, no_string()) in preparing;
+        strings = make StringTable in (preparing:StringTableStore { noreuse as reuser }) {
+            bytes = initial_bytes;
+            entries = initial_entries;
+            buckets = initial_buckets;
+            used <- 0:UInt64; count <- 0:UInt64; limit <- string_limit
+        };
+        const ref empty = make VectorCells[VisitSlot, VisitId](0:UInt64, raw) in preparing;
+        const ref path_slots = make PathVisits(0:UInt64, no_visit()) in preparing;
+        index = make ModuleIndex in (preparing:ModuleIndexStore { noreuse as reuser }) {
+            by_string = path_slots;
+            path_extent = make SavedExtent { span = path_slots:raw ptr void in preparing };
+            visits = make vector[VisitSlot, VisitId] in (preparing:VectorStore { noreuse as reuser }) {
+                cells = empty;
+                extent = make SavedExtent { span = empty:raw ptr void in preparing };
+                length <- 0:UInt64
+            };
+            next_revision <- first_source_revision();
+        };
+        packages = make PackageInputs {
+            roots = make PackageSourceRoots(0:UInt64, make PackageSourceRoot {
+                path_first <- 0:UInt64; path_past <- 0:UInt64
+            });
+            host_module = make SourceBytes(0:UInt64, 0:UInt8);
+            host_path_module = make SourceBytes(0:UInt64, 0:UInt8);
+            path_component_module = make SourceBytes(0:UInt64, 0:UInt8);
+            runtime_module = make SourceBytes(0:UInt64, 0:UInt8);
+            managed_vector_module = make SourceBytes(0:UInt64, 0:UInt8);
+            reuse_module = make SourceBytes(0:UInt64, 0:UInt8);
+            reuse_module_id <- no_node();
+            used <- 0:UInt64;
+            project_first <- 0:UInt64; project_past <- 0:UInt64;
+            repository_first <- 0:UInt64; repository_past <- 0:UInt64;
+            stable_branch_first <- 0:UInt64; stable_branch_past <- 0:UInt64;
+            root_checked <- false; ready <- false
+        };
+        published = make ModulePublications {
+            exports = make ModuleExports(0:UInt64, make ModuleExport {
+                module_first <- 0:UInt64; module_past <- 0:UInt64; name_first <- 0:UInt64; name_past <- 0:UInt64;
+                identity <- 0:UInt64; kind <- 0:UInt8; checked <- 0:UInt8; publishing_module <- 0:UInt64; origin_module <- 0:UInt64;
+                owner_module <- 0:UInt64; owner_identity <- 0:UInt64; shape <- 0:UInt8;
+            });
+            defaults = make DefaultExportRefs(0:UInt64, make DefaultExportRef {
+                public_row <- (no_node()):ExportRow; nature <- OrdinaryResource;
+                members <- make DefaultMemberRange {
+                    first_ordinal <- 0:UInt64; past_ordinal <- 0:UInt64; first_byte <- 0:UInt64; past_byte <- 0:UInt64
+                }
+            });
+            interfaces = make ModuleInterfaces(0:UInt64, make ModuleInterfaceRow {
+                object_words <- 0:UInt64; object_offset <- 0:UInt64; declared_c <- false;
+                backed <- make BackedLayout { size32 <- 0:UInt64; align32 <- 0:UInt64; offset32 <- 0:UInt64;
+                    size64 <- 0:UInt64; align64 <- 0:UInt64; offset64 <- 0:UInt64 };
+                defining_module <- 0:UInt64; declaration <- 0:UInt64; entry_count <- 0:UInt64; owner_count <- 0:UInt64;
+                interface_kind <- 0:UInt8; result_kind <- 0:UInt8; element_kind <- 0:UInt8; array_index_kind <- 0:UInt8; value_kind <- 0:UInt8;
+                type_module <- 0:UInt64; type_identity <- 0:UInt64; owner_role <- no_node();
+                target_readonly <- 0:UInt8; owner_readonly <- 0:UInt8; has_here <- 0:UInt8; failure_checked <- 0:UInt8;
+                failure_module <- 0:UInt64; failure_identity <- 0:UInt64; name_first <- 0:UInt64; name_past <- 0:UInt64;
+                enum_code <- 0:UInt64; native_function <- no_node(); callable_kind <- NoCallableKind; forwarding <- false;
+                native_reception <- 0:UInt8;
+                native_passes_owner <- 0:UInt8;
+                membership <- UnprovedMembership;
+                payload <- make NoInterfacePayload {}; aggregate_storage <- UnprovedAggregate;
+                exception_schema <- OrdinarySchema; field_mode <- ValueFormal;
+                scalar_object_body <- false; scalar_source_body <- false; array_read_completion <- NoArrayRead; source_numeric_fault <- false; source_writer <- NoSourceWriter; object_view <- make NoCallableObjectView {};
+                array_slot_checked <- false; slot_target_invariant <- false; source_allocates <- false;
+                closed_member_parameter <- false; regional_owner_required <- false; storage_locator <- false; placement_signature <- false; no_user_nominal_exit <- false;
+                symbol_needs_first <- 0:UInt64; symbol_needs_count <- 0:UInt64;
+                first_receiver_method <- no_node();
+                array_slot_failures <- make ByteArrayFailures {
+                    bounds <- false; out_of_memory <- false; region_capacity <- false; invalid_capacity <- false
+                }
+            });
+            relative_exports = make RelativeExports(0:UInt64, make RelativeExport {
+                receiving <- no_node(); defining <- no_node()
+            });
+            relative_export_used <- 0:UInt64;
+            export_used <- 0:UInt64;
+            default_used <- 0:UInt64;
+            interface_used <- 0:UInt64;
+            first_startup_procedure <- no_node();
+        };
+        objects = make ObjectPublications {
+            commands = make NativeCommands(0:UInt64,
+                make NativeCommand { opcode <- 0:UInt8; a <- 0:UInt64; b <- 0:UInt64; c <- 0:UInt64; d <- 0:UInt64; });
+            units = make NativeUnitRows(0:UInt64, make NativeUnitRow {
+                command_first <- 0:UInt64; command_past <- 0:UInt64; literal_first <- 0:UInt64; literal_past <- 0:UInt64;
+                name_first <- 0:UInt64; name_past <- 0:UInt64; source_size <- 0:UInt64; labels <- 0:UInt64; slots <- 0:UInt64;
+            });
+            literals = make NativeLiteralRanges(0:UInt64, make NativeLiteralRange { first <- 0:UInt64; past <- 0:UInt64; });
+            dbmr_schemas = make DbmrSchemaIds(0:UInt64, no_node());
+            dbmr_schema_used <- 0:UInt64;
+            imported_selections = make ImportedSelectionUses(0:UInt64, make ImportedSelectionUse {
+                caller <- no_node(); entry <- no_node(); module <- 0:UInt64; export_row <- no_node();
+                line <- 0:UInt64; column <- 0:UInt64; source_relative <- false
+            });
+            imported_selection_used <- 0:UInt64;
+            initializers = make NativeInitializers(0:UInt64, make NativeInitializer {
+                ordinal <- no_node(); retained <- false; actor_outcomes <- false; command_only <- false;
+                fragments <- no_node(); frame_words <- 0:UInt64
+            });
+            methods = make GenericMethodEntries(0:UInt64, make GenericMethodEntry {
+                    key <- make GenericMethodKey {
+                        interface_row <- no_node(); argument_first <- 0:UInt64; argument_past <- 0:UInt64
+                    };
+                    ordinal <- no_node(); allocation <- no_node(); may_use_incoming_policy <- true; fields_first <- 0:UInt64; fields_past <- 0:UInt64;
+                    claims_first <- 0:UInt64; claims_past <- 0:UInt64
+            });
+            method_fields = make GenericBodyOperations(0:UInt64, make NoGenericOperation {});
+            method_arguments = make TypeKeys(0:UInt64, make TypeKey {
+                category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
+            });
+            command_used <- 0:UInt64;
+            unit_used <- 0:UInt64;
+            literal_used <- 0:UInt64;
+            function_used <- 0:UInt64;
+            initializer_used <- 0:UInt64;
+            method_used <- 0:UInt64;
+            method_fields_used <- 0:UInt64;
+            method_arguments_used <- 0:UInt64;
+            host_launch_paths <- 0:UInt64;
+            hosted_project_first <- 0:UInt64;
+            hosted_project_past <- 0:UInt64;
+        }
+    };
+}
+
+proc traverse_graph(handle opened:SourceRevision in S, handle canonical:PathOwner in A,
+    handle diagnostic:DiagnosticDestination in D, purpose:GraphPurpose,
+    no_bounds_checks:bool, lexical_ptr_bits:UInt64,
+    builtin_spellings:const SourceBytes in B, builtins:const ModuleExports in B, nodes:ExprNodes in F,
+    result:const FrontendResult in P, ready:bool, settings:const CompilerSettings in V, identity_text:const SourceBytes in I, repository_past:UInt64,
+    workspaces:const VisitWorkspacePlans in W, strings:StringTable in G, index:ModuleIndex in G,
+    packages:PackageInputs in G, published:ModulePublications in G, objects:ObjectPublications in G)
+    -> CompilerStatus where {const owner S, const owner A, owner D, const owner B, owner F, const owner P, const owner V, const owner I, const owner W, owner G} {
+    ref run = make DiagnosticRuns(1:UInt64, make DiagnosticRun {
+        limit <- settings.max_diagnostics; retained <- 0:UInt64; package_input_failure <- no_node(); outstanding <- false
+    }) in G;
+    if (repository_past != 0:UInt64) {
+        val repository <- intern_string(strings, identity_text, 0:UInt64, repository_past);
+        val branch <- intern_string(strings, identity_text, repository_past, identity_text.size);
+        ref url = make StringSpan { first <- 0:UInt64; past <- 0:UInt64 };
+        ref stable_branch = make StringSpan { first <- 0:UInt64; past <- 0:UInt64 };
+        if (!string_span(strings, repository, url) || !string_span(strings, branch, stable_branch)) {
+            report_scratch_error(diagnostic, 3:UInt32);
+            return ScratchFailed
+        };
+        packages.repository_first <- url.first;
+        packages.repository_past <- url.past;
+        packages.stable_branch_first <- stable_branch.first;
+        packages.stable_branch_past <- stable_branch.past
+    };
+    val compiled <- compile_graph(opened, canonical, diagnostic, purpose, no_bounds_checks,
+        lexical_ptr_bits, builtin_spellings, builtins, nodes, result, ready, settings, workspaces,
+        strings, index, packages, published, objects, run);
+    if (compiled != Complete) {
+        if (compiled == Rejected && run[0:UInt64].outstanding) return DiagnosticsIncomplete;
+        return compiled
+    };
+    const ref bytes = strings.bytes;
+    const val byte_count <- strings.used;
+    return complete_graph_profile(diagnostic, index.visits, bytes, index.visits.length, byte_count,
+                                  published.interface_used, run)
+}
+
+export proc check_declarations(handle input:Path in A, handle diagnostic:DiagnosticDestination in D,
+                                graph_capacity:UInt64, string_limit:UInt64, no_bounds_checks:bool, lexical_ptr_bits:UInt64,
+                 identity_text:const SourceBytes in I, repository_past:UInt64,
+                 builtin_spellings:const SourceBytes in B, builtins:const ModuleExports in B)
+    -> CompilerStatus where {const owner A, const owner B, const owner I, owner D} {
+    try {
+        own handle opened:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(opened, input);
+        own handle canonical:PathOwner <- make own handle PathOwner();
+        ref workspaces = make VisitWorkspacePlans(1:UInt64, make VisitWorkspacePlan {
+            plan <- make ModuleWorkspacePlan {
+                source <- make SourceScratchPlan {
+                    token_count <- 0:UInt64; node_capacity <- 0:UInt64; syntax_capacity <- 0:UInt64;
+                    dependency_capacity <- 0:UInt64
+                };
+                commands <- 0:UInt64;
+            };
+            source_size <- 0:UInt64;
+        });
+        val planned <- prepare_command_read(input, opened, canonical, diagnostic, Declarations, workspaces);
+        if (planned != Complete) return planned;
+        ref nodes = make ExprNodes(workspaces[0:UInt64].plan.source.syntax_capacity, make Vacant {});
+        ref result = make FrontendResult {
+            scan <- make ScanResult { used <- 0:UInt64; next <- 0:UInt64; complete <- false; invalid_source <- false; };
+            tree <- make ParseResult {
+                revision <- first_source_revision(); next <- 0:UInt64; used <- 0:UInt64; root <- no_node(); diagnostic <- 0:UInt8;
+                supplied_here <- false; case_control <- false;
+                reports <- 0:UInt64; lexical_reports <- 0:UInt64; exhausted <- false;
+            };
+            diagnostic_first <- no_node(); diagnostic_past <- no_node();
+        };
+        ref settings = make CompilerSettings {
+            graph_capacity <- graph_capacity; string_table_cap <- string_limit;
+            max_diagnostics <- diagnostic_limit(diagnostic);
+            lexical_ptr_bits <- lexical_ptr_bits; no_bounds_checks <- no_bounds_checks
+        };
+        val read <- read_command(opened, canonical, diagnostic, nodes, result,
+            workspaces[0:UInt64].plan.source.token_count, settings);
+        if (read == ScratchFailed) return read;
+
+        own region graph:GraphRoot <- fresh_graph(settings.graph_capacity, settings.string_table_cap);
+        val status <- traverse_graph(opened, canonical, diagnostic, Declarations, no_bounds_checks, lexical_ptr_bits,
+            builtin_spellings, builtins, nodes, result, read == Complete, settings, identity_text, repository_past, workspaces,
+            graph.strings, graph.index, graph.packages, graph.published, graph.objects);
+        return status
+    } catch (error:const SourceOpenException) {
+        report_source_open_error(diagnostic, error.os_error);
+        return SourceOpenFailed;
+    } catch (error:const PathStorageException) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    } catch (error:const RegionCapacityExceededError) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    } catch (error:const OutOfMemoryError) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    }
+}
+
+export proc compile_object(handle input:Path in A, handle output:Path in Z,
+                           handle diagnostic:DiagnosticDestination in D,
+                           graph_capacity:UInt64, string_limit:UInt64, no_bounds_checks:bool, lexical_ptr_bits:UInt64,
+                 identity_text:const SourceBytes in I, repository_past:UInt64,
+                 builtin_spellings:const SourceBytes in B, builtins:const ModuleExports in B) -> CompilerStatus
+    where {const owner A, const owner Z, const owner B, const owner I, owner D} {
+    try {
+        own handle opened:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(opened, input);
+        own handle canonical:PathOwner <- make own handle PathOwner();
+        ref workspaces = make VisitWorkspacePlans(1:UInt64, make VisitWorkspacePlan {
+            plan <- make ModuleWorkspacePlan {
+                source <- make SourceScratchPlan {
+                    token_count <- 0:UInt64; node_capacity <- 0:UInt64; syntax_capacity <- 0:UInt64;
+                    dependency_capacity <- 0:UInt64
+                };
+                commands <- 0:UInt64;
+            };
+            source_size <- 0:UInt64;
+        });
+        val planned <- prepare_command_read(input, opened, canonical, diagnostic, NativeObject, workspaces);
+        if (planned != Complete) return planned;
+        ref nodes = make ExprNodes(workspaces[0:UInt64].plan.source.syntax_capacity, make Vacant {});
+        ref result = make FrontendResult {
+            scan <- make ScanResult { used <- 0:UInt64; next <- 0:UInt64; complete <- false; invalid_source <- false; };
+            tree <- make ParseResult {
+                revision <- first_source_revision(); next <- 0:UInt64; used <- 0:UInt64; root <- no_node(); diagnostic <- 0:UInt8;
+                supplied_here <- false; case_control <- false;
+                reports <- 0:UInt64; lexical_reports <- 0:UInt64; exhausted <- false;
+            };
+            diagnostic_first <- no_node(); diagnostic_past <- no_node();
+        };
+        ref settings = make CompilerSettings {
+            graph_capacity <- graph_capacity; string_table_cap <- string_limit;
+            max_diagnostics <- diagnostic_limit(diagnostic);
+            lexical_ptr_bits <- lexical_ptr_bits; no_bounds_checks <- no_bounds_checks
+        };
+        val read <- read_command(opened, canonical, diagnostic, nodes, result,
+            workspaces[0:UInt64].plan.source.token_count, settings);
+        if (read == ScratchFailed) return read;
+
+        own region graph:GraphRoot <- fresh_graph(settings.graph_capacity, settings.string_table_cap);
+        val status <- traverse_graph(opened, canonical, diagnostic, NativeObject, no_bounds_checks, lexical_ptr_bits,
+            builtin_spellings, builtins, nodes, result, read == Complete, settings, identity_text, repository_past, workspaces,
+            graph.strings, graph.index, graph.packages, graph.published, graph.objects);
+        if (status != Complete) return status;
+        const ref objects = graph.objects;
+        const ref keys = graph.strings.bytes;
+        val key_count <- graph.strings.used;
+        return write_object(objects.commands, objects.units, objects.literals, keys, keys,
+            objects.command_used, objects.unit_used, objects.literal_used, key_count, key_count,
+            objects.function_used, output, diagnostic)
+    } catch (error:const SourceOpenException) {
+        report_source_open_error(diagnostic, error.os_error);
+        return SourceOpenFailed;
+    } catch (error:const PathStorageException) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    } catch (error:const RegionCapacityExceededError) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    } catch (error:const OutOfMemoryError) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    }
+}
+
+export proc compile_providers(handle input:Path in A, handle directory:Path in P, handle diagnostic:DiagnosticDestination in D,
+                              graph_capacity:UInt64, string_limit:UInt64, no_bounds_checks:bool, lexical_ptr_bits:UInt64,
+                 identity_text:const SourceBytes in I, repository_past:UInt64,
+                 builtin_spellings:const SourceBytes in B, builtins:const ModuleExports in B)
+    -> CompilerStatus where {const owner A, const owner P, const owner B, const owner I, owner D} {
+    try {
+        own handle opened:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(opened, input);
+        own handle canonical:PathOwner <- make own handle PathOwner();
+        ref workspaces = make VisitWorkspacePlans(1:UInt64, make VisitWorkspacePlan {
+            plan <- make ModuleWorkspacePlan {
+                source <- make SourceScratchPlan {
+                    token_count <- 0:UInt64; node_capacity <- 0:UInt64; syntax_capacity <- 0:UInt64;
+                    dependency_capacity <- 0:UInt64
+                };
+                commands <- 0:UInt64;
+            };
+            source_size <- 0:UInt64;
+        });
+        val planned <- prepare_command_read(input, opened, canonical, diagnostic, ProviderDeclarations, workspaces);
+        if (planned != Complete) return planned;
+        ref nodes = make ExprNodes(workspaces[0:UInt64].plan.source.syntax_capacity, make Vacant {});
+        ref result = make FrontendResult {
+            scan <- make ScanResult { used <- 0:UInt64; next <- 0:UInt64; complete <- false; invalid_source <- false; };
+            tree <- make ParseResult {
+                revision <- first_source_revision(); next <- 0:UInt64; used <- 0:UInt64; root <- no_node(); diagnostic <- 0:UInt8;
+                supplied_here <- false; case_control <- false;
+                reports <- 0:UInt64; lexical_reports <- 0:UInt64; exhausted <- false;
+            };
+            diagnostic_first <- no_node(); diagnostic_past <- no_node();
+        };
+        ref settings = make CompilerSettings {
+            graph_capacity <- graph_capacity; string_table_cap <- string_limit;
+            max_diagnostics <- diagnostic_limit(diagnostic);
+            lexical_ptr_bits <- lexical_ptr_bits; no_bounds_checks <- no_bounds_checks
+        };
+        val read <- read_command(opened, canonical, diagnostic, nodes, result,
+            workspaces[0:UInt64].plan.source.token_count, settings);
+        if (read == ScratchFailed) return read;
+
+        own region graph:GraphRoot <- fresh_graph(settings.graph_capacity, settings.string_table_cap);
+        val status <- traverse_graph(opened, canonical, diagnostic, ProviderDeclarations, no_bounds_checks, lexical_ptr_bits,
+            builtin_spellings, builtins, nodes, result, read == Complete, settings, identity_text, repository_past, workspaces,
+            graph.strings, graph.index, graph.packages, graph.published, graph.objects);
+        if (status != Complete) return status;
+        const ref keys = graph.strings.bytes;
+        val key_count <- graph.strings.used;
+        return write_providers(graph.index.visits, keys, keys, graph.published.interfaces,
+            graph.index.visits.length, key_count, key_count, graph.published.interface_used, directory, diagnostic)
+    } catch (error:const SourceOpenException) {
+        report_source_open_error(diagnostic, error.os_error);
+        return SourceOpenFailed;
+    } catch (error:const PathStorageException) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    } catch (error:const RegionCapacityExceededError) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    } catch (error:const OutOfMemoryError) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    }
+}
+
+proc write_hosted(commands:const NativeCommands in G, units:const NativeUnitRows in G,
+                  literals:const NativeLiteralRanges in G, spellings:const SourceBytes in G,
+                  names:const SourceBytes in G, visits:const vector[VisitSlot, VisitId] in G, interfaces:const ModuleInterfaces in G,
+                  command_count:UInt64, unit_count:UInt64, literal_count:UInt64, spelling_size:UInt64, name_size:UInt64,
+                  functions:UInt64, visit_count:UInt64, interface_count:UInt64, handle output:Path in Z,
+                  handle directory:Path in P, handle capture:HostLaunchCapture in L,
+                  handle diagnostic:DiagnosticDestination in D, paths:UInt64,
+                  project_first:UInt64, project_past:UInt64) -> CompilerStatus
+    where {const owner G, const owner Z, const owner P, owner L, owner D} {
+    val status <- write_object(commands, units, literals, spellings, names, command_count,
+        unit_count, literal_count, spelling_size, name_size, functions, output, diagnostic);
+    if (status != Complete) return status;
+    val providers <- write_providers(visits, names, spellings, interfaces, visit_count, name_size, spelling_size,
+        interface_count, directory, diagnostic);
+    if (providers != Complete || paths == 0:UInt64) return providers;
+    ref key = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 };
+    if ((paths / 4:UInt64 % 2:UInt64 != 0:UInt64 || paths / 16:UInt64 % 2:UInt64 != 0:UInt64) &&
+        !checked_module_key(visits, visit_count, name_size, 1:UInt64, key)) return ScratchFailed;
+    if (stage_host_launch(capture, names, key.first, key.past, project_first, project_past, paths) != 0:UInt64) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed
+    };
+    return Complete
+}
+
+export proc compile_hosted(handle input:Path in A, handle output:Path in Z,
+                           handle directory:Path in P, handle capture:HostLaunchCapture in L,
+                           handle diagnostic:DiagnosticDestination in D,
+                           graph_capacity:UInt64, string_limit:UInt64, no_bounds_checks:bool, lexical_ptr_bits:UInt64,
+                           identity_text:const SourceBytes in I, repository_past:UInt64,
+                 builtin_spellings:const SourceBytes in B, builtins:const ModuleExports in B) -> CompilerStatus
+    where {const owner A, const owner Z, const owner P, const owner B, const owner I, owner L, owner D} {
+    try {
+        own handle opened:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(opened, input);
+        own handle canonical:PathOwner <- make own handle PathOwner();
+        ref workspaces = make VisitWorkspacePlans(1:UInt64, make VisitWorkspacePlan {
+            plan <- make ModuleWorkspacePlan {
+                source <- make SourceScratchPlan {
+                    token_count <- 0:UInt64; node_capacity <- 0:UInt64; syntax_capacity <- 0:UInt64;
+                    dependency_capacity <- 0:UInt64
+                };
+                commands <- 0:UInt64;
+            };
+            source_size <- 0:UInt64;
+        });
+        val planned <- prepare_command_read(input, opened, canonical, diagnostic, HostedRun, workspaces);
+        if (planned != Complete) return planned;
+        ref nodes = make ExprNodes(workspaces[0:UInt64].plan.source.syntax_capacity, make Vacant {});
+        ref result = make FrontendResult {
+            scan <- make ScanResult { used <- 0:UInt64; next <- 0:UInt64; complete <- false; invalid_source <- false; };
+            tree <- make ParseResult {
+                revision <- first_source_revision(); next <- 0:UInt64; used <- 0:UInt64; root <- no_node(); diagnostic <- 0:UInt8;
+                supplied_here <- false; case_control <- false;
+                reports <- 0:UInt64; lexical_reports <- 0:UInt64; exhausted <- false;
+            };
+            diagnostic_first <- no_node(); diagnostic_past <- no_node();
+        };
+        ref settings = make CompilerSettings {
+            graph_capacity <- graph_capacity; string_table_cap <- string_limit;
+            max_diagnostics <- diagnostic_limit(diagnostic);
+            lexical_ptr_bits <- lexical_ptr_bits; no_bounds_checks <- no_bounds_checks
+        };
+        val read <- read_command(opened, canonical, diagnostic, nodes, result,
+            workspaces[0:UInt64].plan.source.token_count, settings);
+        if (read == ScratchFailed) return read;
+
+        own region graph:GraphRoot <- fresh_graph(settings.graph_capacity, settings.string_table_cap);
+        val status <- traverse_graph(opened, canonical, diagnostic, HostedRun, no_bounds_checks, lexical_ptr_bits,
+            builtin_spellings, builtins, nodes, result, read == Complete, settings, identity_text, repository_past, workspaces,
+            graph.strings, graph.index, graph.packages, graph.published, graph.objects);
+        if (status != Complete) return status;
+        const ref objects = graph.objects;
+        const ref keys = graph.strings.bytes;
+        val key_count <- graph.strings.used;
+        return write_hosted(objects.commands, objects.units, objects.literals, keys, keys,
+            graph.index.visits, graph.published.interfaces, objects.command_used, objects.unit_used,
+            objects.literal_used, key_count, key_count, objects.function_used, graph.index.visits.length,
+            graph.published.interface_used, output, directory, capture, diagnostic, objects.host_launch_paths,
+            objects.hosted_project_first, objects.hosted_project_past)
+    } catch (error:const SourceOpenException) {
+        report_source_open_error(diagnostic, error.os_error);
+        return SourceOpenFailed;
+    } catch (error:const PathStorageException) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    } catch (error:const RegionCapacityExceededError) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    } catch (error:const OutOfMemoryError) {
+        report_scratch_error(diagnostic, 3:UInt32);
+        return ScratchFailed;
+    }
+}

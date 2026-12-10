@@ -1,0 +1,343 @@
+using "./../syntax/ParserStorage.cod" no_node;
+using "./InitializationFlow.cod" { InitializationOperations, InitializationIndices };
+using "./InitializationFlow.cod" FlowFlagWrite { KeepFlags, SetFlag, CopyFlag, UnknownFailure };
+
+export data InitializationState {
+    operation:UInt64,
+    history:UInt64,
+    previous:UInt64,
+    first:UInt64,
+    second:UInt64,
+}
+export array InitializationStates[UInt64]:InitializationState;
+
+export data InitializationFlag {
+    previous:UInt64,
+    slot:UInt64,
+    value:UInt64,
+}
+export array InitializationFlags[UInt64]:InitializationFlag;
+
+export data InitializationControlResult {
+    states:UInt64,
+    flags:UInt64,
+    exhausted:bool,
+}
+
+# The flag vocabulary is local to an activation. A word records the
+# incoming slots needed at one operation. The pending word is used only
+# while completing demand, before any reachable state is discovered.
+data FlagDemand {
+    first_slot:UInt64,
+    slot_count:UInt64,
+    incoming:UInt64,
+    pending:UInt64,
+}
+array FlagDemands[UInt64]:FlagDemand
+
+func flag_word_width() -> UInt64 { return 64:UInt64 }
+
+func reads_flag(operations:const InitializationOperations in O, at:UInt64) -> bool
+    where {const owner O} {
+    return operations[at].second != no_node() && operations[at].known_guard == no_node() &&
+        operations[at].guard_slot != no_node()
+}
+
+func add_flag_slot(demands:FlagDemands in D, slots:InitializationIndices in D,
+    activation:UInt64, slot:UInt64) -> void where {owner D} {
+    val count <- demands[activation].slot_count;
+    if (slot == no_node() || count == no_node()) return;
+    val first <- demands[activation].first_slot;
+    for (index in first .. first + count) {
+        if (slots[index] == slot) return
+    };
+    if (count == flag_word_width()) {
+        demands[activation].slot_count <- no_node();
+        return
+    };
+    slots[first + count] <- slot;
+    (demands[activation].slot_count <- count + 1:UInt64):void
+}
+
+func collect_flag_slots(operations:const InitializationOperations in O,
+    demands:FlagDemands in D, slots:InitializationIndices in D) -> void where {const owner O, owner D} {
+    val activation <- no_node();
+    val past <- 0:UInt64;
+    val frame <- no_node();
+    for (at in 0:UInt64 .. operations.size) {
+        frame <- operations[at].activation;
+        if (frame != no_node()) {
+            if (activation != frame) {
+                if (activation != no_node() && demands[activation].slot_count != no_node()) {
+                    (past <- past + demands[activation].slot_count):void
+                };
+                activation <- frame;
+                (demands[frame].first_slot <- past):void
+            };
+            if (reads_flag(operations, at))
+                { add_flag_slot(demands, slots, frame, operations[at].guard_slot) };
+            if (operations[at].writes == CopyFlag)
+                { add_flag_slot(demands, slots, frame, operations[at].write_input) }
+        }
+    }
+}
+
+func flag_before_write(operations:const InitializationOperations in O, at:UInt64, slot:UInt64)
+    -> UInt64 where {const owner O} {
+    if (operations[at].writes == KeepFlags || operations[at].write_slot != slot) return slot;
+    if (operations[at].writes == CopyFlag) return operations[at].write_input;
+    return no_node()
+}
+
+func demand_flag(operations:const InitializationOperations in O, powers:const InitializationIndices in B,
+    demands:FlagDemands in D, slots:const InitializationIndices in D, work:InitializationIndices in W,
+    head:UInt64 in W, at:UInt64, after:UInt64) -> void where {const owner O, const owner B, owner D, owner W} {
+    val frame <- operations[at].activation;
+    val first <- demands[at].first_slot;
+    if (first == no_node()) return;
+    val slot <- flag_before_write(operations, at, after);
+    if (slot == no_node()) return;
+    val bit <- 0:UInt64;
+    for (index in 0:UInt64 .. demands[frame].slot_count) {
+        if (slots[first + index] == slot) {
+            bit <- powers[index];
+            if ((demands[at].incoming / bit) % 2:UInt64 == 0:UInt64) {
+                demands[at].incoming <- demands[at].incoming + bit;
+                if (demands[at].pending == 0:UInt64) {
+                    work[at] <- head;
+                    (head <- at):void
+                };
+                (demands[at].pending <- demands[at].pending + bit):void
+            };
+            return
+        }
+    }
+}
+
+func index_operation_predecessor(heads:InitializationIndices in D, next:InitializationIndices in D,
+    edge:UInt64, target:UInt64) -> void where {owner D} {
+    if (target != no_node()) {
+        next[edge] <- heads[target];
+        (heads[target] <- edge):void
+    }
+}
+
+func demand_predecessors(operations:const InitializationOperations in O, powers:const InitializationIndices in B,
+    previous:const InitializationIndices in B, demands:FlagDemands in D, slots:const InitializationIndices in D,
+    work:InitializationIndices in W, head:UInt64 in W, first_edge:UInt64, slot:UInt64) -> void
+    where {const owner O, const owner B, owner D, owner W} {
+    val edge <- first_edge;
+    for (unused in 0:UInt64 .. previous.size) {
+        if (edge == no_node()) return;
+        demand_flag(operations, powers, demands, slots, work, head, edge / 2:UInt64, slot);
+        (edge <- previous[edge]):void
+    }
+}
+
+# Every enqueued operation adds at least one incoming flag. Copying a
+# completion substitutes the source only when the destination is needed.
+func complete_flag_demand(operations:const InitializationOperations in O,
+    demands:FlagDemands in D, slots:InitializationIndices in D) -> bool where {const owner O, owner D} {
+    val used <- operations.size;
+    collect_flag_slots(operations, demands, slots);
+    ref powers = make InitializationIndices(flag_word_width(), 1:UInt64);
+    for (index in 1:UInt64 .. powers.size) { (powers[index] <- powers[index - 1:UInt64] * 2:UInt64):void };
+    ref pred_heads = make InitializationIndices(used, no_node());
+    ref pred_next = make InitializationIndices(used * 2:UInt64, no_node());
+    ref work = make InitializationIndices(used, no_node());
+    ref head = make UInt64 { no_node() };
+    val frame <- no_node();
+    for (at in 0:UInt64 .. used) {
+        frame <- operations[at].activation;
+        if (frame != no_node() && demands[frame].slot_count != no_node()) {
+            demands[at].first_slot <- demands[frame].first_slot;
+            index_operation_predecessor(pred_heads, pred_next, at * 2:UInt64, operations[at].first);
+            index_operation_predecessor(pred_heads, pred_next, at * 2:UInt64 + 1:UInt64, operations[at].second);
+            if (reads_flag(operations, at)) {
+                demand_flag(operations, powers, demands, slots, work, head, at, operations[at].guard_slot)
+            }
+        }
+    };
+    val at <- no_node();
+    val needs <- 0:UInt64;
+    val first <- no_node();
+    for (unused in 0:UInt64 .. used * flag_word_width()) {
+        if (head == no_node()) return true;
+        at <- head;
+        head <- work[at];
+        needs <- demands[at].pending;
+        demands[at].pending <- 0:UInt64;
+        first <- demands[at].first_slot;
+        frame <- operations[at].activation;
+        for (index in 0:UInt64 .. demands[frame].slot_count) {
+            if (needs % 2:UInt64 != 0:UInt64) {
+                demand_predecessors(operations, powers, pred_next, demands, slots, work, head, pred_heads[at],
+                    slots[first + index])
+            };
+            (needs <- needs / 2:UInt64):void
+        }
+    };
+    return head == no_node()
+}
+
+func flag_value(flags:const InitializationFlags in F, history:UInt64, slot:UInt64) -> UInt64 where {const owner F} {
+    val update <- history;
+    for (unused in 0:UInt64 .. flags.size) {
+        if (update == no_node()) return no_node();
+        if (flags[update].slot == slot) return flags[update].value;
+        update <- flags[update].previous;
+    };
+    return no_node()
+}
+
+func matching_flags(flags:const InitializationFlags in F, first:UInt64, second:UInt64) -> bool where {const owner F} {
+    val update <- first;
+    val slot <- no_node();
+    for (unused in 0:UInt64 .. flags.size) {
+        if (update == no_node() || update == second) return true;
+        slot <- flags[update].slot;
+        if (flag_value(flags, first, slot) != flag_value(flags, second, slot)) return false;
+        update <- flags[update].previous;
+    };
+    return update == no_node() || update == second
+}
+
+func same_flags(flags:const InitializationFlags in F, first:UInt64, second:UInt64) -> bool where {const owner F} {
+    return first == second ||
+        (matching_flags(flags, first, second) && matching_flags(flags, second, first))
+}
+
+func required_flags_match(flags:const InitializationFlags in F, first:UInt64, second:UInt64,
+    slots:const InitializationIndices in D, base:UInt64, mask:UInt64) -> bool
+    where {const owner F, const owner D} {
+    if (first == second) return true;
+    if (base == no_node()) return same_flags(flags, first, second);
+    val needs <- mask;
+    val slot <- no_node();
+    for (index in 0:UInt64 .. flag_word_width()) {
+        if (needs == 0:UInt64) return true;
+        if (needs % 2:UInt64 != 0:UInt64) {
+            slot <- slots[base + index];
+            if (flag_value(flags, first, slot) != flag_value(flags, second, slot)) return false
+        };
+        needs <- needs / 2:UInt64
+    };
+    return true
+}
+
+func unknown_failure_category() -> UInt64 { return no_node() - 1:UInt64; }
+
+func append_flag(flags:InitializationFlags in F, result:InitializationControlResult in F, history:UInt64,
+                 slot:UInt64, value:UInt64) -> UInt64 where {owner F} {
+    if (flag_value(flags, history, slot) == value) return history;
+    val next <- result.flags;
+    if (next >= flags.size) {
+        result.exhausted <- true;
+        return no_node()
+    };
+    flags[next].previous <- history;
+    flags[next].slot <- slot;
+    flags[next].value <- value;
+    result.flags <- next + 1:UInt64;
+    return next
+}
+
+func existing_state(states:const InitializationStates in F, flags:const InitializationFlags in H,
+    slots:const InitializationIndices in D, base:UInt64, mask:UInt64,
+    head:UInt64, used:UInt64, history:UInt64) -> UInt64 where {const owner F, const owner H, const owner D} {
+    val state <- head;
+    for (unused in 0:UInt64 .. used) {
+        if (state == no_node()) return no_node();
+        if (required_flags_match(flags, states[state].history, history, slots, base, mask)) return state;
+        state <- states[state].previous;
+    };
+    return no_node()
+}
+
+func state_for(states:InitializationStates in F, flags:const InitializationFlags in H,
+               heads:InitializationIndices in F, result:InitializationControlResult in F,
+    demands:const FlagDemands in D, slots:const InitializationIndices in D,
+    operation:UInt64, history:UInt64) -> UInt64 where {owner F, const owner H, const owner D} {
+    val existing <- existing_state(states, flags, slots, demands[operation].first_slot,
+        demands[operation].incoming, heads[operation], result.states, history);
+    if (existing != no_node()) return existing;
+    val next <- result.states;
+    if (next >= states.size) {
+        result.exhausted <- true;
+        return no_node()
+    };
+    states[next].operation <- operation;
+    states[next].history <- history;
+    states[next].previous <- heads[operation];
+    heads[operation] <- next;
+    result.states <- next + 1:UInt64;
+    return next
+}
+
+# Discover each operation and its demanded incoming flag values once.
+# Control reads the completed flag demand and linked operations.
+export func complete_initialization_control(
+    operations:const InitializationOperations in O, entries:const InitializationIndices in O,
+    states:InitializationStates in F, flags:InitializationFlags in F,
+    heads:InitializationIndices in F, roots:InitializationIndices in F, result:InitializationControlResult in F)
+    -> bool where {const owner O, owner F} {
+    val used <- operations.size;
+    if (used != entries.size || used != heads.size || used != roots.size) return false;
+    if (used > no_node() / flag_word_width()) return false;
+    ref demands = make FlagDemands(used, make FlagDemand {
+        first_slot <- no_node(); slot_count <- 0:UInt64; incoming <- 0:UInt64; pending <- 0:UInt64
+    });
+    ref slots = make InitializationIndices(used * 2:UInt64, no_node());
+    if (!complete_flag_demand(operations, demands, slots)) return false;
+
+    val root <- no_node();
+    for (at in 0:UInt64 .. used) {
+        root <- entries[at];
+        if (root != no_node()) {
+            if (root >= used) return false;
+            roots[at] <- state_for(states, flags, heads, result, demands, slots, root, no_node());
+            if (result.exhausted) return false
+        }
+    };
+    val at <- no_node();
+    val history <- no_node();
+    val known <- no_node();
+    val first <- no_node();
+    val second <- no_node();
+    val write_input <- no_node();
+    for (state in 0:UInt64 .. states.size) {
+        if (state == result.states) return true;
+        at <- states[state].operation;
+        history <- states[state].history;
+        if (operations[at].writes != KeepFlags) {
+            write_input <- operations[at].write_input;
+            if (operations[at].writes == CopyFlag) { (write_input <- flag_value(flags, history, write_input)):void };
+            if (operations[at].writes == UnknownFailure) { (write_input <- unknown_failure_category()):void };
+            history <- append_flag(flags, result, history, operations[at].write_slot, write_input);
+            if (result.exhausted) return false
+        };
+        first <- operations[at].first;
+        second <- operations[at].second;
+        known <- operations[at].known_guard;
+        if (known == no_node() && operations[at].guard_slot != no_node()) {
+            known <- flag_value(flags, history, operations[at].guard_slot);
+            if (known == unknown_failure_category() && operations[at].pending_guard &&
+                operations[at].guard_expected != 0:UInt64)
+                { (known <- no_node()):void }
+        };
+        if (second != no_node() && known != no_node()) {
+            if (known != operations[at].guard_expected) { (first <- second):void };
+            (second <- no_node()):void
+        };
+        if (first != no_node()) {
+            if (first >= used) return false;
+            (states[state].first <- state_for(states, flags, heads, result, demands, slots, first, history)):void
+        };
+        if (second != no_node()) {
+            if (second >= used) return false;
+            (states[state].second <- state_for(states, flags, heads, result, demands, slots, second, history)):void
+        };
+        if (result.exhausted) return false
+    };
+    return true
+}

@@ -1,0 +1,133 @@
+using "./SourceStorage.cod" SourceBytes;
+using "./syntax/Lexer.cod" source_spelling_is;
+using "./syntax" FrontendResult;
+using "./syntax/ParserInput.cod" append_module_finding;
+using "./syntax/ParserStorage.cod" { AstRow, ExprNodes, no_node, syntax_first, syntax_past, ungrouped };
+using "./syntax/ParserStorage.cod" AstSlot { Occupied, Vacant };
+using "./syntax/ParserStorage.cod" ExprPayload { CompilerDefault, IntegerLiteral, BooleanLiteral };
+
+export data CompilerSettings {
+    graph_capacity:UInt64,
+    string_table_cap:UInt64,
+    max_diagnostics:UInt64,
+    lexical_ptr_bits:UInt64,
+    no_bounds_checks:bool,
+}
+
+enum ModuleOption:UInt8 {
+    UnknownOption, PointerWidth, BoundsPolicy, GraphCapacity, StringTableCap, DiagnosticLimit,
+}
+
+array SeenOptions[UInt64]:bool;
+
+func option_slot(option:ModuleOption) -> UInt64 {
+    return case option of {
+        PointerWidth -> 1:UInt64;
+        BoundsPolicy -> 2:UInt64;
+        GraphCapacity -> 3:UInt64;
+        StringTableCap -> 4:UInt64;
+        DiagnosticLimit -> 5:UInt64;
+        UnknownOption -> 0:UInt64
+    }
+}
+
+func module_option(source:const SourceBytes in S, first:UInt64, past:UInt64) -> ModuleOption
+    where {const owner S} {
+    if (source_spelling_is(source, first, past, "ptr_bits")) return (PointerWidth:ModuleOption);
+    if (source_spelling_is(source, first, past, "no_bounds_checks")) return (BoundsPolicy:ModuleOption);
+    if (source_spelling_is(source, first, past, "graph_capacity")) return (GraphCapacity:ModuleOption);
+    if (source_spelling_is(source, first, past, "string_table_cap")) return (StringTableCap:ModuleOption);
+    if (source_spelling_is(source, first, past, "max_diagnostics")) return (DiagnosticLimit:ModuleOption);
+    return (UnknownOption:ModuleOption)
+}
+
+func entry_only_finding(option:ModuleOption) -> UInt8 {
+    return case option of {
+        GraphCapacity -> 242:UInt8;
+        StringTableCap -> 243:UInt8;
+        DiagnosticLimit -> 244:UInt8;
+        _ -> 0:UInt8
+    }
+}
+
+func apply_option(option:ModuleOption, nodes:const ExprNodes in F, operand:UInt64,
+    settings:CompilerSettings in O) -> UInt8 where {const owner F, const owner O} {
+    if (operand == no_node()) return 241:UInt8;
+    return case nodes[operand:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            BooleanLiteral { val truth <-, } | option == (BoundsPolicy:ModuleOption) -> {
+                settings.no_bounds_checks <- truth;
+                0:UInt8
+            };
+            IntegerLiteral { val magnitude <-, } -> {
+                if (option == (PointerWidth:ModuleOption)) {
+                    if (magnitude != 32:UInt64 && magnitude != 64:UInt64) return 245:UInt8;
+                    (settings.lexical_ptr_bits <- magnitude):void
+                } else {
+                    if (option == (BoundsPolicy:ModuleOption)) return 241:UInt8;
+                    if (magnitude == 0:UInt64) return 249:UInt8;
+                    case option of {
+                        GraphCapacity -> {
+                            if (magnitude > 9223372036854775807:UInt64) return 249:UInt8;
+                            (settings.graph_capacity <- magnitude):void
+                        };
+                        StringTableCap -> { (settings.string_table_cap <- magnitude):void };
+                        DiagnosticLimit -> { (settings.max_diagnostics <- magnitude):void };
+                        _ -> {}
+                    }
+                };
+                0:UInt8
+            };
+            _ -> 241:UInt8
+        };
+        Vacant -> 241:UInt8
+    }
+}
+
+# Module option nodes are emitted once in written order by the recovering reader.
+# A valid diagnostic cap applies to all findings, including earlier ones.
+export func resolve_compiler_settings(source:const SourceBytes in S, nodes:ExprNodes in F,
+    result:FrontendResult in R, command_entry:bool, settings:CompilerSettings in O)
+    -> bool where {const owner S, owner F, owner R, const owner O} {
+    val used <- result.tree.used;
+    ref seen = make SeenOptions(6:UInt64, false);
+    val first <- no_node();
+    val past <- no_node();
+    val code <- 0:UInt8;
+    val option <- (UnknownOption:ModuleOption);
+    val slot <- 0:UInt64;
+    for (at in 0:UInt64 .. used) {
+        code <- 0:UInt8;
+        case nodes[at:AstRow] of {
+            Occupied { val syntax <- node, } -> case syntax.payload of {
+                CompilerDefault { val key <-, val value <-, } -> {
+                    first <- syntax_first(nodes, used, key.index);
+                    past <- syntax_past(nodes, used, key.index);
+                    option <- module_option(source, first, past);
+                    slot <- option_slot(option);
+                    code <- if (slot == 0:UInt64) { 239:UInt8 } else {
+                        if (seen[slot]) { 240:UInt8 } else {
+                            if (command_entry) { 0:UInt8 } else { entry_only_finding(option) }
+                        }
+                    };
+                    seen[slot] <- true;
+                    if (code == 0:UInt8) {
+                        (code <- apply_option(option, nodes, ungrouped(nodes, result.tree.revision, used, value.index),
+                            settings)):void
+                    }
+                };
+                _ -> {}
+            };
+            Vacant -> {}
+        };
+        if (code != 0:UInt8) {
+            if (!append_module_finding(nodes, result.tree, first, past, code)) return false;
+            if (result.tree.diagnostic == 0:UInt8 || first < result.diagnostic_first) {
+                result.tree.diagnostic <- code;
+                result.diagnostic_first <- first;
+                (result.diagnostic_past <- past):void
+            }
+        }
+    };
+    return result.tree.diagnostic == 0:UInt8
+}
