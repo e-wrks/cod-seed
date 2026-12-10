@@ -12,6 +12,10 @@ The CoD grammar uses the same files. The source driver gives it one readonly rev
 
 The manifest supplies a declaration with recovery to `pcl.repeat_to_end`. The shared operation owns EOF and advances by the cursor. The grammar owns where recovery resumes and what a completed declaration publishes. The final route in the boundary fixture ends at EOF without LF. [CoD driver](IndexedManifest.cod) · [Megaparsec production](Reference.hs#L116-L120)
 
+After skipping a malformed declaration, the recovery callback registers its original diagnostic with `pcl.register_diagnostic`. The driver uses `pcl.finish_diagnostics` and `pcl.visit_diagnostics` after parsing to check and render the ordered bundle against the indexed source. An empty bundle is a clean run. The result region still holds the completed route after the run region closes.
+
+[CheckDiagnosticHistory.cod](CheckDiagnosticHistory.cod) exercises registration from two working diagnostics, rollback on failed attempts and successful lookahead, choice and failed recovery, and terminal-first ordering at equal offsets. Check it with `--check-declarations` and `--run`. It prints eight lines containing `1`, four observations at each owner width.
+
 The `frame` and `route` productions pass their identifier-continuation predicate to `pcl.match_keyword`. The keyword failure leaves entry available for declaration choice, which keeps the alternate entry diagnostics at bytes 0 and 21 in the boundary fixture. [CoD keyword](ManifestTokens.cod) · [Megaparsec keyword](Reference.hs#L68-L72)
 
 The inline frame passes its configured payload bound and its diagnostic text to `pcl.read_bounded_decimal`. The grammar handles whitespace, the enclosing brackets and the payload span. [CoD payload length](InlineFrame.cod) · [Megaparsec payload length](Reference.hs#L74-L79)

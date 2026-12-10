@@ -1,0 +1,148 @@
+using "./Diagnostics.cod" { Diagnostic, snapshot_failure };
+using "./Session.cod" { ParseOutcome, ParseSession, RegisteredDiagnostic };
+
+data ViewEntry { ptr issue:const Diagnostic, ptr next:ViewEntry }
+data ViewDraft { ptr first:ViewEntry, ptr last:ViewEntry }
+
+export data DiagnosticBundle {
+    size:UInt64,
+    ptr first:const ViewEntry,
+}
+
+func append_entry(ref draft:ViewDraft in P, ref entry:ViewEntry in P) -> void where {const owner P} {
+    case draft.last of {
+        null -> { (draft.first = entry):void };
+        ref last:ViewEntry in P -> { (last.next = entry):void }
+    };
+    (draft.last = entry):void
+}
+
+func collect_issue(ref draft:ViewDraft in P, ref issue:const Diagnostic in P)
+    -> void where {owner P} {
+    ref entry = make ViewEntry in P { issue = issue; next = null };
+    append_entry(draft, entry)
+}
+
+func offset_of(ref entry:const ViewEntry in P) -> UInt64 where {const owner P} {
+    case entry.issue of {
+        null -> { return 0:UInt64 };
+        ref issue:const Diagnostic in P -> { return issue.offset }
+    }
+}
+
+func merge_entries(ref first:ViewEntry in P, ref second:ViewEntry in P,
+    ref draft:ViewDraft in P, count:UInt64) -> ref ViewEntry in P where {const owner P} {
+    draft.first = null;
+    draft.last = null;
+    ptr left:ViewEntry in P = first;
+    ptr right:ViewEntry in P = second;
+    val take_left <- false;
+    for (index in 0:UInt64 .. count) {
+        take_left <- case left of {
+            null -> false;
+            ref a:ViewEntry in P -> case right of {
+                null -> true;
+                ref b:ViewEntry in P -> offset_of(a) <= offset_of(b)
+            }
+        };
+        if (take_left) {
+            case left of {
+                null -> {};
+                ref entry:ViewEntry in P -> {
+                    left = entry.next;
+                    append_entry(draft, entry)
+                }
+            }
+        } else {
+            case right of {
+                null -> {};
+                ref entry:ViewEntry in P -> {
+                    right = entry.next;
+                    append_entry(draft, entry)
+                }
+            }
+        }
+    };
+    case draft.first of {
+        null -> { return first };
+        ref head:ViewEntry in P -> { return head }
+    }
+}
+
+func sort_entries(ref first:ViewEntry in P, ref draft:ViewDraft in P, count:UInt64)
+    -> ref ViewEntry in P where {const owner P} {
+    if (count <= 1:UInt64) return first;
+    val half <- count / 2:UInt64;
+    ptr split:ViewEntry in P = first;
+    for (index in 1:UInt64 .. half) {
+        case split of {
+            null -> {};
+            ref entry:ViewEntry in P -> { (split = entry.next):void }
+        }
+    };
+    case split of {
+        null -> { return first };
+        ref last:ViewEntry in P -> {
+            case last.next of {
+                null -> { return first };
+                ref right:ViewEntry in P -> {
+                    last.next = null;
+                    return merge_entries(sort_entries(first, draft, half),
+                        sort_entries(right, draft, count - half), draft, count)
+                }
+            }
+        }
+    }
+}
+
+# A complete run succeeds exactly when the returned bundle is empty.
+# Preserve the selected history and the grammar's outcome. Terminal
+# failures precede equally located registrations; newer registrations
+# precede older ones.
+export func finish_diagnostics(ref session:const ParseSession in P, ref issue:const Diagnostic in P)
+    -> ref const DiagnosticBundle in P where {owner P} {
+    val terminal <- session.outcome == (EmptyFailure:ParseOutcome) || session.outcome == (ConsumedFailure:ParseOutcome);
+    val count <- session.state.registered + (if (terminal) { 1:UInt64 } else { 0:UInt64 });
+    ref draft = make ViewDraft in P { first = null; last = null };
+    if (terminal) {
+        const ref failure = snapshot_failure(issue);
+        collect_issue(draft, failure)
+    };
+    ptr current:const RegisteredDiagnostic in P = session.history;
+    for (index in 0:UInt64 .. session.state.registered) {
+        case current of {
+            null -> {};
+            ref entry:const RegisteredDiagnostic in P -> {
+                case entry.issue of {
+                    null -> {};
+                    ref saved:const Diagnostic in P -> { collect_issue(draft, saved) }
+                };
+                (current = entry.previous):void
+            }
+        }
+    };
+    ptr head:const ViewEntry in P = null;
+    case draft.first of {
+        null -> {};
+        ref first:ViewEntry in P -> { (head = sort_entries(first, draft, count)):void }
+    };
+    const ref bundle = make DiagnosticBundle in P { size <- count; first = head };
+    return bundle
+}
+
+export proc visit_diagnostics(here visit(ref issue:const Diagnostic in P) -> void, ref bundle:const DiagnosticBundle in P)
+    -> void where {const owner P} {
+    ptr current:const ViewEntry in P = bundle.first;
+    for (index in 0:UInt64 .. bundle.size) {
+        case current of {
+            null -> {};
+            ref entry:const ViewEntry in P -> {
+                case entry.issue of {
+                    null -> {};
+                    ref issue:const Diagnostic in P -> { visit(issue) }
+                };
+                (current = entry.next):void
+            }
+        }
+    }
+}

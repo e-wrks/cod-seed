@@ -1,7 +1,6 @@
 using "std:text-storage" { try_append_utf8_span, utf8_byte, utf8_size, utf8_slice };
 using "string" { StringBuilder, append };
 using "./IndexedSource.cod" { SourceBytes, SourceLines, SourcePosition, locate_source_position };
-using "./Session.cod" { ParseOutcome, ParseSession, finish_error };
 
 export enum Expectation:UInt8 { Token, Label, EndOfInput }
 
@@ -132,7 +131,7 @@ export func union_expected(ref diagnostic:Diagnostic in P, ref other:const Diagn
     }
 }
 
-func copy_failure(ref destination:Diagnostic in P, ref source:const Diagnostic in P) -> void
+export func copy_failure(ref destination:Diagnostic in P, ref source:const Diagnostic in P) -> void
     where {const owner P} {
     destination.offset <- source.offset;
     destination.unexpected <- source.unexpected;
@@ -141,7 +140,7 @@ func copy_failure(ref destination:Diagnostic in P, ref source:const Diagnostic i
     (destination.custom = source.custom):void
 }
 
-func snapshot_failure(ref diagnostic:const Diagnostic in P) -> ref const Diagnostic in P
+export func snapshot_failure(ref diagnostic:const Diagnostic in P) -> ref const Diagnostic in P
     where {owner P} {
     const ref failure = make Diagnostic in P {
         offset <- diagnostic.offset;
@@ -159,7 +158,7 @@ func is_custom(ref diagnostic:const Diagnostic in P) -> bool where {const owner 
 
 # Empty failures at the entry take precedence over later trivial
 # failures for the pinned choice contract.
-func merge_choice_failure(ref selected:Diagnostic in P, ref left:const Diagnostic in P,
+export func merge_choice_failure(ref selected:Diagnostic in P, ref left:const Diagnostic in P,
     entry:UInt64, empty:bool) -> void where {owner P} {
     val selected_custom <- is_custom(selected);
     val left_custom <- is_custom(left);
@@ -215,18 +214,6 @@ export func expected_failure(ref diagnostic:Diagnostic in P, ref source:const So
     expect(diagnostic, kind, spelling)
 }
 
-export proc end_of_input(ref session:ParseSession in P, ref diagnostic:Diagnostic in P,
-    ref source:const SourceBytes in S) -> void where {owner P, const owner S} {
-    val offset <- session.state.offset;
-    if (offset == source.size) {
-        session.outcome <- EmptySuccess:ParseOutcome;
-        return
-    };
-    expected_failure(diagnostic, source, offset, 1:UInt64, EndOfInput:Expectation, "");
-    session.error.offset <- offset;
-    session.outcome <- EmptyFailure:ParseOutcome
-}
-
 export func custom_failure(ref diagnostic:Diagnostic in P, offset:UInt64, message:const String in T)
     -> void where {owner P, const owner T} {
     ref bytes = make SourceBytes(utf8_size(message), 0:UInt8) in P;
@@ -237,106 +224,6 @@ export func custom_failure(ref diagnostic:Diagnostic in P, offset:UInt64, messag
     diagnostic.offset <- offset;
     diagnostic.unexpected <- NoUnexpected:UnexpectedKind;
     (diagnostic.unexpected_past <- offset):void
-}
-
-export proc label(here parser() -> void, ref session:ParseSession in P,
-    ref diagnostic:Diagnostic in P, ref spelling:const String in T) -> void where {owner P, const owner T} {
-    parser();
-    if (session.outcome != (EmptyFailure:ParseOutcome) || is_custom(diagnostic)) return;
-    (diagnostic.expected = null):void;
-    if (utf8_size(spelling) != 0:UInt64) {
-        expect(diagnostic, Label:Expectation, spelling)
-    }
-}
-
-export proc ordered_choice(here left() -> void, here right() -> void,
-    ref session:ParseSession in P, ref diagnostic:Diagnostic in P) -> void where {owner P} {
-    val offset <- session.state.offset;
-    val published <- session.state.published;
-    val registered <- session.state.registered;
-    left();
-    if (session.outcome != (EmptyFailure:ParseOutcome)) return;
-    val left_offset <- session.state.offset;
-    val left_published <- session.state.published;
-    val left_registered <- session.state.registered;
-    const ref failure:const Diagnostic in P = snapshot_failure(diagnostic);
-    session.state.offset <- offset;
-    session.state.published <- published;
-    session.state.registered <- registered;
-    right();
-    if (session.outcome == (ConsumedSuccess:ParseOutcome) || session.outcome == (EmptySuccess:ParseOutcome)) return;
-    if (left_offset > session.state.offset) {
-        session.state.offset <- left_offset;
-        session.state.published <- left_published;
-        (session.state.registered <- left_registered):void
-    };
-    merge_choice_failure(diagnostic, failure, offset, session.outcome == (EmptyFailure:ParseOutcome));
-    session.error.offset <- diagnostic.offset
-}
-
-export proc with_recovery(here parser() -> void, here recover() -> void,
-    ref session:ParseSession in P, ref diagnostic:Diagnostic in P) -> void where {owner P} {
-    parser();
-    val original <- session.outcome;
-    if (original == (ConsumedSuccess:ParseOutcome) || original == (EmptySuccess:ParseOutcome)) return;
-    val offset <- session.state.offset;
-    val published <- session.state.published;
-    val registered <- session.state.registered;
-    const ref failure = snapshot_failure(diagnostic);
-    val expected <- session.error.expected;
-    recover();
-    copy_failure(diagnostic, failure);
-    session.error.offset <- diagnostic.offset;
-    session.error.expected <- expected;
-    if (session.outcome == (ConsumedSuccess:ParseOutcome) || session.outcome == (EmptySuccess:ParseOutcome)) {
-        if (original == (ConsumedFailure:ParseOutcome)) { (session.outcome <- ConsumedSuccess:ParseOutcome):void };
-        return
-    };
-    session.state.offset <- offset;
-    session.state.published <- published;
-    session.state.registered <- registered;
-    session.outcome <- original
-}
-
-# An enclosing source parse owns EOF. Failure before that boundary is an
-# error, and every successful item must advance in the same input.
-export proc repeat_to_end(here item() -> void, ref source:const SourceBytes in S,
-    ref session:ParseSession in P, ref diagnostic:Diagnostic in P) -> void where {const owner S, owner P} {
-    val size <- source.size;
-    val start <- session.state.offset;
-    if (start > size) {
-        custom_failure(diagnostic, size, "parser cursor is beyond the end of input");
-        finish_error(session, 0:UInt8, size);
-        session.outcome <- EmptyFailure:ParseOutcome;
-        return
-    };
-    if (start == size) {
-        (session.outcome <- EmptySuccess:ParseOutcome):void;
-        return
-    };
-    val entry <- start;
-    val next <- start;
-    # Each successful invocation advances by at least one byte.
-    for (remaining in start .. size) {
-        item();
-        if (session.outcome == (ConsumedFailure:ParseOutcome)) return;
-        if (session.outcome == (EmptyFailure:ParseOutcome)) {
-            if (entry != start) { (session.outcome <- ConsumedFailure:ParseOutcome):void };
-            return
-        };
-        next <- session.state.offset;
-        if (next <= entry || next > size) {
-            custom_failure(diagnostic, entry, "repeated parser must advance within input");
-            finish_error(session, 0:UInt8, entry);
-            session.outcome <- if (entry == start) { EmptyFailure:ParseOutcome } else { ConsumedFailure:ParseOutcome };
-            return
-        };
-        if (next == size) {
-            (session.outcome <- ConsumedSuccess:ParseOutcome):void;
-            return
-        };
-        (entry <- next):void
-    }
 }
 
 func append_decimal(out:StringBuilder in O, value:UInt64) -> void where {owner O} {

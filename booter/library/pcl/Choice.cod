@@ -1,6 +1,12 @@
-using "./Session.cod" { ParseOutcome, ParseSession };
+using "std:text-storage" utf8_size;
+using "./Diagnostics.cod" {
+    Diagnostic, Expectation, copy_failure, custom_failure, expect, expected_failure,
+    merge_choice_failure, snapshot_failure,
+};
+using "./IndexedSource.cod" SourceBytes;
+using "./Session.cod" { ParseOutcome, ParseSession, RegisteredDiagnostic, finish_error };
 
-export proc restore_choice_entry(session:ParseSession in P, entry:UInt64) -> void
+export proc restore_choice_entry(ref session:ParseSession in P, entry:UInt64) -> void
     where {const owner P} {
     session.state.offset <- entry
 }
@@ -10,11 +16,13 @@ export proc attempt(here parser() -> void, ref session:ParseSession in P) -> voi
     val offset <- session.state.offset;
     val published <- session.state.published;
     val registered <- session.state.registered;
+    ptr history:const RegisteredDiagnostic in P = session.history;
     parser();
     if (session.outcome == (ConsumedSuccess:ParseOutcome) || session.outcome == (EmptySuccess:ParseOutcome)) return;
     session.state.offset <- offset;
     session.state.published <- published;
     session.state.registered <- registered;
+    session.history = history;
     session.outcome <- EmptyFailure:ParseOutcome
 }
 
@@ -23,11 +31,13 @@ export proc look_ahead(here parser() -> void, ref session:ParseSession in P) -> 
     val offset <- session.state.offset;
     val published <- session.state.published;
     val registered <- session.state.registered;
+    ptr history:const RegisteredDiagnostic in P = session.history;
     parser();
     if (session.outcome == (ConsumedFailure:ParseOutcome) || session.outcome == (EmptyFailure:ParseOutcome)) return;
     session.state.offset <- offset;
     session.state.published <- published;
     session.state.registered <- registered;
+    session.history = history;
     session.hints.expected <- 0:UInt8;
     session.outcome <- EmptySuccess:ParseOutcome
 }
@@ -45,5 +55,128 @@ export proc sequence(here first() -> void, here next() -> void, ref session:Pars
         if (session.outcome == (EmptyFailure:ParseOutcome)) {
             (session.outcome <- ConsumedFailure:ParseOutcome):void
         }
+    }
+}
+
+export proc end_of_input(ref session:ParseSession in P, ref diagnostic:Diagnostic in P,
+    ref source:const SourceBytes in S) -> void where {owner P, const owner S} {
+    val offset <- session.state.offset;
+    if (offset == source.size) {
+        session.outcome <- EmptySuccess:ParseOutcome;
+        return
+    };
+    expected_failure(diagnostic, source, offset, 1:UInt64, EndOfInput:Expectation, "");
+    session.error.offset <- offset;
+    session.outcome <- EmptyFailure:ParseOutcome
+}
+
+export proc label(here parser() -> void, ref session:ParseSession in P,
+    ref diagnostic:Diagnostic in P, ref spelling:const String in T) -> void where {owner P, const owner T} {
+    parser();
+    if (session.outcome != (EmptyFailure:ParseOutcome)) return;
+    case diagnostic.custom of {
+        null -> {
+            diagnostic.expected = null;
+            if (utf8_size(spelling) != 0:UInt64) {
+                expect(diagnostic, Label:Expectation, spelling)
+            }
+        };
+        _ -> {}
+    }
+}
+
+export proc ordered_choice(here left() -> void, here right() -> void,
+    ref session:ParseSession in P, ref diagnostic:Diagnostic in P) -> void where {owner P} {
+    val offset <- session.state.offset;
+    val published <- session.state.published;
+    val registered <- session.state.registered;
+    ptr history:const RegisteredDiagnostic in P = session.history;
+    left();
+    if (session.outcome != (EmptyFailure:ParseOutcome)) return;
+    val left_offset <- session.state.offset;
+    val left_published <- session.state.published;
+    val left_registered <- session.state.registered;
+    ptr left_history:const RegisteredDiagnostic in P = session.history;
+    const ref failure:const Diagnostic in P = snapshot_failure(diagnostic);
+    session.state.offset <- offset;
+    session.state.published <- published;
+    session.state.registered <- registered;
+    session.history = history;
+    right();
+    if (session.outcome == (ConsumedSuccess:ParseOutcome) || session.outcome == (EmptySuccess:ParseOutcome)) return;
+    if (left_offset > session.state.offset) {
+        session.state.offset <- left_offset;
+        session.state.published <- left_published;
+        session.state.registered <- left_registered;
+        (session.history = left_history):void
+    };
+    merge_choice_failure(diagnostic, failure, offset, session.outcome == (EmptyFailure:ParseOutcome));
+    session.error.offset <- diagnostic.offset
+}
+
+export proc with_recovery(here parser() -> void, here recover() -> void,
+    ref session:ParseSession in P, ref diagnostic:Diagnostic in P) -> void where {owner P} {
+    parser();
+    val original <- session.outcome;
+    if (original == (ConsumedSuccess:ParseOutcome) || original == (EmptySuccess:ParseOutcome)) return;
+    val offset <- session.state.offset;
+    val published <- session.state.published;
+    val registered <- session.state.registered;
+    ptr history:const RegisteredDiagnostic in P = session.history;
+    const ref failure = snapshot_failure(diagnostic);
+    val expected <- session.error.expected;
+    recover();
+    copy_failure(diagnostic, failure);
+    session.error.offset <- diagnostic.offset;
+    session.error.expected <- expected;
+    if (session.outcome == (ConsumedSuccess:ParseOutcome) || session.outcome == (EmptySuccess:ParseOutcome)) {
+        if (original == (ConsumedFailure:ParseOutcome)) { (session.outcome <- ConsumedSuccess:ParseOutcome):void };
+        return
+    };
+    session.state.offset <- offset;
+    session.state.published <- published;
+    session.state.registered <- registered;
+    session.history = history;
+    session.outcome <- original
+}
+
+# An enclosing source parse owns EOF. Failure before that boundary is an
+# error, and every successful item must advance in the same input.
+export proc repeat_to_end(here item() -> void, ref source:const SourceBytes in S,
+    ref session:ParseSession in P, ref diagnostic:Diagnostic in P) -> void where {const owner S, owner P} {
+    val size <- source.size;
+    val start <- session.state.offset;
+    if (start > size) {
+        custom_failure(diagnostic, size, "parser cursor is beyond the end of input");
+        finish_error(session, 0:UInt8, size);
+        session.outcome <- EmptyFailure:ParseOutcome;
+        return
+    };
+    if (start == size) {
+        (session.outcome <- EmptySuccess:ParseOutcome):void;
+        return
+    };
+    val entry <- start;
+    val next <- start;
+    # Each successful invocation advances by at least one byte.
+    for (remaining in start .. size) {
+        item();
+        if (session.outcome == (ConsumedFailure:ParseOutcome)) return;
+        if (session.outcome == (EmptyFailure:ParseOutcome)) {
+            if (entry != start) { (session.outcome <- ConsumedFailure:ParseOutcome):void };
+            return
+        };
+        next <- session.state.offset;
+        if (next <= entry || next > size) {
+            custom_failure(diagnostic, entry, "repeated parser must advance within input");
+            finish_error(session, 0:UInt8, entry);
+            session.outcome <- if (entry == start) { EmptyFailure:ParseOutcome } else { ConsumedFailure:ParseOutcome };
+            return
+        };
+        if (next == size) {
+            (session.outcome <- ConsumedSuccess:ParseOutcome):void;
+            return
+        };
+        (entry <- next):void
     }
 }

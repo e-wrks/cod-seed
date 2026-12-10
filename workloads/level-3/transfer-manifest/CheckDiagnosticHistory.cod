@@ -1,0 +1,149 @@
+using "pcl" {
+    CustomMessage, Diagnostic, DiagnosticBundle, Hints, ParseError, ParseOutcome, ParseSession, ParseState,
+    UnexpectedKind, attempt, custom_failure, finish_diagnostics, finish_error, look_ahead, ordered_choice,
+    register_diagnostic, visit_diagnostics, with_recovery,
+};
+using symbol "std:io" @print;
+
+region Parsing { ref session:ParseSession, ref issue:Diagnostic, ref scratch:Diagnostic }
+
+proc register_marker(ref session:ParseSession in P, ref issue:Diagnostic in P, offset:UInt64, text:const String in T)
+    -> void where {owner P, const owner T} {
+    custom_failure(issue, offset, text);
+    register_diagnostic(session, issue)
+}
+
+proc set_failure(ref session:ParseSession in P, ref issue:Diagnostic in P, cursor:UInt64, offset:UInt64,
+    text:const String in T, outcome:ParseOutcome) -> void where {owner P, const owner T} {
+    custom_failure(issue, offset, text);
+    finish_error(session, 0:UInt8, offset);
+    session.state.offset <- cursor;
+    session.outcome <- outcome
+}
+
+func marker(ref issue:const Diagnostic in P) -> UInt64 where {const owner P} {
+    case issue.custom of {
+        null -> { return 0:UInt64 };
+        ref message:const CustomMessage in P -> {
+            if (message.bytes.size != 1:UInt64) return 0:UInt64;
+            return 10:UInt64 * (message.bytes[0:UInt64]:UInt64 - 32:UInt64) + issue.offset
+        }
+    }
+}
+
+proc trace(ref bundle:const DiagnosticBundle in P) -> UInt64 where {const owner P} {
+    val output <- 0:UInt64;
+    visit_diagnostics((issue) => {{ (output <- output * 1000:UInt64 + marker(issue)):void }}, bundle);
+    return output
+}
+
+proc stable_history(ref session:ParseSession in P, ref issue:Diagnostic in P, ref scratch:Diagnostic in P)
+    -> bool where {owner P} {
+    register_marker(session, issue, 2:UInt64, "A");
+    attempt(() => {{
+        register_marker(session, scratch, 1:UInt64, "discard attempt");
+        set_failure(session, scratch, 2:UInt64, 1:UInt64, "rewind", ConsumedFailure:ParseOutcome)
+    }}, session);
+    if (session.state.offset != 0:UInt64 || session.outcome != (EmptyFailure:ParseOutcome) ||
+        session.state.registered != 1:UInt64) return false;
+    look_ahead(() => {{
+        register_marker(session, scratch, 1:UInt64, "discard preview");
+        session.state.offset <- 1:UInt64;
+        (session.outcome <- ConsumedSuccess:ParseOutcome):void
+    }}, session);
+    if (session.state.offset != 0:UInt64 || session.outcome != (EmptySuccess:ParseOutcome) ||
+        session.state.registered != 1:UInt64) return false;
+    register_marker(session, scratch, 0:UInt64, "B");
+    register_marker(session, scratch, 2:UInt64, "C");
+    set_failure(session, issue, 2:UInt64, 2:UInt64, "T", ConsumedFailure:ParseOutcome);
+    const ref failed = finish_diagnostics(session, issue);
+    custom_failure(issue, 0:UInt64, "changed terminal");
+    custom_failure(scratch, 0:UInt64, "changed scratch");
+    session.outcome <- ConsumedSuccess:ParseOutcome;
+    const ref recovered = finish_diagnostics(session, issue);
+    register_marker(session, scratch, 2:UInt64, "C");
+    const ref duplicate = finish_diagnostics(session, issue);
+    # B@0, T@2, C@2, A@2 with terminal failure; B@0, C@2, A@2 after success.
+    return failed.size == 4:UInt64 && trace(failed) == 340522352332:UInt64 &&
+        recovered.size == 3:UInt64 && trace(recovered) == 340352332:UInt64 &&
+        session.state.registered == 4:UInt64 && duplicate.size == 4:UInt64 && trace(duplicate) == 340352352332:UInt64
+}
+
+proc branch_history(ref session:ParseSession in P, ref issue:Diagnostic in P, ref scratch:Diagnostic in P,
+    left_cursor:UInt64) -> bool where {owner P} {
+    ordered_choice(
+        () => {{
+            register_marker(session, issue, 0:UInt64, "L");
+            set_failure(session, issue, left_cursor, 1:UInt64, "l", EmptyFailure:ParseOutcome)
+        }},
+        () => {{
+            register_marker(session, scratch, 0:UInt64, "R");
+            set_failure(session, issue, 1:UInt64, 2:UInt64, "r", EmptyFailure:ParseOutcome)
+        }},
+        session, issue
+    );
+    const ref bundle = finish_diagnostics(session, issue);
+    # The terminal error is r@2 in both cases. The residual state selects L or R.
+    val expected <- if (left_cursor > 1:UInt64) { 440822:UInt64 } else { 500822:UInt64 };
+    return session.state.offset == left_cursor && session.state.registered == 1:UInt64 &&
+        session.outcome == (EmptyFailure:ParseOutcome) && session.error.offset == 2:UInt64 &&
+        bundle.size == 2:UInt64 && trace(bundle) == expected
+}
+
+proc failed_recovery(ref session:ParseSession in P, ref issue:Diagnostic in P, ref scratch:Diagnostic in P)
+    -> bool where {owner P} {
+    with_recovery(
+        () => {{
+            register_marker(session, issue, 0:UInt64, "P");
+            set_failure(session, issue, 1:UInt64, 1:UInt64, "p", ConsumedFailure:ParseOutcome)
+        }},
+        () => {{
+            register_marker(session, scratch, 1:UInt64, "Q");
+            set_failure(session, issue, 2:UInt64, 2:UInt64, "q", EmptyFailure:ParseOutcome)
+        }},
+        session, issue
+    );
+    const ref bundle = finish_diagnostics(session, issue);
+    return session.state.offset == 1:UInt64 && session.state.registered == 1:UInt64 &&
+        session.outcome == (ConsumedFailure:ParseOutcome) && session.error.offset == 1:UInt64 &&
+        bundle.size == 2:UInt64 && trace(bundle) == 480801:UInt64
+}
+
+proc observe(width:UInt64, exercise:UInt64) -> UInt64 {
+    own region run:Parsing <- make region(width -> ptr_bits) {
+        session = make ParseSession {
+            state <- make ParseState { offset <- 0:UInt64; published <- 0:UInt64; registered <- 0:UInt64 };
+            history = null;
+            hints <- make Hints { expected <- 0:UInt8 };
+            error <- make ParseError { offset <- 0:UInt64; expected <- 0:UInt8 };
+            outcome <- EmptySuccess:ParseOutcome
+        };
+        issue = make Diagnostic {
+            offset <- 0:UInt64; unexpected <- NoUnexpected:UnexpectedKind; unexpected_past <- 0:UInt64;
+            expected = null; custom = null
+        };
+        scratch = make Diagnostic {
+            offset <- 0:UInt64; unexpected <- NoUnexpected:UnexpectedKind; unexpected_past <- 0:UInt64;
+            expected = null; custom = null
+        }
+    };
+    const ref session = run.session;
+    const ref issue = run.issue;
+    const ref scratch = run.scratch;
+    val passed <- case exercise of {
+        0:UInt64 -> stable_history(session, issue, scratch);
+        1:UInt64 -> branch_history(session, issue, scratch, 2:UInt64);
+        2:UInt64 -> branch_history(session, issue, scratch, 1:UInt64);
+        _ -> failed_recovery(session, issue, scratch)
+    };
+    return if (passed) { 1:UInt64 } else { 0:UInt64 }
+}
+
+behave @print(observe(32:UInt64, 0:UInt64));
+behave @print(observe(64:UInt64, 0:UInt64));
+behave @print(observe(32:UInt64, 1:UInt64));
+behave @print(observe(64:UInt64, 1:UInt64));
+behave @print(observe(32:UInt64, 2:UInt64));
+behave @print(observe(64:UInt64, 2:UInt64));
+behave @print(observe(32:UInt64, 3:UInt64));
+behave @print(observe(64:UInt64, 3:UInt64));
