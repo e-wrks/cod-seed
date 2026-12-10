@@ -122,7 +122,12 @@ expression vocabulary = expr
   where
     expr = makeExprParser term (operatorTable vocabulary)
     term = label "term" (grouped <|> number)
-    number = uncurry Number <$> lexeme (spanned (read <$> some (asChar <$> satisfy isDigitByte)))
+    number = uncurry Number <$> lexeme (spanned boundedDecimal)
+    boundedDecimal = do
+        value <- read <$> some (asChar <$> satisfy isDigitByte)
+        if value <= toInteger (maxBound :: Word64)
+            then pure value
+            else fail "decimal literal exceeds 18446744073709551615"
     grouped = uncurry Group <$> lexeme
         (spanned (lexeme (byte '(') *> expr <* expressionEnd ('c' NonEmpty.:| "losing parenthesis") (void (byte ')'))))
     isDigitByte value = value >= 48 && value <= 57

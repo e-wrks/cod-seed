@@ -2,6 +2,8 @@
 
 The numeric formula caller reads a vocabulary before parsing the formula file. Each vocabulary row gives associativity, rank, evaluation operation and spelling. The four baseline files register the same spellings with different fixities. The evaluator visits the grouped AST and applies `decimal` as `10*a+b` and `multiply` as `a*b`.
 
+Unsigned ASCII decimal literals range from 0 through 18446744073709551615 inclusive at both owner widths. Leading zeros are valid. The CoD term uses `pcl.read_bounded_decimal`, and the reference checks its `Integer` conversion against the same bound before consuming trivia. This bound applies to literals. The evaluator has its own arithmetic behavior. [CoD numeric term](NumericTerms.cod) · [Megaparsec numeric term](Reference.hs#L124-L131)
+
 The [Megaparsec reference](Reference.hs) uses 9.8.3 with `makeExprParser` from parser-combinators 1.3.0. Number and group terms are defined by the client. Symbolic tokens are complete contiguous runs in this grammar's ASCII alphabet. Lookup compares the complete spelling, and each operator occurrence in the tree carries the original byte span. Exact `//` and `::` are excluded from the operator vocabulary. The numeric fixture has no fraction production. The longer spellings `//+` and `::+` are single tokens. [CoD v0.3.0 symbolic tokens](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Source.md#symbolic-tokens-and-operations)
 
 With the pinned packages available to GHC, set `stage` to a writable directory for temporary files and run from the repository root.
@@ -12,6 +14,9 @@ ghc -Wall -Werror -package megaparsec -package parser-combinators \
     -outputdir "$stage/vocabulary-objects" -o "$stage/vocabulary" "$workload/Reference.hs"
 for rules in left right nonassociative tight; do
     "$stage/vocabulary" "$workload/$rules.operators" "$workload/formulas.txt"
+done
+for input in decimal-limit decimal-overflow-tail; do
+    "$stage/vocabulary" "$workload/left.operators" "$workload/$input.txt"
 done
 ```
 
@@ -31,6 +36,8 @@ Run `tighter-mixed.operators` against `tighter-between.txt` to check the chain a
 With the same vocabulary, `nested-conflict.txt` checks the group boundary. The first line reports the complete `<+>` at `[11,14)` and expects `%`, `*`, and `closing parenthesis`. The second line expects only `term` at `[25,26)`. Recovery reaches `4*5` at `[27,30)`. The Haskell boundary reports complete symbolic chunks at both the group and line terminators.
 
 With `left.operators`, `nested-spans.txt` parses `((2)) * 3`. The outer and inner groups span `[0,5)` and `[1,4)`, and the `*` starts at byte 6 after the space. The complete expression evaluates to `6`.
+
+`decimal-limit.txt` reports `decimal literal exceeds 18446744073709551615` at byte 20, then accepts `7` at `[21,22)`, the exact maximum, zero, and `0007`. `decimal-overflow-tail.txt` reports the same error at byte 22 after the entire digit run. Recovery starts at that LF and reaches `7` at `[23,24)`. [Limit fixture](decimal-limit.txt) · [Overflow-tail fixture](decimal-overflow-tail.txt)
 
 ## Indexed CoD vocabulary
 
@@ -63,7 +70,9 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
     --run IndexedFormulas.cod "$stage/source-driver.a"
 ```
 
-Expect twenty-six lines containing `1`. The full numeric client also passes `--check-declarations`. The cost grammar uses the same expression and grouping operations to build its own expression type. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
+Expect thirty lines containing `1`. The full numeric client also passes `--check-declarations`. The cost grammar uses the same expression and grouping operations to build its own expression type. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
+
+Run `CheckBoundedDecimal.cod` with the same booter. It needs no source-driver archive and prints `1` at both widths. It checks a caller-selected bound, the unchanged result on failure, the cursor before a delimiter, and a zero bound. [Public decimal reader check](CheckBoundedDecimal.cod)
 
 Run `--check-declarations CheckRepeatToEnd.cod` and `--run CheckRepeatToEnd.cod` with the same booter. The run prints `1` at each owner width. It checks zero calls at EOF, two one-byte items in `ab`, one located failure for an item that succeeds without advancing, and preservation of the original item error after a failed recovery. An unrecovered empty failure before EOF fails the whole repetition. A general `many` can use an empty failure to stop successfully. [Public repetition check](CheckRepeatToEnd.cod)
 

@@ -12,6 +12,8 @@ The manifest supplies a declaration with recovery to `pcl.repeat_to_end`. The sh
 
 The `frame` and `route` productions pass their identifier-continuation predicate to `pcl.match_keyword`. The keyword failure leaves entry available for declaration choice, which keeps the alternate entry diagnostics at bytes 0 and 21 in the boundary fixture. [CoD keyword](ManifestTokens.cod) · [Megaparsec keyword](Reference.hs#L68-L72)
 
+The inline frame passes its configured payload bound and its diagnostic text to `pcl.read_bounded_decimal`. The grammar handles whitespace, the enclosing brackets and the payload span. [CoD payload length](InlineFrame.cod) · [Megaparsec payload length](Reference.hs#L74-L79)
+
 Run the hosted check after `./build.sh selfcheck`. Set `stage` to an absolute writable directory for temporary files, then run these commands from the repository root. The archive uses the booter's existing source driver.
 
 ```sh
