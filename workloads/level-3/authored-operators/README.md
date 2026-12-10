@@ -95,7 +95,7 @@ build/bin/cod-booter --check-declarations workloads/level-3/authored-operators/C
 build/bin/cod-booter --run workloads/level-3/authored-operators/CheckRecursiveSuppliers.cod
 ```
 
-[CheckGuardedSuppliers.cod](CheckGuardedSuppliers.cod) checks an imported generic parser that calls a private helper with writable access to its run state. The helper stops or allows a second supplier call. Check the client with `--check-declarations` and then `--run`. The run prints `1 1 2 2` on separate lines.
+[CheckGuardedSuppliers.cod](CheckGuardedSuppliers.cod) checks an imported generic parser that calls a private helper with writable access to its run state. The helper stops or allows a second supplier call. A second case offers two independent span offsets between a readonly child and a writable result. Check the client with `--check-declarations` and then `--run`. The run prints `1 1 2 2 214 214` on separate lines.
 
 ## Expression draft
 
