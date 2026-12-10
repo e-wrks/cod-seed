@@ -3488,6 +3488,8 @@ class BodyExtraction {
       const auto primitive = names().intrinsic_operations.find(name);
       if (primitive == names().intrinsic_operations.end()) return {};
       if (primitive->second == COD_LANG_BUILDER_APPEND_EXPORT) return BuiltinOperation::builder_append;
+      if (primitive->second == COD_LANG_BUILDER_APPEND_UTF8_SPAN_EXPORT)
+        return BuiltinOperation::builder_append_utf8_span;
       return text_access(primitive->second);
     }
 
@@ -3501,14 +3503,20 @@ class BodyExtraction {
     static void check_text_operation_input(const CheckedProgram &program, const OwnerFacts &facts,
                                            BuiltinOperation builtin, const Location &at, size_t index,
                                            const CheckedOperation &input) {
-      if (builtin == BuiltinOperation::builder_append) {
+      if (builtin == BuiltinOperation::builder_append || builtin == BuiltinOperation::builder_append_utf8_span) {
         if (index == 0) {
           const auto owner = single_owner(input, at);
           if (!program.builder_type(input.type) || input.read_only || facts.const_input_owner(owner))
             fail(at, "text append requires writable builder and owner access");
-        } else {
+        } else if (builtin == BuiltinOperation::builder_append) {
           if (!text_piece(program, input.type)) fail(at, "text append requires a text piece");
           single_owner(input, at);
+        } else if (index == 1) {
+          if (input.type.kind != Type::array || program.arrays.at(input.type.identity).element != Type::uint8)
+            fail(at, "UTF-8 append requires a byte array loan");
+          single_owner(input, at);
+        } else if (input.type != Type::uint64) {
+          fail(at, "UTF-8 span bounds must have type UInt64");
         }
       } else if (index == 0) {
         if (!text_type(input.type)) fail(at, "text access requires a readable String");
@@ -3534,6 +3542,11 @@ class BodyExtraction {
       if (builtin == BuiltinOperation::builder_append)
         expect(expr.children.size() == 2 && !expr.has_here_body(), expr.at,
                "text append requires a builder and one text piece");
+      else if (builtin == BuiltinOperation::builder_append_utf8_span) {
+        expect(expr.children.size() == 4 && !expr.has_here_body(), expr.at,
+               "UTF-8 append requires a builder, byte array and two bounds");
+        op.type = Type::boolean;
+      }
       else op.type = text_access_result(builtin, expr);
       if (bind_text_operands(expr, op, operation.operands, recipes,
           [&](size_t i, const CheckedOperation &input) {

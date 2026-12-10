@@ -1,5 +1,7 @@
 using "std:text-storage" { utf8_byte, utf8_size };
-using "./IndexedSource.cod" SourceBytes;
+using "string" { StringBuilder, append };
+using "./DiagnosticText.cod" { append_decimal, append_visible_bytes };
+using "./IndexedSource.cod" { SourceBytes, SourceLines, SourcePosition, locate_source_position };
 using "./Session.cod" { ParseOutcome, ParseSession };
 
 export enum Expectation:UInt8 { Token, Label, EndOfInput }
@@ -249,4 +251,120 @@ export proc with_recovery(here parser() -> void, here recover() -> void,
     session.state.published <- published;
     session.state.registered <- registered;
     session.outcome <- original
+}
+
+func item_rank(kind:Expectation) -> UInt64 {
+    return case kind of {
+        Token -> 0:UInt64;
+        Label -> 1:UInt64;
+        EndOfInput -> 2:UInt64
+    }
+}
+
+func item_before(ref left:const ExpectedItem in P, ref right:const ExpectedItem in P)
+    -> bool where {const owner P} {
+    if (left.kind != right.kind) return item_rank(left.kind) < item_rank(right.kind);
+    val left_size <- left.bytes.size;
+    val right_size <- right.bytes.size;
+    val shared <- if (left_size < right_size) { left_size } else { right_size };
+    for (index in 0:UInt64 .. shared) {
+        if (left.bytes[index] != right.bytes[index]) return left.bytes[index] < right.bytes[index]
+    };
+    return left_size < right_size
+}
+
+func expected_count(ref issue:const Diagnostic in P) -> UInt64 where {const owner P} {
+    ptr cursor:const ExpectedItem in P = issue.expected;
+    for (count in 0:UInt64 .. 18446744073709551615:UInt64) {
+        case cursor of {
+            null -> { return count };
+            ref item:const ExpectedItem in P -> { (cursor = item.next):void }
+        }
+    };
+    return 18446744073709551615:UInt64
+}
+
+func render_item(out:StringBuilder in O, ref item:const ExpectedItem in P) -> void
+    where {owner O, const owner P} {
+    if (item.kind == (EndOfInput:Expectation)) { append(out, "end of input"); return };
+    if (item.kind == (Label:Expectation)) { append(out, "label ") };
+    append(out, "\"");
+    append_visible_bytes(out, item.bytes, 0:UInt64, item.bytes.size);
+    append(out, "\"")
+}
+
+func render_expected(out:StringBuilder in O, ref issue:const Diagnostic in P) -> void
+    where {owner O, const owner P} {
+    val count <- expected_count(issue);
+    ptr previous:const ExpectedItem in P = null;
+    ptr selected:const ExpectedItem in P = null;
+    ptr cursor:const ExpectedItem in P = null;
+    val after <- false;
+    for (ordinal in 0:UInt64 .. count) {
+        selected = null;
+        cursor = issue.expected;
+        for (index in 0:UInt64 .. count) {
+            case cursor of {
+                null -> {};
+                ref item:const ExpectedItem in P -> {
+                    after <- case previous of {
+                        null -> true;
+                        ref last:const ExpectedItem in P -> item_before(last, item)
+                    };
+                    if (after) {
+                        case selected of {
+                            null -> { (selected = item):void };
+                            ref best:const ExpectedItem in P -> {
+                                if (item_before(item, best)) { (selected = item):void }
+                            }
+                        }
+                    };
+                    (cursor = item.next):void
+                }
+            }
+        };
+        case selected of {
+            null -> { return };
+            ref item:const ExpectedItem in P -> {
+                append(out, if (ordinal == 0:UInt64) { "  expected " } else { " or " });
+                render_item(out, item);
+                (previous = item):void
+            }
+        }
+    };
+    if (count != 0:UInt64) { append(out, "\n") }
+}
+
+export func render_diagnostic(out:StringBuilder in O, ref issue:const Diagnostic in P,
+    ref source:const SourceBytes in S, ref lines:const SourceLines in S) -> bool
+    where {owner O, const owner P, const owner S} {
+    ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
+    locate_source_position(source, lines, issue.offset, position);
+    if (position.line == 0:UInt64 || issue.unexpected_past < issue.offset || issue.unexpected_past > source.size)
+        return false;
+    append_decimal(out, position.line);
+    append(out, ":");
+    append_decimal(out, position.column);
+    append(out, ": error\n  ");
+    val line <- position.line - 1:UInt64;
+    append_visible_bytes(out, source, lines[line].first, lines[line].past);
+    append(out, "\n");
+    case issue.custom of {
+        null -> {};
+        ref message:const CustomMessage in P -> {
+            append(out, "  ");
+            append_visible_bytes(out, message.bytes, 0:UInt64, message.bytes.size);
+            append(out, "\n");
+            return true
+        }
+    };
+    if (issue.unexpected == (UnexpectedBytes:UnexpectedKind)) {
+        append(out, "  unexpected \"");
+        append_visible_bytes(out, source, issue.offset, issue.unexpected_past);
+        append(out, "\"\n")
+    } else {
+        if (issue.unexpected == (UnexpectedEnd:UnexpectedKind)) { append(out, "  unexpected end of input\n") }
+    };
+    render_expected(out, issue);
+    return true
 }

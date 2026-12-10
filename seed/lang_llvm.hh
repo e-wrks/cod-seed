@@ -7076,6 +7076,27 @@ class LLVMEmission {
       if (fact.builtin == BuiltinOperation::text_size || fact.builtin == BuiltinOperation::text_byte ||
           fact.builtin == BuiltinOperation::text_slice)
         return emit_text_access(expr, fact.builtin, discard);
+      if (fact.builtin == BuiltinOperation::builder_append_utf8_span) {
+        auto *builder = emit_expression(*expr.children[0], Projection::target);
+        if (!reachable()) return nullptr;
+        auto *bytes = emit_expression(*expr.children[1], Projection::target);
+        if (!reachable()) return nullptr;
+        auto *first = emit_expression(*expr.children[2]);
+        if (!reachable()) return nullptr;
+        auto *past = emit_expression(*expr.children[3]);
+        if (!reachable()) return nullptr;
+        auto append = runtime("cod_lang_builder_append_utf8_span", b_.getInt32Ty(),
+            {b_.getPtrTy(), b_.getPtrTy(), b_.getInt64Ty(), b_.getInt64Ty(), b_.getInt64Ty()});
+        auto *data = array_data(bytes);
+        auto *status = b_.CreateCall(append,
+            {builder, data, array_length(bytes), unpack(first, Type::uint64), unpack(past, Type::uint64)});
+        auto *ready = block("builder.utf8.ready"), *failed = block("builder.utf8.failed");
+        b_.CreateCondBr(b_.CreateICmpEQ(status, b_.getInt32(COD_UTF8_SPAN_OUT_OF_MEMORY)), failed, ready);
+        b_.SetInsertPoint(failed);
+        fail_path(ExceptionCategory::out_of_memory, expr.at);
+        b_.SetInsertPoint(ready);
+        return pack(b_.CreateICmpEQ(status, b_.getInt32(COD_UTF8_SPAN_APPENDED)), Type::boolean);
+      }
       if (fact.builtin == BuiltinOperation::builder_append) {
         const auto &source = *expr.children[1];
         auto *builder = emit_expression(*expr.children[0], Projection::target);

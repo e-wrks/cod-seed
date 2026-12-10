@@ -1631,6 +1631,18 @@ int cod_lang_builder_append_builder(void *target, const void *input) {
     return append_builder_bytes(target, source->bytes, source->size, target == input);
 }
 
+int cod_lang_builder_append_utf8_span(void *target, const uint8_t *input, uint64_t size,
+                                      uint64_t first, uint64_t past) {
+    if (first > past || past > size || size > PTRDIFF_MAX)
+        return COD_UTF8_SPAN_INVALID;
+    if (first == past)
+        return COD_UTF8_SPAN_APPENDED;
+    if (!input || !cod_utf8_valid(input + first, (size_t)(past - first)))
+        return COD_UTF8_SPAN_INVALID;
+    return append_builder_bytes(target, input + first, past - first, 0)
+        ? COD_UTF8_SPAN_APPENDED : COD_UTF8_SPAN_OUT_OF_MEMORY;
+}
+
 void *cod_lang_lexical_builder_create(void **allocations, const void *left, const void *right, uint32_t builders) {
     struct cod_lexical_builder *builder = calloc(1, sizeof(*builder));
     if (!builder)

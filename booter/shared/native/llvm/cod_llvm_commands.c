@@ -2203,6 +2203,24 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
       cod_llvm_write_word(state, a, LLVMBuildZExt(builder, status, state->word, ""));
       return true;
     }
+    case COD_LLVM_BUILDER_APPEND_UTF8_SPAN: {
+      if (a >= slots || b >= slots || c >= slots || d >= slots) return false;
+      cod_llvm_supply_exception_site(state);
+      LLVMTypeRef integer = LLVMInt32TypeInContext(state->session->context);
+      LLVMTypeRef types[] = {state->pointer, state->pointer, state->word, state->word, state->word};
+      LLVMValueRef array = cod_llvm_read_address(state, c);
+      LLVMValueRef bounds = cod_llvm_read_address(state, d);
+      LLVMValueRef one = cod_llvm_word(state, 1);
+      LLVMValueRef past = LLVMBuildGEP2(builder, state->word, bounds, &one, 1, "");
+      LLVMValueRef data = cod_llvm_array_data(state, array);
+      LLVMValueRef args[] = {
+        cod_llvm_read_address(state, b), data, LLVMBuildLoad2(builder, state->word, array, ""),
+        LLVMBuildLoad2(builder, state->word, bounds, ""), LLVMBuildLoad2(builder, state->word, past, "")
+      };
+      LLVMValueRef status = cod_llvm_runtime_call(state, "cod_lang_builder_append_utf8_span", integer, types, args, 5);
+      cod_llvm_write_word(state, a, LLVMBuildZExt(builder, status, state->word, ""));
+      return true;
+    }
     case COD_LLVM_TEXT_RELEASE: {
       if (a >= slots) return false;
       cod_llvm_supply_exception_site(state);

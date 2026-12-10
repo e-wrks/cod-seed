@@ -31,4 +31,13 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedManifest.cod "$stage/source-driver.a"
 ```
 
-Expect four lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `21` encodes the two keyword-boundary errors at bytes 0 and 21. The checks also require the AST spans, expected items and recovery outcomes before emitting these values.
+Expect five lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `21` encodes the two keyword-boundary errors at bytes 0 and 21. The final `1` checks the exact rendering of printable and escaped bytes, EOF, and a literal and label with the same spelling. Those rendered bytes remain readable after the input region closes.
+
+The fixture checks the renderer's text separately from the structured Megaparsec comparison. The unknown declaration renders as follows.
+
+```text
+4:1: error
+  unknown declaration
+  unexpected "unkno"
+  expected "frame" or "route"
+```

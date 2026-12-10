@@ -229,6 +229,13 @@ int cod_lang_lexical_text_slice(void **allocations, const void *input, uint64_t 
 void *cod_lang_lexical_builder_create(void **allocations, const void *left, const void *right, uint32_t builders);
 int cod_lang_builder_append_text(void *target, const void *input);
 int cod_lang_builder_append_builder(void *target, const void *input);
+enum cod_utf8_span_status {
+    COD_UTF8_SPAN_INVALID,
+    COD_UTF8_SPAN_APPENDED,
+    COD_UTF8_SPAN_OUT_OF_MEMORY,
+};
+int cod_lang_builder_append_utf8_span(void *target, const uint8_t *input, uint64_t size,
+                                      uint64_t first, uint64_t past);
 void *cod_lang_lexical_builder_finish(void **allocations, const void *input);
 void cod_lang_lexical_allocations_release(void *allocations);
 
