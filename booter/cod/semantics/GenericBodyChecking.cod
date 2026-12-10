@@ -15,7 +15,7 @@ using "./NameResolution.cod" { static_text_owner, action_signature_type };
 using "./NativeDeclarations.cod" { completed_array_index, ArrayIndexDomain };
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyStaticArray, RecipeStaticArrayInteger, RecipeStaticArrayDecimal, RecipeStaticArrayScalar, RecipeStaticArrayText };
 using "./NameResolution.cod" abstract_type_binding;
-using "./NameResolution.cod" { NameWork, builtin_u8, builtin_u32, builtin_u64, builtin_bool, builtin_string, numeric_brand_type, builtin_void, builtin_f32, builtin_f64, record_type, source_call_scalar, native_scalar, callable_binding };
+using "./NameResolution.cod" { NameWork, builtin_u8, builtin_u32, builtin_u64, builtin_bool, builtin_string, numeric_brand_type, builtin_void, builtin_f32, builtin_f64, record_type, array_type, source_call_scalar, native_scalar, callable_binding };
 using "./../syntax/ParserStorage.cod" { no_node, ArithmeticOperation, ComparisonRelation, ComparisonRelation { Equal, Unequal }, FormalMode, FormalMode { ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal } };
 using "./GenericTypes.cod" {
     Products, Product, ArrayMembers, TypeKeys, TypeKey, MemberFields, MemberField, TypeCategory, store_type_key,
@@ -315,6 +315,7 @@ func read_body_type(rows:const ModuleInterfaces in I, products:const Products in
     if (read_bound_type_atom(rows, cursor.first, limit, arguments, cursor.argument_first, cursor.arity, term, value))
         return term + 1:UInt64;
     val header <- no_node();
+    val nominal_kind <- 0:UInt8;
     val array_member <- no_node();
     val product_member <- no_node();
     ref matched_past = make UInt64 { no_node() };
@@ -329,9 +330,10 @@ func read_body_type(rows:const ModuleInterfaces in I, products:const Products in
         };
         RecipeNominal { val defining_module <-, val declaration <-, val mode <-, } -> {
             header <- (find_interface(rows, cursor.published, defining_module, declaration)):UInt64;
-            if (!cursor.local_recipe && (header == no_node() || rows[header:InterfaceRow].interface_kind != record_type())) return no_node();
+            nominal_kind <- if (header == no_node()) { 0:UInt8 } else { (rows[header:InterfaceRow].interface_kind) };
+            if (!cursor.local_recipe && nominal_kind != record_type() && nominal_kind != array_type()) return no_node();
             value.category <- NonBitsNominal;
-            value.type_kind <- record_type();
+            value.type_kind <- if (nominal_kind == array_type()) { array_type() } else { record_type() };
             value.element_mode <- canonical_element_mode(mode);
             value.module <- defining_module;
             value.identity <- declaration;
@@ -1992,7 +1994,7 @@ func body_promise_value(rows:const ModuleInterfaces in I, cursor:const BodyCurso
 enum BodyArgumentMatch:UInt8 { MatchedArgument, DifferentArgument, UnknownArgument, }
 
 func match_body_call_argument(rows:const ModuleInterfaces in I, count:UInt64, formal:InterfaceRow,
-    members:const ConcreteMembers in M, operands:const PromiseValues in A, position:UInt64) -> BodyArgumentMatch
+    members:const ConcreteMembers in M, operands:const PromiseValues in A, position:UInt64, emit:bool) -> BodyArgumentMatch
     where {const owner I, const owner M, const owner A} {
     const ref signature = rows[formal];
     const ref actual = operands[position];
@@ -2006,7 +2008,8 @@ func match_body_call_argument(rows:const ModuleInterfaces in I, count:UInt64, fo
             (MatchedArgument:BodyArgumentMatch)
         } else { (DifferentArgument:BodyArgumentMatch) }
     };
-    if (signature.native_reception != interface_reference_mode()) return (UnknownArgument:BodyArgumentMatch);
+    val source_loan <- !emit && signature.native_reception == 0:UInt8 && signature.field_mode == ReferenceFormal;
+    if (signature.native_reception != interface_reference_mode() && !source_loan) return (UnknownArgument:BodyArgumentMatch);
     if (signature.closed_member_parameter && signature.field_mode == ReferenceFormal) {
         if (actual.target.category != ConcreteProductType) return (DifferentArgument:BodyArgumentMatch);
         val matched <- closed_product_match(rows, count, formal, members.products, members.arrays,
@@ -2018,9 +2021,10 @@ func match_body_call_argument(rows:const ModuleInterfaces in I, count:UInt64, fo
             return (DifferentArgument:BodyArgumentMatch)
     } else {
         val declared <- find_interface(rows, count, signature.type_module, signature.type_identity);
-        if (declared == (no_node():InterfaceRow) || rows[declared].interface_kind != record_type())
-            return (UnknownArgument:BodyArgumentMatch);
-        if (actual.target.category != NonBitsNominal || actual.target.type_kind != record_type() ||
+        if (declared == (no_node():InterfaceRow)) return (UnknownArgument:BodyArgumentMatch);
+        val kind <- rows[declared].interface_kind;
+        if (kind != record_type() && kind != array_type()) return (UnknownArgument:BodyArgumentMatch);
+        if (actual.target.category != NonBitsNominal || actual.target.type_kind != kind ||
             actual.target.module != signature.type_module || actual.target.identity != signature.type_identity)
             return (DifferentArgument:BodyArgumentMatch)
     } };
@@ -2035,7 +2039,7 @@ func match_body_call_argument(rows:const ModuleInterfaces in I, count:UInt64, fo
 
 # A family with an unrepresented candidate remains located at the demand.
 func select_body_call(rows:const ModuleInterfaces in I, count:UInt64, first:UInt64, past:UInt64,
-    members:const ConcreteMembers in M, operands:const PromiseValues in A) -> UInt64
+    members:const ConcreteMembers in M, operands:const PromiseValues in A, emit:bool) -> UInt64
     where {const owner I, const owner M, const owner A} {
     val method <- first;
     val selected <- no_node();
@@ -2048,7 +2052,8 @@ func select_body_call(rows:const ModuleInterfaces in I, count:UInt64, first:UInt
         if (arity == operands.size) {
             applicable <- true;
             for (argument in 0:UInt64 .. arity) {
-                case match_body_call_argument(rows, count, (method + 1:UInt64 + argument):InterfaceRow, members, operands, argument) of {
+                case match_body_call_argument(rows, count, (method + 1:UInt64 + argument):InterfaceRow,
+                    members, operands, argument, emit) of {
                     UnknownArgument -> { return no_node() };
                     DifferentArgument -> { (applicable <- false):void };
                     MatchedArgument -> {}
@@ -2131,16 +2136,21 @@ func prepare_body_call(rows:const ModuleInterfaces in I, count:UInt64, head:Inte
     };
     val past <- head:UInt64 + 1:UInt64 + rows[head].entry_count;
     val method <- select_body_call(rows, count, if (kind == callable_binding()) { head:UInt64 } else { head:UInt64 + 1:UInt64 },
-        past, members, operands);
+        past, members, operands, cursor.emit_operations);
     if (method == no_node()) return false;
     const ref signature = rows[method:InterfaceRow];
     val function_form <- signature.callable_kind == CheckedFunction;
     if (cursor.function_form && !function_form) return false;
-    val boolean_result <- signature.result_kind == interface_bool_word();
+    # Checked source array readers publish the declared result kind.
+    val source_read <- !cursor.emit_operations && signature.array_read_completion != NoArrayRead;
+    val boolean_result <- signature.result_kind == interface_bool_word() ||
+        (source_read && signature.result_kind == builtin_bool());
     val enum_result <- signature.result_kind == interface_enum_word();
     val record_result <- signature.result_kind == record_type();
     val void_result <- signature.result_kind == interface_void_result();
-    if ((!boolean_result && !enum_result && !record_result && !void_result && signature.result_kind != interface_u64_word()) ||
+    val word_result <- signature.result_kind == interface_u64_word() ||
+        (source_read && signature.result_kind == builtin_u64());
+    if ((!boolean_result && !enum_result && !record_result && !void_result && !word_result) ||
         signature.failure_checked != 0:UInt8 || signature.has_here != 0:UInt8) return false;
     if (void_result) { (resolved.target.type_kind <- builtin_void()):void };
     if (boolean_result) { (resolved.target.type_kind <- builtin_bool()):void };
@@ -2151,7 +2161,8 @@ func prepare_body_call(rows:const ModuleInterfaces in I, count:UInt64, head:Inte
         (resolved.target.identity <- signature.type_identity):void
     };
     val result_owner <- no_node();
-    if (signature.native_reception == interface_pointer_mode()) {
+    val record_loan <- record_result && signature.native_reception == interface_reference_mode();
+    if (signature.native_reception == interface_pointer_mode() || record_loan) {
         if (boolean_result || enum_result || void_result || (!record_result && !signature.storage_locator) ||
             signature.owner_role >= operands.size || operands[signature.owner_role].owner == no_node() ||
             actuals[signature.owner_role].owner_formal >= cursor.formals) return false;
@@ -2163,7 +2174,7 @@ func prepare_body_call(rows:const ModuleInterfaces in I, count:UInt64, head:Inte
             resolved.target.module <- signature.type_module;
             (resolved.target.identity <- signature.type_identity):void
         };
-        resolved.mode <- PointerFormal;
+        resolved.mode <- if (record_loan) { ReferenceFormal } else { PointerFormal };
         resolved.owner <- operands[signature.owner_role].owner;
         resolved.readonly <- signature.target_readonly != 0:UInt8;
         (result_owner <- actuals[signature.owner_role].owner_formal):void
@@ -4896,8 +4907,17 @@ func finish_body_block(rows:const ModuleInterfaces in I, type_interfaces:const M
                     (cursor.next <- retained_type_past):void
                 };
                 if (source == no_node()) {
-                    if (!read_nested_call(rows, type_interfaces, type_work, members, values, cursor, managed, operations,
-                        BorrowedCallResult:NestedCallResult, input)) return false
+                    if (cursor.next >= cursor.past) return false;
+                    case rows[cursor.next:InterfaceRow].payload of {
+                        RecipeBodyFamilyCall -> {
+                            if (!read_body_family_call(rows, type_interfaces, members, values, cursor, operations, input) ||
+                                input.mode != ReferenceFormal) return false
+                        };
+                        _ -> {
+                            if (!read_nested_call(rows, type_interfaces, type_work, members, values, cursor, managed, operations,
+                                BorrowedCallResult:NestedCallResult, input)) return false
+                        }
+                    }
                 } else {
                     if (!read_body_place(products, fields, values, cursor.values, source, field, true, true, input)) return false
                 };

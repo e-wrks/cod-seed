@@ -30,6 +30,8 @@ Run `tighter-mixed.operators` against `tighter-between.txt` to check the chain a
 
 With the same vocabulary, `nested-conflict.txt` checks the group boundary. The first line reports the complete `<+>` at `[11,14)` and expects `%`, `*`, and `closing parenthesis`. The second line expects only `term` at `[25,26)`. Recovery reaches `4*5` at `[27,30)`. The Haskell boundary reports complete symbolic chunks at both the group and line terminators.
 
+With `left.operators`, `nested-spans.txt` parses `((2)) * 3`. The outer and inner groups span `[0,5)` and `[1,4)`, and the `*` starts at byte 6 after the space. The complete expression evaluates to `6`.
+
 ## Indexed CoD vocabulary
 
 The independent CoD client loads each vocabulary, copies its spellings into the grammar region and validates its complete entry set before publishing the entry count. The client lexer supplies complete symbolic spans to `pcl.infix_at`, which finds exact matches in the immutable table. [IndexedVocabulary.cod](IndexedVocabulary.cod) checks that the table works after the vocabulary file owner closes. It also checks that one available row for two declarations fails before publishing. The configured buffer sizes belong to the workload driver.
@@ -48,7 +50,7 @@ Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` an
 
 ## Indexed CoD formulas
 
-[NumericTerms.cod](NumericTerms.cod) supplies its number and group parser, symbolic scanner, and binary constructor to `pcl.infix_expression`. The parser owns recursive precedence, associativity, and committed operand failure. The grammar author supplies the vocabulary and its meanings. Each binary constructor receives the selected operator and its original occurrence span together with the two readonly child loans. It allocates the completed node in the caller's result region. Both group and declaration terminators use `pcl.expression_end` to combine their label with the operators still eligible at the exit. [Reference.hs](Reference.hs) supplies the same term categories and vocabulary to `makeExprParser`.
+[NumericTerms.cod](NumericTerms.cod) supplies its term, symbolic scanner, and binary constructor to `pcl.infix_expression`. The parser owns recursive precedence, associativity, and committed operand failure. The grammar author supplies the vocabulary and its meanings. Each binary constructor receives the selected operator and its original occurrence span together with the two readonly child loans. It allocates the completed node in the caller's result region. The term uses `pcl.parenthesized_expression` for the group alternative and supplies trivia, the recursive production and the typed Group constructor. The constructor receives the readonly child and exact delimiter span. The line boundary uses `pcl.expression_end` to combine its label with the operators still eligible at the exit. [Reference.hs](Reference.hs) supplies the same term categories and vocabulary to `makeExprParser`.
 
 The [hosted driver](IndexedFormulas.cod) checks the baseline and equal-rank vocabularies at both owner widths. It publishes each root after the line terminator accepts and checks the published trees after the parse region closes. It compares the complete unexpected spans and expected sets, including the closing-parenthesis conflict and the missing operand. It checks that rejected declarations leave the draft empty and recovery reaches the next valid indexed line.
 
@@ -59,7 +61,7 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
     --run IndexedFormulas.cod "$stage/source-driver.a"
 ```
 
-Expect twenty lines containing `1`. The full numeric client also passes `--check-declarations`. The cost grammar uses the same parser to build its own expression type. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
+Expect twenty-two lines containing `1`. The full numeric client also passes `--check-declarations`. The cost grammar uses the same expression and grouping operations to build its own expression type. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
 
 [CheckExpressionBoundary.cod](CheckExpressionBoundary.cod) checks the writable exit loan independently of the generic parser. It receives the exit from `pcl.expression_exit` and passes it to `pcl.expression_end` alongside a source in another owner. Check it with `--check-declarations` and then `--run`. The run prints `1` at each owner width.
 
