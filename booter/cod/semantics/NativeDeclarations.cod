@@ -62,7 +62,7 @@ using "./../syntax/ParserStorage.cod" DeclarationSyntax {
     InvalidDeclaration, NominalRecord, NativeRecord, HandleTypeDeclaration, ArrayTypeDeclaration,
     AbstractTypeDeclaration, NativeSymbolDeclaration, ReferenceSymbolDeclaration, ValueSymbolDeclaration, LocalPublication, EnumTypeDeclaration,
     NominalSum, NamedRegion, NumericBrandDeclaration, OpaqueBrandDeclaration, GenericAbstractTypeDeclaration,
-    GenericProductDeclaration,
+    GenericProductDeclaration, ProcedureFamilySymbolDeclaration,
 };
 using "./../syntax/ParserStorage.cod" FormalMode {
     ValueFormal, ExplicitValueFormal, ReferenceFormal, ReferenceSlotFormal, PointerFormal, HandleFormal, RetainedHandleFormal,
@@ -111,7 +111,7 @@ using "./NameResolution.cod" { source_call_scalar, source_place_scalar, declares
     variadic_method_formal, family_variadic_formal, unprovided_callable_promise, unsupported_ordinary_construction, unsupported_reference_slot_formal,
     local_sum_value_type,
     generic_type_binding, generic_array_binding, applied_array_binding, closed_array_binding, array_application_binding, generic_constructor_binding, generic_method_binding,
-    generic_abstract_binding, abstract_application_binding,
+    generic_abstract_binding, generic_sum_binding, abstract_application_binding,
     named_region_schema,
 };
 using "./../graph/ModuleExports.cod" {
@@ -120,15 +120,16 @@ using "./../graph/ModuleExports.cod" {
     array_slot_callable_shape, named_value_family_shape,
     symbol_export, abstract_type_export, lexical_builder_export, scalar_type_export, aggregate_export_shape,
     numeric_record_shape, graph_record_shape, graph_array_record_shape, graph_word_record_shape,
-    niladic_void_procedure_symbol_shape, niladic_u64_procedure_symbol_shape, u64_symbol_shape, enum_symbol_shape, scalar_symbol_shape,
+    niladic_void_procedure_symbol_shape, niladic_u64_procedure_symbol_shape, procedure_family_symbol_shape,
+    u64_symbol_shape, enum_symbol_shape, scalar_symbol_shape,
     CheckedSelections, CheckedSelection { SelectedResource }, StagedExportNames, StagedExportUses, SelectionSpelling { SourceSpelling, GraphSpelling },
     checked_selection_site, project_public_import, same_selection_spelling,
-    generic_product_export, placement_only_product_shape, generic_array_export, generic_abstract_export, generic_callable_export, brand_export, region_schema_export,
+    generic_product_export, placement_only_product_shape, generic_array_export, generic_abstract_export, generic_sum_export, generic_callable_export, staged_generic_reexport_shape, brand_export, region_schema_export,
 };
 using "./../graph/ModuleExportStorage.cod" FamilyMembership {
     UnprovedMembership, PromiseOnly, FixedMethods, VariadicMethod
 };
-using "./../graph/ModuleExportStorage.cod" ReceiverImportCheck { TextPredecessorReady };
+using "./../graph/ModuleExportStorage.cod" ReceiverImportCheck { TextPredecessorReady, PromiseFamilyExtension };
 using "./../graph/ModuleExportStorage.cod" ExceptionSchema { OrdinarySchema };
 using "./../graph/ModuleExportStorage.cod" {
     CallableObjectView { NoCallableObjectView },
@@ -1942,6 +1943,7 @@ export data SuppliedView =
         owner_site:UInt64, member:UInt64, capture_root:bool, arguments:UInt64, argument:UInt64,
     } |
     CompletedArrayMember { member:UInt64, } |
+    CompletedSumMember { member:UInt64, } |
     CheckedArrayMember { member:UInt64, schema:NamedArraySchema, } |
     PendingArrayConstruction { inputs:ArrayConstructionInputs, } |
     ManagedClaimFamilies { counted:UInt64, fixed:UInt64, reuse_module:UInt64, } |
@@ -10341,8 +10343,48 @@ func publish_selection(selected:const SelectedExports in E, site:UInt64,
     return selected[site:AstRow].kind != 0:UInt8;
 }
 
+# A concrete extension publishes its own method entry and the identity of
+# the promise it implements. Re-exports preserve both.
+func publish_family_origin(work:const NameWork in W, selections:const CheckedSelections in S,
+    used:UInt64, selection_count:UInt64, exports:ModuleExports in X, at:UInt64) -> bool
+    where {const owner W, const owner S, owner X} {
+    val definition <- exports[at:ExportRow].identity;
+    if ((exports[at:ExportRow].kind != callable_export() && exports[at:ExportRow].kind != generic_callable_export()) ||
+        definition >= used || work[definition].receiver_import != PromiseFamilyExtension) return true;
+    val selection <- work[definition].module_selection;
+    if (selection >= selection_count) return false;
+    return case selections[selection] of {
+        SelectedResource { val mode <-, val export_kind <-, val defining_module <-, val identity <-, } -> {
+            if (mode != ImportResource || export_kind != callable_export() ||
+                defining_module == 0:UInt64 || identity == no_node()) return false;
+            exports[at:ExportRow].owner_module <- defining_module;
+            exports[at:ExportRow].owner_identity <- identity;
+            true
+        };
+        _ -> false
+    }
+}
+
+func combines_generic_reexports(exports:const ModuleExports in E, selections:const CheckedSelections in S,
+    count:UInt64, before:UInt64, after:UInt64, first_use:UInt64) -> bool
+    where {const owner E, const owner S} {
+    if (first_use >= count || exports[before:ExportRow].kind != generic_callable_export() ||
+        exports[after:ExportRow].kind != generic_callable_export()) return false;
+    val module <- exports[before:ExportRow].owner_module;
+    val identity <- exports[before:ExportRow].owner_identity;
+    return module != 0:UInt64 && identity != no_node() &&
+        module == exports[after:ExportRow].owner_module && identity == exports[after:ExportRow].owner_identity &&
+        (case selections[first_use] of { SelectedResource { val mode <-, } -> mode == ReexportResource; _ -> false })
+}
+
 export func published_procedure_symbol_shape(nodes:const ExprNodes in N, names:const NameBindings in B,
     target:UInt64, used:UInt64, revision:UInt64) -> UInt8 where {const owner N, const owner B} {
+    ref declaration = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    if (inspect_declaration(nodes, revision, used, target, declaration) == ProcedureFamilySymbolDeclaration)
+        return procedure_family_symbol_shape();
     ref contract = make ProcedureSymbolSites {
         symbol <- no_node(); input_tail <- no_node(); result_type <- no_node(); arrow <- no_node()
     };
@@ -10378,6 +10420,10 @@ func publish_declaration(nodes:const ExprNodes in N, names:const NameBindings in
         return true
     };
     if (generic_type_binding(kind)) {
+        if (kind == generic_sum_binding()) {
+            (exports[at:ExportRow].kind <- generic_sum_export()):void;
+            return true
+        };
         if (placement_only_product(nodes, target, used, revision)) {
             (exports[at:ExportRow].shape <- placement_only_product_shape()):void
         };
@@ -10622,7 +10668,10 @@ export func publish_module_exports(source:const SourceBytes in S, nodes:const Ex
                 if (names[name].kind == ordinary_selection() || names[name].kind == symbolic_selection()) {
                     if (names[name].declaration >= used) return false;
                     (uses[next] <- selected[names[name].declaration:AstRow].checked_resource):void
-                } else { (uses[next] <- no_node()):void }
+                } else {
+                    if (!publish_family_origin(work, selections, used, publication.selection_count, exports, next)) return false;
+                    (uses[next] <- no_node()):void
+                }
             };
             # Publishing an adapted family needs its own checked method view.
             if (exports[next:ExportRow].kind == callable_export() && exports[next:ExportRow].shape == named_value_family_shape() &&
@@ -10644,8 +10693,11 @@ export func publish_module_exports(source:const SourceBytes in S, nodes:const Ex
             prior <- previous_public_name(source, catalog, graph, publication.graph_spelling_count,
                 spellings, count, next);
             if (prior != no_node() && !same_public_identity(exports, uses, views, revision, prior, next)) {
-                conflict <- name;
-                return false;
+                if (!selection || !combines_generic_reexports(exports, selections, publication.selection_count, prior, next, uses[prior])) {
+                    conflict <- name;
+                    return false
+                };
+                (exports[prior:ExportRow].shape <- staged_generic_reexport_shape()):void
             } else {};
             exports[next:ExportRow].publishing_module <- publication.module_identity;
             exports[next:ExportRow].module_first <- 0:UInt64;

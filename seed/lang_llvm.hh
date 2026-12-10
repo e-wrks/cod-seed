@@ -6454,8 +6454,9 @@ class LLVMEmission {
       implementation_gap(expr.at, "the selected case place has no proved lifetime beyond its arm");
     const auto array_place = borrowed && subject_type.kind == Type::array
         ? std::optional{capture_array_place(subject)} : std::nullopt;
-    const bool abstract = borrowed && subject_type.kind == Type::abstract_type;
-    const auto subject_projection = abstract ? Projection::slot : borrowed ? Projection::target : Projection::value;
+    const bool lexical_reuse = checked_.at(&expr).lexical_reuse_case;
+    const bool abstract = borrowed && subject_type.kind == Type::abstract_type && !lexical_reuse;
+    const auto subject_projection = abstract || lexical_reuse ? Projection::slot : borrowed ? Projection::target : Projection::value;
     auto *subject_value = array_place ? nullptr : emit_expression(subject, subject_projection);
     if (!reachable()) return nullptr;
     const bool regional = checked_.at(&expr).regional_storage;
@@ -6473,6 +6474,8 @@ class LLVMEmission {
     for (const auto &entry : std::span(expr.children).subspan(1)) {
       if (!reachable()) break;
       const auto &item = *entry;
+      if (lexical_reuse && item.kind == K::case_arm && !item.receiving &&
+          !item.slice_case_pattern && !item.case_bindings.empty()) continue;
       if (item.kind != K::case_arm) {
         emit_case_item(breaking, nullptr, [&] {
           emit_expression(item, Projection::value, true);

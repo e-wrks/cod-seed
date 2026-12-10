@@ -640,15 +640,15 @@ class ModuleBinder {
         });
   }
 
-  size_t compose_operator_view(size_t left, size_t right, bool importing,
+  size_t compose_callable_view(size_t left, size_t right, bool importing,
                               const std::string &alias, const Location &at) {
     const auto &first = program_.families[left];
     const auto &second = program_.families[right];
-    if (!eager_operation(first.operation) || first.operation != second.operation ||
-        !first.declarations.empty() || !second.declarations.empty())
+    const bool shared_origin = first.origin == second.origin && first.operation == second.operation;
+    const bool compatible_operators = eager_operation(first.operation) && first.operation == second.operation &&
+        first.declarations.empty() && second.declarations.empty();
+    if (!shared_origin && !compatible_operators)
       implementation_gap(at, "same-alias callable composition remains unproved");
-    if (importing == module_names().selected_callables.contains(alias))
-      implementation_gap(at, "a combined operator alias needs consistent extension permission");
     const auto &a = importing ? program_.families[first.imported_from.value()] : first;
     const auto &b = importing ? program_.families[second.imported_from.value()] : second;
     auto methods = a.methods;
@@ -667,22 +667,40 @@ class ModuleBinder {
             name += " (canonical " + candidate.source->at.filename() + "::(" + first.operation + "))";
           return name;
         };
-        fail(at, "conflicting operator signatures for '" + alias + "': " + describe(other) + " " + describe(method));
+        fail(at, "conflicting callable signatures for '" + alias + "': " + describe(other) + " " + describe(method));
       }
       methods.push_back(incoming);
     }
-    if (methods == a.methods) return left;
-    const auto combined = register_family({}, at, first.operation);
-    auto &view = program_.families[combined];
-    view.methods = std::move(methods);
-    view.union_members = importing
+    auto declarations = a.declarations;
+    for (const auto &incoming : b.declarations) {
+      if (std::ranges::none_of(declarations, [&](const auto &present) {
+            return present.source == incoming.source && present.interpretation == incoming.interpretation;
+          })) declarations.push_back(incoming);
+    }
+    if (methods == a.methods && declarations.size() == a.declarations.size()) return left;
+    const auto origin = first.origin;
+    const auto operation = first.operation;
+    const auto sources = importing
         ? std::vector{*first.imported_from, *second.imported_from} : std::vector{left, right};
+    const auto combined = register_family({}, at, operation);
+    auto &view = program_.families[combined];
+    if (shared_origin) view.origin = origin;
+    view.methods = std::move(methods);
+    view.declarations = std::move(declarations);
+    for (auto &declaration : view.declarations) declaration.family = combined;
+    view.union_members = sources;
     return importing ? import_family(combined, at) : combined;
   }
 
-  void publish(const std::string &name, const ModuleNames::Resource &resource, const Location &at) {
+  void publish(const std::string &name, const ModuleNames::Resource &resource, const Location &at,
+               bool reexporting = false) {
     const auto [published, inserted] = module_names().exports.emplace(name, resource);
-    if (!inserted && published->second != resource) fail(at, "conflicting public alias '" + name + "'");
+    if (!inserted && published->second != resource) {
+      using Kind = ModuleNames::Resource::Kind;
+      if (!reexporting || published->second.kind != Kind::callable || resource.kind != Kind::callable)
+        fail(at, "conflicting public alias '" + name + "'");
+      published->second.family = compose_callable_view(*published->second.family, *resource.family, false, name, at);
+    }
     if (inserted) module_names().public_order.push_back(name);
   }
 
@@ -780,7 +798,7 @@ class ModuleBinder {
       bind_resource_member(resource, name, ordinal);
     }
     if (reexporting) {
-      publish(local, resource, form.at);
+      publish(local, resource, form.at, true);
       return;
     }
     if (resource.kind == Resource::Kind::symbol) {
@@ -837,7 +855,9 @@ class ModuleBinder {
       if (importing) resource.family = import_family(*resource.family, form.at);
       const auto [alias, inserted] = module_names().callables.emplace(local, *resource.family);
       if (!inserted && alias->second != *resource.family) {
-        resource.family = compose_operator_view(alias->second, *resource.family, importing, local, form.at);
+        if (importing == module_names().selected_callables.contains(local))
+          implementation_gap(form.at, "a combined callable alias needs consistent extension permission");
+        resource.family = compose_callable_view(alias->second, *resource.family, importing, local, form.at);
         alias->second = *resource.family;
       }
       if (importing) module_names().imported_aliases.insert(local);
@@ -1862,7 +1882,7 @@ class ModuleBinder {
     const auto &forms = source.forms();
     std::set<std::string_view> fresh_symbols;
     for (const auto &form : forms)
-      if (form->kind == Form::Kind::symbol) fresh_symbols.insert(form->name);
+      if (form->kind == Form::Kind::symbol || form->explicit_procedure_symbol) fresh_symbols.insert(form->name);
     for (const auto &form : forms) {
       const auto dependency = source.dependencies.find(form.get());
       if (dependency == source.dependencies.end()) continue;
@@ -2504,12 +2524,17 @@ class ModuleBinder {
       if (form->symbolic) {
         if (here) implementation_gap(here->at, "here signatures of symbolic callable families");
         if (module_names().types.contains(form->name)) implementation_gap(form->at, "same-scope type and symbol declarations");
-        if (const auto found = module_names().symbols.find(form->name); found != module_names().symbols.end()) symbol = found->second;
-        else {
-          if (!prepared.type_parameters.empty() || !prepared.result.type)
+        if (const auto found = module_names().symbols.find(form->name); found != module_names().symbols.end()) {
+          if (form->explicit_procedure_symbol) fail(form->at, "duplicate symbol binding '" + form->name + "'");
+          symbol = found->second;
+        } else {
+          if ((!form->explicit_procedure_symbol && !prepared.type_parameters.empty()) || !prepared.result.type)
             implementation_gap(form->at, "implicit symbolic declaration requires an independently established concrete signature");
-          const auto type = resolve_type(callable_signature(prepared, prepared.parameters, prepared.result));
-          signature_type(prepared, type, form->at);
+          auto type = callable_signature(prepared, prepared.parameters, prepared.result);
+          if (!form->explicit_procedure_symbol) {
+            type = resolve_type(type);
+            signature_type(prepared, type, form->at);
+          }
           symbol = program_.symbols.size(); module_names().symbols.emplace(form->name, *symbol);
           program_.symbols.push_back({type, false, form->name});
           program_.symbols.back().declaration = form->at;
@@ -2783,9 +2808,8 @@ class ModuleBinder {
     if (source.bundled_cod_lang) {
       const auto &types = modules_.at(*source.bundled_cod_lang).types;
       if (const auto reuse = types.find("Reuse"); reuse != types.end() && reuse->second.kind == Type::abstract_type) {
-        if (source.bundled_reuse_vector)
-          bind_shallow_array_spares(*source.bundled_reuse_vector, reuse->second);
         for (const auto module : source.construction_order) {
+          bind_shallow_array_spares(module, reuse->second);
           bind_managed_claims(module, "claim_fixed", false, reuse->second);
           bind_managed_claims(module, "claim_counted", true, reuse->second);
         }

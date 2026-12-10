@@ -214,6 +214,7 @@ struct CheckedOperation {
   struct FreshPlacementRoot {};
   std::variant<std::monostate, PlacementRoot, InstanceRoot, FreshPlacementRoot> selected_root;
   bool lexical_noreuse = false;
+  bool lexical_reuse_case = false;
   struct ProjectReference {};
   // Retain this prepared operand's actual owner when the call returns normally.
   struct BorrowedCallOwner { size_t operand; };

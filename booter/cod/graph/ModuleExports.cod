@@ -1,4 +1,4 @@
-using "reuse/vector" { vector };
+using "containers/vector" { vector };
 using "./ModuleExportStorage.cod" ExportRow;
 using "./../syntax/ParserStorage.cod" {
     AstRow, ResourceNature, ResourceNature { OrdinaryResource, VariableResource, ProcedureResource },
@@ -26,6 +26,7 @@ using "./ModuleExportStorage.cod" {
     ExceptionSchema { CheckedExceptionSchema, UncheckedExceptionSchema },
     ModuleExport, ModuleExports, ModuleInterfaces, DefaultExportRefs, find_interface,
     enum_type, sum_type, checked_sum_constructor, checked_aggregate_storage,
+    InterfacePayload { GenericSum, RecipeSumArm },
     AggregateStorage { CLayoutBitsRecord, CoDBitsAggregate, NonBitsAggregate },
 };
 using "./ModuleIndex.cod" { VisitSlot, VisitId, ModuleSelectionRanges, checked_module_selections };
@@ -186,6 +187,28 @@ export func same_selection_spelling(
                 selected_spelling_matches(right, source, catalog, graph, graph_used,
                                           graph, range.first, range.past)
         };
+    }
+}
+
+export func selects_same_generic_reexport(selections:const CheckedSelections in F, used:UInt64,
+    before:UInt64, after:UInt64, source:const SourceBytes in S, catalog:const SourceBytes in B,
+    graph:const SourceBytes in G, graph_used:UInt64) -> bool
+    where {const owner F, const owner S, const owner B, const owner G} {
+    if (before >= used || after >= used || used > selections.size) return false;
+    return case selections[before] of {
+        SelectedResource { val mode <-, val kind <- export_kind, val left <- local,
+            val module <- owner_module, val family <- owner_identity, } |
+            mode == ReexportResource && kind == generic_callable_export() && module != 0:UInt64 && family != no_node() -> {
+            case selections[after] of {
+                SelectedResource { val mode <-, val kind <- export_kind, val right <- local,
+                    val owner_module <-, val owner_identity <-, } |
+                    mode == ReexportResource && kind == generic_callable_export() &&
+                    owner_module == module && owner_identity == family ->
+                    same_selection_spelling(left, right, source, catalog, graph, graph_used);
+                _ -> false
+            }
+        };
+        _ -> false
     }
 }
 
@@ -350,11 +373,13 @@ export func host_launcher_executable_export() -> UInt8 { return 148:UInt8 }
 export func host_entry_module_dir_export() -> UInt8 { return 149:UInt8 }
 export func host_project_root_export() -> UInt8 { return 150:UInt8 }
 export func generic_abstract_export() -> UInt8 { return 151:UInt8 }
+export func generic_sum_export() -> UInt8 { return 152:UInt8 }
 export func ordinary_callable_shape() -> UInt8 { return 1:UInt8; }
 export func array_slot_callable_shape() -> UInt8 { return 2:UInt8; }
 export func arithmetic_family_shape() -> UInt8 { return 3:UInt8; }
 export func named_value_family_shape() -> UInt8 { return 4:UInt8; }
 export func source_text_family_shape() -> UInt8 { return 5:UInt8; }
+export func staged_generic_reexport_shape() -> UInt8 { return 1:UInt8; }
 export func numeric_record_shape() -> UInt8 { return 2:UInt8; }
 export func graph_record_shape() -> UInt8 { return 5:UInt8; }
 export func graph_array_record_shape() -> UInt8 { return 7:UInt8; }
@@ -372,8 +397,12 @@ export func niladic_void_procedure_symbol_shape() -> UInt8 { return 7:UInt8 }
 export func u64_symbol_shape() -> UInt8 { return 8:UInt8 }
 export func enum_symbol_shape() -> UInt8 { return 9:UInt8 }
 export func niladic_u64_procedure_symbol_shape() -> UInt8 { return 10:UInt8 }
-export func procedure_symbol_shape(shape:UInt8) -> bool {
+export func procedure_family_symbol_shape() -> UInt8 { return 11:UInt8 }
+export func niladic_procedure_symbol_shape(shape:UInt8) -> bool {
     return shape == niladic_void_procedure_symbol_shape() || shape == niladic_u64_procedure_symbol_shape()
+}
+export func procedure_symbol_shape(shape:UInt8) -> bool {
+    return niladic_procedure_symbol_shape(shape) || shape == procedure_family_symbol_shape()
 }
 export func scalar_symbol_shape(shape:UInt8) -> bool {
     return shape == u64_symbol_shape() || shape == enum_symbol_shape()
@@ -445,7 +474,7 @@ func selection_profile(mode:ModuleSelectionMode, kind:UInt8, shape:UInt8, member
             shape == source_text_family_shape() ||
             (declarations_only && shape == ordinary_callable_shape()))))
         return unproved_import_interpretation();
-    if (members != no_node() && kind != enum_export() && kind != sum_export())
+    if (members != no_node() && kind != enum_export() && kind != sum_export() && kind != generic_sum_export())
         return invalid_member_selection();
     return 0:UInt8
 }
@@ -1294,18 +1323,25 @@ func bind_sum_selections(nodes:const ExprNodes in N, used:UInt64, revision:UInt6
     val first <- 0:UInt64;
     val width <- 0:UInt64;
     for (site in 0:UInt64 .. used) {
-        if (selected[site:AstRow].kind == sum_export() &&
+        if ((selected[site:AstRow].kind == sum_export() || selected[site:AstRow].kind == generic_sum_export()) &&
             inspect_module_selection(nodes, revision, used, site, selection) == SelectionReady) {
             schema <- selected_sum_schema(schemas, counts.schemas, selected[site:AstRow].origin_module,
                 selected[site:AstRow].identity);
             if (schema == counts.schemas) {
                 head <- (find_interface(interfaces, published, selected[site:AstRow].origin_module, selected[site:AstRow].identity)):UInt64;
                 first <- counts.alternatives;
-                if (head == no_node() || interfaces[head:InterfaceRow].interface_kind != sum_type() ||
-                    interfaces[head:InterfaceRow].entry_count == 0:UInt64 || interfaces[head:InterfaceRow].entry_count > published - first) {
+                width <- 0:UInt64;
+                if (head < published) {
+                    (width <- case interfaces[head:InterfaceRow].payload of {
+                        GenericSum { val arms <-, } -> arms;
+                        _ -> if (interfaces[head:InterfaceRow].interface_kind == sum_type()) {
+                            (interfaces[head:InterfaceRow].entry_count)
+                        } else { 0:UInt64 }
+                    }):void
+                };
+                if (width == 0:UInt64 || width > published - first) {
                     (head <- no_node()):void
                 } else {
-                    width <- interfaces[head:InterfaceRow].entry_count;
                     (counts.alternatives <- first + width):void
                 };
                 schemas[schema] <- make SelectedSumSchema {
@@ -1328,11 +1364,33 @@ func resolve_constructor_rows(interfaces:const ModuleInterfaces in I, published:
     val head <- no_node();
     val first <- 0:UInt64;
     val row <- no_node();
+    val next_arm <- no_node();
+    val arm_past <- no_node();
+    val fields <- no_node();
     for (schema in 0:UInt64 .. count) {
         head <- schemas[schema].header;
+        next_arm <- no_node();
+        if (head < published) {
+            arm_past <- head + 1:UInt64 + interfaces[head:InterfaceRow].entry_count;
+            (next_arm <- case interfaces[head:InterfaceRow].payload of {
+                GenericSum { val parameters <-, val defaults <-, } -> head + 1:UInt64 + parameters + defaults;
+                _ -> no_node()
+            }):void
+        };
         first <- schemas[schema].first;
         for (index in first .. schemas[schema].past) {
-            row <- checked_sum_constructor(interfaces, published, head, head + 1:UInt64 + (index - first));
+            if (next_arm == no_node()) {
+                (row <- checked_sum_constructor(interfaces, published, head, head + 1:UInt64 + (index - first))):void
+            } else {
+                if (next_arm >= arm_past || next_arm >= published) return;
+                fields <- case interfaces[next_arm:InterfaceRow].payload of {
+                    RecipeSumArm { val fields <-, } -> fields;
+                    _ -> no_node()
+                };
+                if (fields >= arm_past - next_arm) return;
+                row <- next_arm;
+                (next_arm <- next_arm + 1:UInt64 + fields):void
+            };
             if (row != no_node()) {
                 constructors[index] <- make ResolvedConstructor {
                     row <- row;
@@ -1502,7 +1560,9 @@ export func resolve_sum_selections(source:const SourceBytes in S, nodes:const Ex
     -> bool where {const owner S, const owner N, const owner B, const owner I, owner E, owner R} {
     val count <- 0:UInt64;
     for (site in 0:UInt64 .. used) {
-        if (selected[site:AstRow].kind == sum_export()) { (count <- count + 1:UInt64):void }
+        if (selected[site:AstRow].kind == sum_export() || selected[site:AstRow].kind == generic_sum_export()) {
+            (count <- count + 1:UInt64):void
+        }
     };
     if (count == 0:UInt64) return true;
     ref plans = make SumSelectionPlans(count, make SumSelectionPlan {

@@ -32,7 +32,6 @@ struct SourceProgram {
   std::vector<SourceModule> modules;
   std::vector<size_t> construction_order;
   std::optional<size_t> bundled_cod_lang;
-  std::optional<size_t> bundled_reuse_vector;
   std::optional<size_t> bundled_os;
   std::optional<size_t> bundled_os_path;
   std::optional<size_t> bundled_path_components;
@@ -313,7 +312,6 @@ public:
         return {};
       };
       program_.bundled_cod_lang = bundled_module("cod/lang/__modu__.cod");
-      program_.bundled_reuse_vector = bundled_module("reuse/vector/__modu__.cod");
       program_.bundled_os = bundled_module("os/__modu__.cod");
       program_.bundled_os_path = bundled_module("os/path/__modu__.cod");
       program_.bundled_path_components = bundled_module("os/path/PathComponents.cod");

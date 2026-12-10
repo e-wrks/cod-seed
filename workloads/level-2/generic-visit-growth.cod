@@ -1,9 +1,14 @@
+using "containers/Reuse.cod" { SizeClassReuse, ExtentClass, offer_extent, select_class };
 using "std:exceptions" { RegionCapacityExceededError, IndexOutOfBoundsError };
-using "reuse/vector" { Offers, SavedExtent, VectorCells, vector, PublicStore as VectorStore, bytes,
-    published_extent, grow_filled, grow_unfilled };
+using "containers/vector" { SavedExtent, VectorCells, vector, PublicStore as VectorStore, grow_filled, grow_unfilled };
 using "./../../booter/cod/graph/ModuleIndex.cod" { VisitId, VisitSlot { Vacant, Visiting, Checked }, VisitObject { CompletedVisitObject }, visit_at };
 
-region VisitBacking { ref selected:Offers, ref alternate:Offers }
+region VisitBacking { ref selected:SizeClassReuse, ref alternate:SizeClassReuse }
+
+func has_extent(manager:SizeClassReuse in O, nbytes:UInt64) -> bool where {const owner O} {
+    ptr selected:ExtentClass in O = select_class(manager, nbytes, 1:UInt64);
+    return case selected of { null -> false; _ -> true }
+}
 
 func retained_visit_object(table:const vector[VisitSlot, VisitId] in O) -> bool where {const owner O} {
     return case visit_at(table, 0:VisitId) of {
@@ -25,7 +30,7 @@ func spare_visit_rejected(table:const vector[VisitSlot, VisitId] in O) -> bool w
 }
 
 proc fill_and_grow_visit_table(table:vector[VisitSlot, VisitId] in O,
-    manager:const Offers in O, alternate:const Offers in O, fresh:bool) -> UInt64 where {owner O} {
+    manager:SizeClassReuse in O, alternate:SizeClassReuse in O, fresh:bool) -> UInt64 where {owner O} {
     (table.cells[0:VisitId] <- make Checked {
         key_first <- 0:UInt64; key_past <- 3:UInt64; revision <- 11:UInt64;
         exports_first <- 5:UInt64; exports_past <- 7:UInt64; private_past <- 7:UInt64;
@@ -42,9 +47,8 @@ proc fill_and_grow_visit_table(table:vector[VisitSlot, VisitId] in O,
     try {
         grow_unfilled(table, 1024:UInt64);
         if (table.cells.size != 1024:UInt64) return 10000:UInt64 + table.cells.size;
-        val saved <- published_extent(manager);
-        if (saved != (if (fresh) { 0:UInt64 } else { 288:UInt64 }) || published_extent(alternate) != 0:UInt64)
-            return 21000:UInt64 + saved;
+        if (has_extent(manager, 288:UInt64) == fresh || has_extent(alternate, 288:UInt64))
+            return 21000:UInt64;
         if (table.length != 2:UInt64 || !spare_visit_rejected(table)) return 12:UInt64;
         if (!retained_visit_object(table)) return 10:UInt64;
         return case visit_at(table, 1:VisitId) of {
@@ -52,7 +56,7 @@ proc fill_and_grow_visit_table(table:vector[VisitSlot, VisitId] in O,
             _ -> { 2:UInt64 }
         }
     } catch (failure:const RegionCapacityExceededError) {
-        if (table.cells.size != 2:UInt64 || published_extent(manager) != 0:UInt64)
+        if (table.cells.size != 2:UInt64 || has_extent(manager, 288:UInt64))
             return 3:UInt64;
         if (!retained_visit_object(table)) return 10:UInt64;
         return case visit_at(table, 1:VisitId) of {
@@ -64,8 +68,8 @@ proc fill_and_grow_visit_table(table:vector[VisitSlot, VisitId] in O,
 
 export proc "C" observe_generic_visit_growth(width:UInt64, maximum:UInt64, fresh:bool) -> UInt64 {
     own region work:VisitBacking <- make region(width -> ptr_bits, maximum -> max_backing_size) {
-        selected = make Offers { id <- 13:UInt64; donor = null; retired = null };
-        alternate = make Offers { id <- 29:UInt64; donor = null; retired = null }
+        selected = make SizeClassReuse { classes = null; recycled = null; class_count <- 0:UInt64 };
+        alternate = make SizeClassReuse { classes = null; recycled = null; class_count <- 0:UInt64 }
     };
     const ref original = make VectorCells[VisitSlot, VisitId](2:UInt64, raw) in work;
     ref extent = make SavedExtent in work { span = original : raw ptr void in work };
@@ -85,8 +89,8 @@ export proc "C" observe_generic_visit_growth(width:UInt64, maximum:UInt64, fresh
 
 proc observe_visit_hit(width:UInt64, maximum:UInt64, raw_growth:bool) -> UInt64 {
     own region work:VisitBacking <- make region(width -> ptr_bits, maximum -> max_backing_size) {
-        selected = make Offers { id <- 13:UInt64; donor = null; retired = null };
-        alternate = make Offers { id <- 29:UInt64; donor = null; retired = null }
+        selected = make SizeClassReuse { classes = null; recycled = null; class_count <- 0:UInt64 };
+        alternate = make SizeClassReuse { classes = null; recycled = null; class_count <- 0:UInt64 }
     };
     const ref original = make VectorCells[VisitSlot, VisitId](2:UInt64, make Vacant) in work;
     ref extent = make SavedExtent in work { span = original : raw ptr void in work };
@@ -98,7 +102,8 @@ proc observe_visit_hit(width:UInt64, maximum:UInt64, raw_growth:bool) -> UInt64 
     }):void;
     const ref manager = work.selected;
     const ref donor = make VectorCells[VisitSlot, VisitId](4:UInt64, make Vacant) in work;
-    (manager.donor = donor : raw ptr void in work):void;
+    ref supplied = make SavedExtent in work { span = donor : raw ptr void in work };
+    offer_extent(manager, supplied);
     work.selected = work.alternate;
     const ref initial = make Visiting {
         key_first <- 3:UInt64; key_past <- 9:UInt64; revision <- 31:UInt64
@@ -106,7 +111,7 @@ proc observe_visit_hit(width:UInt64, maximum:UInt64, raw_growth:bool) -> UInt64 
     try {
         if (raw_growth) { grow_unfilled(table, 4:UInt64) }
         else { grow_filled(table, 4:UInt64, initial) };
-        if (published_extent(work.selected) != 0:UInt64) return 5:UInt64;
+        if (has_extent(work.selected, 288:UInt64)) return 5:UInt64;
         if (table.cells.size != 4:UInt64) return 1:UInt64;
         if (raw_growth) {
             if (!spare_visit_rejected(table)) return 8:UInt64
@@ -116,13 +121,13 @@ proc observe_visit_hit(width:UInt64, maximum:UInt64, raw_growth:bool) -> UInt64 
                 _ -> { false }
             })) return 8:UInt64
         };
-        if (bytes(manager.donor) != 0:UInt64 || published_extent(manager) != 288:UInt64) return 2:UInt64;
+        if (has_extent(manager, 560:UInt64) || !has_extent(manager, 288:UInt64)) return 2:UInt64;
         return case visit_at(table, 1:VisitId) of {
             Visiting { val revision <-, } -> { 1700:UInt64 + revision };
             _ -> { 2:UInt64 }
         }
     } catch (failure:const RegionCapacityExceededError) {
-        if (table.cells.size != 2:UInt64 || published_extent(manager) != 0:UInt64 || bytes(manager.donor) != 560:UInt64)
+        if (table.cells.size != 2:UInt64 || has_extent(manager, 288:UInt64) || !has_extent(manager, 560:UInt64))
             return 3:UInt64;
         return case visit_at(table, 1:VisitId) of {
             Visiting { val revision <-, } -> { 1800:UInt64 + revision };

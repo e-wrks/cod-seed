@@ -1,4 +1,4 @@
-using "reuse/vector" vector;
+using "containers/vector" vector;
 using "./ModuleExportStorage.cod" ExportRow;
 using "./../syntax/ParserStorage.cod" {
     AstRow, ExprNodes, DirectCallSites, inspect_invocation,
@@ -21,18 +21,21 @@ using "./../semantics/NameResolution.cod" { NameBindings, NameWork, formal_bindi
 using "./../semantics/OperandChecking.cod" { OperandFacts, scalar_u64, local_place, independent_value }
 using "./ModuleExportStorage.cod" {
     InterfaceRow, generic_callable_interface, source_text_family_interface,
-    InterfacePayload { ExtensibleTextFamily, GenericCallable, RecipeBodyLoanCall, RecipeBodyManagedArray, RecipeBodyManagedProduct },
+    InterfacePayload { ExtensibleTextFamily, GenericCallable, GenericReexportView, GenericReexportMember, RecipeBodyLoanCall, RecipeBodyManagedArray, RecipeBodyManagedProduct },
     GenericMethodExit { FieldOperationsBody },
-    ModuleExports, ModuleInterfaces, find_interface, callable_view_interface,
+    ModuleExports, ModuleInterfaces, find_interface, callable_view_interface, write_payload_row,
     CallableUseProofs, CallableUseProof { CheckedCallableUse }, checked_callable_context,
-    ReceiverImportCheck { ReceiverCallablesReady, OtherReceiverResource, NamedPredecessorReady, GenericPredecessorReady, TextPredecessorReady },
+    ReceiverImportCheck {
+        ReceiverCallablesReady, OtherReceiverResource, NamedPredecessorReady, GenericPredecessorReady, TextPredecessorReady,
+        PromiseFamilyExtension,
+    },
     CallableObjectView { PublishedObjectView, ReceiverIndependentBody }, InterfaceCallableKind { CheckedFunction }, write_object_view
 }
 using "./ModuleIndex.cod" { VisitId, VisitSlot, visit_at, VisitSlot { Checked }, VisitObject { CompletedVisitObject } }
 using "./ModuleExports.cod" {
-    SelectedExports, CheckedSelections, CheckedSelection { SelectedResource }, StagedExportUses,
+    SelectedExports, CheckedSelections, CheckedSelection { SelectedResource }, StagedExportUses, selects_same_generic_reexport,
     callable_export, generic_callable_export, ordinary_callable_shape, array_slot_callable_shape, source_text_family_shape, compare_selected_bindings,
-    SelectionComparison { RepeatedSelection }
+    SelectionComparison { RepeatedSelection }, staged_generic_reexport_shape,
 }
 using "./../object/NativeCommands.cod" { NativeCommands, NativeUnitRows, declare_function, begin_function };
 
@@ -655,6 +658,7 @@ export func prepare_callable_uses(source:const SourceBytes in S, catalog:const S
     val text_predecessor <- no_node();
     val callable_imports <- 0:UInt64;
     val interpretation <- UseResource;
+    val implements_promise <- false;
     for (row in 0:UInt64 .. selected_used) {
         case selections[row] of {
             SelectedResource {
@@ -678,7 +682,9 @@ export func prepare_callable_uses(source:const SourceBytes in S, catalog:const S
                     problem <- site:UInt64;
                     return false
                 };
-                if (kind == callable_export() && callable_view_shape(shape, executable)) {
+                implements_promise <- mode == ImportResource && work[site:UInt64].receiver_import == PromiseFamilyExtension &&
+                    work[site:UInt64].module_selection == row;
+                if (kind == callable_export() && callable_view_shape(shape, executable) && !implements_promise) {
                     named_predecessor <- mode == ImportResource &&
                         (work[site:UInt64].receiver_import == NamedPredecessorReady || work[site:UInt64].receiver_import == TextPredecessorReady) &&
                         work[site:UInt64].module_selection == row;
@@ -718,7 +724,9 @@ export func prepare_callable_uses(source:const SourceBytes in S, catalog:const S
                         return false
                     }
                 } else {
-                    if (executable && mode == ImportResource) { (work[site:UInt64].receiver_import <- OtherReceiverResource):void }
+                    if (executable && mode == ImportResource && !implements_promise) {
+                        (work[site:UInt64].receiver_import <- OtherReceiverResource):void
+                    }
                 } }
             };
             _ -> { return false }
@@ -772,6 +780,88 @@ export func publish_callable_views(exports:const ModuleExports in E, uses:const 
                 !publish_callable_view(proof, uses[at], revision, interfaces, next, (export_base + at):ExportRow, publisher,
                     exports[at:ExportRow].origin_module, exports[at:ExportRow].identity)) return no_node();
             (next <- next + 1:UInt64):void
+        }
+    };
+    return next
+}
+
+export func generic_reexport_capacity(exports:const ModuleExports in E, count:UInt64, selections:UInt64)
+    -> UInt64 where {const owner E} {
+    val capacity <- 0:UInt64;
+    for (at in 0:UInt64 .. count) {
+        if (exports[at:ExportRow].kind == generic_callable_export() &&
+            exports[at:ExportRow].shape == staged_generic_reexport_shape()) {
+            if (selections >= no_node() - capacity - 1:UInt64) return no_node();
+            (capacity <- capacity + selections + 1:UInt64):void
+        }
+    };
+    return capacity
+}
+
+func write_reexport_member(interfaces:ModuleInterfaces in I, row:UInt64, publisher:UInt64,
+    definition:UInt64, header:UInt64) -> void where {owner I} {
+    write_payload_row(interfaces, row, publisher, definition, 0:UInt8, 0:UInt64, 0:UInt64, 0:UInt64,
+        make GenericReexportMember { header <- header })
+}
+
+func write_reexport_view(interfaces:ModuleInterfaces in I, row:UInt64, publisher:UInt64,
+    definition:UInt64, count:UInt64, first:UInt64, past:UInt64, module:UInt64, promise:UInt64)
+    -> void where {owner I} {
+    write_payload_row(interfaces, row, publisher, definition, generic_callable_interface(), count, first, past,
+        make GenericReexportView { promise_module <- module; promise <- promise })
+}
+
+# Each entry points to the previously checked view. Its defining methods
+# and the recipes bound in their own module are independent of this facade.
+export func publish_generic_reexports(source:const SourceBytes in S, catalog:const SourceBytes in B,
+    spellings:const SourceBytes in G, spelling_used:UInt64, selections:const CheckedSelections in F, selected_used:UInt64,
+    exports:ModuleExports in E, uses:const StagedExportUses in E, count:UInt64,
+    imported:const ModuleInterfaces in G, published:UInt64, interfaces:ModuleInterfaces in I, start:UInt64)
+    -> UInt64 where {const owner S, const owner B, const owner G, const owner F, owner E, owner I} {
+    if (count > exports.size || count > uses.size || selected_used > selections.size ||
+        published > imported.size || start > interfaces.size) return no_node();
+    val next <- start;
+    val first <- start;
+    val head <- no_node();
+    val definition <- no_node();
+    val publisher <- 0:UInt64;
+    val module <- 0:UInt64;
+    val promise <- no_node();
+    for (at in 0:UInt64 .. count) {
+        if (exports[at:ExportRow].kind == generic_callable_export() &&
+            exports[at:ExportRow].shape == staged_generic_reexport_shape()) {
+            if (next >= interfaces.size || uses[at] >= selected_used) return no_node();
+            definition <- case selections[uses[at]] of {
+                SelectedResource { val site <-, } -> site:UInt64;
+                _ -> no_node()
+            };
+            if (definition == no_node()) return no_node();
+            publisher <- exports[at:ExportRow].publishing_module;
+            module <- exports[at:ExportRow].owner_module;
+            promise <- exports[at:ExportRow].owner_identity;
+            first <- next;
+            next <- next + 1:UInt64;
+            for (selected in 0:UInt64 .. selected_used) {
+                if (selects_same_generic_reexport(selections, selected_used, uses[at], selected,
+                    source, catalog, spellings, spelling_used)) {
+                    case selections[selected] of {
+                        SelectedResource { val defining_module <-, val identity <-, } -> {
+                            head <- (find_interface(imported, published, defining_module, identity)):UInt64;
+                            if (head >= published || next >= interfaces.size ||
+                                imported[head:InterfaceRow].interface_kind != generic_callable_interface()) return no_node();
+                            write_reexport_member(interfaces, next, publisher, definition, head);
+                            (next <- next + 1:UInt64):void
+                        };
+                        _ -> { return no_node() }
+                    }
+                }
+            };
+            if (next - first < 3:UInt64) return no_node();
+            write_reexport_view(interfaces, first, publisher, definition, next - first - 1:UInt64,
+                exports[at:ExportRow].name_first, exports[at:ExportRow].name_past, module, promise);
+            exports[at:ExportRow].identity <- definition;
+            exports[at:ExportRow].origin_module <- publisher;
+            (exports[at:ExportRow].shape <- 0:UInt8):void
         }
     };
     return next

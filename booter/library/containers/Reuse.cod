@@ -1,0 +1,158 @@
+using "cod/lang" Reuse;
+using "./Backing.cod" SavedExtent;
+
+export data FreeExtent {
+    ptr size_class:ExtentClass,
+    raw ptr span:void,
+    ptr next:FreeExtent,
+}
+
+export data ExtentClass {
+    nbytes:UInt64,
+    alignment:UInt64,
+    ptr first:FreeExtent,
+    ptr next:ExtentClass,
+}
+
+export data SizeClassReuse <: Reuse {
+    ptr classes:ExtentClass,
+    ptr recycled:FreeExtent,
+    class_count:UInt64,
+}
+
+func prepare_class(manager:SizeClassReuse in O, nbytes:UInt64, alignment:UInt64)
+    -> ref ExtentClass in O where {owner O} {
+    ptr current:ExtentClass in O = manager.classes;
+    for (index in 0:UInt64 .. manager.class_count) {
+        case current of {
+            null -> {};
+            ref candidate:ExtentClass in O -> {
+                if (candidate.nbytes == nbytes && candidate.alignment == alignment) return candidate;
+                (current = candidate.next):void
+            }
+        }
+    };
+    ref created = make ExtentClass in O {
+        nbytes <- nbytes;
+        alignment <- alignment;
+        first = null;
+        next = manager.classes
+    };
+    manager.classes = created;
+    manager.class_count <- manager.class_count + 1:UInt64;
+    return created
+}
+
+export func reserve_release(manager:SizeClassReuse in O) -> ptr FreeExtent in O where {owner O} {
+    case manager.recycled of {
+        null -> {};
+        ref recycled:FreeExtent in O -> {
+            manager.recycled = recycled.next;
+            (recycled.next = null):void;
+            return recycled
+        }
+    };
+    ref created = make FreeExtent in O { size_class = null; span = null; next = null };
+    return created
+}
+
+export func classify_release(manager:SizeClassReuse in O, prepared:FreeExtent in O) -> void where {owner O} {
+    ptr selected:ExtentClass in O = null;
+    case prepared.span of {
+        null -> {};
+        raw ptr present -> {
+            selected = prepare_class(manager, present.nbytes, present.alignment);
+            (prepared.size_class = selected):void
+        }
+    }
+}
+
+export func publish_release(ready:FreeExtent in O) -> void where {const owner O} {
+    ptr selected:ExtentClass in O = ready.size_class;
+    case selected of {
+        null -> {};
+        ref size_class:ExtentClass in O -> {
+            ready.next = size_class.first;
+            (size_class.first = ready):void
+        }
+    }
+}
+
+export func stage_retirement(manager:SizeClassReuse in O, extent:SavedExtent in O)
+    -> ptr FreeExtent in O where {owner O} {
+    ptr prepared:FreeExtent in O = null;
+    case extent.span of {
+        null -> { return null in O };
+        raw ptr present -> {
+            if (present.nbytes == 0:UInt64) return null in O;
+            prepared = reserve_release(manager);
+            case prepared of {
+                null -> { return null in O };
+                ref released:FreeExtent in O -> {
+                    released.span = present;
+                    classify_release(manager, released);
+                    return released
+                }
+            }
+        }
+    }
+}
+
+proc spare_array(manager:SizeClassReuse in O, raw ptr extent:void in O) -> void where {owner O} {
+    ref selected = make SavedExtent in O { span = extent };
+    ptr staged:FreeExtent in O = stage_retirement(manager, selected);
+    case staged of {
+        null -> {};
+        ref prepared:FreeExtent in O -> { publish_release(prepared) }
+    }
+}
+
+export proc offer_extent(manager:SizeClassReuse in O, extent:SavedExtent in O) -> void where {owner O} {
+    ptr staged:FreeExtent in O = stage_retirement(manager, extent);
+    case staged of {
+        null -> {};
+        ref prepared:FreeExtent in O -> { publish_release(prepared) }
+    };
+    (extent.span = null in O):void
+}
+
+export func select_class(manager:SizeClassReuse in O, nbytes:UInt64, alignment:UInt64)
+    -> ptr ExtentClass in O where {const owner O} {
+    ptr current:ExtentClass in O = manager.classes;
+    ptr stronger:ExtentClass in O = null;
+    val selected_alignment <- 0:UInt64;
+    for (index in 0:UInt64 .. manager.class_count) {
+        case current of {
+            null -> {};
+            ref candidate:ExtentClass in O -> {
+                if (candidate.nbytes == nbytes && candidate.alignment >= alignment) {
+                    case candidate.first of {
+                        null -> {};
+                        _ -> {
+                            if (candidate.alignment == alignment) return candidate;
+                            if (selected_alignment == 0:UInt64 || candidate.alignment < selected_alignment) {
+                                stronger = candidate;
+                                (selected_alignment <- candidate.alignment):void
+                            }
+                        }
+                    }
+                };
+                (current = candidate.next):void
+            }
+        }
+    };
+    return stronger
+}
+
+export func discard_release(manager:SizeClassReuse in O, prepared:FreeExtent in O) -> void where {const owner O} {
+    prepared.span = null;
+    prepared.size_class = null;
+    prepared.next = manager.recycled;
+    (manager.recycled = prepared):void
+}
+
+export func withdraw_extent(manager:SizeClassReuse in O, size_class:ExtentClass in O,
+    available:FreeExtent in O) -> void where {const owner O} {
+    size_class.first = available.next;
+    discard_release(manager, available)
+}

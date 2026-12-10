@@ -6,21 +6,21 @@ using "./AggregateSchemas.cod" { AggregateFacts, graph_scalar_size, align_graph_
 using "./DeclarationTypes.cod" brand_backing;
 using "./../graph/ModuleExportStorage.cod" {
     BackedLayout, InterfaceRow,
-    ModuleInterfaces, find_interface, generic_product_interface, generic_array_interface, generic_abstract_interface, generic_callable_interface,
+    ModuleInterfaces, find_interface, generic_product_interface, generic_array_interface, generic_abstract_interface, generic_callable_interface, generic_sum_interface,
     generic_recipe_arity, enum_type, sum_type,
-    InterfacePayload { GenericProduct, ProductSpecialization, GenericArray, GenericAbstract, GenericCallable, RecipeParameter, RecipeField, RecipeBuiltin, RecipeCallableKind, RecipeNominal,
+    InterfacePayload { GenericProduct, ProductSpecialization, GenericArray, GenericAbstract, GenericSum, RecipeSumArm, GenericCallable, RecipeParameter, RecipeField, RecipeBuiltin, RecipeCallableKind, RecipeNominal,
         RecipeTypeParameter, RecipeApplication, RecipeFormal, RecipeHereFormal, RecipeOwner, RecipeRequiredRoot, RecipeResult, RecipeNullInitializer, RecipeWordInitializer },
     RecipeResultMode { ReferenceRecipe },
     AggregateStorage { UnprovedAggregate, CoDBitsAggregate, CLayoutBitsRecord, NonBitsAggregate },
 };
 
 using "./NativeDeclarations.cod" {
-    NativeDeclarationResult, SuppliedViews, SuppliedView { PreparedGenericConstruction, CompletedArrayMember, CompletedProductMember, BoundPlacedMemberInitializer }
+    NativeDeclarationResult, SuppliedViews, SuppliedView { PreparedGenericConstruction, CompletedArrayMember, CompletedProductMember, CompletedSumMember, BoundPlacedMemberInitializer }
 };
 
 using "./GenericTypes.cod" {
     ConcreteMembers, Product, TypeKey, TypeKeys, MemberField, MemberInitializerWrite, same_type,
-    TypeCategory { UnknownType, ScalarType, BitsNominal, ConcreteProductType, ConcreteArrayType, NonBitsNominal, ConcreteAbstractType, CallableKindArgument },
+    TypeCategory { UnknownType, ScalarType, BitsNominal, ConcreteProductType, ConcreteArrayType, ConcreteSumType, NonBitsNominal, ConcreteAbstractType, CallableKindArgument },
     matches_member_application, find_member_field, type_key_has_bits, intrinsic_array_declaration, array_recipe_past, array_recipe_body,
     find_intrinsic_array_member, write_intrinsic_array_member, type_argument_ordinal, action_effect_set, type_argument_domain_choice, store_type_key,
 };
@@ -33,6 +33,8 @@ data Layouts {
     product_count:UInt64,
     array_count:UInt64,
     abstract_count:UInt64,
+    sum_count:UInt64,
+    arm_count:UInt64,
     argument_count:UInt64,
     field_count:UInt64,
     exhausted:bool,
@@ -134,6 +136,7 @@ func field_words(schemas:const AggregateFacts in A, imported:const ModuleInterfa
         (target.category == BitsNominal &&
          (target.type_kind == enum_type() || target.type_kind == numeric_brand_type()))) return 1:UInt64;
     if (target.category == ConcreteProductType) return members.products[target.identity].object_words;
+    if (target.category == ConcreteSumType) return members.sums[target.identity].object_words;
     if (target.category != BitsNominal) return no_node();
     if (target.module == ranges.module) {
         if (target.identity >= schemas.size || schemas[target.identity].words == 0:UInt64) return no_node();
@@ -184,6 +187,14 @@ func measure_backed_field(schemas:const AggregateFacts in A, work:const NameWork
         members.fields[field].backed.align32 <- members.products[identity].backed.align32;
         members.fields[field].backed.size64 <- members.products[identity].backed.size64;
         (members.fields[field].backed.align64 <- members.products[identity].backed.align64):void;
+        return
+    };
+    if (category == ConcreteSumType) {
+        if (members.sums[identity].backed.align32 == 0:UInt64) return;
+        members.fields[field].backed.size32 <- members.sums[identity].backed.size32;
+        members.fields[field].backed.align32 <- members.sums[identity].backed.align32;
+        members.fields[field].backed.size64 <- members.sums[identity].backed.size64;
+        (members.fields[field].backed.align64 <- members.sums[identity].backed.align64):void;
         return
     };
     val scalar_kind <- kind;
@@ -569,6 +580,174 @@ func complete_array(names:const NameBindings in B, work:const NameWork in J, sch
     return member
 }
 
+func append_sum_field(members:ConcreteMembers in M, layouts:Layouts in W, arm:UInt64, last:UInt64 in R,
+    declaration:UInt64, target:const TypeKey in T, mode:FormalMode, readonly:bool, fixed:bool, words:UInt64)
+    -> bool where {owner M, owner W, owner R, const owner T} {
+    val row <- layouts.field_count;
+    if (row >= members.fields.size) {
+        (layouts.exhausted <- true):void;
+        return false
+    };
+    val ordinal <- members.arms[arm].field_count;
+    members.fields[row] <- make MemberField {
+        declaration <- declaration; target <- target; mode <- mode; readonly <- readonly; fixed <- fixed; raw_target <- false;
+        next <- no_node(); ordinal <- ordinal; object_offset <- no_node(); object_words <- words;
+        backed <- make BackedLayout { size32 <- 0:UInt64; align32 <- 0:UInt64; offset32 <- 0:UInt64;
+            size64 <- 0:UInt64; align64 <- 0:UInt64; offset64 <- 0:UInt64 }
+    };
+    if (last == no_node()) { (members.arms[arm].first_field <- row):void }
+    else { (members.fields[last].next <- row):void };
+    last <- row;
+    members.arms[arm].field_count <- ordinal + 1:UInt64;
+    (layouts.field_count <- row + 1:UInt64):void;
+    return true
+}
+
+# Each alternative starts after the same tag. Its fields use ordinary
+# member geometry, and the widest alternative sets the sum's extent.
+func finish_sum_arm_layout(members:ConcreteMembers in M, member:UInt64, arm:UInt64) -> bool where {owner M} {
+    val field <- members.arms[arm].first_field;
+    val words <- 1:UInt64;
+    val size32 <- 8:UInt64;
+    val size64 <- 8:UInt64;
+    val align32 <- members.sums[member].backed.align32;
+    val align64 <- members.sums[member].backed.align64;
+    val at32 <- no_node();
+    val at64 <- no_node();
+    val width <- 0:UInt64;
+    for (unused in 0:UInt64 .. members.arms[arm].field_count) {
+        if (field >= members.fields.size) return false;
+        width <- members.fields[field].object_words;
+        if (width == no_node() || width > 1152921504606846975:UInt64 - words) return false;
+        at32 <- (align_graph_size(size32, members.fields[field].backed.align32)):UInt64;
+        at64 <- (align_graph_size(size64, members.fields[field].backed.align64)):UInt64;
+        if (at32 == no_node() || at64 == no_node() ||
+            members.fields[field].backed.size32 == 0:UInt64 || members.fields[field].backed.size64 == 0:UInt64 ||
+            members.fields[field].backed.size32 > 9223372036854775807:UInt64 - at32 ||
+            members.fields[field].backed.size64 > 9223372036854775807:UInt64 - at64) return false;
+        members.fields[field].object_offset <- words;
+        members.fields[field].backed.offset32 <- at32;
+        members.fields[field].backed.offset64 <- at64;
+        words <- words + width;
+        size32 <- at32 + members.fields[field].backed.size32;
+        size64 <- at64 + members.fields[field].backed.size64;
+        if (members.fields[field].backed.align32 > align32) { (align32 <- members.fields[field].backed.align32):void };
+        if (members.fields[field].backed.align64 > align64) { (align64 <- members.fields[field].backed.align64):void };
+        (field <- members.fields[field].next):void
+    };
+    if (words > members.sums[member].object_words) { (members.sums[member].object_words <- words):void };
+    if (size32 > members.sums[member].backed.size32) { (members.sums[member].backed.size32 <- size32):void };
+    if (size64 > members.sums[member].backed.size64) { (members.sums[member].backed.size64 <- size64):void };
+    members.sums[member].backed.align32 <- align32;
+    members.sums[member].backed.align64 <- align64;
+    return true
+}
+
+func fill_sum_arm(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
+    rows:const ModuleInterfaces in I, local:const ModuleInterfaces in L, imported:const ModuleInterfaces in G,
+    ranges:const RecipeRanges in C, members:ConcreteMembers in M, layouts:Layouts in W, active_defaults:ActiveDefaults in W,
+    cursor:TypeCursor in U, member:UInt64, arm:UInt64, depth:UInt64) -> bool
+    where {const owner B, const owner J, const owner A, const owner I, const owner L, const owner G, const owner C, owner M, owner W, owner U} {
+    ref target = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
+    ref last = make UInt64 { no_node() };
+    val field <- no_node();
+    val mode <- ValueFormal;
+    val words <- no_node();
+    for (unused in cursor.next .. cursor.past) {
+        if (cursor.next == cursor.past) return !ranges.object_layout || finish_sum_arm_layout(members, member, arm);
+        field <- cursor.next;
+        cursor.next <- field + 1:UInt64;
+        case rows[field:InterfaceRow].payload of {
+            RecipeField { val written <- mode, val readonly <-, val fixed <-, val raw_target <-, } -> {
+                if (raw_target || !read_type(names, work, schemas, rows, local, imported, ranges, members, layouts,
+                    active_defaults, cursor, target, depth + 1:UInt64) || action_effect_set(target.category)) return false;
+                mode <- if (written != ValueFormal) { written } else {
+                    if (target.mode == 2:UInt8) { ReferenceFormal } else { if (target.mode == 4:UInt8) { PointerFormal } else { ValueFormal } }
+                };
+                target.mode <- 0:UInt8;
+                if (mode == ReferenceFormal || mode == PointerFormal) {
+                    (members.sums[member].bits <- false):void
+                } else {
+                    if ((mode != ValueFormal && mode != ExplicitValueFormal) || !type_key_has_bits(members, target)) return false
+                };
+                words <- if (ranges.object_layout) { field_words(schemas, imported, ranges, members, target, mode) } else { no_node() };
+                if (!append_sum_field(members, layouts, arm, last, rows[field:InterfaceRow].declaration, target, mode, readonly, fixed, words)) return false;
+                if (ranges.object_layout) { measure_backed_field(schemas, work, imported, ranges, members, last) }
+            };
+            _ -> { return false }
+        }
+    };
+    return cursor.next == cursor.past && (!ranges.object_layout || finish_sum_arm_layout(members, member, arm))
+}
+
+func complete_sum(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
+    rows:const ModuleInterfaces in I, header:UInt64, local:const ModuleInterfaces in L, imported:const ModuleInterfaces in G,
+    ranges:const RecipeRanges in C, members:ConcreteMembers in M, layouts:Layouts in W, active_defaults:ActiveDefaults in W,
+    arguments:UInt64, arity:UInt64, depth:UInt64) -> UInt64
+    where {const owner B, const owner J, const owner A, const owner I, const owner L, const owner G, const owner C, owner M, owner W} {
+    val module <- rows[header:InterfaceRow].defining_module;
+    val declaration <- rows[header:InterfaceRow].declaration;
+    for (candidate in 0:UInt64 .. layouts.sum_count) {
+        if (members.sums[candidate].module == module && members.sums[candidate].declaration == declaration) {
+            if (members.sums[candidate].arity == arity &&
+                equal_arguments(members.arguments, members.sums[candidate].arguments, arguments, arity)) return candidate;
+            if (!members.sums[candidate].complete) return no_node()
+        }
+    };
+    val member <- layouts.sum_count;
+    if (member >= members.sums.size) { (layouts.exhausted <- true):void; return no_node() };
+    val past <- header + 1:UInt64 + rows[header:InterfaceRow].entry_count;
+    val start <- no_node();
+    val count <- case rows[header:InterfaceRow].payload of {
+        GenericSum { val parameters <-, val defaults <-, val arms <-, } | parameters == arity -> {
+            start <- header + 1:UInt64 + parameters + defaults;
+            arms
+        };
+        _ -> 0:UInt64
+    };
+    if (count == 0:UInt64 || start >= past || count > past - start) return no_node();
+    members.sums[member].module <- module;
+    members.sums[member].declaration <- declaration;
+    members.sums[member].arguments <- arguments;
+    members.sums[member].arity <- arity;
+    members.sums[member].arm_count <- count;
+    members.sums[member].backed.align32 <- 8:UInt64;
+    members.sums[member].backed.align64 <- 8:UInt64;
+    layouts.sum_count <- member + 1:UInt64;
+    ref cursor = make TypeCursor { next <- start; past <- past; parameters <- header + 1:UInt64; arguments <- arguments; arity <- arity };
+    val row <- start;
+    val arm <- no_node();
+    val last <- no_node();
+    val fields <- 0:UInt64;
+    for (ordinal in 0:UInt64 .. count) {
+        if (row >= past) return no_node();
+        fields <- case rows[row:InterfaceRow].payload of { RecipeSumArm { val fields <-, } -> fields; _ -> no_node() };
+        if (fields >= past - row) return no_node();
+        arm <- layouts.arm_count;
+        if (arm >= members.arms.size) { (layouts.exhausted <- true):void; return no_node() };
+        layouts.arm_count <- arm + 1:UInt64;
+        members.arms[arm].declaration <- rows[row:InterfaceRow].declaration;
+        if (last == no_node()) { (members.sums[member].first_arm <- arm):void }
+        else { (members.arms[last].next <- arm):void };
+        last <- arm;
+        cursor.next <- row + 1:UInt64;
+        cursor.past <- cursor.next + fields;
+        if (!fill_sum_arm(names, work, schemas, rows, local, imported, ranges, members, layouts, active_defaults,
+            cursor, member, arm, depth)) return no_node();
+        (row <- cursor.past):void
+    };
+    if (row != past) return no_node();
+    if (ranges.object_layout) {
+        members.sums[member].backed.size32 <- (align_graph_size(members.sums[member].backed.size32,
+            members.sums[member].backed.align32)):UInt64;
+        members.sums[member].backed.size64 <- (align_graph_size(members.sums[member].backed.size64,
+            members.sums[member].backed.align64)):UInt64;
+        if (members.sums[member].backed.size32 == no_node() || members.sums[member].backed.size64 == no_node()) return no_node()
+    };
+    members.sums[member].complete <- true;
+    return member
+}
+
 func read_parent(names:const NameBindings in B, work:const NameWork in J, schemas:const AggregateFacts in A,
     rows:const ModuleInterfaces in I, local:const ModuleInterfaces in L, imported:const ModuleInterfaces in G,
     ranges:const RecipeRanges in C, members:ConcreteMembers in M, layouts:Layouts in W, active_defaults:ActiveDefaults in W,
@@ -843,6 +1022,18 @@ func read_type(names:const NameBindings in B, work:const NameWork in J, schemas:
                 (result.identity <- member):void;
                 return true
             };
+            if (family == generic_sum_interface()) {
+                member <- if (local_family) {
+                    complete_sum(names, work, schemas, local, header, local, imported, ranges, members, layouts,
+                        active_defaults, first, arity, depth)
+                } else {
+                    complete_sum(names, work, schemas, imported, header, local, imported, ranges, members, layouts,
+                        active_defaults, first, arity, depth)
+                };
+                if (member == no_node()) return false;
+                store_type_key(result, ConcreteSumType:TypeCategory, sum_type(), mode, ranges.module, member);
+                return true
+            };
             if (family != generic_product_interface()) return false;
             product <- complete_application(names, work, schemas, local, imported, ranges, members, layouts, active_defaults,
                 defining_module, declaration, first, arity, depth);
@@ -1088,6 +1279,8 @@ func record_member_counts(members:ConcreteMembers in M, layouts:const Layouts in
     where {owner M, const owner W} {
     members.array_count <- layouts.array_count;
     members.abstract_count <- layouts.abstract_count;
+    members.sum_count <- layouts.sum_count;
+    members.arm_count <- layouts.arm_count;
     members.argument_count <- layouts.argument_count;
     members.product_count <- layouts.product_count;
     (members.field_count <- layouts.field_count):void
@@ -1104,6 +1297,7 @@ export func complete_generic_product_result(names:const NameBindings in B, work:
     ref active_defaults = make ActiveDefaults(128:UInt64, make ActiveDefault { module <- 0:UInt64; first <- 0:UInt64 });
     ref layouts = make Layouts {
         product_count <- members.product_count; array_count <- members.array_count; abstract_count <- members.abstract_count;
+        sum_count <- members.sum_count; arm_count <- members.arm_count;
         argument_count <- members.argument_count; field_count <- members.field_count;
         exhausted <- false; cyclic_default <- false; active_count <- 0:UInt64
     };
@@ -1137,6 +1331,7 @@ export func complete_generic_constructions(names:const NameBindings in B, work:c
     ref active_defaults = make ActiveDefaults(128:UInt64, make ActiveDefault { module <- 0:UInt64; first <- 0:UInt64 });
     ref layouts = make Layouts {
         product_count <- 0:UInt64; array_count <- 0:UInt64; abstract_count <- 0:UInt64;
+        sum_count <- 0:UInt64; arm_count <- 0:UInt64;
         argument_count <- 0:UInt64; field_count <- 0:UInt64;
         exhausted <- false; cyclic_default <- false; active_count <- 0:UInt64
     };
@@ -1155,6 +1350,7 @@ export func complete_generic_constructions(names:const NameBindings in B, work:c
             if (!read_type(names, work, schemas, local, local, imported, ranges, members, layouts, active_defaults, cursor, result, 0:UInt64) ||
                 cursor.next != cursor.past ||
                 (result.category != ConcreteArrayType &&
+                 (result.category != ConcreteSumType || !members.sums[result.identity].complete) &&
                  (result.category != ConcreteProductType || !members.products[result.identity].complete))) {
                 if (layouts.exhausted) return false;
                 report.diagnostic <- if (layouts.cyclic_default) { 255:UInt8 } else { 159:UInt8 };
@@ -1164,8 +1360,12 @@ export func complete_generic_constructions(names:const NameBindings in B, work:c
             if (result.category == ConcreteArrayType) {
                 (views[at] <- make CompletedArrayMember { member <- result.identity }):void
             } else {
-                views[at] <- make CompletedProductMember { member <- result.identity };
-                (selected[at] <- result.identity):void
+                if (result.category == ConcreteSumType) {
+                    (views[at] <- make CompletedSumMember { member <- result.identity }):void
+                } else {
+                    views[at] <- make CompletedProductMember { member <- result.identity };
+                    (selected[at] <- result.identity):void
+                }
             }
         }
     };

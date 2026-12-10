@@ -1,0 +1,328 @@
+using "std:text-storage" { utf8_size, utf8_byte };
+using "cod/lang" Reuse;
+using "./Backing.cod" VectorCells;
+using "./Reuse.cod" {
+    SizeClassReuse, ExtentClass, FreeExtent, select_class, withdraw_extent, reserve_release, classify_release, publish_release,
+};
+
+export data Entry[K,V] {
+    const ref key:const K,
+    value:V,
+    hash:UInt64,
+    linked:bool,
+    ptr previous:Entry[K,V],
+    ptr next:Entry[K,V],
+}
+
+export data HashIndex[K,V] {
+    ptr buckets:VectorCells[ptr Entry[K,V], UInt64],
+    ptr first:Entry[K,V],
+    ptr last:Entry[K,V],
+    length:UInt64,
+}
+
+func claim_fixed(manager:SizeClassReuse in O) -> raw ptr Entry[K,V] in O where {K,V,owner O} {
+    raw ptr request:const Entry[K,V] in O = null;
+    val requested_bytes <- request.layout_nbytes;
+    val requested_alignment <- request.layout_alignment;
+    ptr selected:ExtentClass in O = select_class(manager, requested_bytes, requested_alignment);
+    case selected of {
+        null -> { return null in O };
+        ref size_class:ExtentClass in O -> {
+            case size_class.first of {
+                null -> { return null in O };
+                ref available:FreeExtent in O -> {
+                    case available.span:Entry[K,V] of {
+                        null -> { return null in O };
+                        raw ptr fitted -> {
+                            if (fitted.prefix.nbytes != 0:UInt64 || fitted.leftover.nbytes != 0:UInt64) return null in O;
+                            withdraw_extent(manager, size_class, available);
+                            return fitted
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+proc claim_counted(manager:SizeClassReuse in O, count:UInt64) -> raw ptr VectorCells[E,I] in O
+    where {E,I,owner O} {
+    raw ptr request:const VectorCells[E,I] in O = null;
+    val requested_bytes <- request.layout_nbytes(count);
+    val requested_alignment <- request.layout_alignment;
+    ptr selected:ExtentClass in O = select_class(manager, requested_bytes, requested_alignment);
+    case selected of {
+        null -> { return null in O };
+        ref size_class:ExtentClass in O -> {
+            case size_class.first of {
+                null -> { return null in O };
+                ref available:FreeExtent in O -> {
+                    case available.span:VectorCells[E,I](count) of {
+                        null -> { return null in O };
+                        raw ptr fitted -> {
+                            if (fitted.prefix.nbytes != 0:UInt64 || fitted.leftover.nbytes != 0:UInt64) return null in O;
+                            withdraw_extent(manager, size_class, available);
+                            return fitted
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export func text_hash(key:const String in S) -> UInt64 where {const owner S} {
+    val hash <- 0:UInt64;
+    for (index in 0:UInt64 .. utf8_size(key)) {
+        (hash <- (hash * 131:UInt64 + (utf8_byte(key, index):UInt64) + 1:UInt64) % 72057594037927936:UInt64):void
+    };
+    return hash
+}
+
+func equal_text(left:const String in L, right:const String in R) -> bool where {const owner L, const owner R} {
+    val length <- utf8_size(left);
+    if (length != utf8_size(right)) return false;
+    for (index in 0:UInt64 .. length) {
+        if (utf8_byte(left, index) != utf8_byte(right, index)) return false
+    };
+    return true
+}
+
+# A deleted entry remains available to previous value-slot loans. Its bucket
+# is a tombstone until a new key uses that slot or the index is rebuilt.
+func find_slot(buckets:const VectorCells[ptr Entry[String,V], UInt64] in O, key:const String in S, hash:UInt64)
+    -> UInt64 where {V,const owner O,const owner S} {
+    val capacity <- buckets.size;
+    val slot <- hash % capacity;
+    val vacant <- capacity;
+    for (probe in 0:UInt64 .. capacity) {
+        case buckets[slot] of {
+            null -> { return if (vacant == capacity) { slot } else { vacant } };
+            ref entry:const Entry[String,V] in O -> {
+                if (entry.linked) {
+                    if (entry.hash == hash && equal_text(entry.key, key)) return slot
+                } else {
+                    if (vacant == capacity) { (vacant <- slot):void }
+                }
+            }
+        };
+        (slot <- (slot + 1:UInt64) % capacity):void
+    };
+    return vacant
+}
+
+func empty_slot(buckets:const VectorCells[ptr Entry[K,V], UInt64] in O, hash:UInt64)
+    -> UInt64 where {K,V,const owner O} {
+    val capacity <- buckets.size;
+    val slot <- hash % capacity;
+    for (probe in 0:UInt64 .. capacity) {
+        case buckets[slot] of {
+            null -> { return slot };
+            _ -> {}
+        };
+        (slot <- (slot + 1:UInt64) % capacity):void
+    };
+    return capacity
+}
+
+func index_entry(buckets:VectorCells[ptr Entry[K,V], UInt64] in O, entry:Entry[K,V] in O) -> void
+    where {K,V,owner O} {
+    val hash <- entry.hash;
+    val slot <- empty_slot(buckets, hash);
+    (buckets[slot] = entry):void
+}
+
+func index_entries(table:HashIndex[K,V] in O, buckets:VectorCells[ptr Entry[K,V], UInt64] in O) -> void
+    where {K,V,owner O} {
+    ptr current:Entry[K,V] in O = table.first;
+    for (member in 0:UInt64 .. table.length) {
+        case current of {
+            null -> { return };
+            ref entry:Entry[K,V] in O -> {
+                # The index stores the original writable entry selection.
+                index_entry(buckets, entry);
+                (current = entry.next):void
+            }
+        }
+    }
+}
+
+func publish_entry(table:HashIndex[K,V] in O, buckets:VectorCells[ptr Entry[K,V], UInt64] in O,
+    added:Entry[K,V] in O, slot:UInt64) -> void where {K,V,owner O} {
+    val next_length <- table.length + 1:UInt64;
+    (buckets[slot] = added):void;
+    (table.buckets = buckets):void;
+    case table.last of {
+        null -> { (table.first = added):void };
+        ref tail:Entry[K,V] in O -> { (tail.next = added):void }
+    };
+    (table.last = added):void;
+    (table.length <- next_length):void
+}
+
+func install_first_entry(table:HashIndex[K,V] in O, manager:Reuse in O,
+    added:Entry[K,V] in O, hash:UInt64) -> void
+    where {K,V,owner O} {
+    val capacity <- 4:UInt64;
+    ref buckets = make VectorCells[ptr Entry[K,V], UInt64](capacity, null in O) in O by manager;
+    val slot <- hash % capacity;
+    publish_entry(table, buckets, added, slot)
+}
+
+func grow_index(table:HashIndex[K,V] in O, manager:Reuse in O,
+    previous:VectorCells[ptr Entry[K,V], UInt64] in O,
+    added:Entry[K,V] in O, hash:UInt64) -> void where {K,V,owner O} {
+    ptr staged:FreeExtent in O = null in O;
+    case manager of {
+        ref offered:SizeClassReuse in O -> {
+            (staged = reserve_release(offered)):void;
+            case staged of {
+                null -> {};
+                ref ready:FreeExtent in O -> {
+                    (ready.span = previous : raw ptr void in O):void;
+                    classify_release(offered, ready)
+                }
+            }
+        };
+        _ -> {}
+    };
+    val capacity <- previous.size * 2:UInt64;
+    ref replacement = make VectorCells[ptr Entry[K,V], UInt64](capacity, null in O) in O by manager;
+    index_entries(table, replacement);
+    val slot <- empty_slot(replacement, hash);
+    publish_entry(table, replacement, added, slot);
+    case staged of {
+        null -> {};
+        ref ready:FreeExtent in O -> { publish_release(ready) }
+    }
+}
+
+func insert_entry(table:HashIndex[String,V] in O, manager:Reuse in O,
+    key:const String in S, value:V, hash:UInt64) -> void
+    where {V,owner O,const owner S} {
+    const ref stored = make String(key) in O;
+    ref added = make Entry[String,V] in O by manager {
+        key = stored;
+        value <- value;
+        hash <- hash;
+        linked <- true;
+        previous = table.last;
+        next = null
+    };
+    val slot <- 0:UInt64;
+    case table.buckets of {
+        null -> { install_first_entry(table, manager, added, hash) };
+        ref previous:VectorCells[ptr Entry[String,V], UInt64] in O -> {
+            if (table.length >= previous.size / 2:UInt64) {
+                grow_index(table, manager, previous, added, hash)
+            } else {
+                (slot <- find_slot(previous, key, hash)):void;
+                publish_entry(table, previous, added, slot)
+            }
+        }
+    }
+}
+
+export func lookup_index(table:const HashIndex[String,V] in O, key:const String in S) -> ptr const V in O
+    where {V,const owner O,const owner S} {
+    val slot <- 0:UInt64;
+    case table.buckets of {
+        null -> { return null in O };
+        ref buckets:const VectorCells[ptr Entry[String,V], UInt64] in O -> {
+            (slot <- find_slot(buckets, key, text_hash(key))):void;
+            if (slot >= buckets.size) return null in O;
+            case buckets[slot] of {
+                null -> { return null in O };
+                ref entry:const Entry[String,V] in O -> {
+                    if (entry.linked) return entry.value;
+                    return null in O
+                }
+            }
+        }
+    }
+}
+
+export func update_index(table:HashIndex[String,V] in O, manager:Reuse in O,
+    key:const String in S, value:V, replace:bool) -> bool
+    where {V,owner O,const owner S} {
+    val hash <- text_hash(key);
+    val slot <- 0:UInt64;
+    case table.buckets of {
+        null -> {};
+        ref buckets:VectorCells[ptr Entry[String,V], UInt64] in O -> {
+            (slot <- find_slot(buckets, key, hash)):void;
+            if (slot < buckets.size) {
+                case buckets[slot] of {
+                    null -> {};
+                    ref entry:Entry[String,V] in O -> {
+                        if (entry.linked) {
+                            if (replace) { (entry.value <- value):void };
+                            return false
+                        }
+                    }
+                }
+            }
+        }
+    };
+    insert_entry(table, manager, key, value, hash);
+    return true
+}
+
+export func index_length(index:const HashIndex[K,V] in O) -> UInt64 where {K,V,const owner O} {
+    return index.length
+}
+
+export func first_entry(index:HashIndex[K,V] in O) -> ptr Entry[K,V] in O where {K,V,const owner O} {
+    return index.first
+}
+
+export func first_readonly_entry(index:const HashIndex[K,V] in O) -> ptr const Entry[K,V] in O
+    where {K,V,const owner O} {
+    return index.first
+}
+
+export func next_entry(entry:Entry[K,V] in O) -> ptr Entry[K,V] in O where {K,V,const owner O} {
+    return entry.next
+}
+
+export func next_readonly_entry(entry:const Entry[K,V] in O) -> ptr const Entry[K,V] in O
+    where {K,V,const owner O} {
+    return entry.next
+}
+
+func unlink(table:HashIndex[K,V] in O, entry:Entry[K,V] in O) -> void where {K,V,const owner O} {
+    val next_length <- table.length - 1:UInt64;
+    case entry.previous of {
+        null -> { (table.first = entry.next):void };
+        ref previous:Entry[K,V] in O -> { (previous.next = entry.next):void }
+    };
+    case entry.next of {
+        null -> { (table.last = entry.previous):void };
+        ref next:Entry[K,V] in O -> { (next.previous = entry.previous):void }
+    };
+    (entry.linked <- false):void;
+    (table.length <- next_length):void
+}
+
+export func remove_index(table:HashIndex[String,V] in O, key:const String in S) -> bool
+    where {V,const owner O,const owner S} {
+    val slot <- 0:UInt64;
+    case table.buckets of {
+        null -> { return false };
+        ref buckets:VectorCells[ptr Entry[String,V], UInt64] in O -> {
+            (slot <- find_slot(buckets, key, text_hash(key))):void;
+            if (slot >= buckets.size) return false;
+            case buckets[slot] of {
+                null -> { return false };
+                ref entry:Entry[String,V] in O -> {
+                    if (entry.linked) {
+                        unlink(table, entry);
+                        return true
+                    };
+                    return false
+                }
+            }
+        }
+    }
+}

@@ -343,7 +343,9 @@ private:
                  " does not admit the '" + std::string(element_mode_name(mode)) + "' element mode");
       }
       if (mode == ElementMode::value) argument.element_mode = ElementMode::unspecified;
-      if (!scalar_type(argument) && !text_type(argument) && argument.kind != Type::product &&
+      auto underlying = argument;
+      underlying.element_mode = ElementMode::unspecified;
+      if (!scalar_type(underlying) && !text_type(underlying) && argument.kind != Type::product &&
           argument.kind != Type::sum && argument.kind != Type::array && argument.kind != Type::abstract_type)
         implementation_gap(at, "generic data needs a concrete scalar or nominal type argument");
       key.second.emplace_back(argument.kind, argument.identity, argument.element_mode);

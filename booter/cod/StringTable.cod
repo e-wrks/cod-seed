@@ -1,5 +1,6 @@
 using "cod/lang" Reuse;
-using "reuse/vector" { Offers, SavedExtent };
+using "containers/vector" SavedExtent;
+using "containers/Reuse.cod" { SizeClassReuse, ExtentClass, FreeExtent, select_class, withdraw_extent, stage_retirement, publish_release };
 using "./SourceStorage.cod" SourceBytes;
 using "./SourceAccess.cod" same_bytes;
 
@@ -101,33 +102,29 @@ export proc intern_string(table:StringTable in G, source:const SourceBytes in S,
     return insert_string_miss(table, source, first, past, hash, slot)
 }
 
-proc claim_counted(manager:Offers in G, count:UInt64) -> raw ptr A in G where {A, owner G} {
-    case manager.donor:A(count) of {
-        null -> {};
-        raw ptr fitted -> {
-            if (fitted.prefix.nbytes == 0:UInt64 && fitted.leftover.nbytes == 0:UInt64) {
-                (manager.donor = null in G):void;
-                return fitted
-            }
-        }
-    };
-    case manager.retired of {
+proc claim_counted(manager:SizeClassReuse in G, count:UInt64) -> raw ptr A in G where {A, owner G} {
+    raw ptr request:const A in G = null;
+    val requested_bytes <- request.layout_nbytes(count);
+    val requested_alignment <- request.layout_alignment;
+    ptr selected:ExtentClass in G = select_class(manager, requested_bytes, requested_alignment);
+    case selected of {
         null -> { return null in G };
-        ref previous:SavedExtent in G -> {
-            case previous.span:A(count) of {
+        ref size_class:ExtentClass in G -> {
+            case size_class.first of {
                 null -> { return null in G };
-                raw ptr fitted -> {
-                    if (fitted.prefix.nbytes != 0:UInt64 || fitted.leftover.nbytes != 0:UInt64) return null in G;
-                    (manager.retired = null in G):void;
-                    return fitted
+                ref available:FreeExtent in G -> {
+                    case available.span:A(count) of {
+                        null -> { return null in G };
+                        raw ptr fitted -> {
+                            if (fitted.prefix.nbytes != 0:UInt64 || fitted.leftover.nbytes != 0:UInt64) return null in G;
+                            withdraw_extent(manager, size_class, available);
+                            return fitted
+                        }
+                    }
                 }
             }
         }
     }
-}
-
-proc submit_retirement(manager:Offers in G, pending:SavedExtent in G) -> void where {owner G} {
-    (manager.retired = pending):void
 }
 
 # The caller retains a miss for these same bytes and the unchanged table.
@@ -143,12 +140,12 @@ export proc insert_string_miss(table:StringTable in G, source:const SourceBytes 
 
     const ref manager = table.reuser;
     const val retaining <- case manager of {
-        ref offered:Offers in G -> { true };
+        ref selected:SizeClassReuse in G -> { true };
         _ -> { false }
     };
-    ptr retired_bytes:SavedExtent in G = null in G;
-    ptr retired_entries:SavedExtent in G = null in G;
-    ptr retired_buckets:SavedExtent in G = null in G;
+    ptr retired_bytes:FreeExtent in G = null;
+    ptr retired_entries:FreeExtent in G = null;
+    ptr retired_buckets:FreeExtent in G = null;
     ref bytes = table.bytes;
     ref entries = table.entries;
     ref buckets = table.buckets;
@@ -157,16 +154,26 @@ export proc insert_string_miss(table:StringTable in G, source:const SourceBytes 
     const val grow_buckets <- bucket_capacity < count * 2:UInt64;
     if (grow_bytes) {
         if (retaining) {
-            const ref previous_bytes = make SavedExtent in G { span = table.bytes:raw ptr void in G };
-            (retired_bytes = previous_bytes):void
+            ref old_bytes = make SavedExtent in G { span = table.bytes:raw ptr void in G };
+            case manager of {
+                ref offered:SizeClassReuse in G -> {
+                    (retired_bytes = stage_retirement(offered, old_bytes)):void
+                };
+                _ -> {}
+            };
         };
         (bytes = make SourceBytes(growing_extent(bytes.size, required), 0:UInt8) in G by table.reuser):void;
         for (index in 0:UInt64 .. table.used) { (bytes[index] <- table.bytes[index]):void };
     };
     if (grow_entries) {
         if (retaining) {
-            const ref previous_entries = make SavedExtent in G { span = table.entries:raw ptr void in G };
-            (retired_entries = previous_entries):void
+            ref old_entries = make SavedExtent in G { span = table.entries:raw ptr void in G };
+            case manager of {
+                ref offered:SizeClassReuse in G -> {
+                    (retired_entries = stage_retirement(offered, old_entries)):void
+                };
+                _ -> {}
+            };
         };
         (entries = make StringEntries(growing_extent(entries.size, count), raw) in G by table.reuser):void;
         for (index in 0:UInt64 .. table.count) {
@@ -176,8 +183,13 @@ export proc insert_string_miss(table:StringTable in G, source:const SourceBytes 
     val slot <- saved_bucket;
     if (grow_buckets) {
         if (retaining) {
-            const ref previous_buckets = make SavedExtent in G { span = table.buckets:raw ptr void in G };
-            (retired_buckets = previous_buckets):void
+            ref old_buckets = make SavedExtent in G { span = table.buckets:raw ptr void in G };
+            case manager of {
+                ref offered:SizeClassReuse in G -> {
+                    (retired_buckets = stage_retirement(offered, old_buckets)):void
+                };
+                _ -> {}
+            };
         };
         (buckets = make StringBuckets(growing_extent(bucket_capacity, count * 2:UInt64), no_string()) in G by table.reuser):void;
         for (index in 0:UInt64 .. table.count) {
@@ -196,22 +208,17 @@ export proc insert_string_miss(table:StringTable in G, source:const SourceBytes 
     table.buckets = buckets;
     table.used <- required;
     table.count <- count;
-    case manager of {
-        ref offered:Offers in G -> {
-            case retired_bytes of {
-                ref prepared:SavedExtent in G -> { submit_retirement(offered, prepared) };
-                null -> {}
-            };
-            case retired_entries of {
-                ref prepared:SavedExtent in G -> { submit_retirement(offered, prepared) };
-                null -> {}
-            };
-            case retired_buckets of {
-                ref prepared:SavedExtent in G -> { submit_retirement(offered, prepared) };
-                null -> {}
-            }
-        };
-        _ -> {}
+    case retired_bytes of {
+        null -> {};
+        ref ready:FreeExtent in G -> { publish_release(ready) }
+    };
+    case retired_entries of {
+        null -> {};
+        ref ready:FreeExtent in G -> { publish_release(ready) }
+    };
+    case retired_buckets of {
+        null -> {};
+        ref ready:FreeExtent in G -> { publish_release(ready) }
     };
     return id
 }

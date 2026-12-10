@@ -17,7 +17,7 @@ The first build downloads a pinned micromamba executable and installs an explici
 
 ## Run a workload
 
-The stored expression rule publishes a grammar, reopens it readonly and parses into two independent AST owners. Run it in a fresh directory because the program creates its own grammar images.
+The `pcl.cod` workload publishes stored expression rules and an ordered choice, reopens both grammars readonly and parses into independent AST owners. Run it in a fresh directory because the program creates its own grammar images.
 
 ```sh
 repo=$PWD
@@ -26,7 +26,7 @@ run_dir=$(mktemp -d)
     "$repo/workloads/level-3/stored-expression-rule/__main__.cod")
 ```
 
-Expect `101 105 202 400 300 41` twice, once per owner pointer width. The final `41` exercises a callback that returns from the enclosing operation after one cleanup. [Workload and expected results](workloads/level-3/stored-expression-rule/README.md)
+Expect `101 105 202 400 300 41` twice for the stored expression rule, followed by `101 111 202` twice for ordered choice. Each grammar runs at both owner pointer widths. [Workload and expected results](workloads/level-3/stored-expression-rule/README.md)
 
 ## Sources
 

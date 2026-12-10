@@ -1,6 +1,7 @@
 using "cod/lang" Reuse;
-using "reuse/vector" { Offers, SavedExtent };
-using "reuse/vector" { vector, grow_unfilled, ([]), ([]<-) };
+using "containers/vector" SavedExtent;
+using "containers/Reuse.cod" { SizeClassReuse, ExtentClass, FreeExtent, select_class, withdraw_extent, stage_retirement, publish_release, discard_release };
+using "containers/vector" { vector, grow_unfilled, ([]), ([]<-) };
 using "./../SourceStorage.cod" { SourceBytes, SourcePosition };
 using "./../syntax/ParserStorage.cod" no_node;
 using "./../NativeSource.cod" { PathOwner, PathNotReadyException, path_key };
@@ -120,25 +121,25 @@ export proc lookup_path(handle path:PathOwner in P, strings:const StringTable in
     };
 }
 
-proc claim_counted(manager:Offers in G, count:UInt64) -> raw ptr PathVisits in G where {owner G} {
-    case manager.donor:PathVisits(count) of {
-        null -> {};
-        raw ptr fitted -> {
-            if (fitted.prefix.nbytes == 0:UInt64 && fitted.leftover.nbytes == 0:UInt64) {
-                (manager.donor = null in G):void;
-                return fitted
-            }
-        }
-    };
-    case manager.retired of {
+proc claim_counted(manager:SizeClassReuse in G, count:UInt64) -> raw ptr A in G where {A, owner G} {
+    raw ptr request:const A in G = null;
+    val requested_bytes <- request.layout_nbytes(count);
+    val requested_alignment <- request.layout_alignment;
+    ptr selected:ExtentClass in G = select_class(manager, requested_bytes, requested_alignment);
+    case selected of {
         null -> { return null in G };
-        ref previous:SavedExtent in G -> {
-            case previous.span:PathVisits(count) of {
+        ref size_class:ExtentClass in G -> {
+            case size_class.first of {
                 null -> { return null in G };
-                raw ptr fitted -> {
-                    if (fitted.prefix.nbytes != 0:UInt64 || fitted.leftover.nbytes != 0:UInt64) return null in G;
-                    (manager.retired = null in G):void;
-                    return fitted
+                ref available:FreeExtent in G -> {
+                    case available.span:A(count) of {
+                        null -> { return null in G };
+                        raw ptr fitted -> {
+                            if (fitted.prefix.nbytes != 0:UInt64 || fitted.leftover.nbytes != 0:UInt64) return null in G;
+                            withdraw_extent(manager, size_class, available);
+                            return fitted
+                        }
+                    }
                 }
             }
         }
@@ -170,12 +171,19 @@ proc replace_path_mapping(key:const SourceBytes in P, strings:StringTable in G, 
 }
 
 proc replace_retained_path_mapping(key:const SourceBytes in P, strings:StringTable in G, paths:ModuleIndex in G,
-    manager:Offers in G, index:StringId, id:VisitId, result:const KeyLookup in R) -> bool
+    manager:SizeClassReuse in G, index:StringId, id:VisitId, result:const KeyLookup in R) -> bool
     where {const owner P, owner G, const owner R} {
     const ref handoff = make SavedExtent in G { span = paths.path_extent.span };
-    if (!replace_path_mapping(key, strings, paths, index, id, result)) return false;
-    (manager.retired = handoff):void;
-    return true
+    ptr prepared:FreeExtent in G = stage_retirement(manager, handoff);
+    val published <- replace_path_mapping(key, strings, paths, index, id, result);
+    case prepared of {
+        null -> {};
+        ref ready:FreeExtent in G -> {
+            if (published) { publish_release(ready) }
+            else { discard_release(manager, ready) }
+        }
+    };
+    return published
 }
 
 proc grow_path_association(key:const SourceBytes in P, strings:StringTable in G, paths:ModuleIndex in G,
@@ -183,7 +191,7 @@ proc grow_path_association(key:const SourceBytes in P, strings:StringTable in G,
     where {const owner P, owner G, const owner R} {
     const ref manager = paths.reuser;
     return case manager of {
-        ref offered:Offers in G -> { replace_retained_path_mapping(key, strings, paths, offered, index, id, result) };
+        ref offered:SizeClassReuse in G -> { replace_retained_path_mapping(key, strings, paths, offered, index, id, result) };
         _ -> { replace_path_mapping(key, strings, paths, index, id, result) }
     }
 }

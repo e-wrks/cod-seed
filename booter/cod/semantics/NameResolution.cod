@@ -59,8 +59,8 @@ using "./../syntax/ParserStorage.cod" DeclarationSyntax {
     OtherDeclaration, InvalidDeclaration, NominalRecord, NativeRecord, HandleTypeDeclaration, ArrayTypeDeclaration,
     EnumTypeDeclaration, AbstractTypeDeclaration, TypeSynonymDeclaration, NumericBrandDeclaration,
     OpaqueBrandDeclaration, NativeSymbolDeclaration, ReferenceSymbolDeclaration, ValueSymbolDeclaration,
-    LocalPublication, NominalSum, GenericProductDeclaration, GenericArrayDeclaration, GenericAbstractTypeDeclaration,
-    ProcedureSymbolDeclaration, NamedRegion,
+    LocalPublication, NominalSum, GenericProductDeclaration, GenericArrayDeclaration, GenericAbstractTypeDeclaration, GenericSumDeclaration,
+    ProcedureSymbolDeclaration, ProcedureFamilySymbolDeclaration, NamedRegion,
 };
 using "./../syntax/ParserStorage.cod" {
     ProcedureTypeSites, inspect_procedure_type, FunctionValueTypeSites, inspect_function_value_type, module_item_publication,
@@ -145,7 +145,7 @@ using "./../graph/ModuleExports.cod" {
     find_selected_name, checked_lexical_selection_kind, project_checked_resource, symbol_export,
     array_export, enum_export, sum_export, abstract_type_export, nominal_exception_export,
     native_handle_export, scalar_type_export, brand_export, permits_module_family_extension,
-    generic_product_export, placement_only_product_shape, generic_array_export, generic_abstract_export, region_schema_export, host_arguments_export,
+    generic_product_export, placement_only_product_shape, generic_array_export, generic_abstract_export, generic_sum_export, region_schema_export, host_arguments_export,
     host_executable_export, host_launch_dir_export, host_entry_module_path_export, host_launcher_executable_export,
     host_entry_module_dir_export, host_project_root_export,
 };
@@ -161,7 +161,7 @@ using "./../graph/ModuleExportStorage.cod" { generic_product_interface, Interfac
 using "./../graph/ModuleExportStorage.cod" InterfaceCallableKind { NoCallableKind, CheckedFunction };
 using "./../graph/ModuleExportStorage.cod" ArrayReadCompletion { NoArrayRead };
 using "./../graph/ModuleExportStorage.cod" ReceiverImportCheck {
-    NoReceiverCallables, NamedPredecessorReady, GenericPredecessorReady, TextPredecessorReady,
+    NoReceiverCallables, NamedPredecessorReady, GenericPredecessorReady, TextPredecessorReady, PromiseFamilyExtension,
 };
 
 export enum ModuleNameUse:UInt8 {
@@ -357,6 +357,7 @@ export array NameWork[UInt64]:NameWorkSlot;
 export func named_override(work:const NameWork in W, definition:UInt64) -> bool where {const owner W} {
     return work[definition].module_kind == callable_export() &&
         work[definition].receiver_import != TextPredecessorReady &&
+        work[definition].receiver_import != PromiseFamilyExtension &&
         work[definition].module_selection != no_node() &&
         work[definition].imported_interface != (no_node():InterfaceRow)
 }
@@ -749,6 +750,9 @@ export func action_signature_type() -> UInt8 { return 86:UInt8 }
 export func action_field_constructor() -> UInt8 { return 87:UInt8 }
 export func nominal_receiver_method_binding() -> UInt8 { return 88:UInt8 }
 export func function_local_binding() -> UInt8 { return 89:UInt8 }
+export func generic_sum_binding() -> UInt8 { return 90:UInt8 }
+export func applied_sum_binding() -> UInt8 { return 91:UInt8 }
+export func closed_sum_binding() -> UInt8 { return 92:UInt8 }
 
 export func receiver_callable_binding(kind:UInt8) -> bool {
     return kind == receiver_method_binding() || kind == nominal_receiver_method_binding()
@@ -779,15 +783,18 @@ export func intrinsic_array_application(names:const NameBindings in B, at:UInt64
 }
 
 export func type_application_binding(kind:UInt8) -> bool {
-    return product_application_binding(kind) || array_application_binding(kind) || kind == abstract_application_binding()
+    return product_application_binding(kind) || array_application_binding(kind) || kind == abstract_application_binding() ||
+        kind == applied_sum_binding() || kind == closed_sum_binding()
 }
 
 export func generic_type_binding(kind:UInt8) -> bool {
-    return kind == generic_product_binding() || kind == generic_array_binding() || kind == generic_abstract_binding()
+    return kind == generic_product_binding() || kind == generic_array_binding() ||
+        kind == generic_abstract_binding() || kind == generic_sum_binding()
 }
 
 export func generic_type_export(kind:UInt8) -> bool {
-    return kind == generic_product_export() || kind == generic_array_export() || kind == generic_abstract_export()
+    return kind == generic_product_export() || kind == generic_array_export() ||
+        kind == generic_abstract_export() || kind == generic_sum_export()
 }
 
 export func uninstantiated_method(kind:UInt8) -> bool {
@@ -870,6 +877,13 @@ export func declares_fixed_loan(nodes:const ExprNodes in N, names:const NameBind
     };
     if (!inspect_type_annotation(nodes, revision, used, result.annotation, target)) return false;
     val kind <- names[target.target_type].kind;
+    if (shape == PointerResultClause) {
+        if (source_place_scalar(kind)) return true;
+        if (target.owner_name >= used) return false;
+        if (kind == record_type()) return !is_lexical_builder(nodes, names, target.target_type, revision, used);
+        val selected <- names[target.target_type].declaration;
+        return kind == ordinary_selection() && selected < used && names[selected].imported_kind == record_export()
+    };
     if (shape == BorrowedResultClause && (intrinsic_array_application(names, target.target_type) ||
         ordinary_aggregate_loan_type(nodes, names, target.target_type, used, revision)))
         return target.owner_name < used;
@@ -1692,15 +1706,23 @@ func receiver_type_parameter(source:const SourceBytes in S, nodes:const ExprNode
 func scoped_type_parameter(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:const NameBindings in B,
                            scope:UInt64, name:UInt64, revision:UInt64, used:UInt64) -> UInt64
     where {const owner S, const owner N, const owner B} {
-    val definition <- enclosing_callable(nodes, bindings, scope);
+    ref declaration = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    val procedure_family <- scope < used && bindings[scope].kind == procedure_symbol_binding() &&
+        inspect_declaration(nodes, revision, used, scope, declaration) == ProcedureFamilySymbolDeclaration;
+    val definition <- if (procedure_family) { scope } else { enclosing_callable(nodes, bindings, scope) };
     if (definition == no_node()) return no_node();
     ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false; };
-    val mode <- inspect_callable(nodes, revision, used, definition, callable);
-    if (mode != ModuleCallable && mode != ModuleCallablePromise && mode != LexicalCallable) return no_node();
+    if (!procedure_family) {
+        val mode <- inspect_callable(nodes, revision, used, definition, callable);
+        if (mode != ModuleCallable && mode != ModuleCallablePromise && mode != LexicalCallable) return no_node()
+    };
     ref sites = make SignatureSites {
         previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false;
     };
-    val clause <- callable.signature;
+    val clause <- if (procedure_family) { (declaration.entries) } else { (callable.signature) };
     val shape <- InvalidSignature;
     for (unused in 0:UInt64 .. used) {
         shape <- inspect_signature(nodes, revision, used, clause, sites);
@@ -1745,6 +1767,7 @@ func resolve_template_application(source:const SourceBytes in S, nodes:const Exp
     val count <- type_list_count(nodes, tail);
     val array_family <- false;
     val abstract_family <- false;
+    val sum_family <- false;
     val first_byte <- spelling_start(nodes, name);
     val past_byte <- spelling_end(source, nodes, name);
     val selector <- if (found != no_node() || work[name].module_selection != no_node()) { 0:UInt8 }
@@ -1774,23 +1797,27 @@ func resolve_template_application(source:const SourceBytes in S, nodes:const Exp
         };
         array_family <- work[name].module_kind == generic_array_export();
         abstract_family <- work[name].module_kind == generic_abstract_export();
+        sum_family <- work[name].module_kind == generic_sum_export();
         (declaration <- name):void;
     } else {
         declaration <- bindings[found].declaration;
         val kind <- bindings[found].kind;
         if (generic_type_binding(kind)) {
             val parameters <- no_node();
-            if (kind == generic_array_binding() || kind == generic_abstract_binding()) {
+            if (kind == generic_array_binding() || kind == generic_abstract_binding() || kind == generic_sum_binding()) {
                 ref declaration_sites = make DeclarationSites {
                     name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
                     index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
                 };
                 val shape <- inspect_declaration(nodes, revision, used, declaration, declaration_sites);
-                if (shape == GenericArrayDeclaration || shape == GenericAbstractTypeDeclaration) {
+                if (shape == GenericSumDeclaration) {
+                    sum_family <- true;
+                    (parameters <- declaration_sites.value_type):void
+                } else { if (shape == GenericArrayDeclaration || shape == GenericAbstractTypeDeclaration) {
                     array_family <- shape == GenericArrayDeclaration;
                     abstract_family <- shape == GenericAbstractTypeDeclaration;
                     (parameters <- declaration_sites.entries):void
-                }
+                } }
             } else {
                 ref product = make GenericProductSites { name <- no_node(); parameters <- no_node(); fields <- no_node(); owner_constraint <- no_node(); parent_type <- no_node() };
                 if (inspect_generic_product(nodes, revision, used, declaration, product)) {
@@ -1811,6 +1838,7 @@ func resolve_template_application(source:const SourceBytes in S, nodes:const Exp
             };
             array_family <- work[declaration].module_kind == generic_array_export();
             abstract_family <- work[declaration].module_kind == generic_abstract_export();
+            sum_family <- work[declaration].module_kind == generic_sum_export();
             remember(bindings, name, declaration, ordinary_selection())
         }
     } } };
@@ -1854,9 +1882,11 @@ func resolve_template_application(source:const SourceBytes in S, nodes:const Exp
     val application <- if (array_family) {
         if (closed) { closed_array_binding() } else { applied_array_binding() }
     } else {
-        if (abstract_family) { abstract_application_binding() } else {
+        if (abstract_family) { abstract_application_binding() } else { if (sum_family) {
+            if (closed) { closed_sum_binding() } else { applied_sum_binding() }
+        } else {
             if (closed) { closed_product_binding() } else { applied_product_binding() }
-        }
+        } }
     };
     remember(bindings, at, declaration, application);
     if (state.generic_method != no_node()) {
@@ -2706,8 +2736,13 @@ func resolve_local(source:const SourceBytes in S, nodes:const ExprNodes in N, bi
             name <- no_node(); annotation <- no_node(); target_type <- no_node();
             owner_name <- no_node(); readonly <- false
         };
-        if (inspect_binding(nodes, state.syntax_revision, state.syntax_used, binding.index, receiver) != InvalidBindingSyntax &&
-            receiver.owner_name == no_node()) { (state.lexical_reference_initializer <- initializer.index):void }
+        if (inspect_binding(nodes, state.syntax_revision, state.syntax_used, binding.index, receiver) != InvalidBindingSyntax) {
+            if (receiver.owner_name == no_node()) { (state.lexical_reference_initializer <- initializer.index):void };
+            if (receiver.target_type < state.syntax_used && bindings[receiver.target_type].kind == closed_sum_binding()) {
+                state.lexical_reference_initializer <- initializer.index;
+                (state.inline_field_input <- initializer.index):void
+            }
+        };
         if (receiver.target_type < state.syntax_used && array_application_binding(bindings[receiver.target_type].kind)) {
             val array_input <- ungrouped(nodes, state.syntax_revision, state.syntax_used, initializer.index);
             (work[array_input].static_array_context <- receiver.target_type):void
@@ -3598,8 +3633,8 @@ func resolve_construction(source:const SourceBytes in S, nodes:const ExprNodes i
     };
     if (!managed && resolve_sum_construction(source, nodes, bindings, work, state, at, construction, shape)) return;
     val requested <- construction.requested;
-    val placed_sum <- state.bundled_path == (BundledPathComponents:BundledPathModule) && state.lexical_reference_initializer == at &&
-        construction.placement != no_node();
+    val placed_sum <- state.lexical_reference_initializer == at && construction.placement != no_node() &&
+        (state.bundled_path == (BundledPathComponents:BundledPathModule) || state.inline_field_input == at);
     val inline_sum <- placed_sum || (state.inline_field_input == at && state.local_sum_input != at);
     if ((state.local_sum_input == at || placed_sum || (inline_sum && construction.placement == no_node())) &&
         (shape == BracedConstruction || shape == StorageReservation) && construction.queried_operand == no_node()) {
@@ -3615,10 +3650,15 @@ func resolve_construction(source:const SourceBytes in S, nodes:const ExprNodes i
             resolve_record_initializer(source, nodes, bindings, work, state, construction.contents, inline_sum, false);
             return
         }
-        if (found == no_node() && construction.placement == no_node() && work[requested].selected_constructor) {
+        if (found == no_node() && work[requested].selected_constructor &&
+            (construction.placement == no_node() || placed_sum)) {
             remember(bindings, requested, no_node(), constructor_type());
             work[at].inline_sum_initializer <- true;
             work[at].array_use <- with_repeated_indexed_initializer(work[at].array_use, state.repeated);
+            if (construction.placement != no_node()) {
+                resolve_owner(source, nodes, bindings, work, state, construction.placement, state.used, true);
+                if (state.diagnostic != 0:UInt8) return
+            };
             resolve_record_initializer(source, nodes, bindings, work, state, construction.contents, true, false);
             return
         }
@@ -5716,7 +5756,7 @@ func register_module(source:const SourceBytes in S, nodes:const ExprNodes in N, 
                 }
             }
         };
-        if (declaration_shape == NominalSum && state.diagnostic == 0:UInt8) {
+        if ((declaration_shape == NominalSum || declaration_shape == GenericSumDeclaration) && state.diagnostic == 0:UInt8) {
             register_constructors(source, nodes, bindings, work, state, form, declaration.entries);
         };
         if (selection_shape == SelectionReady) {
@@ -5735,6 +5775,7 @@ func declaration_binding_kind(shape:DeclarationSyntax) -> UInt8 {
         GenericProductDeclaration -> generic_product_binding();
         GenericArrayDeclaration -> generic_array_binding();
         GenericAbstractTypeDeclaration -> generic_abstract_binding();
+        GenericSumDeclaration -> generic_sum_binding();
         (NativeRecord) -> { record_type() };
         (ArrayTypeDeclaration) -> { array_type() };
         (EnumTypeDeclaration) -> { enum_type() };
@@ -5747,6 +5788,7 @@ func declaration_binding_kind(shape:DeclarationSyntax) -> UInt8 {
         ValueSymbolDeclaration -> value_symbol_binding();
         (ReferenceSymbolDeclaration) -> { reference_symbol_binding() };
         ProcedureSymbolDeclaration -> procedure_symbol_binding();
+        ProcedureFamilySymbolDeclaration -> procedure_symbol_binding();
         (_) -> { 0:UInt8 };
     };
 }
@@ -6230,6 +6272,11 @@ func named_predecessor_selection(nodes:const ExprNodes in N, selections:const Ch
                 site <- selection_site:UInt64;
                 return header
             };
+            if (header != (no_node():InterfaceRow) && interfaces[header].interface_kind == callable_binding() &&
+                interfaces[header].membership == PromiseOnly) {
+                site <- selection_site:UInt64;
+                return header
+            };
             if (header == (no_node():InterfaceRow) || interfaces[header].interface_kind != callable_binding() ||
                 interfaces[header].membership != FixedMethods || interfaces[header].callable_kind != CheckedFunction ||
                 interfaces[header].entry_count != 1:UInt64 || interfaces[header].owner_count != 0:UInt64 ||
@@ -6291,6 +6338,7 @@ func extends_named_view(work:const NameWork in W, definition:UInt64, predecessor
     if (work[definition].imported_interface != predecessor) return false;
     if (receiving == GenericPredecessorReady) return generic_extension(work, definition);
     if (receiving == TextPredecessorReady) return work[definition].receiver_import == TextPredecessorReady;
+    if (receiving == PromiseFamilyExtension) return work[definition].receiver_import == PromiseFamilyExtension;
     return named_override(work, definition)
 }
 
@@ -6337,7 +6385,7 @@ func register_named_override(source:const SourceBytes in S, nodes:const ExprNode
     set_named_value_method(work, form, multiple && receiving == NamedPredecessorReady);
     work[site].receiver_import <- receiving;
     work[site].module_selection <- selection;
-    if (receiving == TextPredecessorReady) {
+    if (receiving == TextPredecessorReady || receiving == PromiseFamilyExtension) {
         work[form].receiver_import <- receiving;
         ref imported = make ModuleSelectionSites {
             path <- no_node(); resource <- no_node(); local <- no_node(); members <- no_node();
@@ -6469,6 +6517,7 @@ func register_callables(source:const SourceBytes in S, nodes:const ExprNodes in 
     val operation <- 0:UInt8;
     val generic_predecessor <- false;
     val text_predecessor <- false;
+    val promise <- false;
     val inherited_operation <- 0:UInt8;
     ref named_site = make UInt64 { no_node() };
     for (unused in 0:UInt64 .. syntax_len(nodes)) {
@@ -6523,18 +6572,20 @@ func register_callables(source:const SourceBytes in S, nodes:const ExprNodes in 
                 } else { if (named_predecessor != (no_node():InterfaceRow)) {
                     generic_predecessor <- interfaces[named_predecessor].interface_kind == generic_callable_interface();
                     text_predecessor <- interfaces[named_predecessor].interface_kind == source_text_family_interface();
-                    if (if (text_predecessor) { (sites.function_form) } else {
+                    promise <- interfaces[named_predecessor].membership == PromiseOnly;
+                    if (!promise && (if (text_predecessor) { (sites.function_form) } else {
                         (!generic_predecessor && !sites.function_form) || module_item_publication(nodes, state.syntax_used, item)
-                    }) {
+                    })) {
                         reject_name(state, name, unproved_module_binding());
                         return
                     };
                     register_named_override(source, nodes, bindings, work, state,
                         name, form, found, candidate, named_predecessor, named_site,
-                        generic_predecessor || text_predecessor || interfaces[named_predecessor].interface_kind == named_value_family_interface(),
-                        if (generic_predecessor) { GenericPredecessorReady } else {
+                        promise || generic_predecessor || text_predecessor ||
+                            interfaces[named_predecessor].interface_kind == named_value_family_interface(),
+                        if (promise) { PromiseFamilyExtension } else { if (generic_predecessor) { GenericPredecessorReady } else {
                             if (text_predecessor) { TextPredecessorReady } else { NamedPredecessorReady }
-                        })
+                        } })
                 } else { if (found != no_node() && bindings[found].kind == generic_product_binding()) {
                     product <- bindings[found].declaration;
                     if (module_item_publication(nodes, state.syntax_used, item) &&
@@ -7542,7 +7593,8 @@ func complete_closed_callable_method(nodes:const ExprNodes in N, bindings:NameBi
     work:const NameWork in W, state:NameState in R, definition:UInt64, formals:UInt64) -> void
     where {const owner N, owner B, const owner W, owner R} {
     val family <- bindings[definition].declaration;
-    if (family >= state.syntax_used || work[family].first_promise == no_node()) return;
+    if (family >= state.syntax_used || (work[family].first_promise == no_node() &&
+        work[family].receiver_import != PromiseFamilyExtension)) return;
     ref first = make UInt64 { no_node() };
     ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal };
     ref binding = make BindingSites {
@@ -7709,6 +7761,37 @@ func resolve_callable(source:const SourceBytes in S, nodes:const ExprNodes in N,
     state.effect_prefix <- effect_prefix;
     state.generic_method <- generic_method;
     (state.used <- state.module_names):void;
+}
+
+func bind_procedure_family_signature(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    bindings:NameBindings in B, work:NameWork in W, state:NameState in R, definition:UInt64, signature:UInt64) -> void
+    where {const owner S, const owner N, owner B, owner W, owner R} {
+    ref head = make UInt64 { no_node() };
+    ref header = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    if (!find_signature_clause(nodes, state.syntax_revision, state.syntax_used, signature, SignatureHead, head) ||
+        inspect_signature(nodes, state.syntax_revision, state.syntax_used, head, header) != SignatureHead) {
+        reject_name(state, definition, invalid_module_tree());
+        return
+    };
+    remember(bindings, definition, definition, procedure_symbol_binding());
+    val enclosing <- state.scope_node;
+    state.scope_node <- definition;
+    val generic <- register_constraints(source, nodes, bindings, work, state, head, false);
+    if (state.diagnostic == 0:UInt8) {
+        if (generic) { (state.generic_method <- definition):void };
+        resolve_header_types(source, nodes, bindings, work, state, head);
+        if (state.diagnostic == 0:UInt8) {
+            resolve_formals(source, nodes, bindings, work, state, header.parameter_tail, OrdinaryParameters:FormalNameRole)
+        };
+        if (state.diagnostic == 0:UInt8) {
+            check_owner_inputs(nodes, bindings, work, state, head, header.parameter_tail, no_node())
+        }
+    };
+    state.scope_node <- enclosing;
+    state.generic_method <- no_node();
+    (state.used <- state.module_names):void
 }
 
 func resolve_nested_callable(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
@@ -7934,6 +8017,7 @@ func resolve_sum_fields(source:const SourceBytes in S, nodes:const ExprNodes in 
                         work:NameWork in W, state:NameState in R, tail:UInt64) -> void
     where {const owner S, const owner N, owner B, owner W, owner R} {
     ref sites = make SumArmSites { name <- no_node(); previous <- no_node(); fields <- no_node(); };
+    val field_floor <- state.used;
     val arm <- tail;
     for (unused in 0:UInt64 .. state.syntax_used) {
         if (arm == no_node()) return;
@@ -7942,7 +8026,7 @@ func resolve_sum_fields(source:const SourceBytes in S, nodes:const ExprNodes in 
             return;
         };
         resolve_formals(source, nodes, bindings, work, state, sites.fields, AggregateFields:FormalNameRole);
-        state.used <- state.module_names;
+        state.used <- field_floor;
         if (state.diagnostic != 0:UInt8) return;
         arm <- sites.previous;
     };
@@ -8287,6 +8371,14 @@ func resolve_module_types(source:const SourceBytes in S, nodes:const ExprNodes i
                 resolve_sum_fields(source, nodes, bindings, work, state, declaration.entries);
                 if (state.diagnostic != 0:UInt8) return;
             };
+            if (shape == GenericSumDeclaration) {
+                if (!bind_generic_parameters(source, nodes, bindings, work, state, entry.item, declaration.value_type)) return;
+                resolve_sum_fields(source, nodes, bindings, work, state, declaration.entries);
+                state.used <- state.module_names;
+                state.first <- floor;
+                state.scope_node <- enclosing;
+                if (state.diagnostic != 0:UInt8) return
+            };
         };
         item <- work[item].next;
     };
@@ -8549,6 +8641,10 @@ func resolve_module_form(source:const SourceBytes in S, nodes:const ExprNodes in
     };
     if (shape == ProcedureSymbolDeclaration) {
         resolve_procedure_symbol_signature(source, nodes, bindings, work, state, declaration.entries, declaration.value_type);
+        return
+    };
+    if (shape == ProcedureFamilySymbolDeclaration) {
+        bind_procedure_family_signature(source, nodes, bindings, work, state, form, declaration.entries);
         return
     };
     if (published && shape == NominalSum) {

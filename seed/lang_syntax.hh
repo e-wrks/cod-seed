@@ -715,6 +715,7 @@ struct Form {
   std::optional<ResourceNature> resource_nature;
   bool owning_handle_symbol = false;
   bool explicit_value_symbol = false;
+  bool explicit_procedure_symbol = false;
   bool conversion = false;
   bool operation = false;
   bool alias_operation = false;
@@ -3950,6 +3951,29 @@ public:
             } else {
               if (!is("::") && !is(":")) fail(peek().at, "a symbol declaration requires an explicit type");
               type_separator();
+              if (declarations.empty() && !explicit_value_symbol &&
+                  (is("proc") || is("procedure")) && is("(", 1) &&
+                  (is(":", 3) || is("::", 3))) {
+                // A named procedure contract has the same formals and owner
+                // binders as a method declaration on the symbol.
+                declaration->kind = Form::Kind::procedure;
+                declaration->explicit_procedure_symbol = true;
+                cursor_ += 2;
+                do {
+                  declaration->parameters.push_back(parameter_declaration());
+                } while (take(","));
+                expect(")");
+                expect("->");
+                declaration->result_type = result_signature_type(declaration->result_const, declaration->result_kind);
+                if (take("in")) declaration->result_owner = ordinary_name().text;
+                result_kind(declaration->result_kind, declaration->result_owner, declaration->at);
+                if (take("where")) generic_clause(*declaration);
+                if (take("throws")) declaration->throws_types.push_back(parse_type());
+                expect(";");
+                declaration->span.past = tokens_[cursor_ - 1].at.span.past;
+                append(std::move(declaration));
+                return;
+              }
               declaration->owning_handle_symbol = ownership_qualifier("handle");
               if (declaration->owning_handle_symbol) { expect("own"); expect("handle"); }
               declaration->result_type = parse_type();

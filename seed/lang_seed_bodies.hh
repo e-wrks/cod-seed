@@ -478,6 +478,7 @@ class BodyExtraction {
     CaseRemainder remainder = CaseRemainder::none;
     bool nullable_subject = false;
     bool regional_subject = false;
+    bool lexical_reuse_case = false;
   };
   struct CaseResult {
     Type type = Type::never;
@@ -1053,6 +1054,7 @@ class BodyExtraction {
     op.case_reaches_end = result.reaches_end;
     op.case_subject_may_be_null = input.nullable_subject;
     op.regional_storage = input.regional_subject;
+    op.lexical_reuse_case = input.lexical_reuse_case;
     op.scalar_value_join = result.scalar_value_join;
     return op;
   }
@@ -7432,6 +7434,13 @@ class BodyExtraction {
           !names().types.contains(operand.text) && intrinsic_available(operand.text);
     }
 
+    bool selects_lexical_reuse_root(const CheckedOperation &operand) const {
+      return operand.product_field && operand.operand_type.kind == Type::product &&
+          operand.type == bundled_lang_type("Reuse") &&
+          declarations().schemas.at(operand.operand_type.identity).placement_root_field == operand.product_field &&
+          operand.owners.size() == 1 && owner_placement(*operand.owners.begin()) == OwnerPlacement::lexical;
+    }
+
     CheckedOperation make_managed(const Expression &expr, const Type &type, const std::string &contextual_owner) {
       const auto &manager = *expr.construction_reuser;
       const bool fresh = selects_intrinsic_fresh(manager);
@@ -7466,9 +7475,7 @@ class BodyExtraction {
       }
       const auto allocator = allocator_for(owner);
       const auto placement = owner_placement(owner);
-      const bool captured_lexical_root = actual && actual->product_field && actual->operand_type.kind == Type::product &&
-          declarations().schemas.at(actual->operand_type.identity).placement_root_field == actual->product_field;
-      if (allocator && placement == OwnerPlacement::lexical && captured_lexical_root &&
+      if (allocator && actual && selects_lexical_reuse_root(*actual) &&
           !counted && type.kind == Type::product) {
         // A root captured in the admitted lexical placement can only be noreuse.
         op = make_product(expr, type, AggregateTarget::object, nullptr, {}, owner);
@@ -10190,7 +10197,8 @@ class BodyExtraction {
           (subject.view || subject.aggregate_value()));
       const bool enumeration = subject.type.kind == Type::enumeration;
       const bool abstract = subject.type.kind == Type::abstract_type && subject.regional_storage && !subject.nullable_view;
-      const bool borrowed = subject.view && (abstract || placement || declarations().bits_payload(subject.type) ||
+      const bool lexical_reuse = selects_lexical_reuse_root(subject);
+      const bool borrowed = subject.view && (abstract || lexical_reuse || placement || declarations().bits_payload(subject.type) ||
           (subject.owners.size() == 1 && (subject.type.kind == Type::array || subject.type.kind == Type::raw_extent ||
             (extraction_.reference_product(subject.type) &&
              owner_placement(*subject.owners.begin()).has_value()))));
@@ -10199,6 +10207,7 @@ class BodyExtraction {
              expr.at, "seed needs a scalar, sum, selector or an admitted borrowed case subject");
       BoundCase input{&expr, {}};
       input.nullable_subject = subject.targets.contains(null_target);
+      input.lexical_reuse_case = lexical_reuse;
       input.regional_subject = abstract || placement == OwnerPlacement::region ||
           (borrowed && (subject.type.kind == Type::product || scalar_type(subject.type) ||
                         reference_array(declarations(), subject.type)) &&
@@ -10635,6 +10644,21 @@ class BodyExtraction {
       while (scan.waiting || scan.next < expr.children.size()) {
         auto resumed = std::exchange(scan.waiting, std::nullopt);
         if (!resumed) supplied_ = scan.incoming;
+        if (!resumed && scan.input.lexical_reuse_case) {
+          const auto &candidate = *expr.children[scan.next];
+          if (candidate.kind == Kind::case_arm && !candidate.receiving &&
+              !candidate.slice_case_pattern && !candidate.case_bindings.empty()) {
+            const auto &receiver = *candidate.case_bindings.front();
+            expect(receiver.declaration_kind == "ref" && receiver.annotation, receiver.at,
+                   "a Reuse case needs a concrete reference receiver");
+            const auto member = resolve_annotation(*receiver.annotation, receiver.at);
+            expect(member.kind == Type::product && declarations().conforms_to(member, scan.subject_type),
+                   receiver.at, "the concrete reference pattern cannot match this abstraction");
+            // The admitted lexical placement root is the intrinsic noreuse policy.
+            ++scan.next;
+            continue;
+          }
+        }
         auto header = resumed ? std::move(*resumed) : bind_case_header(scan, *expr.children[scan.next++]);
         const auto &arm = *header.site;
         const bool guarded = arm.children.size() == 2;
