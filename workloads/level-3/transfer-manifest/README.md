@@ -1,0 +1,34 @@
+# Transfer manifest parser comparison
+
+A manifest declares inline byte frames, aliases for previously named frames, and routes to named frames. For `frame notice [5]:a;b=c`, the count selects the five bytes following the colon. A frame can have zero bytes, and a multibyte UTF-8 character contributes its encoded byte count. A payload ends before the line feed. An alias uses `frame dispatch = notice`. A route uses `route daily -> dispatch`. Name resolution belongs to the layer that interprets the parsed declarations.
+
+The inline and alias forms share the `frame` keyword and name. The speculative inline head backtracks on the absent `[`. After `[`, an invalid length or a short payload belongs to the inline declaration. Recovery skips the rest of that line and retains the original error. An unrecognized declaration leaves the expected keyword set from the two alternatives. The comparison uses half-open spans in bytes, including for the UTF-8 payload. [Parser routing contract](https://github.com/e-wrks/cod-lang/blob/3bf4aef3dcd47259a678b0cbe39628c4a0f9752a/design/ParserCombinatorLibSupport.md#how-the-combinators-route-control)
+
+Run the independent Megaparsec 9.8.3 reference with `cabal run ./Reference.hs -- valid.manifest recover.manifest oversize.manifest`. It produces five declarations for the valid manifest. The recovered manifest reports errors at byte offsets 14, 39, 54 and 55 and produces the route spanning `[75,95)`. The oversized count produces the custom error `payload length exceeds 65535 bytes` at byte 22 and preserves the later route. Pass `--lookahead valid.manifest` to preview the alias across the first LF and then replay the inline frame from offset zero. Pass `--backtrack valid.manifest` to report an error at byte 47 after two declarations and replay from offset zero.
+
+The CoD grammar uses the same files. The source driver gives it one readonly revision with the original bytes and line index. The hosted check builds the grammar, run and result in separate in-memory regions at each owner width. It checks the five declarations, previews the alias across LF and replays the first declaration, and reads the retained AST spans after the run closes. The malformed inputs check the unexpected bytes, labels, the two keyword expectations at byte 55 and the custom oversize message. Each recovered manifest reaches its final route.
+
+Run the hosted check after `./build.sh selfcheck`. Set `stage` to an absolute writable directory for temporary files, then run these commands from the repository root. The archive uses the booter's existing source driver.
+
+```sh
+repo=$PWD
+export PCL_WORKLOAD_CLANG="$repo/.deps/llvm/bin/clang"
+mkdir -p "$stage"
+for component in path source source_use; do
+    "$PCL_WORKLOAD_CLANG" -ffunction-sections -fdata-sections \
+        -Ibooter/shared -Ibooter/shared/include -Ibuild/first \
+        -c "booter/native/${component}_provider.c" -o "$stage/$component.o"
+done
+"$repo/.deps/llvm/bin/llvm-ar" rcs "$stage/source-driver.a" \
+    "$stage/path.o" "$stage/source.o" "$stage/source_use.o"
+cat >"$stage/link" <<'SH'
+#!/bin/sh
+exec "$PCL_WORKLOAD_CLANG" -ffunction-sections -fdata-sections -Wl,--gc-sections "$@"
+SH
+chmod +x "$stage/link"
+cd workloads/level-3/transfer-manifest
+CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
+    --run IndexedManifest.cod "$stage/source-driver.a"
+```
+
+Expect three lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. The checks also require the AST spans, expected items and recovery outcomes before emitting these values.

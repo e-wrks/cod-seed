@@ -1,0 +1,116 @@
+using "pcl" {
+    Diagnostic, Expectation, ParseOutcome, ParseSession, SourceBytes, SourceLines, SourcePosition,
+    attempt, custom_failure, expected_failure, locate_source_position, match_chunk,
+};
+using "./ManifestTokens.cod" { ByteSpan, digit, horizontal_space, read_frame_name };
+
+export data InlineFrameRule { maximum:UInt64 }
+export data InlineFrame {
+    declaration:ByteSpan,
+    name:ByteSpan,
+    payload:ByteSpan,
+}
+
+func read_count(source:const SourceBytes in S, run:ParseSession in P, count:UInt64 in C, maximum:UInt64)
+    -> bool where {const owner S, const owner P, owner C} {
+    val first <- run.state.offset;
+    val byte <- 0:UInt8;
+    val cursor <- first;
+    val item <- 0:UInt64;
+    val too_large <- false;
+    for (offset in first .. source.size) {
+        byte <- source[offset];
+        if (!digit(byte)) {
+            (run.state.offset <- offset):void;
+            return offset > first && !too_large
+        };
+        if (!too_large) {
+            item <- (byte - 48:UInt8):UInt64;
+            if (item > maximum || count > (maximum - item) / 10:UInt64) {
+                (too_large <- true):void
+            } else {
+                (count <- count * 10:UInt64 + item):void
+            }
+        };
+        (cursor <- offset + 1:UInt64):void
+    };
+    run.state.offset <- cursor;
+    return cursor > first && !too_large
+}
+
+func line_payload_end(source:const SourceBytes in S, lines:const SourceLines in S,
+    run:ParseSession in P, count:UInt64) -> bool where {const owner S, const owner P} {
+    val first <- run.state.offset;
+    ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
+    locate_source_position(source, lines, first, position);
+    if (position.line == 0:UInt64) return false;
+    val past <- lines[position.line - 1:UInt64].past;
+    if (count > past - first) {
+        (run.state.offset <- past):void;
+        return false
+    };
+    (run.state.offset <- first + count):void;
+    return true
+}
+
+proc parse_inline_head(source:const SourceBytes in S, run:ParseSession in P, issue:Diagnostic in P,
+    result:InlineFrame in N) -> void where {const owner S, owner P, const owner N} {
+    val entry <- run.state.offset;
+    if (read_frame_name(source, run, issue, result.name)) {
+        if (match_chunk(run, source, "[")) return;
+        expected_failure(issue, source, run.state.offset, 1:UInt64, Token:Expectation, "[")
+    };
+    run.error.offset <- issue.offset;
+    run.outcome <- if (run.state.offset == entry) { EmptyFailure:ParseOutcome } else { ConsumedFailure:ParseOutcome }
+}
+
+func parse_payload(rule:const InlineFrameRule in G, source:const SourceBytes in S, lines:const SourceLines in S,
+    run:ParseSession in P, issue:Diagnostic in P, result:InlineFrame in N) -> bool
+    where {const owner G, const owner S, owner P, const owner N} {
+    run.state.offset <- horizontal_space(source, run.state.offset);
+    val length_start <- run.state.offset;
+    ref count = make UInt64 { 0:UInt64 };
+    if (!read_count(source, run, count, rule.maximum)) {
+        if (run.state.offset == length_start) {
+            expected_failure(issue, source, length_start, 1:UInt64, Label:Expectation, "payload length")
+        } else {
+            custom_failure(issue, run.state.offset, "payload length exceeds 65535 bytes")
+        };
+        return false
+    };
+    run.state.offset <- horizontal_space(source, run.state.offset);
+    if (!match_chunk(run, source, "]")) {
+        expected_failure(issue, source, run.state.offset, 1:UInt64, Token:Expectation, "]");
+        return false
+    };
+    run.state.offset <- horizontal_space(source, run.state.offset);
+    if (!match_chunk(run, source, ":")) {
+        expected_failure(issue, source, run.state.offset, 1:UInt64, Token:Expectation, ":");
+        return false
+    };
+    val payload_first <- run.state.offset;
+    if (!line_payload_end(source, lines, run, count)) {
+        expected_failure(issue, source, run.state.offset, 1:UInt64, Label:Expectation, "payload byte");
+        return false
+    };
+    result.payload.first <- payload_first;
+    result.payload.past <- run.state.offset;
+    return true
+}
+
+export proc parse_inline_frame(rule:const InlineFrameRule in G, source:const SourceBytes in S, lines:const SourceLines in S,
+    run:ParseSession in P, issue:Diagnostic in P, result:InlineFrame in N) -> bool
+    where {const owner G, const owner S, owner P, const owner N} {
+    val start <- run.state.offset;
+    attempt(() => {{ parse_inline_head(source, run, issue, result) }}, run);
+    if (run.outcome == (EmptyFailure:ParseOutcome)) return false;
+    if (!parse_payload(rule, source, lines, run, issue, result)) {
+        run.error.offset <- issue.offset;
+        run.outcome <- ConsumedFailure:ParseOutcome;
+        return false
+    };
+    result.declaration.first <- start;
+    result.declaration.past <- run.state.offset;
+    run.outcome <- ConsumedSuccess:ParseOutcome;
+    return true
+}

@@ -1,0 +1,170 @@
+{- cabal:
+build-depends: base, bytestring, containers, megaparsec == 9.8.3
+-}
+module Main (main) where
+
+import Control.Applicative (many, (<|>))
+import Control.Monad (void)
+import Data.ByteString.Char8 (ByteString)
+import qualified Data.ByteString.Char8 as Bytes
+import qualified Data.List.NonEmpty as NonEmpty
+import qualified Data.Set as Set
+import Data.Void (Void)
+import Data.Word (Word8)
+import System.Environment (getArgs)
+import System.Exit (die)
+import Text.Megaparsec
+    ( ErrorItem (..), ParseError (..), Parsec, count, eof, errorBundlePretty, getOffset
+    , label, lookAhead, notFollowedBy, observing, runParser, satisfy, single, takeWhile1P, takeWhileP, try
+    , withRecovery
+    )
+import Text.Megaparsec.Byte (string)
+
+type Parser = Parsec Void ByteString
+
+data Span = Span Int Int deriving (Show)
+
+data Declaration
+    = InlineFrame Span (Span, ByteString) (Span, ByteString)
+    | FrameReference Span (Span, ByteString) (Span, ByteString)
+    | Route Span (Span, ByteString) (Span, ByteString)
+    deriving (Show)
+
+data Entry = Accepted Declaration | Recovered (ParseError ByteString Void)
+
+spanned :: Parser a -> Parser (Span, a)
+spanned p = do
+    first <- getOffset
+    value <- p
+    past <- getOffset
+    pure (Span first past, value)
+
+horizontalSpace :: Parser ()
+horizontalSpace = void (takeWhileP Nothing (ascii (\c -> c == ' ' || c == '\t')))
+
+ascii :: (Char -> Bool) -> Word8 -> Bool
+ascii matches = matches . toEnum . fromIntegral
+
+byte :: Char -> Parser Word8
+byte = single . fromIntegral . fromEnum
+
+lexeme :: Parser a -> Parser a
+lexeme p = p <* horizontalSpace
+
+symbol :: ByteString -> Parser ByteString
+symbol = lexeme . string
+
+lowercase, digit, identifierByte :: Char -> Bool
+lowercase c = 'a' <= c && c <= 'z'
+digit c = '0' <= c && c <= '9'
+identifierByte c = lowercase c || digit c || c == '_'
+
+identifier :: String -> Parser (Span, ByteString)
+identifier name = lexeme $ spanned $ label name $ do
+    initial <- satisfy (ascii lowercase)
+    rest <- takeWhileP Nothing (ascii identifierByte)
+    pure (Bytes.cons (toEnum (fromIntegral initial)) rest)
+
+keyword :: ByteString -> Parser ()
+keyword name = void $ lexeme $ try (string name <* notFollowedBy (satisfy (ascii identifierByte)))
+
+frameName :: Parser (Span, ByteString)
+frameName = keyword (Bytes.pack "frame") *> identifier "frame name"
+
+payloadLength :: Parser Int
+payloadLength = lexeme $ do
+    digits <- takeWhile1P (Just "payload length") (ascii digit)
+    let size = Bytes.foldl' (\n c -> min 65536 (10 * n + fromEnum c - fromEnum '0')) 0 digits
+    if size <= 65535 then pure size else fail "payload length exceeds 65535 bytes"
+
+inlineFrame :: Int -> Parser Declaration
+inlineFrame first = do
+    name <- try (frameName <* lexeme (byte '['))
+    size <- payloadLength
+    void (lexeme (byte ']'))
+    void (byte ':')
+    payload <- spanned $ Bytes.pack . map (toEnum . fromIntegral) <$> count size (label "payload byte" (satisfy (ascii (/= '\n'))))
+    past <- getOffset
+    pure (InlineFrame (Span first past) name payload)
+
+frameReference :: Int -> Parser Declaration
+frameReference first = do
+    name <- frameName
+    void (lexeme (byte '='))
+    target@(Span _ past, _) <- identifier "source frame"
+    pure (FrameReference (Span first past) name target)
+
+route :: Int -> Parser Declaration
+route first = do
+    keyword (Bytes.pack "route")
+    name <- identifier "route name"
+    void (symbol (Bytes.pack "->"))
+    target@(Span _ past, _) <- identifier "destination frame"
+    pure (Route (Span first past) name target)
+
+lineEnd :: Parser ()
+lineEnd = label "end of declaration" (void (byte '\n') <|> eof)
+
+declaration :: Parser Entry
+declaration = do
+    horizontalSpace
+    first <- getOffset
+    syntax <- inlineFrame first <|> frameReference first <|> route first
+    horizontalSpace
+    Accepted syntax <$ lineEnd
+
+recoverDeclaration :: ParseError ByteString Void -> Parser Entry
+recoverDeclaration issue = Recovered issue <$ takeWhileP Nothing (ascii (/= '\n')) <* lineEnd
+
+manifest :: Parser [Entry]
+manifest = many (notFollowedBy eof *> withRecovery recoverDeclaration declaration) <* eof
+
+previewAndReplay :: Parser (Int, Entry, Entry)
+previewAndReplay = do
+    preview <- lookAhead (declaration *> declaration)
+    restored <- getOffset
+    first <- declaration
+    pure (restored, preview, first)
+
+rewindAfterFailure :: Parser (Int, Entry, Entry)
+rewindAfterFailure = do
+    probe <- observing (try (declaration *> declaration *> label "end of manifest" eof))
+    restored <- getOffset
+    first <- declaration
+    pure (restored, either Recovered (const first) probe, first)
+
+diagnosticItem :: ErrorItem Word8 -> String
+diagnosticItem EndOfInput = "end of input"
+diagnosticItem (Label name) = NonEmpty.toList name
+diagnosticItem (Tokens values) = show (NonEmpty.toList values)
+
+describeEntry :: Entry -> String
+describeEntry (Accepted ast) = show ast
+describeEntry (Recovered (TrivialError offset unexpected expected)) =
+    unwords ["invalid", show offset, show (fmap diagnosticItem unexpected), show (Set.map diagnosticItem expected)]
+describeEntry (Recovered (FancyError offset issues)) =
+    unwords ["invalid", show offset, show (Set.toAscList issues)]
+
+main :: IO ()
+main = do
+    arguments <- getArgs
+    case arguments of
+        ["--lookahead", path] -> compareControl previewAndReplay path
+        ["--backtrack", path] -> compareControl rewindAfterFailure path
+        [] -> die "supply at least one manifest path"
+        paths -> mapM_ compareFile paths
+  where
+    compareFile path = do
+        input <- Bytes.readFile path
+        case runParser manifest path input of
+            Left problem -> die (errorBundlePretty problem)
+            Right entries -> mapM_ (putStrLn . describeEntry) entries
+
+    compareControl parser path = do
+        input <- Bytes.readFile path
+        case runParser parser path input of
+            Left problem -> die (errorBundlePretty problem)
+            Right (restored, preview, first) -> do
+                putStrLn ("restored " ++ show restored)
+                putStrLn (describeEntry preview)
+                putStrLn (describeEntry first)

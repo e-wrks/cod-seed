@@ -1,0 +1,201 @@
+using "std:text-storage" { utf8_byte, utf8_size };
+using "./IndexedSource.cod" SourceBytes;
+using "./Session.cod" { ParseOutcome, ParseSession };
+
+export enum Expectation:UInt8 { Token, Label, EndOfInput }
+
+export data ExpectedItem {
+    kind:Expectation,
+    const ref bytes:const SourceBytes,
+    ptr next:const ExpectedItem,
+}
+
+export enum UnexpectedKind:UInt8 { NoUnexpected, UnexpectedBytes, UnexpectedEnd }
+
+export data CustomMessage { const ref bytes:const SourceBytes }
+
+export data Diagnostic {
+    offset:UInt64,
+    # The unexpected span starts at offset in this invocation's source.
+    unexpected:UnexpectedKind,
+    unexpected_past:UInt64,
+    ptr expected:const ExpectedItem,
+    ptr custom:const CustomMessage,
+}
+
+func copy_spelling(ref bytes:SourceBytes in P, spelling:const String in T)
+    -> void where {const owner P, const owner T} {
+    for (index in 0:UInt64 .. bytes.size) {
+        bytes[index] <- utf8_byte(spelling, index)
+    }
+}
+
+export func expect(ref diagnostic:Diagnostic in P, kind:Expectation, spelling:const String in T)
+    -> void where {const owner T, owner P} {
+    val size <- if (kind == (EndOfInput:Expectation)) { 0:UInt64 } else { utf8_size(spelling) };
+    ref bytes = make SourceBytes(size, 0:UInt8) in P;
+    copy_spelling(bytes, spelling);
+    const ref item = make ExpectedItem in P { kind <- kind; bytes = bytes; next = diagnostic.expected };
+    (diagnostic.expected = item):void
+}
+
+func same_item(left:const ExpectedItem in P, right:const ExpectedItem in P)
+    -> bool where {const owner P} {
+    if (left.kind != right.kind || left.bytes.size != right.bytes.size) return false;
+    for (index in 0:UInt64 .. left.bytes.size) {
+        if (left.bytes[index] != right.bytes[index]) return false
+    };
+    return true
+}
+
+func contains(ref current:const ExpectedItem in P, ref item:const ExpectedItem in P)
+    -> bool where {const owner P} {
+    if (same_item(current, item)) return true;
+    case current.next of {
+        null -> { return false };
+        ref next:const ExpectedItem in P -> {
+            return contains(next, item)
+        }
+    }
+}
+
+func add_missing(ref diagnostic:Diagnostic in P, ref item:const ExpectedItem in P) -> void where {owner P} {
+    val member <- false;
+    case diagnostic.expected of {
+        null -> {};
+        ref head:const ExpectedItem in P -> { (member <- contains(head, item)):void }
+    };
+    if (!member) {
+        const ref added = make ExpectedItem in P { kind <- item.kind; bytes = item.bytes; next = diagnostic.expected };
+        (diagnostic.expected = added):void
+    };
+    case item.next of {
+        null -> {};
+        ref next:const ExpectedItem in P -> { add_missing(diagnostic, next) }
+    }
+}
+
+# Advance the destination root while keeping the input nodes and their
+# spellings available to earlier errors, including after a rewind.
+export func union_expected(ref diagnostic:Diagnostic in P, ref other:const Diagnostic in P)
+    -> void where {owner P} {
+    case other.expected of {
+        null -> {};
+        ref item:const ExpectedItem in P -> { add_missing(diagnostic, item) }
+    }
+}
+
+func copy_failure(ref destination:Diagnostic in P, ref source:const Diagnostic in P) -> void
+    where {const owner P} {
+    destination.offset <- source.offset;
+    destination.unexpected <- source.unexpected;
+    destination.unexpected_past <- source.unexpected_past;
+    (destination.expected = source.expected):void;
+    (destination.custom = source.custom):void
+}
+
+func snapshot_failure(ref diagnostic:const Diagnostic in P) -> ref const Diagnostic in P
+    where {owner P} {
+    const ref failure = make Diagnostic in P {
+        offset <- diagnostic.offset;
+        unexpected <- diagnostic.unexpected;
+        unexpected_past <- diagnostic.unexpected_past;
+        expected = diagnostic.expected;
+        custom = diagnostic.custom
+    };
+    return failure
+}
+
+func is_custom(ref diagnostic:const Diagnostic in P) -> bool where {const owner P} {
+    return case diagnostic.custom of { null -> false; _ -> true }
+}
+
+# Empty failures at the entry take precedence over later trivial
+# failures for the pinned choice contract.
+func merge_choice_failure(ref selected:Diagnostic in P, ref left:const Diagnostic in P,
+    entry:UInt64, empty:bool) -> void where {owner P} {
+    val selected_custom <- is_custom(selected);
+    val left_custom <- is_custom(left);
+    if (empty && !selected_custom && !left_custom) {
+        if (selected.offset == entry && left.offset > entry) return;
+        if (left.offset == entry && selected.offset > entry) {
+            copy_failure(selected, left);
+            return
+        }
+    };
+    if (left.offset > selected.offset) {
+        copy_failure(selected, left);
+        return
+    };
+    if (left.offset < selected.offset || selected_custom) return;
+    if (left_custom) {
+        copy_failure(selected, left);
+        return
+    };
+    if (selected.unexpected == (NoUnexpected:UnexpectedKind) ||
+        left.unexpected == (UnexpectedEnd:UnexpectedKind) ||
+        (selected.unexpected == (UnexpectedBytes:UnexpectedKind) && left.unexpected_past > selected.unexpected_past)) {
+        selected.unexpected <- left.unexpected;
+        (selected.unexpected_past <- left.unexpected_past):void
+    };
+    union_expected(selected, left)
+}
+
+export func unexpected_at(ref diagnostic:Diagnostic in P, ref source:const SourceBytes in S,
+    first:UInt64, count:UInt64) -> void where {const owner P, const owner S} {
+    diagnostic.offset <- first;
+    diagnostic.unexpected_past <- first;
+    if (first >= source.size) {
+        diagnostic.unexpected <- UnexpectedEnd:UnexpectedKind;
+        return
+    };
+    val available <- source.size - first;
+    diagnostic.unexpected <- if (count == 0:UInt64) { NoUnexpected:UnexpectedKind } else { UnexpectedBytes:UnexpectedKind };
+    (diagnostic.unexpected_past <- first + (if (count < available) { count } else { available })):void
+}
+
+export func expected_failure(ref diagnostic:Diagnostic in P, ref source:const SourceBytes in S,
+    offset:UInt64, count:UInt64, kind:Expectation, spelling:const String in T)
+    -> void where {owner P, const owner S, const owner T} {
+    unexpected_at(diagnostic, source, offset, count);
+    (diagnostic.expected = null):void;
+    (diagnostic.custom = null):void;
+    expect(diagnostic, kind, spelling)
+}
+
+export func custom_failure(ref diagnostic:Diagnostic in P, offset:UInt64, message:const String in T)
+    -> void where {owner P, const owner T} {
+    ref bytes = make SourceBytes(utf8_size(message), 0:UInt8) in P;
+    copy_spelling(bytes, message);
+    const ref text = make CustomMessage in P { bytes = bytes };
+    (diagnostic.custom = text):void;
+    (diagnostic.expected = null):void;
+    diagnostic.offset <- offset;
+    diagnostic.unexpected <- NoUnexpected:UnexpectedKind;
+    (diagnostic.unexpected_past <- offset):void
+}
+
+export proc ordered_choice(here left() -> void, here right() -> void,
+    ref session:ParseSession in P, ref diagnostic:Diagnostic in P) -> void where {owner P} {
+    val offset <- session.state.offset;
+    val published <- session.state.published;
+    val registered <- session.state.registered;
+    left();
+    if (session.outcome != (EmptyFailure:ParseOutcome)) return;
+    val left_offset <- session.state.offset;
+    val left_published <- session.state.published;
+    val left_registered <- session.state.registered;
+    const ref failure:const Diagnostic in P = snapshot_failure(diagnostic);
+    session.state.offset <- offset;
+    session.state.published <- published;
+    session.state.registered <- registered;
+    right();
+    if (session.outcome == (ConsumedSuccess:ParseOutcome) || session.outcome == (EmptySuccess:ParseOutcome)) return;
+    if (left_offset > session.state.offset) {
+        session.state.offset <- left_offset;
+        session.state.published <- left_published;
+        (session.state.registered <- left_registered):void
+    };
+    merge_choice_failure(diagnostic, failure, offset, session.outcome == (EmptyFailure:ParseOutcome));
+    session.error.offset <- diagnostic.offset
+}

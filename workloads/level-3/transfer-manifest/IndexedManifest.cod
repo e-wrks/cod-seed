@@ -1,0 +1,322 @@
+using "pcl" {
+    CustomMessage, Diagnostic, Expectation, ExpectedItem, Hints, ParseError, ParseOutcome, ParseSession, ParseState,
+    SourceBytes, SourceLines, SourcePosition,
+    attempt, locate_source_position, look_ahead, match_chunk, restore_choice_entry,
+    UnexpectedKind, with_recovery,
+};
+using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
+using "./../../../booter/cod/NativeSource.cod" {
+    Path, PathOwner, PathNotReadyException, PathStorageException, SourceOpenException, SourceRevision,
+    prepare_written_path,
+};
+using "./../../../booter/cod/NativeSourceUse.cod" { prepare_source_revision, with_source };
+using "./ManifestTokens.cod" ByteSpan;
+using "./InlineFrame.cod" { InlineFrame, InlineFrameRule };
+using "./FrameReference.cod" { FrameReference, ReferenceRule };
+using "./Route.cod" { Route, RouteRule };
+using "./Manifest.cod" { choose_frame, parse_declaration, recover_declaration };
+using "std:text-storage" { utf8_byte, utf8_size };
+using symbol "std:io" @print;
+
+enum ManifestCase:UInt8 { Valid, Recover, Oversize }
+region CursorRun { ref session:ParseSession }
+region ParseRun { ref session:ParseSession, ref issue:Diagnostic }
+region FrameGrammar { ref frame:InlineFrameRule, ref alias:ReferenceRule, ref route:RouteRule }
+region DeclarationArena { ref frame:InlineFrame, ref alias:FrameReference, ref route:Route }
+
+func position_at(source:const SourceBytes in S, lines:const SourceLines in S, offset:UInt64) -> UInt64
+    where {const owner S} {
+    ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
+    locate_source_position(source, lines, offset, position);
+    return position.line * 100:UInt64 + position.column
+}
+
+func check_revision(source:const SourceBytes in S, lines:const SourceLines in S) -> UInt64 where {const owner S} {
+    if (source.size != 112:UInt64 || lines.size != 6:UInt64 || source[86:UInt64] != 169:UInt8) return 0:UInt64;
+    val before <- position_at(source, lines, 22:UInt64);
+    val after <- position_at(source, lines, 23:UInt64);
+    val payload <- position_at(source, lines, 86:UInt64);
+    val eof <- position_at(source, lines, 112:UInt64);
+    return ((before * 1000:UInt64 + after) * 1000:UInt64 + payload) * 1000:UInt64 + eof
+}
+
+proc fail_after_alias(source:const SourceBytes in S, session:ParseSession in P) -> void
+    where {const owner S, const owner P} {
+    if (!match_chunk(session, source, "\nframe dispatch = notice")) return;
+    session.state.published <- 1:UInt64;
+    session.state.registered <- 1:UInt64;
+    session.error.offset <- session.state.offset;
+    session.outcome <- ConsumedFailure:ParseOutcome
+}
+
+proc check_cross_line(source:const SourceBytes in S, session:ParseSession in P) -> bool
+    where {const owner S, const owner P} {
+    look_ahead(() => {{ match_chunk(session, source, "\nframe dispatch = notice"):void }}, session);
+    if (session.outcome != (EmptySuccess:ParseOutcome) || session.state.offset != 22:UInt64) return false;
+    attempt(() => {{ fail_after_alias(source, session) }}, session);
+    return session.outcome == (EmptyFailure:ParseOutcome) && session.state.offset == 22:UInt64 &&
+        session.state.published == 0:UInt64 && session.state.registered == 0:UInt64 && session.error.offset == 46:UInt64
+}
+
+proc check_chunks(source:const SourceBytes in S, width:UInt64) -> bool where {const owner S} {
+    own region run:CursorRun <- make region(width -> ptr_bits) {
+        session = make ParseSession {
+            state <- make ParseState { offset <- 0:UInt64; published <- 0:UInt64; registered <- 0:UInt64 }
+            hints <- make Hints { expected <- 0:UInt8 }
+            error <- make ParseError { offset <- 0:UInt64; expected <- 0:UInt8 }
+            outcome <- EmptySuccess:ParseOutcome
+        }
+    };
+    const ref session = run.session;
+    if (!match_chunk(session, source, "frame") || session.state.offset != 5:UInt64) return false;
+    restore_choice_entry(session, 22:UInt64);
+    if (match_chunk(session, source, "\nframX") || session.state.offset != 22:UInt64) return false;
+    if (!match_chunk(session, source, "\nframe") || session.state.offset != 28:UInt64) return false;
+    restore_choice_entry(session, 22:UInt64);
+    if (!check_cross_line(source, session)) return false;
+    if (!match_chunk(session, source, "\nframe dispatch = notice") || session.state.offset != 46:UInt64) return false;
+    restore_choice_entry(session, 88:UInt64);
+    return match_chunk(session, source, "route") && session.state.offset == 93:UInt64
+}
+
+proc preview_declarations(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, run:ParseSession in P, issue:Diagnostic in P,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N) -> void
+    where {const owner G, const owner S, owner P, const owner N} {
+    look_ahead(() => {{
+        parse_declaration(inline, alias, selected_route, source, lines, run, issue, frame, reference, route);
+        if (run.outcome == (ConsumedSuccess:ParseOutcome)) {
+            parse_declaration(inline, alias, selected_route, source, lines, run, issue, frame, reference, route)
+        }
+    }}, run)
+}
+
+func spelling_matches(ref bytes:const SourceBytes in S, start:UInt64, past:UInt64, spelling:const String in T)
+    -> bool where {const owner S, const owner T} {
+    val size <- utf8_size(spelling);
+    if (start > past || past > bytes.size || past - start != size) return false;
+    for (index in 0:UInt64 .. size) {
+        if (bytes[start + index] != utf8_byte(spelling, index)) return false
+    };
+    return true
+}
+
+func labelled(ref issue:const Diagnostic in P, label:const String in T) -> bool where {const owner P, const owner T} {
+    case issue.expected of {
+        null -> { return false };
+        ref item:const ExpectedItem in P -> {
+            if (item.kind != (Label:Expectation) || !spelling_matches(item.bytes, 0:UInt64, item.bytes.size, label)) return false;
+            return case item.next of { null -> true; _ -> false }
+        }
+    }
+}
+
+func expected_keywords(ref issue:const Diagnostic in P) -> bool where {const owner P} {
+    case issue.expected of {
+        null -> { return false };
+        ref first:const ExpectedItem in P -> {
+            case first.next of {
+                null -> { return false };
+                ref second:const ExpectedItem in P -> {{
+                    if (first.kind != (Token:Expectation) || second.kind != (Token:Expectation)) return false;
+                    val frame_first <- spelling_matches(first.bytes, 0:UInt64, first.bytes.size, "frame");
+                    val route_first <- spelling_matches(first.bytes, 0:UInt64, first.bytes.size, "route");
+                    return (case second.next of { null -> true; _ -> false }) &&
+                        ((frame_first && spelling_matches(second.bytes, 0:UInt64, second.bytes.size, "route")) ||
+                         (route_first && spelling_matches(second.bytes, 0:UInt64, second.bytes.size, "frame")))
+                }}
+            }
+        }
+    }
+}
+
+func check_diagnostic(ref issue:const Diagnostic in P, source:const SourceBytes in S, lines:const SourceLines in S,
+    oversized:bool) -> bool where {const owner P, const owner S} {
+    val offset <- issue.offset;
+    val position <- position_at(source, lines, offset);
+    if (oversized) {
+        if (offset != 22:UInt64 || position != 123:UInt64 || issue.unexpected != (NoUnexpected:UnexpectedKind)) return false;
+        if (!(case issue.expected of { null -> true; _ -> false })) return false;
+        case issue.custom of {
+            null -> { return false };
+            ref message:const CustomMessage in P -> {
+                return spelling_matches(message.bytes, 0:UInt64, message.bytes.size, "payload length exceeds 65535 bytes")
+            }
+        }
+    };
+    if (issue.unexpected != (UnexpectedBytes:UnexpectedKind) ||
+        !(case issue.custom of { null -> true; _ -> false })) return false;
+    if (offset == 14:UInt64) {
+        return position == 115:UInt64 && spelling_matches(source, offset, issue.unexpected_past, "x") &&
+            labelled(issue, "payload length")
+    };
+    if (offset == 39:UInt64) {
+        return position == 219:UInt64 && spelling_matches(source, offset, issue.unexpected_past, "\n") &&
+            labelled(issue, "payload byte")
+    };
+    if (offset == 54:UInt64) {
+        return position == 315:UInt64 && spelling_matches(source, offset, issue.unexpected_past, "\n") &&
+            labelled(issue, "source frame")
+    };
+    return offset == 55:UInt64 && position == 401:UInt64 &&
+        spelling_matches(source, offset, issue.unexpected_past, "unkno") && expected_keywords(issue)
+}
+
+proc check_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, run:ParseSession in P, issue:Diagnostic in P,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, oversized:bool) -> bool
+    where {const owner G, const owner S, owner P, const owner N} {
+    val offsets <- 0:UInt64;
+    val before <- 0:UInt64;
+    val registered <- 0:UInt64;
+    for (row in 0:UInt64 .. lines.size) {
+        if (run.state.offset == source.size) {
+            if (oversized) {
+                return registered == 1:UInt64 && offsets == 22:UInt64 && run.state.published == 1:UInt64 &&
+                    route.declaration.first == 32:UInt64 && route.declaration.past == 52:UInt64 &&
+                    route.name.first == 38:UInt64 && route.name.past == 43:UInt64 &&
+                    route.target.first == 47:UInt64 && route.target.past == 52:UInt64
+            };
+            return registered == 4:UInt64 && offsets == 14395455:UInt64 && run.state.published == 1:UInt64 &&
+                route.declaration.first == 75:UInt64 && route.declaration.past == 95:UInt64 &&
+                route.name.first == 81:UInt64 && route.name.past == 86:UInt64 &&
+                route.target.first == 90:UInt64 && route.target.past == 95:UInt64
+        };
+        before <- run.state.offset;
+        with_recovery(
+            () => {{ parse_declaration(inline, alias, selected_route, source, lines, run, issue, frame, reference, route) }},
+            () => {{ recover_declaration(source, lines, run) }},
+            run
+        );
+        if (run.outcome != (ConsumedSuccess:ParseOutcome) || run.state.offset <= before) return false;
+        if (run.state.registered > registered) {
+            if (run.error.offset != issue.offset || !check_diagnostic(issue, source, lines, oversized)) return false;
+            (offsets <- offsets * 100:UInt64 + issue.offset):void
+        };
+        registered <- run.state.registered
+    };
+    return false
+}
+
+proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64, mode:ManifestCase,
+    frame:InlineFrame in N, alias:FrameReference in N, route:Route in N)
+    -> bool where {const owner S, const owner N} {
+    own region grammar:FrameGrammar <- make region(width -> ptr_bits) {
+        frame = make InlineFrameRule { maximum <- 65535:UInt64 }
+        alias = make ReferenceRule { separator <- 61:UInt8 }
+        route = make RouteRule { arrow <- 45:UInt8 }
+    };
+    own region run:ParseRun <- make region(width -> ptr_bits) {
+        session = make ParseSession {
+            state <- make ParseState { offset <- 0:UInt64; published <- 0:UInt64; registered <- 0:UInt64 }
+            hints <- make Hints { expected <- 0:UInt8 }
+            error <- make ParseError { offset <- 0:UInt64; expected <- 0:UInt8 }
+            outcome <- EmptySuccess:ParseOutcome
+        }
+        issue = make Diagnostic {
+            offset <- 0:UInt64; unexpected <- NoUnexpected:UnexpectedKind; unexpected_past <- 0:UInt64;
+            expected = null; custom = null
+        }
+    };
+    const ref session = run.session;
+    const ref issue = run.issue;
+    if (mode != (Valid:ManifestCase)) {
+        choose_frame(grammar.frame, grammar.alias, source, lines, session, issue, frame, alias);
+        val oversized <- mode == (Oversize:ManifestCase);
+        val expected_offset <- if (oversized) { 22:UInt64 } else { 14:UInt64 };
+        if (session.outcome != (ConsumedFailure:ParseOutcome) || session.error.offset != expected_offset ||
+            session.state.offset != expected_offset || alias.name.past != 0:UInt64) return false;
+        restore_choice_entry(session, 0:UInt64);
+        return check_recovery(grammar.frame, grammar.alias, grammar.route, source, lines, session, issue,
+            frame, alias, route, oversized)
+    };
+    const ref inline_rule = grammar.frame;
+    const ref alias_rule = grammar.alias;
+    const ref route_rule = grammar.route;
+    preview_declarations(inline_rule, alias_rule, route_rule, source, lines, session, issue, frame, alias, route);
+    if (session.outcome != (EmptySuccess:ParseOutcome) || session.state.offset != 0:UInt64 ||
+        session.state.published != 0:UInt64 || alias.declaration.first != 23:UInt64 || alias.declaration.past != 46:UInt64)
+        return false;
+    parse_declaration(inline_rule, alias_rule, route_rule, source, lines, session, issue, frame, alias, route);
+    if (session.outcome != (ConsumedSuccess:ParseOutcome) || frame.name.first != 6:UInt64 || frame.name.past != 12:UInt64 ||
+        frame.payload.first != 17:UInt64 || frame.payload.past != 22:UInt64) return false;
+    parse_declaration(inline_rule, alias_rule, route_rule, source, lines, session, issue, frame, alias, route);
+    if (session.outcome != (ConsumedSuccess:ParseOutcome) || session.state.offset != 47:UInt64 ||
+        alias.declaration.first != 23:UInt64 || alias.name.first != 29:UInt64 ||
+        alias.name.past != 37:UInt64 || alias.target.first != 40:UInt64 || alias.target.past != 46:UInt64) return false;
+    parse_declaration(inline_rule, alias_rule, route_rule, source, lines, session, issue, frame, alias, route);
+    if (session.outcome != (ConsumedSuccess:ParseOutcome) ||
+        frame.payload.first != 63:UInt64 || frame.payload.past != 63:UInt64) return false;
+    parse_declaration(inline_rule, alias_rule, route_rule, source, lines, session, issue, frame, alias, route);
+    if (session.outcome != (ConsumedSuccess:ParseOutcome) || frame.declaration.first != 64:UInt64 ||
+        frame.declaration.past != 87:UInt64 || frame.payload.first != 82:UInt64 || frame.payload.past != 87:UInt64) return false;
+    parse_declaration(inline_rule, alias_rule, route_rule, source, lines, session, issue, frame, alias, route);
+    return session.outcome == (ConsumedSuccess:ParseOutcome) && session.state.offset == source.size &&
+        session.state.published == 5:UInt64 && route.declaration.first == 88:UInt64 && route.declaration.past == 111:UInt64 &&
+        route.name.first == 94:UInt64 && route.name.past == 99:UInt64 && route.target.first == 103:UInt64 && route.target.past == 111:UInt64
+}
+
+proc check_frame_choices(source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64, mode:ManifestCase)
+    -> bool where {const owner S} {
+    own region result:DeclarationArena <- make region(width -> ptr_bits) {
+        frame = make InlineFrame {
+            declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            payload <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        }
+        alias = make FrameReference {
+            declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            target <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        }
+        route = make Route {
+            declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            target <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        }
+    };
+    if (!check_with_run(source, lines, width, mode, result.frame, result.alias, result.route)) return false;
+    if (mode == (Valid:ManifestCase)) {
+        return result.alias.declaration.first == 23:UInt64 && result.alias.declaration.past == 46:UInt64 &&
+            result.frame.payload.first == 82:UInt64 && result.frame.payload.past == 87:UInt64 &&
+            result.route.declaration.first == 88:UInt64 && result.route.declaration.past == 111:UInt64
+    };
+    val start <- if (mode == (Oversize:ManifestCase)) { 32:UInt64 } else { 75:UInt64 };
+    return result.route.declaration.first == start && result.route.declaration.past == start + 20:UInt64
+}
+
+proc observe_revision(source:const SourceBytes in S, lines:const SourceLines in S, mode:ManifestCase)
+    -> UInt64 where {const owner S} {
+    if (mode != (Valid:ManifestCase)) {
+        if (check_frame_choices(source, lines, 32:UInt64, mode) && check_frame_choices(source, lines, 64:UInt64, mode))
+            return if (mode == (Oversize:ManifestCase)) { 22:UInt64 } else { 14395455:UInt64 };
+        return 0:UInt64
+    };
+    val positions <- check_revision(source, lines);
+    if (positions == 0:UInt64 || !check_chunks(source, 32:UInt64) || !check_chunks(source, 64:UInt64)) return 0:UInt64;
+    if (!check_frame_choices(source, lines, 32:UInt64, mode) || !check_frame_choices(source, lines, 64:UInt64, mode)) return 6:UInt64;
+    return positions
+}
+
+proc check_index(path:const CString in I, mode:ManifestCase) -> UInt64 where {const owner I} {
+    try {
+        own handle path_owner:PathOwner <- make own handle PathOwner();
+        if (!prepare_written_path(path_owner, path)) return 1:UInt64;
+        handle input:Path = make handle Path() in path_owner;
+        own handle revision:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(revision, input);
+        val result <- 0:UInt64;
+        val status <- with_source(revision) (source, lines) => {
+            (result <- observe_revision(source, lines, mode)):void;
+            continue Complete
+        };
+        if (status == Complete) return result;
+        return 2:UInt64
+    } catch (failure:const SourceOpenException) { return 3:UInt64 }
+      catch (failure:const PathStorageException) { return 4:UInt64 }
+      catch (failure:const PathNotReadyException) { return 5:UInt64 }
+}
+
+behave @print(check_index("valid.manifest":CString, Valid:ManifestCase));
+behave @print(check_index("recover.manifest":CString, Recover:ManifestCase));
+behave @print(check_index("oversize.manifest":CString, Oversize:ManifestCase));
