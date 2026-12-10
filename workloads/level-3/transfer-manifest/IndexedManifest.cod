@@ -18,7 +18,7 @@ using "./Manifest.cod" { choose_frame, parse_declaration, recover_declaration };
 using "std:text-storage" { utf8_byte, utf8_size };
 using symbol "std:io" @print;
 
-enum ManifestCase:UInt8 { Valid, Recover, Oversize }
+enum ManifestCase:UInt8 { Valid, Recover, Oversize, Boundaries }
 region CursorRun { ref session:ParseSession }
 region ParseRun { ref session:ParseSession, ref issue:Diagnostic }
 region FrameGrammar { ref frame:InlineFrameRule, ref alias:ReferenceRule, ref route:RouteRule }
@@ -136,14 +136,19 @@ func spelling_matches(ref bytes:const SourceBytes in S, start:UInt64, past:UInt6
     return true
 }
 
-func labelled(ref issue:const Diagnostic in P, label:const String in T) -> bool where {const owner P, const owner T} {
+func expects_only(ref issue:const Diagnostic in P, kind:Expectation, spelling:const String in T)
+    -> bool where {const owner P, const owner T} {
     case issue.expected of {
         null -> { return false };
         ref item:const ExpectedItem in P -> {
-            if (item.kind != (Label:Expectation) || !spelling_matches(item.bytes, 0:UInt64, item.bytes.size, label)) return false;
+            if (item.kind != kind || !spelling_matches(item.bytes, 0:UInt64, item.bytes.size, spelling)) return false;
             return case item.next of { null -> true; _ -> false }
         }
     }
+}
+
+func labelled(ref issue:const Diagnostic in P, label:const String in T) -> bool where {const owner P, const owner T} {
+    return expects_only(issue, Label:Expectation, label)
 }
 
 func expected_keywords(ref issue:const Diagnostic in P) -> bool where {const owner P} {
@@ -166,10 +171,10 @@ func expected_keywords(ref issue:const Diagnostic in P) -> bool where {const own
 }
 
 func check_diagnostic(ref issue:const Diagnostic in P, source:const SourceBytes in S, lines:const SourceLines in S,
-    oversized:bool) -> bool where {const owner P, const owner S} {
+    mode:ManifestCase) -> bool where {const owner P, const owner S} {
     val offset <- issue.offset;
     val position <- position_at(source, lines, offset);
-    if (oversized) {
+    if (mode == (Oversize:ManifestCase)) {
         if (offset != 22:UInt64 || position != 123:UInt64 || issue.unexpected != (NoUnexpected:UnexpectedKind)) return false;
         if (!(case issue.expected of { null -> true; _ -> false })) return false;
         case issue.custom of {
@@ -181,6 +186,15 @@ func check_diagnostic(ref issue:const Diagnostic in P, source:const SourceBytes 
     };
     if (issue.unexpected != (UnexpectedBytes:UnexpectedKind) ||
         !(case issue.custom of { null -> true; _ -> false })) return false;
+    if (mode == (Boundaries:ManifestCase)) {
+        if (offset == 0:UInt64) {
+            return position == 101:UInt64 && spelling_matches(source, offset, issue.unexpected_past, "route") &&
+                expects_only(issue, Token:Expectation, "frame")
+        };
+        return offset == 21:UInt64 && position == 201:UInt64 &&
+            spelling_matches(source, offset, issue.unexpected_past, "frame") &&
+            expects_only(issue, Token:Expectation, "route")
+    };
     if (offset == 14:UInt64) {
         return position == 115:UInt64 && spelling_matches(source, offset, issue.unexpected_past, "x") &&
             labelled(issue, "payload length")
@@ -199,7 +213,7 @@ func check_diagnostic(ref issue:const Diagnostic in P, source:const SourceBytes 
 
 proc check_failed_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
     source:const SourceBytes in S, lines:const SourceLines in S, run:ParseSession in P, issue:Diagnostic in P,
-    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, oversized:bool) -> bool
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, mode:ManifestCase) -> bool
     where {const owner G, const owner S, owner P, const owner N} {
     with_recovery(
         () => {{ parse_declaration(inline, alias, selected_route, source, lines, run, issue, frame, reference, route) }},
@@ -207,43 +221,49 @@ proc check_failed_recovery(inline:const InlineFrameRule in G, alias:const Refere
         run, issue
     );
     return run.outcome == (ConsumedFailure:ParseOutcome) && run.state.offset == issue.offset &&
-        run.state.registered == 0:UInt64 && check_diagnostic(issue, source, lines, oversized)
+        run.state.registered == 0:UInt64 && check_diagnostic(issue, source, lines, mode)
 }
 
 proc check_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
     source:const SourceBytes in S, lines:const SourceLines in S, run:ParseSession in P, issue:Diagnostic in P,
-    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, oversized:bool) -> bool
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, mode:ManifestCase) -> bool
     where {const owner G, const owner S, owner P, const owner N} {
     val offsets <- 0:UInt64;
     val before <- 0:UInt64;
     val registered <- 0:UInt64;
     for (row in 0:UInt64 .. lines.size) {
-        if (run.state.offset == source.size) {
-            if (oversized) {
-                return registered == 1:UInt64 && offsets == 22:UInt64 && run.state.published == 1:UInt64 &&
-                    route.declaration.first == 32:UInt64 && route.declaration.past == 52:UInt64 &&
-                    route.name.first == 38:UInt64 && route.name.past == 43:UInt64 &&
-                    route.target.first == 47:UInt64 && route.target.past == 52:UInt64
+        if (run.state.offset < source.size) {
+            before <- run.state.offset;
+            with_recovery(
+                () => {{ parse_declaration(inline, alias, selected_route, source, lines, run, issue, frame, reference, route) }},
+                () => {{ recover_declaration(source, lines, run) }},
+                run, issue
+            );
+            if (run.outcome != (ConsumedSuccess:ParseOutcome) || run.state.offset <= before) return false;
+            if (run.state.registered > registered) {
+                if (run.error.offset != issue.offset || !check_diagnostic(issue, source, lines, mode)) return false;
+                (offsets <- offsets * 100:UInt64 + issue.offset):void
             };
-            return registered == 4:UInt64 && offsets == 14395455:UInt64 && run.state.published == 1:UInt64 &&
-                route.declaration.first == 75:UInt64 && route.declaration.past == 95:UInt64 &&
-                route.name.first == 81:UInt64 && route.name.past == 86:UInt64 &&
-                route.target.first == 90:UInt64 && route.target.past == 95:UInt64
-        };
-        before <- run.state.offset;
-        with_recovery(
-            () => {{ parse_declaration(inline, alias, selected_route, source, lines, run, issue, frame, reference, route) }},
-            () => {{ recover_declaration(source, lines, run) }},
-            run, issue
-        );
-        if (run.outcome != (ConsumedSuccess:ParseOutcome) || run.state.offset <= before) return false;
-        if (run.state.registered > registered) {
-            if (run.error.offset != issue.offset || !check_diagnostic(issue, source, lines, oversized)) return false;
-            (offsets <- offsets * 100:UInt64 + issue.offset):void
-        };
-        registered <- run.state.registered
+            registered <- run.state.registered
+        }
     };
-    return false
+    if (run.state.offset != source.size || run.state.published != 1:UInt64) return false;
+    if (mode == (Oversize:ManifestCase)) {
+        return registered == 1:UInt64 && offsets == 22:UInt64 &&
+            route.declaration.first == 32:UInt64 && route.declaration.past == 52:UInt64 &&
+            route.name.first == 38:UInt64 && route.name.past == 43:UInt64 &&
+            route.target.first == 47:UInt64 && route.target.past == 52:UInt64
+    };
+    if (mode == (Boundaries:ManifestCase)) {
+        return registered == 2:UInt64 && offsets == 21:UInt64 &&
+            route.declaration.first == 34:UInt64 && route.declaration.past == 54:UInt64 &&
+            route.name.first == 40:UInt64 && route.name.past == 45:UInt64 &&
+            route.target.first == 49:UInt64 && route.target.past == 54:UInt64
+    };
+    return registered == 4:UInt64 && offsets == 14395455:UInt64 &&
+        route.declaration.first == 75:UInt64 && route.declaration.past == 95:UInt64 &&
+        route.name.first == 81:UInt64 && route.name.past == 86:UInt64 &&
+        route.target.first == 90:UInt64 && route.target.past == 95:UInt64
 }
 
 proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64, mode:ManifestCase,
@@ -269,17 +289,18 @@ proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S,
     const ref session = run.session;
     const ref issue = run.issue;
     if (mode != (Valid:ManifestCase)) {
-        choose_frame(grammar.frame, grammar.alias, source, lines, session, issue, frame, alias);
-        val oversized <- mode == (Oversize:ManifestCase);
-        val expected_offset <- if (oversized) { 22:UInt64 } else { 14:UInt64 };
-        if (session.outcome != (ConsumedFailure:ParseOutcome) || session.error.offset != expected_offset ||
-            session.state.offset != expected_offset || alias.name.past != 0:UInt64) return false;
-        restore_choice_entry(session, 0:UInt64);
-        if (!check_failed_recovery(grammar.frame, grammar.alias, grammar.route, source, lines, session, issue,
-            frame, alias, route, oversized)) return false;
-        restore_choice_entry(session, 0:UInt64);
+        if (mode != (Boundaries:ManifestCase)) {
+            choose_frame(grammar.frame, grammar.alias, source, lines, session, issue, frame, alias);
+            val expected_offset <- if (mode == (Oversize:ManifestCase)) { 22:UInt64 } else { 14:UInt64 };
+            if (session.outcome != (ConsumedFailure:ParseOutcome) || session.error.offset != expected_offset ||
+                session.state.offset != expected_offset || alias.name.past != 0:UInt64) return false;
+            restore_choice_entry(session, 0:UInt64);
+            if (!check_failed_recovery(grammar.frame, grammar.alias, grammar.route, source, lines, session, issue,
+                frame, alias, route, mode)) return false;
+            restore_choice_entry(session, 0:UInt64);
+        };
         return check_recovery(grammar.frame, grammar.alias, grammar.route, source, lines, session, issue,
-            frame, alias, route, oversized)
+            frame, alias, route, mode)
     };
     const ref inline_rule = grammar.frame;
     const ref alias_rule = grammar.alias;
@@ -347,7 +368,11 @@ proc check_frame_choices(source:const SourceBytes in S, lines:const SourceLines 
             result.frame.payload.first == 82:UInt64 && result.frame.payload.past == 87:UInt64 &&
             result.route.declaration.first == 88:UInt64 && result.route.declaration.past == 111:UInt64
     };
-    val start <- if (mode == (Oversize:ManifestCase)) { 32:UInt64 } else { 75:UInt64 };
+    val start <- case mode of {
+        Oversize -> 32:UInt64;
+        Boundaries -> 34:UInt64;
+        _ -> 75:UInt64
+    };
     return result.route.declaration.first == start && result.route.declaration.past == start + 20:UInt64
 }
 
@@ -355,7 +380,11 @@ proc observe_revision(source:const SourceBytes in S, lines:const SourceLines in 
     -> UInt64 where {const owner S} {
     if (mode != (Valid:ManifestCase)) {
         if (check_frame_choices(source, lines, 32:UInt64, mode) && check_frame_choices(source, lines, 64:UInt64, mode))
-            return if (mode == (Oversize:ManifestCase)) { 22:UInt64 } else { 14395455:UInt64 };
+            return case mode of {
+                Oversize -> 22:UInt64;
+                Boundaries -> 21:UInt64;
+                _ -> 14395455:UInt64
+            };
         return 0:UInt64
     };
     val positions <- check_revision(source, lines);
@@ -386,3 +415,4 @@ proc check_index(path:const CString in I, mode:ManifestCase) -> UInt64 where {co
 behave @print(check_index("valid.manifest":CString, Valid:ManifestCase));
 behave @print(check_index("recover.manifest":CString, Recover:ManifestCase));
 behave @print(check_index("oversize.manifest":CString, Oversize:ManifestCase));
+behave @print(check_index("boundary.manifest":CString, Boundaries:ManifestCase));
