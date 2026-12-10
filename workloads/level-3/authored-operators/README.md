@@ -28,6 +28,8 @@ For the equal-rank cases, run the same reference against `same-rank.txt` with `e
 
 Run `tighter-mixed.operators` against `tighter-between.txt` to check the chain across the tighter `%` expression. The first two formulas reject at `*` `[12,13)` and `<+>` `[26,29)` in the two source orders. The explicitly grouped formulas produce `64` and `34`, with `%` still grouping before either rank-2 operator.
 
+With the same vocabulary, `nested-conflict.txt` checks the group boundary. The first line reports the complete `<+>` at `[11,14)` and expects `%`, `*`, and `closing parenthesis`. The second line expects only `term` at `[25,26)`. Recovery reaches `4*5` at `[27,30)`. The Haskell boundary reports complete symbolic chunks at both the group and line terminators.
+
 ## Indexed CoD vocabulary
 
 The independent CoD client loads each vocabulary, copies its spellings into the grammar region and validates its complete entry set before publishing the entry count. The client lexer supplies complete symbolic spans to `pcl.infix_at`, which finds exact matches in the immutable table. [IndexedVocabulary.cod](IndexedVocabulary.cod) checks that the table works after the vocabulary file owner closes. It also checks that one available row for two declarations fails before publishing. The configured buffer sizes belong to the workload driver.

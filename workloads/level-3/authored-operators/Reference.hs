@@ -123,16 +123,20 @@ expression vocabulary = expr
     expr = makeExprParser term (operatorTable vocabulary)
     term = label "term" (grouped <|> number)
     number = uncurry Number <$> lexeme (spanned (read <$> some (asChar <$> satisfy isDigitByte)))
-    grouped = uncurry Group <$> lexeme (spanned (lexeme (byte '(') *> expr <* label "closing parenthesis" (byte ')')))
+    grouped = uncurry Group <$> lexeme
+        (spanned (lexeme (byte '(') *> expr <* expressionEnd ('c' NonEmpty.:| "losing parenthesis") (void (byte ')'))))
     isDigitByte value = value >= 48 && value <= 57
 
-lineEnd :: Parser ()
-lineEnd = do
+expressionEnd :: NonEmpty.NonEmpty Char -> Parser () -> Parser ()
+expressionEnd description terminator = do
     input <- getInput
     let actual = operatorChunk input
     if Bytes.null actual
-        then label "end of formula" (void (byte '\n') <|> eof)
-        else failure (tokenItem actual) (Set.singleton (Label ('e' NonEmpty.:| "nd of formula")))
+        then label (NonEmpty.toList description) terminator
+        else failure (tokenItem actual) (Set.singleton (Label description))
+
+lineEnd :: Parser ()
+lineEnd = expressionEnd ('e' NonEmpty.:| "nd of formula") (void (byte '\n') <|> eof)
 
 sourceFile :: [Fixity] -> Parser [Entry]
 sourceFile vocabulary = many (notFollowedBy eof *> withRecovery recover formula) <* eof
