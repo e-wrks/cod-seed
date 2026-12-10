@@ -953,9 +953,9 @@ static bool cod_llvm_invoke_words(cod_llvm_construction *state, cod_llvm_command
     ++count;
     type = LLVMFunctionType(state->result, state->word_parameters, count, false);
   } else if (command.opcode == COD_LLVM_INVOKE_FUNCTION_VALUE) {
-    if (command.a >= slots || count) return false;
+    if (command.a >= slots || count > 1) return false;
     function = cod_llvm_read_address(state, command.a);
-    type = LLVMFunctionType(state->result, NULL, 0, false);
+    type = LLVMFunctionType(state->result, state->word_parameters, count, false);
   } else if (command.opcode == COD_LLVM_INVOKE_ACTION) {
     if (command.a >= slots || !state->action_table || count < 2) return false;
     LLVMValueRef tag = cod_llvm_read_word(state, command.a);
@@ -1756,7 +1756,7 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
           command.opcode != COD_LLVM_NATIVE_CONSTRUCT && command.opcode != COD_LLVM_NATIVE_HERE_CALL) return false;
     } else if (command.opcode != COD_LLVM_ARGUMENT &&
                command.opcode != COD_LLVM_INVOKE && command.opcode != COD_LLVM_INVOKE_HERE &&
-               command.opcode != COD_LLVM_INVOKE_ACTION) return false;
+               command.opcode != COD_LLVM_INVOKE_ACTION && command.opcode != COD_LLVM_INVOKE_FUNCTION_VALUE) return false;
   }
   if (command.opcode == COD_LLVM_DECLARE || command.opcode == COD_LLVM_EXCEPTION_NAME ||
       command.opcode == COD_LLVM_NATIVE_ENTRY || command.opcode == COD_LLVM_NATIVE_ENTRY_PARAMETER) return true;
@@ -2311,10 +2311,11 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
       return true;
     }
     case COD_LLVM_FUNCTION_VALUE_ENTRY: {
-      if (a >= slots || b >= state->function_count || c || d) return false;
+      if (a >= slots || b >= state->function_count || c > 1 || d) return false;
       const cod_llvm_function *function = &state->functions[b];
-      if (!function->value || function->here_entry || function->unit != state->unit_index ||
-          LLVMCountParams(function->value) || LLVMGetReturnType(LLVMGlobalGetValueType(function->value)) != state->result)
+      if (!function->value || function->here_entry || (c == 0 && function->unit != state->unit_index) ||
+          LLVMCountParams(function->value) != c ||
+          LLVMGetReturnType(LLVMGlobalGetValueType(function->value)) != state->result)
         return false;
       cod_llvm_write_word(state, a, LLVMBuildPtrToInt(builder, function->value, state->word, ""));
       return true;
@@ -2480,7 +2481,7 @@ static bool cod_llvm_measure_units(const cod_llvm_command_unit *units, size_t co
           if (arguments + native_here_tail > limits->arity) limits->arity = arguments + native_here_tail;
           if (offers + 1 > limits->arity) limits->arity = (unsigned)offers + 1;
         } else if (command.opcode == COD_LLVM_INVOKE_ACTION || command.opcode == COD_LLVM_INVOKE ||
-                   command.opcode == COD_LLVM_INVOKE_HERE) {
+                   command.opcode == COD_LLVM_INVOKE_HERE || command.opcode == COD_LLVM_INVOKE_FUNCTION_VALUE) {
           if (command.opcode == COD_LLVM_INVOKE_HERE) {
             if (arguments == UINT_MAX) return false;
             ++arguments;
