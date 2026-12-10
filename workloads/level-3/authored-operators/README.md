@@ -1,6 +1,6 @@
 # Authored infix operators
 
-The numeric formula caller reads a vocabulary before parsing the formula file. Each vocabulary row gives associativity, rank, evaluation operation and spelling. The four files register the same spellings with different fixities. The evaluator visits the grouped AST and applies `decimal` as `10*a+b` and `multiply` as `a*b`.
+The numeric formula caller reads a vocabulary before parsing the formula file. Each vocabulary row gives associativity, rank, evaluation operation and spelling. The four baseline files register the same spellings with different fixities. The evaluator visits the grouped AST and applies `decimal` as `10*a+b` and `multiply` as `a*b`.
 
 The [Megaparsec reference](Reference.hs) uses 9.8.3 with `makeExprParser` from parser-combinators 1.3.0. Number and group terms are defined by the client. Symbolic tokens are complete contiguous runs in this grammar's ASCII alphabet. Lookup compares the complete spelling, and each operator occurrence in the tree carries the original byte span. Exact `//` and `::` are excluded from the operator vocabulary. The numeric fixture has no fraction production. The longer spellings `//+` and `::+` are single tokens. [CoD v0.3.0 symbolic tokens](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Source.md#symbolic-tokens-and-operations)
 
@@ -42,7 +42,22 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedVocabulary.cod "$stage/source-driver.a"
 ```
 
-Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` and `*` spans, and the complete unavailable `<+>>`, `//+`, `::+` and `::` spans at both owner widths. The typed formula parser and its equal-precedence cases are in development.
+Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` and `*` spans, and the complete unavailable `<+>>`, `//+`, `::+` and `::` spans at both owner widths.
+
+## Indexed CoD formulas
+
+[NumericTerms.cod](NumericTerms.cod) supplies its number and group parser, symbolic scanner, and binary constructor to `pcl.infix_expression`. The parser owns recursive precedence, associativity, and committed operand failure. The grammar author supplies the vocabulary and its meanings. Each binary constructor receives the selected operator and its original occurrence span together with the two readonly child loans. It allocates the completed node in the caller's result region. [Reference.hs](Reference.hs) supplies the same term categories and vocabulary to `makeExprParser`.
+
+The [hosted driver](IndexedFormulas.cod) checks the four baseline vocabularies at both owner widths. It publishes each root after the line terminator accepts and checks the published trees after the parse region closes. It checks the four unavailable token spans, the nonassociative rejection, the `term` label at the missing operand, and recovery to `4*5` on the next indexed line.
+
+With the source driver prepared as above, run the following from `workloads/level-3/authored-operators`.
+
+```sh
+CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
+    --run IndexedFormulas.cod "$stage/source-driver.a"
+```
+
+Expect eight lines containing `1`. The full expected-token sets, equal-rank fixtures and cost grammar integration are pending. Standalone declaration checking of this client currently rejects the imported generic body.
 
 ## Typed binary construction checkpoint
 

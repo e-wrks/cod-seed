@@ -1,3 +1,183 @@
-# Keep the draft and the completed node it references in the same owner.
-# A parse can replace the draft while earlier readonly node loans remain live.
+using "./IndexedSource.cod" SourceBytes;
+using "./Session.cod" { ParseOutcome, ParseSession };
+using "./Diagnostics.cod" { Diagnostic, UnexpectedKind };
+using "./Fixities.cod" { Associativity, InfixTable, infix_at };
+
+# The draft and its completed node belong to the caller's result owner.
 export data ResultSlot[T] { ptr node:const T }
+
+# The scanner receives the entry byte in first and fills past and next.
+# The span covers the whole token. next also accounts for trailing space.
+export data OperatorSpan {
+    first:UInt64, past:UInt64, next:UInt64, row:UInt64,
+    available:bool, rank:UInt64, associativity:Associativity, limit:UInt64,
+}
+
+proc expression_rejected(ref session:ParseSession in P) -> bool where {owner P} {
+    return session.outcome == (ConsumedFailure:ParseOutcome) || session.outcome == (EmptyFailure:ParseOutcome)
+}
+
+proc missing_result(ref session:ParseSession in P, ref issue:Diagnostic in P) -> void where {owner P} {
+    val offset <- session.state.offset;
+    issue.offset <- offset;
+    issue.unexpected <- NoUnexpected:UnexpectedKind;
+    issue.unexpected_past <- offset;
+    issue.expected = null in P;
+    issue.custom = null in P;
+    session.error.offset <- offset;
+    session.outcome <- if (session.outcome == (ConsumedSuccess:ParseOutcome)) {
+        ConsumedFailure:ParseOutcome
+    } else { EmptyFailure:ParseOutcome }
+}
+
+proc commit(ref session:ParseSession in P) -> void where {owner P} {
+    session.outcome <- ConsumedFailure:ParseOutcome
+}
+
+proc start_scan(ref session:const ParseSession in P, ref token:OperatorSpan in P) -> void where {owner P} {
+    token.first <- session.state.offset;
+    token.past <- token.first;
+    token.next <- token.first;
+    token.available <- false
+}
+
+export proc classify_operator(ref source:const SourceBytes in S, ref table:const InfixTable in G,
+    ref token:OperatorSpan in P) -> void where {const owner S, const owner G, owner P} {
+    token.row <- infix_at(table, source, token.first, token.past);
+    token.available <- token.row < table.count;
+    if (token.available) {
+        token.rank <- table.rows[token.row].rank;
+        (token.associativity <- table.rows[token.row].associativity):void
+    }
+}
+
+# Mode zero admits all ranks. Left and nonassociative operators use a strict
+# threshold on their RHS. Right-associative operators also admit equal rank.
+func admits(ref token:const OperatorSpan in P, minimum:UInt64, mode:UInt64) -> bool where {const owner P} {
+    return token.available && token.past > token.first && token.next >= token.past && token.next <= token.limit &&
+        (mode == 0:UInt64 || token.rank > minimum || (token.rank == minimum && mode == 2:UInt64))
+}
+
+func conflicts(ref token:const OperatorSpan in P, minimum:UInt64, mode:UInt64,
+    last_rank:UInt64, last_mode:UInt64) -> bool where {const owner P} {
+    if (mode == 2:UInt64 && token.rank == minimum && token.associativity != (Rightward:Associativity)) return true;
+    return last_mode != 0:UInt64 && last_rank == token.rank &&
+        (last_mode != 1:UInt64 || token.associativity != (Leftward:Associativity))
+}
+
+func remaining(ref token:const OperatorSpan in P) -> UInt64 where {const owner P} { return token.limit }
+func operator_first(ref token:const OperatorSpan in P) -> UInt64 where {const owner P} { return token.first }
+func operator_past(ref token:const OperatorSpan in P) -> UInt64 where {const owner P} { return token.past }
+func operator_next(ref token:const OperatorSpan in P) -> UInt64 where {const owner P} { return token.next }
+func operator_row(ref token:const OperatorSpan in P) -> UInt64 where {const owner P} { return token.row }
+func operator_rank(ref token:const OperatorSpan in P) -> UInt64 where {const owner P} { return token.rank }
+func operator_mode(ref token:const OperatorSpan in P) -> UInt64 where {const owner P} {
+    if (token.associativity == (Leftward:Associativity)) return 1:UInt64;
+    if (token.associativity == (Rightward:Associativity)) return 2:UInt64;
+    return 3:UInt64
+}
+
+proc consume_operator(ref session:ParseSession in P, ref token:const OperatorSpan in P) -> void where {owner P} {
+    (session.state.offset <- token.next):void
+}
+
+proc restore_operator(ref token:OperatorSpan in P, first:UInt64, past:UInt64, next:UInt64,
+    row:UInt64, rank:UInt64, mode:UInt64) -> void where {owner P} {
+    token.first <- first;
+    token.past <- past;
+    token.next <- next;
+    token.row <- row;
+    token.rank <- rank;
+    token.available <- true;
+    (token.associativity <- if (mode == 1:UInt64) { Leftward:Associativity } else {
+        if (mode == 2:UInt64) { Rightward:Associativity } else { Nonassociative:Associativity }
+    }):void
+}
+
+proc report_conflict(ref session:ParseSession in P,
+    ref issue:Diagnostic in P, ref token:const OperatorSpan in P) -> void where {owner P} {
+    issue.offset <- token.first;
+    issue.unexpected <- UnexpectedBytes:UnexpectedKind;
+    issue.unexpected_past <- token.past;
+    issue.expected = null in P;
+    issue.custom = null in P;
+    session.error.offset <- token.first;
+    commit(session)
+}
+
+proc climb(
+    here term(ref output:ResultSlot[T] in N) -> void,
+    here scan(ref token:OperatorSpan in P) -> void,
+    here binary(ref left:const T in N, ref right:const T in N, ref operator:const OperatorSpan in P,
+        ref output:ResultSlot[T] in N) -> void,
+    ref output:ResultSlot[T] in N, ref session:ParseSession in P, ref issue:Diagnostic in P,
+    ref token:OperatorSpan in P, minimum:UInt64, mode:UInt64) -> void where {T, owner N, owner P} {
+    (output.node = null in N):void;
+    term(output);
+    if (expression_rejected(session)) { (output.node = null in N):void; return };
+    case output.node of {
+        null -> { missing_result(session, issue); return };
+        ref completed:const T in N -> {}
+    };
+    val remaining_bytes <- remaining(token);
+    val first <- 0:UInt64;
+    val past <- 0:UInt64;
+    val next <- 0:UInt64;
+    val row <- 0:UInt64;
+    val last_rank <- 0:UInt64;
+    val last_mode <- 0:UInt64;
+    ptr saved:const T in N = output.node;
+    for (unused in 0:UInt64 .. remaining_bytes) {
+        start_scan(session, token);
+        scan(token);
+        if (!admits(token, minimum, mode)) return;
+        if (conflicts(token, minimum, mode, last_rank, last_mode)) {
+            report_conflict(session, issue, token);
+            (output.node = null in N):void;
+            return
+        };
+        first <- operator_first(token);
+        past <- operator_past(token);
+        next <- operator_next(token);
+        row <- operator_row(token);
+        last_rank <- operator_rank(token);
+        last_mode <- operator_mode(token);
+        saved = output.node;
+        consume_operator(session, token);
+        climb(term, scan, binary, output, session, issue, token, last_rank, last_mode);
+        if (expression_rejected(session)) { commit(session); (output.node = null in N):void; return };
+        restore_operator(token, first, past, next, row, last_rank, last_mode);
+        case saved of {
+            null -> {};
+            ref left:const T in N -> {
+                case output.node of {
+                    null -> {};
+                    ref right:const T in N -> {
+                        output.node = null in N;
+                        binary(left, right, token, output)
+                    }
+                }
+            }
+        };
+        if (expression_rejected(session)) { commit(session); (output.node = null in N):void; return };
+        case output.node of {
+            null -> { missing_result(session, issue); commit(session); return };
+            ref completed:const T in N -> {}
+        }
+    }
+}
+
+# The suppliers run synchronously. The term parses one operand and reports its
+# outcome in session. The binary supplier installs a completed node after both
+# children succeed. The caller publishes the draft after checking its terminator.
+export proc infix_expression(
+    here term(ref output:ResultSlot[T] in N) -> void,
+    here scan(ref token:OperatorSpan in P) -> void,
+    here binary(ref left:const T in N, ref right:const T in N, ref operator:const OperatorSpan in P,
+        ref output:ResultSlot[T] in N) -> void,
+    ref output:ResultSlot[T] in N, ref session:ParseSession in P, ref issue:Diagnostic in P,
+    ref token:OperatorSpan in P) -> void where {T, owner N, owner P} {
+    val minimum <- 0:UInt64;
+    val mode <- 0:UInt64;
+    climb(term, scan, binary, output, session, issue, token, minimum, mode)
+}

@@ -1,0 +1,229 @@
+using "pcl" { Associativity, Fixity, Fixities, InfixTable, infix_table, SourceBytes,
+    ParseSession, ParseState, ParseError, Hints, ParseOutcome, Diagnostic, UnexpectedKind, OperatorSpan, ResultSlot,
+    SourceLines, Expectation, ExpectedItem, expected_failure, match_chunk, skip_line };
+using "std:text-storage" { utf8_byte, utf8_size };
+using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
+using "./../../../booter/cod/NativeSource.cod" {
+    Path, PathOwner, PathNotReadyException, PathStorageException, SourceOpenException, SourceRevision,
+    prepare_written_path,
+};
+using "./../../../booter/cod/NativeSourceUse.cod" { prepare_source_revision, with_source };
+using "./FormulaTokens.cod" { operator_end, space_end };
+using "./NumericTerms.cod" { Shape, Formula, FormulaEntry, FormulaFile, formula, publish_formula, evaluate };
+using "./Vocabulary.cod" { Meaning, Operation, Operations, Vocabulary, prepare_vocabulary };
+using symbol "std:io" @print;
+
+region Grammar { ref spellings:SourceBytes, ref rows:Fixities, ref meanings:Operations, ref vocabulary:Vocabulary }
+region Arena { ref file:FormulaFile }
+region Parsing {
+    ref cursor:ParseSession, ref issue:Diagnostic, ref operator:OperatorSpan,
+}
+
+enum Exercise:UInt8 { Left, Right, Neither, Tight }
+
+proc load(path:const CString in I, ref vocabulary:Vocabulary in G, ref spellings:SourceBytes in G,
+    ref rows:Fixities in G, ref meanings:Operations in G) -> bool where {const owner I, owner G} {
+    try {
+        own handle path_owner:PathOwner <- make own handle PathOwner();
+        if (!prepare_written_path(path_owner, path)) return false;
+        handle input:Path = make handle Path() in path_owner;
+        own handle revision:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(revision, input);
+        val ready <- false;
+        val status <- with_source(revision) (source, lines) => {
+            (ready <- prepare_vocabulary(vocabulary, spellings, rows, meanings, source, lines)):void;
+            continue Complete
+        };
+        return status == Complete && ready
+    } catch (failure:const SourceOpenException) { return false }
+      catch (failure:const PathStorageException) { return false }
+      catch (failure:const PathNotReadyException) { return false }
+}
+
+proc accept_end(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P)
+    -> bool where {const owner S, owner P} {
+    if (run.outcome != (ConsumedSuccess:ParseOutcome)) return false;
+    val first <- run.state.offset;
+    if (first == source.size || match_chunk(run, source, "\n")) return true;
+    val past <- operator_end(source, first, source.size);
+    val size <- if (past == first) { 1:UInt64 } else { past - first };
+    expected_failure(issue, source, first, size, Label:Expectation, "end of formula");
+    run.error.offset <- first;
+    run.outcome <- ConsumedFailure:ParseOutcome;
+    return false
+}
+
+func exact_label(ref issue:const Diagnostic in P, label:const String in T) -> bool where {const owner P, const owner T} {
+    val size <- utf8_size(label);
+    case issue.expected of {
+        null -> { return false };
+        ref item:const ExpectedItem in P -> {
+            if (item.kind != (Label:Expectation) || item.bytes.size != size) return false;
+            for (byte in 0:UInt64 .. size) {
+                if (item.bytes[byte] != utf8_byte(label, byte)) return false
+            };
+            return case item.next of { null -> true; _ -> false }
+        }
+    }
+}
+
+func expected_problem(ref issue:const Diagnostic in P, line:UInt64, exercise:Exercise) -> bool where {const owner P} {
+    val first <- case line of {
+        0:UInt64 -> if (exercise == (Neither:Exercise)) { 8:UInt64 } else { 0:UInt64 };
+        3:UInt64 -> 44:UInt64;
+        4:UInt64 -> 53:UInt64;
+        5:UInt64 -> 61:UInt64;
+        6:UInt64 -> 69:UInt64;
+        7:UInt64 -> 80:UInt64;
+        _ -> 0:UInt64
+    };
+    val past <- case line of {
+        0:UInt64 -> 11:UInt64;
+        3:UInt64 -> 48:UInt64;
+        4:UInt64 -> 56:UInt64;
+        5:UInt64 -> 64:UInt64;
+        6:UInt64 -> 71:UInt64;
+        7:UInt64 -> 81:UInt64;
+        _ -> 0:UInt64
+    };
+    if (first == 0:UInt64 || issue.offset != first || issue.unexpected_past != past ||
+        issue.unexpected != (UnexpectedBytes:UnexpectedKind)) return false;
+    if (line != 7:UInt64) return true;
+    return exact_label(issue, "term")
+}
+
+proc parse_line(ref source:const SourceBytes in S, ref lines:const SourceLines in S, ref rules:const InfixTable in G,
+    ref meanings:const Operations in G, ref cursor:ParseSession in P, ref issue:Diagnostic in P,
+    ref token:OperatorSpan in P, ref draft:ResultSlot[Formula] in N, ref file:FormulaFile in N,
+    line:UInt64, exercise:Exercise) -> bool where {const owner S, const owner G, owner P, owner N} {
+    if (cursor.state.offset != lines[line].first) return false;
+    cursor.state.offset <- space_end(source, cursor.state.offset, source.size);
+    formula(source, rules, meanings, cursor, issue, token, draft);
+    if (accept_end(source, cursor, issue)) {
+        publish_formula(file, draft);
+        return true
+    };
+    if (!expected_problem(issue, line, exercise)) return false;
+    draft.node = null in N;
+    skip_line(cursor, source, lines);
+    cursor.state.registered <- cursor.state.registered + 1:UInt64;
+    return true
+}
+
+proc parse_source(ref source:const SourceBytes in S, ref lines:const SourceLines in S,
+    ref rules:const InfixTable in G, ref meanings:const Operations in G,
+    ref file:FormulaFile in N, width:UInt64, exercise:Exercise) -> bool where {const owner S, const owner G, owner N} {
+    own region run:Parsing <- make region(width -> ptr_bits) {
+        cursor = make ParseSession {
+            state <- make ParseState { offset <- 0:UInt64; published <- 0:UInt64; registered <- 0:UInt64 };
+            hints <- make Hints { expected <- 0:UInt8 };
+            error <- make ParseError { offset <- 0:UInt64; expected <- 0:UInt8 };
+            outcome <- EmptySuccess:ParseOutcome
+        };
+        issue = make Diagnostic {
+            offset <- 0:UInt64; unexpected <- NoUnexpected:UnexpectedKind; unexpected_past <- 0:UInt64;
+            expected = null; custom = null
+        };
+        operator = make OperatorSpan {
+            first <- 0:UInt64; past <- 0:UInt64; next <- 0:UInt64; row <- 0:UInt64;
+            available <- false; rank <- 0:UInt64; associativity <- Leftward:Associativity; limit <- source.size
+        }
+    };
+    const ref cursor = run.cursor;
+    ref draft = make ResultSlot[Formula] in N { node = null };
+    val last <- lines.size - 1:UInt64;
+    val count <- if (lines[last].first == source.size) { last } else { lines.size };
+    for (line in 0:UInt64 .. count) {
+        if (!parse_line(source, lines, rules, meanings, cursor, run.issue, run.operator, draft, file, line, exercise))
+            return false
+    };
+    return cursor.state.offset == source.size &&
+        cursor.state.registered == (if (exercise == (Neither:Exercise)) { 6:UInt64 } else { 5:UInt64 })
+}
+
+func observed_group(ref tree:const Formula in N) -> bool where {const owner N} {
+    return case tree.right of {
+        null -> false;
+        ref grouped:const Formula in N -> grouped.shape == (Group:Shape) &&
+            grouped.first == 32:UInt64 && grouped.past == 41:UInt64
+    }
+}
+
+func observed_tree(ref tree:const Formula in N, exercise:Exercise) -> bool where {const owner N} {
+    val first <- tree.first;
+    val result <- evaluate(tree);
+    if (first == 82:UInt64) return result == 20:UInt64 && tree.past == 85:UInt64 && tree.operator_first == 83:UInt64;
+    if (first == 26:UInt64) return result == 33:UInt64 && tree.past == 41:UInt64 && observed_group(tree);
+    if (first == 14:UInt64) {
+        if (tree.past != 25:UInt64) return false;
+        if (exercise == (Tight:Exercise)) return result == 36:UInt64 && tree.operator_first == 22:UInt64;
+        return result == 16:UInt64 && tree.operator_first == 16:UInt64
+    };
+    if (first != 0:UInt64 || tree.past != 13:UInt64) return false;
+    if (exercise == (Right:Exercise)) return result == 33:UInt64 && tree.operator_first == 2:UInt64 && tree.operator_past == 5:UInt64;
+    return result == 123:UInt64 && tree.operator_first == 8:UInt64 && tree.operator_past == 11:UInt64
+}
+
+func verify_entries(ref entry:const FormulaEntry in N, count:UInt64, exercise:Exercise) -> bool where {const owner N} {
+    if (count == 0:UInt64) return false;
+    val seen <- case entry.tree of {
+        null -> false;
+        ref tree:const Formula in N -> observed_tree(tree, exercise)
+    };
+    if (!seen) return false;
+    return case entry.previous of {
+        null -> count == 1:UInt64;
+        ref previous:const FormulaEntry in N -> verify_entries(previous, count - 1:UInt64, exercise)
+    }
+}
+
+proc inspect(ref source:const SourceBytes in S, ref lines:const SourceLines in S, ref rules:const InfixTable in G,
+    ref meanings:const Operations in G, width:UInt64, exercise:Exercise) -> UInt64 where {const owner S, const owner G} {
+    own region result:Arena <- make region(width -> ptr_bits) { file = make FormulaFile { last = null } };
+    if (!parse_source(source, lines, rules, meanings, result.file, width, exercise)) return 0:UInt64;
+    const ref file = result.file;
+    val count <- if (exercise == (Neither:Exercise)) { 3:UInt64 } else { 4:UInt64 };
+    val correct <- case file.last of {
+        null -> false;
+        ref final:const FormulaEntry in result -> verify_entries(final, count, exercise)
+    };
+    return if (correct) { 1:UInt64 } else { 4:UInt64 }
+}
+
+proc observe(path:const CString in I, width:UInt64, exercise:Exercise) -> UInt64 where {const owner I} {
+    own region grammar:Grammar <- make region(width -> ptr_bits) {
+        spellings = make SourceBytes(256:UInt64, 0:UInt8);
+        rows = make Fixities(8:UInt64, make Fixity {
+            first <- 0:UInt64; past <- 0:UInt64; rank <- 0:UInt64; associativity <- Leftward:Associativity
+        });
+        meanings = make Operations(8:UInt64, make Meaning { operation <- Decimal:Operation });
+        vocabulary = make Vocabulary { count <- 0:UInt64; ready <- false }
+    };
+    if (!load(path, grammar.vocabulary, grammar.spellings, grammar.rows, grammar.meanings)) return 1:UInt64;
+    const ref rules = infix_table(grammar.spellings, grammar.rows, grammar.vocabulary.count);
+    try {
+        own handle path_owner:PathOwner <- make own handle PathOwner();
+        if (!prepare_written_path(path_owner, "formulas.txt":CString)) return 2:UInt64;
+        handle input:Path = make handle Path() in path_owner;
+        own handle revision:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(revision, input);
+        val answer <- 0:UInt64;
+        val status <- with_source(revision) (source, lines) => {
+            (answer <- inspect(source, lines, rules, grammar.meanings, width, exercise)):void;
+            continue Complete
+        };
+        if (status != Complete) return 3:UInt64;
+        return answer
+    } catch (failure:const SourceOpenException) { return 5:UInt64 }
+      catch (failure:const PathStorageException) { return 6:UInt64 }
+      catch (failure:const PathNotReadyException) { return 7:UInt64 }
+}
+
+behave @print(observe("left.operators":CString, 32:UInt64, Left:Exercise));
+behave @print(observe("left.operators":CString, 64:UInt64, Left:Exercise));
+behave @print(observe("right.operators":CString, 32:UInt64, Right:Exercise));
+behave @print(observe("right.operators":CString, 64:UInt64, Right:Exercise));
+behave @print(observe("nonassociative.operators":CString, 32:UInt64, Neither:Exercise));
+behave @print(observe("nonassociative.operators":CString, 64:UInt64, Neither:Exercise));
+behave @print(observe("tight.operators":CString, 32:UInt64, Tight:Exercise));
+behave @print(observe("tight.operators":CString, 64:UInt64, Tight:Exercise));
