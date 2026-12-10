@@ -23,3 +23,19 @@ done
 | `1 <+>> 2`, `1 //+ 2`, `1 ::+ 2`, `1 :: 2` | Complete unexpected tokens at `[44,48)`, `[53,56)`, `[61,64)` and `[69,71)`. Each expected set contains `<+>`, `*` and the label `end of formula`. |
 | `1 <+> )` | The consumed operator requires a term. The diagnostic retains `)` at `[80,81)` and only the label `term`. |
 | `4*5` | Recovery reaches the final formula at `[82,85)` and evaluates it to `20`. |
+
+## Indexed CoD vocabulary
+
+The independent CoD client loads each vocabulary, copies its spellings into the grammar region and validates its complete entry set before publishing the entry count. The client lexer supplies complete symbolic spans to `pcl.infix_at`, which finds exact matches in the immutable table. [IndexedVocabulary.cod](IndexedVocabulary.cod) checks that the table works after the vocabulary file owner closes. It also checks that one available row for two declarations fails before publishing. The configured buffer sizes belong to the workload driver.
+
+Prepare the source driver with the [transfer manifest setup](../transfer-manifest/README.md) through `chmod +x "$stage/link"`. From the repository root run the following.
+
+```sh
+repo=$PWD
+export PCL_WORKLOAD_CLANG="$repo/.deps/llvm/bin/clang"
+cd workloads/level-3/authored-operators
+CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
+    --run IndexedVocabulary.cod "$stage/source-driver.a"
+```
+
+Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` and `*` spans, and the complete unavailable `<+>>`, `//+`, `::+` and `::` spans at both owner widths. The typed formula parser and its equal-precedence cases are in development. [Infix rule design](https://github.com/e-wrks/cod-lang/issues/28) · [Draft specification](https://github.com/e-wrks/cod-lang/pull/29)
