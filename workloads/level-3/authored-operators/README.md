@@ -48,7 +48,7 @@ Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` an
 
 [NumericTerms.cod](NumericTerms.cod) supplies its number and group parser, symbolic scanner, and binary constructor to `pcl.infix_expression`. The parser owns recursive precedence, associativity, and committed operand failure. The grammar author supplies the vocabulary and its meanings. Each binary constructor receives the selected operator and its original occurrence span together with the two readonly child loans. It allocates the completed node in the caller's result region. [Reference.hs](Reference.hs) supplies the same term categories and vocabulary to `makeExprParser`.
 
-The [hosted driver](IndexedFormulas.cod) checks the four baseline vocabularies at both owner widths. It publishes each root after the line terminator accepts and checks the published trees after the parse region closes. It checks the four unavailable token spans, the nonassociative rejection, the `term` label at the missing operand, and recovery to `4*5` on the next indexed line.
+The [hosted driver](IndexedFormulas.cod) checks the baseline and equal-rank vocabularies at both owner widths. It publishes each root after the line terminator accepts and checks the published trees after the parse region closes. It checks the four unavailable token spans, the nonassociative rejection, the `term` label at the missing operand, and recovery to `4*5` on the next indexed line. The equal-rank cases check both source orders, complete conflict spans across the tighter `%` operator, and the explicitly parenthesized trees after recovery.
 
 With the source driver prepared as above, run the following from `workloads/level-3/authored-operators`.
 
@@ -57,7 +57,7 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
     --run IndexedFormulas.cod "$stage/source-driver.a"
 ```
 
-Expect eight lines containing `1`. The full expected-token sets, equal-rank fixtures and cost grammar integration are pending. Standalone declaration checking of this client currently rejects the imported generic body.
+Expect eighteen lines containing `1`. The full expected-token sets and cost grammar integration are pending. Standalone declaration checking of this client currently rejects the imported generic body.
 
 ## Typed binary construction checkpoint
 
