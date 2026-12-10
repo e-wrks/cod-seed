@@ -337,6 +337,7 @@ export enum OwnerRequirement:UInt8 {
 
 export enum GenericOperand:UInt8 {
     NoGenericOperand, GenericInvocation, GenericTemporary, PendingSourceGeneric, GenericStorageInvocation, LocalActionArgument,
+    GenericHereRecord,
 }
 
 export enum IntegerConversion:UInt8 { NoIntegerCheck, CheckIntegerRange, InexactInteger }
@@ -18427,6 +18428,12 @@ func generic_prepared_type(facts:const OperandFacts in F, operand:UInt64, key:co
     if (key.category == NonBitsNominal && key.type_kind == builtin_string()) {
         return (kind == string_kind() || kind == c_string_kind()) && facts[operand].reception == borrowed_ref()
     };
+    if (key.category == NonBitsNominal && key.type_kind == record_type()) {
+        val origin <- facts[operand].identity_module;
+        return kind == source_product_loan() && facts[operand].reception == borrowed_ref() &&
+            facts[operand].identity == key.identity &&
+            (origin == key.module || (key.module == current_module && origin == 0:UInt64))
+    };
     if (key.category != BitsNominal) return false;
     val module <- facts[operand].identity_module;
     val local <- key.module == current_module && module == 0:UInt64;
@@ -19535,7 +19542,7 @@ func check_action_call(nodes:const ExprNodes in N, names:const NameBindings in B
 func prepare_generic_here_receivers(nodes:const ExprNodes in N, links:const NameWork in L, facts:OperandFacts in F,
     interfaces:const ModuleInterfaces in I, arguments:const TypeKeys in M, owners:const PreparedGenericOwners in O,
     signature:const GenericCallSignature in H, first:UInt64, past:UInt64, argument_first:UInt64, arity:UInt64,
-    at:UInt64, supplier:UInt64, first_receiver:UInt64, used:UInt64, revision:UInt64) -> UInt8
+    at:UInt64, supplier:UInt64, first_receiver:UInt64, used:UInt64, revision:UInt64, module:UInt64) -> UInt8
     where {const owner N, const owner L, owner F, const owner I, const owner M, const owner O, const owner H} {
     if (supplier == no_node() || signature.here_formal == no_node()) {
         return if (supplier == no_node() && signature.here_formal == no_node()) { 0:UInt8 }
@@ -19557,6 +19564,7 @@ func prepare_generic_here_receivers(nodes:const ExprNodes in N, links:const Name
     val role <- no_node();
     val kind <- 0:UInt8;
     val bytes <- 0:UInt64;
+    val record <- false;
     val here_past <- header + 1:UInt64 + entries;
     for (row in header + 1:UInt64 .. here_past) {
         case interfaces[row:InterfaceRow].payload of {
@@ -19570,20 +19578,25 @@ func prepare_generic_here_receivers(nodes:const ExprNodes in N, links:const Name
                 if (role == no_node()) return unproved_owner();
                 owner <- owners[role - first].site;
                 if (owner == no_node()) return unproved_owner();
+                record <- key.category == NonBitsNominal && key.type_kind == record_type();
                 kind <- if (key.category == ScalarType) { declared_scalar(key.type_kind) } else {
                     if (key.category == NonBitsNominal && key.type_kind == builtin_string() && readonly) { string_kind() }
-                    else { 0:UInt8 }
+                    else { if (record) { source_product_loan() } else { 0:UInt8 } }
                 };
                 if (kind == 0:UInt8) return unsupported_generic_type();
-                bytes <- if (kind == string_kind()) { 8:UInt64 } else { graph_scalar_size(key.type_kind) };
+                bytes <- if (kind == string_kind() || record) { 8:UInt64 } else { graph_scalar_size(key.type_kind) };
                 if (bytes == 0:UInt64) return unsupported_generic_type();
                 set_fact(facts, receiver, kind, borrowed_ref(), owner, key.identity, 0:UInt8);
                 mark_storage_locator_operand(facts, receiver);
-                if (kind != string_kind()) {
+                if (record) {
+                    facts[receiver].selection <- receiver;
+                    (facts[receiver].generic_operand <- GenericHereRecord:GenericOperand):void
+                };
+                if (kind != string_kind() && !record) {
                     set_byte_place(facts, receiver, bytes == 1:UInt64);
                     set_region_scalar_bytes(facts, receiver, bytes)
                 };
-                facts[receiver].identity_module <- key.module;
+                facts[receiver].identity_module <- if (record && key.module == module) { 0:UInt64 } else { (key.module) };
                 facts[receiver].target_readonly <- if (readonly) { 1:UInt8 } else { 0:UInt8 };
                 (receiver <- links[receiver].next):void
             };
@@ -19696,7 +19709,8 @@ func check_generic_actual(nodes:const ExprNodes in N, facts:const OperandFacts i
                 return unsupported_generic_type();
             (argument_widening <- target):void
         };
-        if (by_value && key.category == NonBitsNominal && key.type_kind == builtin_string()) return unsupported_generic_type()
+        if (by_value && key.category == NonBitsNominal &&
+            (key.type_kind == builtin_string() || key.type_kind == record_type())) return unsupported_generic_type()
     } } };
     if ((!raw && facts[operand].target_presence != present_target()) || facts[operand].reservation != no_node())
         return unproved_nonnull_borrow();
@@ -22200,7 +22214,7 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     };
     if (!generic_call_signature(interfaces, method, past, signature)) return unsupported_generic_type();
     if (!has_receiver) {
-        if (bound != no_node() || supplier != no_node()) return unsupported_generic_type();
+        if (bound != no_node()) return unsupported_generic_type();
         val inference <- infer_value_type_arguments(nodes, links, facts, interfaces, members, first, past,
             signature.count, first_argument, at, used, revision, work.module, scalar_family, chosen_arguments);
         if (inference != 0:UInt8) return inference
@@ -22288,7 +22302,7 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     if (argument != no_node()) return wrong_argument_count();
     if (abrupt) { set_result(facts, at, never_result()); return 0:UInt8 };
     diagnostic <- prepare_generic_here_receivers(nodes, links, facts, interfaces, arguments, owners, signature,
-        first, past, argument_first, arity, at, supplier, first_receiver, used, revision);
+        first, past, argument_first, arity, at, supplier, first_receiver, used, revision, work.module);
     if (diagnostic != 0:UInt8) return diagnostic;
     if (object) { (facts[at].generic_operand <- (GenericInvocation:GenericOperand)):void };
     diagnostic <- apply_generic_result(names, links, facts, interfaces, contracts, contract_count, local_interfaces, local_count,
@@ -27147,9 +27161,13 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
         val selected_result <- facts[receiver].selection;
         val operator_result <- selected_result < at &&
             arithmetic_call_kind(facts, selected_result) == selected_arithmetic_call();
+        # Generic here parameters acquire their exact nominal loan during
+        # specialization, after syntax-driven field receipts have been made.
+        val supplied_record <- names[receiver].kind == here_receiver_binding() && binding < receiver &&
+            facts[binding].generic_operand == (GenericHereRecord:GenericOperand);
         if (facts[receiver].kind == source_product_loan() &&
             ((names[receiver].kind == local_binding() && binding < receiver && has_value_product(facts, binding)) ||
-             facts[receiver].product_field != no_node() || operator_result || action_record_result(facts, receiver)))
+             supplied_record || facts[receiver].product_field != no_node() || operator_result || action_record_result(facts, receiver)))
             return check_product_value_field(source, nodes, names, selected, links, facts, interfaces, published,
                 spellings, spelling_used, at, used, revision, false, operator_result, field);
         val tested <- links[at].membership_guard;
@@ -27633,6 +27651,13 @@ func read_promise_actual(facts:const OperandFacts in F, site:UInt64, module:UInt
     if (immutable_text_kind(kind)) {
         type.category <- NonBitsNominal;
         (type.type_kind <- if (kind == c_string_kind()) { builtin_c_string() } else { builtin_string() }):void;
+        return true
+    };
+    if (kind == source_product_loan() && facts[site].reception == borrowed_ref()) {
+        type.category <- NonBitsNominal;
+        type.type_kind <- record_type();
+        type.module <- if (facts[site].identity_module == 0:UInt64) { module } else { (facts[site].identity_module) };
+        (type.identity <- facts[site].identity):void;
         return true
     };
     if (kind == scalar_enum() || brand_type(kind)) {

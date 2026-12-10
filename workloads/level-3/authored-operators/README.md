@@ -41,3 +41,15 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
 ```
 
 Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` and `*` spans, and the complete unavailable `<+>>`, `//+`, `::+` and `::` spans at both owner widths. The typed formula parser and its equal-precedence cases are in development. [Infix rule design](https://github.com/e-wrks/cod-lang/issues/28) · [Draft specification](https://github.com/e-wrks/cod-lang/pull/29)
+
+## Typed binary construction checkpoint
+
+[CheckTypedConstruction.cod](CheckTypedConstruction.cod) exercises one imported generic `here` supplier with a client-defined result and two separate owners. The callback reads the left and right children through readonly loans, takes the occurrence span from the run owner, and writes the combined value and span into the result owner. The check reads that result after the run closes. It covers the callback path required by the eventual expression parser. [CoD v0.3.0 direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Calls.md#direct-lexical-access)
+
+```sh
+./build.sh
+build/bin/cod-booter --check-declarations workloads/level-3/authored-operators/CheckTypedConstruction.cod
+build/bin/cod-booter --run workloads/level-3/authored-operators/CheckTypedConstruction.cod
+```
+
+The hosted command prints `2325` twice. The decimal combination `23` comes from the two children, and `25` records the operator span `[2,5)`. The two runs use 32-bit and 64-bit owner widths.
