@@ -33,17 +33,19 @@ In `recover.cost`, these are the original error offsets and structured items. Th
 
 ## CoD comparison
 
-The [CoD declaration](CostFile.cod) scans `cost name =` and calls `formula`. It publishes the completed tree only after `formula` accepts a line break or EOF. The authored [terms](Expressions.cod) use `match_chunk` for `(`, call the same parser recursively, and use `expression_end` for `)`. The table in the [hosted caller](IndexedCosts.cod) selects two different rankings of `+` and `*` for the same input. Both declarations and terms use the indexed source. The run borrows an immutable grammar and writes nodes in the independent result owner.
+The CoD declaration scans `cost name =` and calls `formula`. It publishes the completed tree only after `formula` accepts a line break or EOF. The hosted caller selects two different rankings of `+` and `*` for the same input. The parser borrows an immutable grammar, reads the indexed source, and writes nodes in the independent result owner. [CoD declaration](CostFile.cod) · [Hosted caller](IndexedCosts.cod)
 
-The Haskell author supplies a term and the fixity table to `makeExprParser`. The CoD author supplies its term, scanner and binary constructor to `pcl.infix_expression` with the runtime fixity table. The shared parser owns precedence, associativity and the expected operators at each exit. The two terminators use `pcl.expression_end`, and declaration recovery uses `pcl.with_recovery`. The numeric grammar selects the same entry and supplies different terms, operator spellings and result constructors. [Numeric grammar comparison](../authored-operators/README.md#indexed-cod-formulas)
+The Haskell term combines a recursive group and an identifier with `<|>`. It brackets the recursive expression and passes its span to `Group`. The CoD term tries `pcl.parenthesized_expression` before scanning an identifier. It supplies trivia, the recursive expression and its `group_node` constructor. The numeric term makes the same group-or-leaf choice with its own number scanner and Group constructor. In both CoD clients, the shared group operation commits after the opener, completes the close diagnostic and keeps the delimiter span separate from trailing trivia. [Haskell term](Reference.hs#L106-L111) · [Cost term](Expressions.cod#L93-L112) · [Numeric term](../authored-operators/NumericTerms.cod#L71-L92)
 
-Use the [transfer manifest source-driver setup](../transfer-manifest/README.md) through `chmod +x "$stage/link"` to prepare the archive and linker wrapper. Run the first-stage booter with that same stage.
+The Haskell author supplies a term and the fixity table to `makeExprParser`. The CoD author supplies its term, scanner and binary constructor to `pcl.infix_expression` with the runtime fixity table. The shared parser owns precedence, associativity and the expected operators at each exit. The declaration terminator uses `pcl.expression_end`, and recovery uses `pcl.with_recovery`. [Numeric grammar comparison](../authored-operators/README.md#indexed-cod-formulas)
+
+Use the [transfer manifest source-driver setup](../transfer-manifest/README.md) through `chmod +x "$stage/link"` to prepare the archive and linker wrapper. Run the checked booter with that same stage.
 
 ```sh
 repo=$PWD
 export PCL_WORKLOAD_CLANG="$repo/.deps/llvm/bin/clang"
 cd workloads/level-3/fixity-expressions
-CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
+CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedCosts.cod "$stage/source-driver.a"
 ```
 
