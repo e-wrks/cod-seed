@@ -1,0 +1,156 @@
+{- cabal:
+build-depends: base, bytestring, containers, megaparsec == 9.8.3, parser-combinators == 1.3.0
+-}
+module Main (main) where
+
+import Control.Applicative (many, (<|>))
+import Control.Monad (void)
+import Control.Monad.Combinators.Expr (Operator (..), makeExprParser)
+import Data.ByteString.Char8 (ByteString)
+import qualified Data.ByteString.Char8 as Bytes
+import Data.Function (on)
+import Data.List (groupBy, sortOn)
+import qualified Data.List.NonEmpty as NonEmpty
+import Data.Ord (Down (..))
+import qualified Data.Set as Set
+import Data.Void (Void)
+import Data.Word (Word8)
+import System.Environment (getArgs)
+import System.Exit (die)
+import Text.Megaparsec
+    ( ErrorItem (..), ParseError (..), Parsec, eof, errorBundlePretty, getOffset
+    , label, notFollowedBy, runParser, satisfy, single, takeWhileP, try, withRecovery
+    )
+import Text.Megaparsec.Byte (string)
+
+type Parser = Parsec Void ByteString
+
+data Span = Span Int Int deriving (Show)
+
+data Expr
+    = Name Span ByteString
+    | Group Span Expr
+    | Binary Span Char Expr Expr
+    deriving (Show)
+
+data Declaration = Cost Span ByteString Expr deriving (Show)
+
+data Entry = Accepted Declaration | Recovered (ParseError ByteString Void)
+
+data Associativity = Leftward | Rightward | Neither
+
+data Fixity = Fixity Char Int Associativity
+
+fixities :: Bool -> [Fixity]
+fixities flipped =
+    [ Fixity '<' 1 Neither
+    , Fixity '+' (if flipped then 3 else 2) Leftward
+    , Fixity '*' (if flipped then 2 else 3) Leftward
+    , Fixity '^' 4 Rightward
+    ]
+
+rank :: Fixity -> Int
+rank (Fixity _ precedence _) = precedence
+
+exprSpan :: Expr -> Span
+exprSpan (Name location _) = location
+exprSpan (Group location _) = location
+exprSpan (Binary location _ _ _) = location
+
+binary :: Char -> Expr -> Expr -> Expr
+binary operator left right = Binary (Span first past) operator left right
+  where
+    Span first _ = exprSpan left
+    Span _ past = exprSpan right
+
+operatorTable :: [Fixity] -> [[Operator Parser Expr]]
+operatorTable = map (map parseOperator) . groupBy ((==) `on` rank) . sortOn (Down . rank)
+  where
+    parseOperator (Fixity operator _ associativity) =
+        let parse = binary operator <$ lexeme (byte operator)
+         in case associativity of
+                Leftward -> InfixL parse
+                Rightward -> InfixR parse
+                Neither -> InfixN parse
+
+ascii :: (Char -> Bool) -> Word8 -> Bool
+ascii predicate = predicate . toEnum . fromIntegral
+
+byte :: Char -> Parser Word8
+byte = single . fromIntegral . fromEnum
+
+horizontalSpace :: Parser ()
+horizontalSpace = void (takeWhileP Nothing (ascii (\c -> c == ' ' || c == '\t')))
+
+lexeme :: Parser a -> Parser a
+lexeme parser = parser <* horizontalSpace
+
+spanned :: Parser a -> Parser (Span, a)
+spanned parser = do
+    first <- getOffset
+    value <- parser
+    past <- getOffset
+    pure (Span first past, value)
+
+lowercase, identifierByte :: Char -> Bool
+lowercase c = 'a' <= c && c <= 'z'
+identifierByte c = lowercase c || ('0' <= c && c <= '9') || c == '_'
+
+identifier :: Parser ByteString
+identifier = do
+    first <- satisfy (ascii lowercase)
+    rest <- takeWhileP Nothing (ascii identifierByte)
+    pure (Bytes.cons (toEnum (fromIntegral first)) rest)
+
+expression :: [Fixity] -> Parser Expr
+expression rules = expr
+  where
+    expr = makeExprParser term (operatorTable rules)
+    term = label "term" (grouped <|> atom)
+    atom = uncurry Name <$> lexeme (spanned identifier)
+    grouped = uncurry Group <$> lexeme (spanned (lexeme (byte '(') *> expr <* label "closing parenthesis" (byte ')')))
+
+lineEnd :: Parser ()
+lineEnd = label "end of declaration" (void (byte '\n') <|> eof)
+
+declaration :: Parser Expr -> Parser Entry
+declaration parseExpr = do
+    horizontalSpace
+    first <- getOffset
+    void $ lexeme $ try (string (Bytes.pack "cost") <* notFollowedBy (satisfy (ascii identifierByte)))
+    name <- lexeme (label "declaration name" identifier)
+    void (lexeme (byte '='))
+    value <- parseExpr
+    let Span _ past = exprSpan value
+    Accepted (Cost (Span first past) name value) <$ lineEnd
+
+sourceFile :: [Fixity] -> Parser [Entry]
+sourceFile rules = many (notFollowedBy eof *> withRecovery recover (declaration (expression rules))) <* eof
+  where
+    recover problem = Recovered problem <$ takeWhileP Nothing (ascii (/= '\n')) <* lineEnd
+
+describeItem :: ErrorItem Word8 -> String
+describeItem EndOfInput = "EOF"
+describeItem (Label name) = "label " ++ show (NonEmpty.toList name)
+describeItem (Tokens values) = "token " ++ show (NonEmpty.toList values)
+
+describeEntry :: Entry -> String
+describeEntry (Accepted value) = show value
+describeEntry (Recovered (TrivialError offset unexpected expected)) =
+    unwords ["invalid", show offset, show (fmap describeItem unexpected), show (map describeItem (Set.toAscList expected))]
+describeEntry (Recovered (FancyError offset issues)) =
+    unwords ["invalid", show offset, show (Set.toAscList issues)]
+
+main :: IO ()
+main = do
+    arguments <- getArgs
+    case arguments of
+        "--flipped" : paths@(_ : _) -> mapM_ (check True) paths
+        [] -> die "supply at least one formula file"
+        paths -> mapM_ (check False) paths
+  where
+    check flipped path = do
+        input <- Bytes.readFile path
+        case runParser (sourceFile (fixities flipped)) path input of
+            Left problem -> die (errorBundlePretty problem)
+            Right entries -> mapM_ (putStrLn . describeEntry) entries
