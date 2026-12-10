@@ -133,6 +133,19 @@ rewindAfterFailure = do
     first <- declaration
     pure (restored, either Recovered (const first) probe, first)
 
+recoverAfterRewind :: Parser (Int, Entry, Entry)
+recoverAfterRewind = do
+    recovered <- withRecovery recoverDeclaration $
+        try (declaration *> declaration <* label "end of manifest" eof)
+    resumed <- getOffset
+    next <- declaration
+    pure (resumed, recovered, next)
+
+failedRecovery :: Parser Entry
+failedRecovery = do
+    result <- observing $ withRecovery (const (Accepted <$> (getOffset >>= route))) declaration
+    pure (either Recovered id result)
+
 diagnosticItem :: ErrorItem Word8 -> String
 diagnosticItem EndOfInput = "end of input"
 diagnosticItem (Label name) = NonEmpty.toList name
@@ -151,6 +164,12 @@ main = do
     case arguments of
         ["--lookahead", path] -> compareControl previewAndReplay path
         ["--backtrack", path] -> compareControl rewindAfterFailure path
+        ["--recover-rewind", path] -> compareControl recoverAfterRewind path
+        ["--failed-recovery", path] -> do
+            input <- Bytes.readFile path
+            case runParser failedRecovery path input of
+                Left problem -> die (errorBundlePretty problem)
+                Right entry -> putStrLn (describeEntry entry)
         [] -> die "supply at least one manifest path"
         paths -> mapM_ compareFile paths
   where
