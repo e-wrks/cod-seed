@@ -59,7 +59,7 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
     --run IndexedFormulas.cod "$stage/source-driver.a"
 ```
 
-Expect twenty lines containing `1`. The cost grammar uses the same parser to build its own expression type. Standalone declaration checking of the full client still reports unproved generic field operations at `infix_expression`. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
+Expect twenty lines containing `1`. The cost grammar uses the same parser to build its own expression type. Standalone declaration checking of the full numeric client still reports operand diagnostic 5 inside `with_source` at the call to `inspect`. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
 
 [CheckExpressionBoundary.cod](CheckExpressionBoundary.cod) checks the writable exit loan independently of the generic parser. It receives the exit from `pcl.expression_exit` and passes it to `pcl.expression_end` alongside a source in another owner. Check it with `--check-declarations` and then `--run`. The run prints `1` at each owner width.
 
@@ -94,6 +94,8 @@ build/bin/cod-booter --run workloads/level-3/authored-operators/CheckTypedSuppli
 build/bin/cod-booter --check-declarations workloads/level-3/authored-operators/CheckRecursiveSuppliers.cod
 build/bin/cod-booter --run workloads/level-3/authored-operators/CheckRecursiveSuppliers.cod
 ```
+
+[CheckGuardedSuppliers.cod](CheckGuardedSuppliers.cod) checks an imported generic parser that calls a private helper with writable access to its run state. The helper stops or allows a second supplier call. Check the client with `--check-declarations` and then `--run`. The run prints `1 1 2 2` on separate lines.
 
 ## Expression draft
 

@@ -49,4 +49,4 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
 
 Expect four lines containing `1` for the normal ranks, flipped ranks, valid file and recovery file. Each result checks both 32-bit and 64-bit owner widths. The [observers](Observations.cod) compare all accepted tree shapes and spans after the run owner has closed. They check the three recovery diagnostics by byte, offset, label and exact expected token set while the run remains live. The recovered file publishes only the later declaration. The precedence file ends at EOF without a final line break.
 
-Standalone `--check-declarations` currently reports unproved generic field operations at `infix_expression`. Hosted `--run` checks and executes the shared parser and recovery path.
+Standalone `--check-declarations` currently reports completion diagnostic 3 in the recovery supplier’s call to `declaration`. Hosted `--run` checks and executes the shared parser and recovery path.
