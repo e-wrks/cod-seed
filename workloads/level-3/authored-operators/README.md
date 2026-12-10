@@ -75,3 +75,12 @@ build/bin/cod-booter --run workloads/level-3/authored-operators/CheckTypedSuppli
 build/bin/cod-booter --check-declarations workloads/level-3/authored-operators/CheckRecursiveSuppliers.cod
 build/bin/cod-booter --run workloads/level-3/authored-operators/CheckRecursiveSuppliers.cod
 ```
+
+## Expression draft
+
+[CheckExpressionDraft.cod](CheckExpressionDraft.cod) selects `ResultSlot` through `using "pcl"`. It binds the first node, holds a readonly loan through a 1 MiB allocation in the same region, then rebinds the slot to the second node and reads both values. Finally it clears the slot. Expect `1231` at both owner widths. The outer digits record an initially empty draft and a successfully cleared draft.
+
+```sh
+build/bin/cod-booter --check-declarations workloads/level-3/authored-operators/CheckExpressionDraft.cod
+build/bin/cod-booter --run workloads/level-3/authored-operators/CheckExpressionDraft.cod
+```
