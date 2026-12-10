@@ -39,6 +39,8 @@ The Haskell term combines a recursive group and an identifier with `<|>`. It bra
 
 The Haskell author supplies a term and the fixity table to `makeExprParser`. The CoD author supplies its term, scanner and binary constructor to `pcl.infix_expression` with the runtime fixity table. The shared parser owns precedence, associativity and the expected operators at each exit. The declaration terminator uses `pcl.expression_end`, and recovery uses `pcl.with_recovery`. [Numeric grammar comparison](../authored-operators/README.md#indexed-cod-formulas)
 
+The CoD source parser uses `pcl.repeat_to_end` for the sequence of declarations. Its item runs the declaration and its LF recovery and records the expected observer results. The indexed line table serves recovery. [CoD source parser](IndexedCosts.cod) · [Megaparsec source parser](Reference.hs#L127-L130)
+
 Use the [transfer manifest source-driver setup](../transfer-manifest/README.md) through `chmod +x "$stage/link"` to prepare the archive and linker wrapper. Run the checked booter with that same stage.
 
 ```sh

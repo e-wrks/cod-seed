@@ -54,6 +54,8 @@ Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` an
 
 The [hosted driver](IndexedFormulas.cod) checks the baseline and equal-rank vocabularies at both owner widths. It publishes each root after the line terminator accepts and checks the published trees after the parse region closes. It compares the complete unexpected spans and expected sets, including the closing-parenthesis conflict and the missing operand. It checks that rejected declarations leave the draft empty and recovery reaches the next valid indexed line.
 
+The driver composes `pcl.repeat_to_end` with `pcl.with_recovery`. The repetition follows the byte cursor through EOF. The formula grammar owns each declaration, its line recovery and its publication. A blank line reaches the grammar, and an empty file runs no item. The EOF fixture leaves the first root published and recovers a blank line at `[2,3)` and an unfinished right operand at byte 8. Both errors expect only `term`. [CoD driver](IndexedFormulas.cod) · [Megaparsec production](Reference.hs#L141-L145)
+
 With the source driver prepared as above, run the following from `workloads/level-3/authored-operators`.
 
 ```sh
@@ -61,7 +63,9 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
     --run IndexedFormulas.cod "$stage/source-driver.a"
 ```
 
-Expect twenty-two lines containing `1`. The full numeric client also passes `--check-declarations`. The cost grammar uses the same expression and grouping operations to build its own expression type. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
+Expect twenty-six lines containing `1`. The full numeric client also passes `--check-declarations`. The cost grammar uses the same expression and grouping operations to build its own expression type. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
+
+Run `--check-declarations CheckRepeatToEnd.cod` and `--run CheckRepeatToEnd.cod` with the same booter. The run prints `1` at each owner width. It checks zero calls at EOF, two one-byte items in `ab`, one located failure for an item that succeeds without advancing, and preservation of the original item error after a failed recovery. An unrecovered empty failure before EOF fails the whole repetition. A general `many` can use an empty failure to stop successfully. [Public repetition check](CheckRepeatToEnd.cod)
 
 [CheckExpressionBoundary.cod](CheckExpressionBoundary.cod) checks the writable exit loan independently of the generic parser. It receives the exit from `pcl.expression_exit` and passes it to `pcl.expression_end` alongside a source in another owner. Check it with `--check-declarations` and then `--run`. The run prints `1` at each owner width.
 

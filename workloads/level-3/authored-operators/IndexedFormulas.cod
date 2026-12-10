@@ -1,6 +1,6 @@
 using "pcl" { Associativity, Fixity, Fixities, InfixTable, infix_table, SourceBytes,
     ParseSession, ParseState, ParseError, Hints, ParseOutcome, Diagnostic, UnexpectedKind, OperatorSpan, ResultSlot,
-    SourceLines, Expectation, ExpectedItem, skip_line };
+    SourceLines, Expectation, ExpectedItem, repeat_to_end, skip_line, with_recovery };
 using "std:text-storage" { utf8_byte, utf8_size };
 using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
 using "./../../../booter/cod/NativeSource.cod" {
@@ -21,6 +21,7 @@ region Parsing {
 
 enum Exercise:UInt8 {
     Left, Right, Neither, Tight, EqualLeft, EqualRight, EqualMixed, EqualNeither, TighterMixed, NestedConflict, NestedSpans,
+    EmptyInput, RecoveredEof,
 }
 
 func equal_rank(exercise:Exercise) -> bool {
@@ -39,6 +40,8 @@ func expected_errors(exercise:Exercise) -> UInt64 {
         TighterMixed -> 2:UInt64;
         NestedConflict -> 2:UInt64;
         NestedSpans -> 0:UInt64;
+        EmptyInput -> 0:UInt64;
+        RecoveredEof -> 2:UInt64;
         _ -> 5:UInt64
     }
 }
@@ -129,6 +132,13 @@ func expected_conflict(ref issue:const Diagnostic in P, line:UInt64, exercise:Ex
 }
 
 func expected_problem(ref issue:const Diagnostic in P, line:UInt64, exercise:Exercise) -> bool where {const owner P} {
+    if (exercise == (RecoveredEof:Exercise)) {
+        if (!exact_expected(issue, "term", "", "")) return false;
+        if (line == 1:UInt64) return issue.offset == 2:UInt64 && issue.unexpected_past == 3:UInt64 &&
+            issue.unexpected == (UnexpectedBytes:UnexpectedKind);
+        return line == 2:UInt64 && issue.offset == 8:UInt64 && issue.unexpected_past == 8:UInt64 &&
+            issue.unexpected == (UnexpectedEnd:UnexpectedKind)
+    };
     if (issue.unexpected != (UnexpectedBytes:UnexpectedKind)) return false;
     if (equal_rank(exercise)) return expected_conflict(issue, line, exercise);
     val first <- case line of {
@@ -155,22 +165,51 @@ func expected_problem(ref issue:const Diagnostic in P, line:UInt64, exercise:Exe
     return exact_expected(issue, "end of formula", "*", "<+>")
 }
 
+proc recover_formula(ref cursor:ParseSession in P, ref source:const SourceBytes in S,
+    ref lines:const SourceLines in S) -> void where {owner P, const owner S} {
+    skip_line(cursor, source, lines);
+    if (cursor.outcome == (ConsumedSuccess:ParseOutcome) || cursor.outcome == (EmptySuccess:ParseOutcome)) {
+        (cursor.state.registered <- cursor.state.registered + 1:UInt64):void
+    }
+}
+
 proc parse_line(ref source:const SourceBytes in S, ref lines:const SourceLines in S, ref rules:const InfixTable in G,
     ref meanings:const Operations in G, ref cursor:ParseSession in P, ref issue:Diagnostic in P,
     ref token:OperatorSpan in P, ref draft:ResultSlot[Formula] in N, ref file:FormulaFile in N,
     line:UInt64, exercise:Exercise) -> bool where {const owner S, const owner G, owner P, owner N} {
     if (cursor.state.offset != lines[line].first) return false;
-    cursor.state.offset <- space_end(source, cursor.state.offset, source.size);
-    formula(source, rules, meanings, cursor, issue, token, draft);
-    if (cursor.outcome == (ConsumedSuccess:ParseOutcome)) {
+    val previous <- cursor.state.registered;
+    const ref tentative = draft;
+    with_recovery(
+        () => {{
+            cursor.state.offset <- space_end(source, cursor.state.offset, source.size);
+            formula(source, rules, meanings, cursor, issue, token, tentative)
+        }},
+        () => {{ recover_formula(cursor, source, lines) }},
+        cursor, issue
+    );
+    if (cursor.outcome == (ConsumedFailure:ParseOutcome) || cursor.outcome == (EmptyFailure:ParseOutcome)) return false;
+    if (cursor.state.registered == previous) {
         publish_formula(file, draft);
         return true
     };
-    if (!expected_problem(issue, line, exercise)) return false;
-    if (case draft.node of { null -> false; _ -> true }) return false;
-    skip_line(cursor, source, lines);
-    cursor.state.registered <- cursor.state.registered + 1:UInt64;
-    return true
+    return expected_problem(issue, line, exercise) && (case draft.node of { null -> true; _ -> false })
+}
+
+proc parse_lines(ref source:const SourceBytes in S, ref lines:const SourceLines in S,
+    ref rules:const InfixTable in G, ref meanings:const Operations in G, ref cursor:ParseSession in P,
+    ref issue:Diagnostic in P, ref operator:OperatorSpan in P, ref draft:ResultSlot[Formula] in N,
+    ref file:FormulaFile in N, exercise:Exercise) -> bool where {const owner S, const owner G, owner P, owner N} {
+    const ref captured_draft = draft;
+    val line <- 0:UInt64;
+    val passed <- true;
+    repeat_to_end(() => {{
+        val valid <- parse_line(source, lines, rules, meanings, cursor, issue, operator, captured_draft, file, line, exercise);
+        passed <- passed && valid;
+        (line <- line + 1:UInt64):void
+    }}, source, cursor, issue);
+    val outcome <- if (source.size == 0:UInt64) { EmptySuccess:ParseOutcome } else { ConsumedSuccess:ParseOutcome };
+    return passed && cursor.outcome == outcome && cursor.state.registered == expected_errors(exercise)
 }
 
 proc parse_source(ref source:const SourceBytes in S, ref lines:const SourceLines in S,
@@ -193,15 +232,10 @@ proc parse_source(ref source:const SourceBytes in S, ref lines:const SourceLines
         }
     };
     const ref cursor = run.cursor;
-    ref draft = make ResultSlot[Formula] in N { node = null };
-    val last <- lines.size - 1:UInt64;
-    val count <- if (lines[last].first == source.size) { last } else { lines.size };
-    for (line in 0:UInt64 .. count) {
-        if (!parse_line(source, lines, rules, meanings, cursor, run.issue, run.operator, draft, file, line, exercise))
-            return false
-    };
-    return cursor.state.offset == source.size &&
-        cursor.state.registered == expected_errors(exercise)
+    const ref issue = run.issue;
+    const ref operator = run.operator;
+    const ref draft = make ResultSlot[Formula] in N { node = null };
+    return parse_lines(source, lines, rules, meanings, cursor, issue, operator, draft, file, exercise)
 }
 
 func has_group(ref tree:const Formula in N, left:bool, first:UInt64, past:UInt64) -> bool where {const owner N} {
@@ -242,6 +276,9 @@ func observed_equal_tree(ref tree:const Formula in N, exercise:Exercise, result:
 func observed_tree(ref tree:const Formula in N, exercise:Exercise) -> bool where {const owner N} {
     val first <- tree.first;
     val result <- evaluate(tree);
+    if (exercise == (RecoveredEof:Exercise)) {
+        return tree.shape == (Number:Shape) && first == 0:UInt64 && tree.past == 1:UInt64 && result == 2:UInt64
+    };
     if (exercise == (NestedSpans:Exercise)) {
         if (tree.shape != (Binary:Shape) || first != 0:UInt64 || tree.past != 9:UInt64 || result != 6:UInt64 ||
             tree.operator_first != 6:UInt64 || tree.operator_past != 7:UInt64 ||
@@ -286,7 +323,7 @@ proc inspect(ref source:const SourceBytes in S, ref lines:const SourceLines in S
     val line_count <- if (lines[last].first == source.size) { last } else { lines.size };
     val count <- line_count - expected_errors(exercise);
     val correct <- case file.last of {
-        null -> false;
+        null -> count == 0:UInt64;
         ref final:const FormulaEntry in result -> verify_entries(final, count, exercise)
     };
     return if (correct) { 1:UInt64 } else { 4:UInt64 }
@@ -344,3 +381,7 @@ behave @print(observe("tighter-mixed.operators":CString, "nested-conflict.txt":C
 behave @print(observe("tighter-mixed.operators":CString, "nested-conflict.txt":CString, 64:UInt64, NestedConflict:Exercise));
 behave @print(observe("left.operators":CString, "nested-spans.txt":CString, 32:UInt64, NestedSpans:Exercise));
 behave @print(observe("left.operators":CString, "nested-spans.txt":CString, 64:UInt64, NestedSpans:Exercise));
+behave @print(observe("left.operators":CString, "empty.txt":CString, 32:UInt64, EmptyInput:Exercise));
+behave @print(observe("left.operators":CString, "empty.txt":CString, 64:UInt64, EmptyInput:Exercise));
+behave @print(observe("left.operators":CString, "recovered-eof.txt":CString, 32:UInt64, RecoveredEof:Exercise));
+behave @print(observe("left.operators":CString, "recovered-eof.txt":CString, 64:UInt64, RecoveredEof:Exercise));

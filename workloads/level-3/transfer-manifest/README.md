@@ -8,6 +8,8 @@ Run the independent Megaparsec 9.8.3 reference with `cabal run ./Reference.hs --
 
 The CoD grammar uses the same files. The source driver gives it one readonly revision with the original bytes and line index. The hosted check builds the grammar, run and result in separate in-memory regions at each owner width. It checks the five declarations, previews the alias across LF and replays the first declaration, and reads the retained AST spans after the run closes. A failed end-of-input check after two declarations reports byte 47 and rewinds to byte zero. Recovery of that rewound failure starts at byte zero and reaches byte 23 while preserving the byte-47 diagnostic. The malformed inputs check unexpected bytes, labels, both keyword expectations at byte 55 and the custom oversize message. A failed recovery attempt keeps the original diagnostic. Each recovered manifest reaches its final route.
 
+The manifest supplies a declaration with recovery to `pcl.repeat_to_end`. The shared operation owns EOF and advances by the cursor. The grammar owns where recovery resumes and what a completed declaration publishes. The final route in the boundary fixture ends at EOF without LF. [CoD driver](IndexedManifest.cod) · [Megaparsec production](Reference.hs#L116-L120)
+
 Run the hosted check after `./build.sh selfcheck`. Set `stage` to an absolute writable directory for temporary files, then run these commands from the repository root. The archive uses the booter's existing source driver.
 
 ```sh
