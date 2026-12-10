@@ -195,7 +195,7 @@ export data GenericRecipeSite {
     recipe:UInt64, request:UInt64, member:UInt64, type_past:UInt64,
     manager_module:UInt64, manager_definition:UInt64,
     ready:bool, ordinal:UInt64,
-    nested_first:UInt64, nested_body:UInt64, nested_imported:bool,
+    nested_first:UInt64, nested_body:UInt64, nested_imported:bool, self_call:bool,
     arguments:UInt64, arity:UInt64, placements:UInt64, views:UInt64, layouts:UInt64, allocation_role:UInt64,
     # Row of the first promise in the selected signature table.
     first_promise:UInt64,
@@ -206,6 +206,11 @@ data BodySupplier { formal:UInt64, header:UInt64 }
 array BodySuppliers[UInt64]:BodySupplier;
 data NestedSupplier { slot:UInt64, offers:UInt64 }
 array NestedSuppliers[UInt64]:NestedSupplier;
+
+data RecursiveArgument {
+    callee_formal:UInt64, caller_owner:UInt64, caller_role:UInt64, const_owner:bool, operation:UInt64,
+}
+array RecursiveArguments[UInt64]:RecursiveArgument;
 
 data BodyCursor {
     published:UInt64,
@@ -231,6 +236,8 @@ data BodyCursor {
     storage_role:UInt64,
     supplier_count:UInt64,
     ref suppliers:BodySuppliers,
+    recursive_used:UInt64,
+    ref recursive:RecursiveArguments,
     dependency_first:UInt64,
     dependency_past:UInt64,
 }
@@ -2482,6 +2489,14 @@ func record_nested_arguments(rows:const ModuleInterfaces in I, signature:const M
                     write_generic_family_argument(operations, start + formal, place, locator,
                         receives_view, pass_allocator, abstract)
                 };
+                if (site.self_call) {
+                    if (cursor.recursive_used >= cursor.recursive.size) return false;
+                    cursor.recursive[cursor.recursive_used] <- make RecursiveArgument {
+                        callee_formal <- formal; caller_owner <- actual_owner; caller_role <- operands[formal].owner;
+                        const_owner <- operands[formal].const_owner; operation <- start + formal
+                    };
+                    (cursor.recursive_used <- cursor.recursive_used + 1:UInt64):void
+                };
                 (formal <- formal + 1:UInt64):void
             };
             _ -> {}
@@ -2511,6 +2526,73 @@ func record_nested_arguments(rows:const ModuleInterfaces in I, signature:const M
     output.type_kind <- result.target.type_kind;
     output.module <- result.target.module;
     (output.identity <- result.target.identity):void;
+    return true
+}
+
+# Local requirements and those from completed callees are already in values.
+# Propagate only the recorded formal mappings across a call to this same body.
+func close_recursive_requirements(values:BodyValues in V, cursor:BodyCursor in C) -> bool
+    where {owner V, owner C} {
+    val changed <- false;
+    val target <- no_node();
+    val owner <- no_node();
+    val mapped <- no_node();
+    val role <- no_node();
+    val placement <- false;
+    val layout <- false;
+    for (pass in 0:UInt64 .. cursor.formals * 2:UInt64 + 2:UInt64) {
+        changed <- false;
+        for (at in 0:UInt64 .. cursor.recursive_used) {
+            target <- cursor.recursive[at].callee_formal;
+            if (target >= cursor.formals || values[target].lexical_fields) return false;
+            owner <- values[target].owner_formal;
+            if (owner != no_node()) {
+                placement <- values[owner].placement_owner;
+                layout <- values[owner].layout_owner;
+                role <- cursor.allocation;
+                mapped <- cursor.recursive[at].caller_owner;
+                if ((placement || layout) && (mapped == no_node() || mapped >= cursor.formals)) return false;
+                if (placement && !values[mapped].placement_owner) {
+                    values[mapped].placement_owner <- true;
+                    (changed <- true):void
+                };
+                if (layout && !values[mapped].layout_owner) {
+                    values[mapped].layout_owner <- true;
+                    (changed <- true):void
+                };
+                if ((placement || layout) && owner == target && role != no_node() && values[target].role == role) {
+                    if (cursor.recursive[at].const_owner || cursor.recursive[at].caller_role != role) return false
+                }
+            }
+        };
+        if (!changed) return true
+    };
+    return false
+}
+
+func complete_recursive_arguments(values:const BodyValues in V, cursor:const BodyCursor in C,
+    operations:GenericBodyOperations in P) -> bool where {const owner V, const owner C, owner P} {
+    val formal <- no_node();
+    val owner <- no_node();
+    val located <- false;
+    val receives_view <- false;
+    val operation <- no_node();
+    for (at in 0:UInt64 .. cursor.recursive_used) {
+        formal <- cursor.recursive[at].callee_formal;
+        owner <- values[formal].owner_formal;
+        located <- owner != no_node() && (values[owner].placement_owner || values[owner].layout_owner);
+        receives_view <- located && owner == formal;
+        operation <- cursor.recursive[at].operation;
+        if (operation >= operations.size) return false;
+        case operations[operation] of {
+            GenericFamilyArgument { val old <- argument, } -> {
+                write_generic_family_argument(operations, operation, old.place, located && !old.abstract_selection,
+                    receives_view, receives_view && values[formal].role == cursor.allocation && cursor.allocation != no_node(),
+                    old.abstract_selection)
+            };
+            _ -> { return false }
+        }
+    };
     return true
 }
 
@@ -5305,11 +5387,19 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         slot <- no_node(); field <- no_node(); origin <- no_node(); managed_formal <- no_node(); lexical_fields <- false; raw_target <- (NotRaw:RawBodyTarget); layout_owner <- false; placement_owner <- false
     });
     ref suppliers = make BodySuppliers(body - first, make BodySupplier { formal <- no_node(); header <- no_node() });
+    val recursive_capacity <- 0:UInt64;
+    for (edge in dependency_first .. dependency_past) {
+        if (managed[edge].self_call) { (recursive_capacity <- past - body):void }
+    };
+    ref recursive = make RecursiveArguments(recursive_capacity, make RecursiveArgument {
+        callee_formal <- no_node(); caller_owner <- no_node(); caller_role <- no_node(); const_owner <- false; operation <- no_node()
+    });
     ref cursor = make BodyCursor {
         published <- published; type_interfaces_count <- type_count; local_module <- local_module; first <- first; next <- body; past <- past; argument_first <- argument_first; arity <- arity; local_recipe <- local_recipe; values <- 0:UInt64; formals <- 0:UInt64; allocation <- no_node();
         may_use_incoming_policy <- false; array_read_closed <- true; array_read_bounds <- false;
         normal <- true; emit_operations <- plan.emit_operations; operations <- operation_start; slots <- 0:UInt64;
-        storage_role <- no_node(); supplier_count <- 0:UInt64; suppliers = suppliers; dependency_first <- dependency_first; dependency_past <- dependency_past;
+        storage_role <- no_node(); supplier_count <- 0:UInt64; suppliers = suppliers;
+        recursive_used <- 0:UInt64; recursive = recursive; dependency_first <- dependency_first; dependency_past <- dependency_past;
         function_form <- first != 0:UInt64 && (case rows[(first - 1:UInt64):InterfaceRow].payload of {
             GenericCallable { val function_form <-, } -> function_form;
             _ -> false
@@ -5404,6 +5494,9 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
     if (result.category == UnknownType ||
         !finish_body_block(rows, type_interfaces, type_work, members, values, cursor, managed, operations, result, 0:UInt64) ||
         cursor.next != past || (cursor.normal && returns_value)) return false;
+    if (cursor.recursive_used != 0:UInt64 &&
+        (!close_recursive_requirements(values, cursor) ||
+         (plan.emit_operations && !complete_recursive_arguments(values, cursor, operations)))) return false;
     val storage_role <- if (slot != 0:UInt64 && values[0:UInt64].lexical_fields &&
         (cursor.allocation == no_node() || cursor.allocation == cursor.storage_role)) {
         (cursor.storage_role)

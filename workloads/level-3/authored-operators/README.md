@@ -66,3 +66,12 @@ The hosted command prints `2325` twice. The decimal combination `23` comes from 
 build/bin/cod-booter --check-declarations workloads/level-3/authored-operators/CheckTypedSuppliers.cod
 build/bin/cod-booter --run workloads/level-3/authored-operators/CheckTypedSuppliers.cod
 ```
+
+## Recursive supplier calls
+
+[CheckRecursiveSuppliers.cod](CheckRecursiveSuppliers.cod) checks an imported generic operation that forwards the two suppliers through a direct recursive call. The saved left value and the completed right value give `2325` at both widths after the run region closes. The supplied missing-term control gives `200`, with the left term set to `2` and the right term and combined result still `0`. A second case swaps the two suppliers and their owners at the recursive call. It prints `2` with owner widths 32/64 and 64/32. The right owner reaches the first formal of the next activation even though the function only invokes its first supplier directly.
+
+```sh
+build/bin/cod-booter --check-declarations workloads/level-3/authored-operators/CheckRecursiveSuppliers.cod
+build/bin/cod-booter --run workloads/level-3/authored-operators/CheckRecursiveSuppliers.cod
+```
