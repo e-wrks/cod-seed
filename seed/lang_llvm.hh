@@ -2890,7 +2890,12 @@ class LLVMEmission {
     return llvm::FunctionType::get(outcome_, std::vector<llvm::Type *>(operands, scalar_), false);
   }
   llvm::Value *prepare_function_value(const CheckedOperation &call) {
-    auto *value = emit_expression(*call.function_value_operand);
+    const auto &operand = *call.function_value_operand;
+    if (const auto *binding = std::get_if<CheckedOperation::LexicalFunctionValue>(&operand)) {
+      auto *slot = binding_address(binding->binding, binding->place);
+      return b_.CreateIntToPtr(b_.CreateLoad(b_.getInt64Ty(), slot), b_.getPtrTy());
+    }
+    auto *value = emit_expression(*std::get<const Expression *>(operand));
     return reachable() ? view_address(value) : nullptr;
   }
   llvm::Value *native_call(const Expression &expr, llvm::Function *target, size_t method, std::vector<llvm::Value *> arguments,

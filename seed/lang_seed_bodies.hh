@@ -890,6 +890,12 @@ class BodyExtraction {
         std::ranges::all_of(type.parameters, scalar_type);
   }
 
+  static bool available_function_value(const CheckedOperation &value) {
+    return fixed_function_value(value.type) &&
+        (!value.view || (value.binding && !value.nullable_view &&
+                         value.owners.size() == 1 && value.owners.contains(0)));
+  }
+
   static bool tracks_call_completions(const CheckedProgram &program, const CheckedMethod &method) {
     return !method.source->c_linkage && method.here.empty() && bits_completion_result(program, method.result) &&
         !method.sum_initializer && !method.product_initializer && !method.exception_initializer;
@@ -2548,7 +2554,9 @@ class BodyExtraction {
 
     static void takes_complete_value(const CheckedProgram &program, const CheckedOperation &value, const Type &to,
                                      const Location &at) {
-      if (program.selector_abstraction(to)) {
+      if (fixed_function_value(to)) {
+        expect(value.type == to && available_function_value(value), at, "seed needs a function value with the declared signature");
+      } else if (program.selector_abstraction(to)) {
         if (!program.conforms_to(value.type, to))
           fail(at, "selector value does not conform to '" + type_name(to) + "'");
         if (!program.selector_abstraction(value.type) && !program.bounded_range(value.type) &&
@@ -2581,7 +2589,7 @@ class BodyExtraction {
         return;
       }
       if (contract.mode == ResultMode::value && fixed_function_value(*contract.type)) {
-        expect(value.type == *contract.type && !value.view, expr.at,
+        expect(value.type == *contract.type && available_function_value(value), expr.at,
                "seed needs a function value with the declared signature");
         return;
       }
@@ -2684,8 +2692,10 @@ class BodyExtraction {
           (body_.input_placements.contains(owner) || handed_invocation_owner(owner));
       const bool abstract_loan = method_ && !method_->source->c_linkage &&
           abstract_loan_formal(parameter, mode, type) && owner_placement(owner) == OwnerPlacement::region;
+      const bool lexical_function = method_ && ordinary_loan_callable(*method_) &&
+          parameter.owner.empty() && fixed_function_value(type);
       const bool value_input = method_ && method_->source->c_linkage ? scalar_type(type)
-          : declarations().bits_payload(type) || declarations().selector_abstraction(type);
+          : declarations().bits_payload(type) || declarations().selector_abstraction(type) || lexical_function;
       if (materialized_exception(type) && mode != ArgumentMode::owning_exception)
         expect(method_ && !method_->source->c_linkage && method_->here.empty() && const_input_owner(owner) &&
                ordinary_loan(declarations(), parameter, mode, type),
@@ -3284,6 +3294,11 @@ class BodyExtraction {
 
     const CheckedOperation &ordinary_operand(const Expression &source, OperandUse use = OperandUse::expression,
                                              const Type *context = nullptr) {
+      if (context && fixed_function_value(*context)) {
+        const auto &argument = ungrouped_expression(source);
+        if (argument.kind == Kind::name && !visible_local(argument.text))
+          return function_value_source(source, *context);
+      }
       if (source.kind != Kind::symbol) return extract(source, false, false, use, context);
       require_executable_expression(source, use);
       const auto id = selected_symbol(source);
@@ -3672,21 +3687,17 @@ class BodyExtraction {
       return op;
     }
 
-    CheckedOperation call_function_value(const Expression &expr) {
-      const auto &source = *expr.children.front();
-      expect(ungrouped_expression(source).kind == Kind::call && !expr.has_here_body(), expr.at,
-             "seed needs a fixed function value from an ordinary factory call");
-      const auto &value = extract(source);
-      CheckedOperation op;
-      op.function_value_operand = &source;
+    CheckedOperation bind_function_invocation(const Expression &expr, const CheckedOperation &value,
+                                              size_t first, CheckedOperation op) {
+      expect(!expr.has_here_body(), expr.at, "a function value call has no here supplier");
       op.argument_sources.emplace();
       if (value.type == Type::never) {
         op.type = Type::never;
         return op;
       }
-      expect(!value.view && fixed_function_value(value.type), source.at,
+      expect(available_function_value(value), expr.at,
              "seed needs a fixed function value with independent scalar inputs and a scalar or void result");
-      const auto operands = std::span(expr.children).subspan(1);
+      const auto operands = std::span(expr.children).subspan(first);
       expect(operands.size() == value.type.parameters.size() &&
              std::ranges::none_of(operands, [](const auto &arg) {
                return arg->kind == Kind::named_argument || arg->spread || arg->checked_ref_argument;
@@ -3696,6 +3707,13 @@ class BodyExtraction {
       bind_bits_result(op.type, op);
       prepare_independent_arguments(expr, value.type.parameters, op);
       return op;
+    }
+
+    CheckedOperation call_function_value(const Expression &expr) {
+      const auto &source = *expr.children.front();
+      CheckedOperation op;
+      op.function_value_operand = &source;
+      return bind_function_invocation(expr, extract(source), 1, std::move(op));
     }
 
     static bool guarded_full_scope(const Expression &expr) {
@@ -5318,9 +5336,18 @@ class BodyExtraction {
           op.argument_order.push_back(1);
         }
       }
-      if (!expr.preceding_operator)
+      if (!expr.preceding_operator) {
         if (const auto *local = std::get_if<LocalProcedure>(find(expr.text)))
           return call_local(expr, *local, region_receiver, deferred);
+        if (const auto *local = std::get_if<Local>(find(expr.text));
+            local && fixed_function_value(body_.instance.bindings.at(local->binding).type)) {
+          expect(!region_receiver && !deferred, expr.at, "seed needs an immediate lexical function value call");
+          const auto value = name(expr);
+          CheckedOperation invocation;
+          invocation.function_value_operand = CheckedOperation::LexicalFunctionValue{*value.binding, value.place};
+          return bind_function_invocation(expr, value, 0, std::move(invocation));
+        }
+      }
       if (!expr.preceding_operator && !visible_local(expr.text)) {
         if (const auto *formal = find_here(expr)) return invoke_here(expr, *formal, deferred);
         if (const auto primitive = names().intrinsic_operations.find(expr.text);
@@ -5541,7 +5568,8 @@ class BodyExtraction {
             : literal ? *literal
             : mode == ArgumentMode::owning_region ? region_source(source, target.parameters[i].target.get())
             : ordinary_operand(source, OperandUse::ordinary_argument,
-                               target.parameters[i].kind == Type::array ? &target.parameters[i] : nullptr);
+                               target.parameters[i].kind == Type::array || fixed_function_value(target.parameters[i])
+                                   ? &target.parameters[i] : nullptr);
         if (arg.type == Type::never) {
           ordinary_reference(parameters[i], source, arg);
           CheckedOperation prefix;
@@ -11532,6 +11560,18 @@ class BodyExtraction {
           continue;
         }
         if (!operation) {
+          if (methods->candidates.size() == 1) {
+            const auto &formal = extraction_.method(methods->candidates.front()).parameters[i];
+            if (fixed_function_value(formal)) {
+              const auto &input = ordinary_operand(argument, OperandUse::ordinary_argument, &formal);
+              call.arguments[written] = &input;
+              if (input.type == Type::never) {
+                call.arguments.resize(written + 1);
+                break;
+              }
+              continue;
+            }
+          }
           const Type *array_context = nullptr;
           const auto &site = ungrouped_expression(argument);
           if (static_array_site(site, static_array_element_head(site))) {
