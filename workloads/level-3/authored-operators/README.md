@@ -59,7 +59,7 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
     --run IndexedFormulas.cod "$stage/source-driver.a"
 ```
 
-Expect twenty lines containing `1`. The cost grammar uses the same parser to build its own expression type. Standalone declaration checking of the full numeric client still reports operand diagnostic 5 inside `with_source` at the call to `inspect`. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
+Expect twenty lines containing `1`. The full numeric client also passes `--check-declarations`. The cost grammar uses the same parser to build its own expression type. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
 
 [CheckExpressionBoundary.cod](CheckExpressionBoundary.cod) checks the writable exit loan independently of the generic parser. It receives the exit from `pcl.expression_exit` and passes it to `pcl.expression_end` alongside a source in another owner. Check it with `--check-declarations` and then `--run`. The run prints `1` at each owner width.
 
