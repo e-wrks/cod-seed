@@ -48,7 +48,7 @@ using "./../semantics/OperandChecking.cod" {
     prepared_product_argument, prepared_slice_product_argument, CallTargets, selected_arithmetic_call, erased_extent, fitted_extent, absent_target,
     source_array_loan, source_product_loan, source_sum_target, generic_member_loan, fixed_scalar_storage_type,
     raw_layout_use, raw_layout_alignment, raw_layout_counted, has_raw_array_layout, void_result, immutable_text_kind,
-    requires_regional_owner, action_receiver_loan, stored_action_loan, independent_value,
+    requires_regional_owner, action_receiver_loan, stored_action_loan, independent_value, nullable_ptr,
 };
 using "./../semantics/CaseSchemas.cod" {
     ConstructorCaseFacts, ConstructorCaseFact {
@@ -1719,11 +1719,49 @@ func prepare_action_receiver(nodes:const ExprNodes in S, revision:UInt64, facts:
     return true
 }
 
-func prepare_inferred_member_projection(members:const ConcreteMembers in L, plans:ObjectAggregateSites in P,
-    at:UInt64, receiver:UInt64, index:UInt64) -> bool where {const owner L, owner P} {
+func prepare_member_reference_projection(facts:const OperandFacts in F, layouts:const AggregateFacts in L,
+    products:const Products in L, interfaces:const ModuleInterfaces in I, published:UInt64,
+    plans:ObjectAggregateSites in P, graph_target:BackedLayout in G, at:UInt64, receiver:UInt64,
+    offset:UInt64, offset32:UInt64, offset64:UInt64, target:const DeclaredType in T, nullable:bool) -> bool
+    where {const owner F, const owner L, const owner I, owner P, owner G, const owner T} {
+    if (offset == no_node()) return false;
+    val words <- 0:UInt64;
+    if (target.kind == closed_product_binding()) {
+        if (target.identity >= products.size || !products[target.identity].complete ||
+            !read_fixed_extent_layout(facts, layouts, products, interfaces, published, at, graph_target)) return false;
+        (words <- products[target.identity].object_words):void
+    } else {
+        if (declared_c_layout(layouts, interfaces, published, target.defining_module, target.identity)) return false;
+        words <- object_extent(target, layouts, interfaces, published);
+        if (words == 0:UInt64 || words > 1152921504606846975:UInt64) return false;
+        graph_target.size32 <- words * 8:UInt64;
+        graph_target.size64 <- words * 8:UInt64;
+        read_record_layout(target, layouts, interfaces, published, graph_target):void
+    };
+    if (words == 0:UInt64 || words > 1152921504606846975:UInt64) return false;
+    plans[at] <- make ProjectStoredReference {
+        receiver <- receiver; owner_site <- facts[at].owner; offset <- offset;
+        extent <- words * 8:UInt64; nullable <- nullable;
+        offset32 <- offset32; offset64 <- offset64;
+        extent32 <- graph_target.size32; extent64 <- graph_target.size64
+    };
+    return true
+}
+
+func prepare_inferred_member_projection(facts:const OperandFacts in F, layouts:const AggregateFacts in L,
+    members:const ConcreteMembers in L, interfaces:const ModuleInterfaces in I, published:UInt64,
+    plans:ObjectAggregateSites in P, graph_target:BackedLayout in G, at:UInt64, receiver:UInt64, index:UInt64)
+    -> bool where {const owner F, const owner L, const owner I, owner P, owner G} {
     if (index >= members.field_count) return false;
     const ref field = members.fields[index];
     if (field.object_offset == no_node() || field.backed.size32 == 0:UInt64) return false;
+    if (facts[at].kind == source_product_loan() && facts[at].reception == nullable_ptr()) {
+        const ref target = make DeclaredType {
+            kind <- record_type(); defining_module <- facts[at].identity_module; identity <- facts[at].identity
+        };
+        return prepare_member_reference_projection(facts, layouts, members.products, interfaces, published,
+            plans, graph_target, at, receiver, field.object_offset, field.backed.offset32, field.backed.offset64, target, true)
+    };
     (plans[at] <- make ProjectRecordField {
         receiver <- receiver; offset <- field.object_offset; offset32 <- field.backed.offset32;
         offset64 <- field.backed.offset64; scalar_bytes <- field.backed.size32
@@ -2017,6 +2055,10 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
         };
         case cases[at] of {
             NoConstructorCase -> {
+                if (facts[at].kind == generic_member_loan() && facts[at].generic_operand == (GenericHereRecord:GenericOperand)) {
+                    if (!read_fixed_extent_layout(facts, layouts, products, interfaces, published, at, graph_target)) return at;
+                    (plans[at] <- make RetainRecordLoan { size32 <- graph_target.size32; size64 <- graph_target.size64 }):void
+                };
                 if (facts[at].kind == source_product_loan() && storage_locator_operand(facts, at) &&
                     (facts[at].generic_operand == (GenericHereRecord:GenericOperand) || case_pattern(nodes, used, at) == ReferenceCaseTarget ||
                      (product_loan_result(facts, at) && facts[at].selection == at &&
@@ -2030,7 +2072,8 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
                 if (facts[at].product_field != no_node()) {
                     if (!inspect_field_selection(nodes, revision, used, at, projection)) return at;
                     if (facts[projection.receiver].kind == generic_member_loan()) {
-                        if (!prepare_inferred_member_projection(members, plans, at, projection.receiver, facts[at].product_field)) return at
+                        if (!prepare_inferred_member_projection(facts, layouts, members, interfaces, published,
+                            plans, graph_target, at, projection.receiver, facts[at].product_field)) return at
                     } else {
                         argument_type.kind <- record_type();
                         argument_type.defining_module <- facts[projection.receiver].identity_module;
@@ -2344,28 +2387,10 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
                     receiver <- receiver; offset32 <- offset32; offset64 <- offset64
                 }):void
             };
-            ProductMemberRecordField { val receiver <-, val owner_site <-, val offset <-, val target <-,
+            ProductMemberRecordField { val receiver <-, val offset <-, val target <-,
                 val offset32 <-, val offset64 <-, val nullable <-, } -> {
-                if (offset == no_node()) return at;
-                if (target.kind == closed_product_binding()) {
-                    if (target.identity >= products.size || !products[target.identity].complete ||
-                        !read_fixed_extent_layout(facts, layouts, products, interfaces, published, at, graph_target)) return at;
-                    (words <- products[target.identity].object_words):void
-                } else {
-                    if (declared_c_layout(layouts, interfaces, published, target.defining_module, target.identity)) return at;
-                    words <- object_extent(target, layouts, interfaces, published);
-                    if (words == 0:UInt64 || words > 1152921504606846975:UInt64) return at;
-                    graph_target.size32 <- words * 8:UInt64;
-                    graph_target.size64 <- words * 8:UInt64;
-                    read_record_layout(target, layouts, interfaces, published, graph_target):void
-                };
-                if (words == 0:UInt64 || words > 1152921504606846975:UInt64) return at;
-                (plans[at] <- make ProjectStoredReference {
-                    receiver <- receiver; owner_site <- owner_site; offset <- offset;
-                    extent <- words * 8:UInt64; nullable <- nullable;
-                    offset32 <- offset32; offset64 <- offset64;
-                    extent32 <- graph_target.size32; extent64 <- graph_target.size64
-                }):void
+                if (!prepare_member_reference_projection(facts, layouts, products, interfaces, published,
+                    plans, graph_target, at, receiver, offset, offset32, offset64, target, nullable)) return at
             };
             StoredArrayField { val receiver <-, val owner_site <-, val record <-, val field <-, val nullable <-, } -> {
                 if (record.kind == named_region_schema()) {

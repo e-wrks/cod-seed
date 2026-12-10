@@ -36,7 +36,7 @@ using "./NameResolution.cod" { unsupported_parameter_default, prepared_parameter
     DefaultArgumentBinding { DefaultLiteral, DefaultCallTarget } };
 using "./../syntax/ParserStorage.cod" { callable_group_header, first_parameter_default };
 using "./../syntax/ParserStorage.cod" { collect_default_recipe, ParameterDefaultRecipe { UnrepresentedDefault } };
-using "./CaseSchemas.cod" { published_lexical_self_record, lookup_product_member_field, member_field_kind };
+using "./CaseSchemas.cod" { published_lexical_self_record, lookup_product_member_field, member_field_kind, nullable_record_member_field };
 using "./CaseSchemas.cod" { bundled_reuse_type, ConstructorCaseFact { LexicalProductRoot, FreshRegionalRoot } };
 using "containers/vector" { vector };
 using "./NameResolution.cod" { layout_nbytes_spelling, layout_alignment_spelling, shallow_spare_selector };
@@ -19560,9 +19560,9 @@ func check_action_call(nodes:const ExprNodes in N, names:const NameBindings in B
 }
 
 func prepare_generic_here_receivers(nodes:const ExprNodes in N, links:const NameWork in L, facts:OperandFacts in F,
-    interfaces:const ModuleInterfaces in I, arguments:const TypeKeys in M, owners:const PreparedGenericOwners in O,
+    interfaces:const ModuleInterfaces in I, members:const ConcreteMembers in M, owners:const PreparedGenericOwners in O,
     header:UInt64, first:UInt64, past:UInt64, argument_first:UInt64, arity:UInt64,
-    supplier:UInt64, first_receiver:UInt64, used:UInt64, revision:UInt64, module:UInt64) -> UInt8
+    supplier:UInt64, first_receiver:UInt64, used:UInt64, revision:UInt64, module:UInt64, published:UInt64) -> UInt8
     where {const owner N, const owner L, owner F, const owner I, const owner M, const owner O} {
     val entries <- case interfaces[header:InterfaceRow].payload of {
         RecipeHereFormal { val entries <-, } -> entries;
@@ -19575,43 +19575,52 @@ func prepare_generic_here_receivers(nodes:const ExprNodes in N, links:const Name
         name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
     };
     ref key = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
+    ref matched_past = make UInt64 { no_node() };
     val owner <- no_node();
     val role <- no_node();
     val kind <- 0:UInt8;
     val bytes <- 0:UInt64;
     val record <- false;
+    val product <- false;
+    val member <- no_node();
     val here_past <- header + 1:UInt64 + entries;
     for (row in header + 1:UInt64 .. here_past) {
         case interfaces[row:InterfaceRow].payload of {
             RecipeHereOffer { val mode <-, val owner_role <-, val readonly <-, } -> {
                 if (receiver >= supplier || mode != ReferenceFormal ||
                     inspect_sequence_entry(nodes, revision, used, receiver, entry) != HereReceiverSequence ||
-                    inspect_binding(nodes, revision, used, entry.item, binding) != BareBinding ||
-                    !scalar_generic_term(interfaces, first, past, row + 1:UInt64, arguments, argument_first, arity, key))
+                    inspect_binding(nodes, revision, used, entry.item, binding) != BareBinding)
                     return unsupported_generic_type();
+                if (!scalar_generic_term(interfaces, first, past, row + 1:UInt64, members.arguments, argument_first, arity, key)) {
+                    member <- selected_generic_member(interfaces, first, past, row + 1:UInt64,
+                        members.products, members.arrays, members.arguments, argument_first, arity, published, false, matched_past);
+                    if (member == no_node()) return unsupported_generic_type();
+                    (store_type_key(key, ConcreteProductType, 0:UInt8, 0:UInt8, module, member)):void
+                };
                 role <- generic_owner_row(interfaces, first, past, owner_role);
                 if (role == no_node()) return unproved_owner();
                 owner <- owners[role - first].site;
                 if (owner == no_node()) return unproved_owner();
-                record <- key.category == NonBitsNominal && key.type_kind == record_type();
+                record <- (key.category == NonBitsNominal || key.category == BitsNominal) && key.type_kind == record_type();
+                product <- key.category == ConcreteProductType;
                 kind <- if (key.category == ScalarType) { declared_scalar(key.type_kind) } else {
                     if (key.category == NonBitsNominal && key.type_kind == builtin_string() && readonly) { string_kind() }
-                    else { if (record) { source_product_loan() } else { 0:UInt8 } }
+                    else { if (record) { source_product_loan() } else { if (product) { generic_member_loan() } else { 0:UInt8 } } }
                 };
                 if (kind == 0:UInt8) return unsupported_generic_type();
-                bytes <- if (kind == string_kind() || record) { 8:UInt64 } else { graph_scalar_size(key.type_kind) };
+                bytes <- if (kind == string_kind() || record || product) { 8:UInt64 } else { graph_scalar_size(key.type_kind) };
                 if (bytes == 0:UInt64) return unsupported_generic_type();
                 set_fact(facts, receiver, kind, borrowed_ref(), owner, key.identity, 0:UInt8);
                 mark_storage_locator_operand(facts, receiver);
-                if (record) {
+                if (record || product) {
                     facts[receiver].selection <- receiver;
                     (facts[receiver].generic_operand <- GenericHereRecord:GenericOperand):void
                 };
-                if (kind != string_kind() && !record) {
+                if (kind != string_kind() && !record && !product) {
                     set_byte_place(facts, receiver, bytes == 1:UInt64);
                     set_region_scalar_bytes(facts, receiver, bytes)
                 };
-                facts[receiver].identity_module <- if (record && key.module == module) { 0:UInt64 } else { (key.module) };
+                facts[receiver].identity_module <- if (product || (record && key.module == module)) { 0:UInt64 } else { (key.module) };
                 facts[receiver].target_readonly <- if (readonly) { 1:UInt8 } else { 0:UInt8 };
                 (receiver <- links[receiver].next):void
             };
@@ -22353,8 +22362,8 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
             };
             if (generic_supplier_receivers(nodes, links, supplied_body, used, revision, supplied_receiver) == no_node())
                 return invalid_operand_tree();
-            diagnostic <- prepare_generic_here_receivers(nodes, links, facts, interfaces, arguments, owners, row,
-                first, past, argument_first, arity, supplied_body, supplied_receiver, used, revision, work.module);
+            diagnostic <- prepare_generic_here_receivers(nodes, links, facts, interfaces, members, owners, row,
+                first, past, argument_first, arity, supplied_body, supplied_receiver, used, revision, work.module, published);
             if (diagnostic != 0:UInt8) return diagnostic
         }
     };
@@ -25862,10 +25871,17 @@ func check_inferred_member_field(source:const SourceBytes in S, nodes:const Expr
     val field <- lookup_product_member_field(source, nodes, links, members.products, members.fields,
         module, spellings, spelling_used, interfaces, published, member, selection.field, used, revision);
     if (field == no_node()) return unknown_product_field();
+    const ref checked = members.fields[field];
+    if (nullable_record_member_field(members.fields, field)) {
+        set_fact(facts, at, source_product_loan(), nullable_ptr(), owner_site, checked.target.identity, 0:UInt8);
+        facts[at].identity_module <- if (checked.target.module == module) { 0:UInt64 } else { (checked.target.module) };
+        facts[at].target_readonly <- if (checked.readonly) { 1:UInt8 } else { (facts[receiver].target_readonly) };
+        (facts[at].product_field <- field):void;
+        return 0:UInt8
+    };
     val kind <- member_field_kind(members.arrays, members.fields, field);
     val scalar_type <- declared_scalar(kind);
     if (scalar_type == 0:UInt8) return unsupported_product_layout();
-    const ref checked = members.fields[field];
     set_fact(facts, at, scalar_type, borrowed_ref(), owner_site,
         if (brand_type(kind)) { checked.target.identity } else { 0:UInt64 }, 0:UInt8);
     if (checked.target.module != module) { (facts[at].identity_module <- checked.target.module):void };
@@ -27012,6 +27028,18 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                 };
                 _ -> {}
             }
+        };
+        val inferred_field <- facts[destination].product_field;
+        if (inferred_field < members.field_count && nullable_record_member_field(members.fields, inferred_field)) {
+            ref member_selection = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+            if (!inspect_field_selection(nodes, revision, used, destination, member_selection)) return invalid_operand_tree();
+            if (members.fields[inferred_field].fixed || facts[member_selection.receiver].target_readonly != 0:UInt8)
+                return expected_writable_place();
+            const ref member_target = make DeclaredType {
+                kind <- record_type(); identity <- facts[destination].identity; defining_module <- facts[destination].identity_module
+            };
+            return check_aggregate_pointer(nodes, facts, at, assignment.input, facts[destination].owner,
+                facts[destination].target_readonly, member_target)
         };
         if (facts[destination].kind == source_array_loan()) {
             if (bound_array_slot(nodes, names, links, facts, destination, at, used, revision) == no_node())
