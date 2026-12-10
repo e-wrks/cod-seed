@@ -110,7 +110,7 @@ export data GenericCallArgument {
 
 export data GenericBodyOperation =
     NoGenericOperation {} |
-    InvokeGenericHere { arguments:UInt64, } |
+    InvokeGenericHere { supplier:UInt64, arguments:UInt64, } |
     AllocateGenericProduct {
         slot:UInt64, words:UInt64, owner_role:UInt64, source_offset:UInt64,
         size32:UInt64, align32:UInt64, size64:UInt64, align64:UInt64,
@@ -201,6 +201,9 @@ export data GenericRecipeSite {
 }
 export array GenericRecipeSites[UInt64]:GenericRecipeSite;
 
+data BodySupplier { formal:UInt64, header:UInt64 }
+array BodySuppliers[UInt64]:BodySupplier;
+
 data BodyCursor {
     published:UInt64,
     type_interfaces_count:UInt64,
@@ -224,6 +227,8 @@ data BodyCursor {
     slots:UInt64,
     storage_role:UInt64,
     here_formal:UInt64,
+    supplier_count:UInt64,
+    ref suppliers:BodySuppliers,
     dependency_first:UInt64,
     dependency_past:UInt64,
 }
@@ -4485,12 +4490,21 @@ func finish_body_void_return(cursor:BodyCursor in C, operations:GenericBodyOpera
     return true
 }
 
+func body_supplier_index(ref cursor:const BodyCursor in C, formal:UInt64)
+    -> UInt64 where {const owner C} {
+    for (index in 0:UInt64 .. cursor.supplier_count) {
+        if (cursor.suppliers[index].formal == formal) return index
+    };
+    return no_node()
+}
+
 func finish_body_here_call(rows:const ModuleInterfaces in I, members:const ConcreteMembers in M, values:BodyValues in V,
     cursor:BodyCursor in C, operations:GenericBodyOperations in P, formal:UInt64, count:UInt64, input:BodyValue in B) -> bool
     where {const owner I, const owner M, owner V, owner C, owner P, owner B} {
     (cursor.may_use_incoming_policy <- true):void;
-    val header <- cursor.here_formal;
-    if (header == no_node() || rows[header:InterfaceRow].declaration != formal) return false;
+    val supplier <- body_supplier_index(cursor, formal);
+    if (supplier == no_node()) return false;
+    val header <- cursor.suppliers[supplier].header;
     val end <- case rows[header:InterfaceRow].payload of {
         RecipeHereFormal { val entries <-, val offers <-, } | offers == count -> header + 1:UInt64 + entries;
         _ -> no_node()
@@ -4507,7 +4521,7 @@ func finish_body_here_call(rows:const ModuleInterfaces in I, members:const Concr
     val start <- cursor.operations;
     if (cursor.emit_operations) {
         if (start >= operations.size || count >= operations.size - start) return false;
-        (operations[start] <- make InvokeGenericHere { arguments <- count }):void
+        (operations[start] <- make InvokeGenericHere { supplier <- supplier; arguments <- count }):void
     };
     ref place = make GenericPlace { slot <- no_node(); offset <- no_node();
         offset32 <- no_node(); offset64 <- no_node(); scalar_bytes <- 0:UInt64;
@@ -4992,7 +5006,7 @@ export data GenericBodyPlan {
     storage_role:UInt64,
     emit_operations:bool,
     fitted_result:bool,
-    has_here:bool,
+    supplier_count:UInt64,
     action_entry:bool,
     action_result:bool,
 }
@@ -5043,7 +5057,7 @@ func finish_action_receiver_plan(plan:GenericBodyPlan in P, operations:GenericBo
     plan.fields_past <- next;
     plan.storage_role <- no_node();
     plan.fitted_result <- false;
-    plan.has_here <- false;
+    plan.supplier_count <- 0:UInt64;
     plan.action_entry <- true;
     (plan.action_result <- action_result):void;
     return true
@@ -5259,11 +5273,12 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         mode <- ValueFormal; role <- no_node(); owner_formal <- no_node(); readonly <- false; can_rebind <- false; field_place <- false;
         slot <- no_node(); field <- no_node(); origin <- no_node(); managed_formal <- no_node(); lexical_fields <- false; raw_target <- (NotRaw:RawBodyTarget); layout_owner <- false; placement_owner <- false
     });
+    ref suppliers = make BodySuppliers(body - first, make BodySupplier { formal <- no_node(); header <- no_node() });
     ref cursor = make BodyCursor {
         published <- published; type_interfaces_count <- type_count; local_module <- local_module; first <- first; next <- body; past <- past; argument_first <- argument_first; arity <- arity; local_recipe <- local_recipe; values <- 0:UInt64; formals <- 0:UInt64; allocation <- no_node();
         may_use_incoming_policy <- false; array_read_closed <- true; array_read_bounds <- false;
         normal <- true; emit_operations <- plan.emit_operations; operations <- operation_start; slots <- 0:UInt64;
-        storage_role <- no_node(); here_formal <- no_node(); dependency_first <- dependency_first; dependency_past <- dependency_past;
+        storage_role <- no_node(); here_formal <- no_node(); supplier_count <- 0:UInt64; suppliers = suppliers; dependency_first <- dependency_first; dependency_past <- dependency_past;
         function_form <- first != 0:UInt64 && (case rows[(first - 1:UInt64):InterfaceRow].payload of {
             GenericCallable { val function_form <-, } -> function_form;
             _ -> false
@@ -5282,8 +5297,10 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
     for (row in first .. body) {
         case rows[row:InterfaceRow].payload of {
             RecipeHereFormal -> {
-                if (cursor.here_formal != no_node()) return false;
-                (cursor.here_formal <- row):void
+                if (cursor.supplier_count == 0:UInt64) { (cursor.here_formal <- row):void };
+                cursor.suppliers[cursor.supplier_count].formal <- rows[row:InterfaceRow].declaration;
+                cursor.suppliers[cursor.supplier_count].header <- row;
+                (cursor.supplier_count <- cursor.supplier_count + 1:UInt64):void
             };
             RecipeResult { val mode <-, val owner_role <-, val readonly <-, } -> {
                 if (result.category != UnknownType) return false;
@@ -5386,7 +5403,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         }
     };
     plan.fitted_result <- result.raw_target == (FittedArray:RawBodyTarget) || result.raw_target == (FittedFixed:RawBodyTarget);
-    plan.has_here <- cursor.here_formal != no_node();
+    plan.supplier_count <- cursor.supplier_count;
     plan.action_entry <- false;
     (plan.action_result <- false):void;
     plan.placements <- placements;

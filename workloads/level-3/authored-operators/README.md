@@ -55,3 +55,12 @@ build/bin/cod-booter --run workloads/level-3/authored-operators/CheckTypedConstr
 ```
 
 The hosted command prints `2325` twice. The decimal combination `23` comes from the two children, and `25` records the operator span `[2,5)`. The two runs use 32-bit and 64-bit owner widths.
+
+## Typed term and binary suppliers
+
+[CheckTypedSuppliers.cod](CheckTypedSuppliers.cod) selects an imported generic operation and passes a term supplier and a binary supplier as positional arguments. The operation calls the term supplier twice with the same run and different result places, then combines the two terms. The caller reads `2325` at both widths after the run closes. The separate nested call with identical supplier signatures prints `12321` at each width. It checks that the outer and inner calls invoke the correct lexical suppliers and their captured digits.
+
+```sh
+build/bin/cod-booter --check-declarations workloads/level-3/authored-operators/CheckTypedSuppliers.cod
+build/bin/cod-booter --run workloads/level-3/authored-operators/CheckTypedSuppliers.cod
+```

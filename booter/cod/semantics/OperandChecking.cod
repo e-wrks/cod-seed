@@ -127,7 +127,7 @@ using "./../syntax/ParserStorage.cod" CallableSyntax { ModuleCallable, ModuleCal
 using "./../syntax/ParserStorage.cod" LocalMode { ValueLocal, ReferenceLocal, PointerLocal, ExceptionLocal, RawPointerLocal };
 using "./../syntax/ParserStorage.cod" TextLiteralSyntax { NulFreeLiteral };
 using "./../syntax/ParserStorage.cod" { DirectInvocationSyntax { DirectInvocationReady }, HereSites,
-    inspect_here_invocation, inspect_here_actual, NamedArgumentSites, inspect_named_argument, NodeId,
+    inspect_here_invocation, inspect_here_actual, here_supply_first_node, NamedArgumentSites, inspect_named_argument, NodeId,
     HereSyntax { HereReady }, ExprPayload { HereInvocation, HereSupply, NamedArgument, ContinueValue, ContinueVoid } };
 using "./../SourceStorage.cod" SourceBytes;
 using "./../syntax/ParserStorage.cod" AstSlot { Vacant, Occupied };
@@ -14557,7 +14557,7 @@ proc check_case(source:const SourceBytes in S, nodes:const ExprNodes in N, names
             context <- enter_case_context(facts, outer, expression);
             if (!check_operand_range(source, nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local_interfaces, local_count, owners, fields,
                 views, members, schemas, cases, demand, generic, call_targets, report, recovery, alternatives,
-                                     cursor, item, used, revision, context, no_node())) return false;
+                                     cursor, item, used, revision, context, no_node(), no_node())) return false;
             diagnostic <- finish_case_arm(nodes, names, links, facts, coverage, at, expression, member, borrowed, used, revision, arm, mode);
             if (diagnostic != 0:UInt8) return operand_problem(report, at, diagnostic);
             diagnostic <- merge_case_breaks(nodes, names, facts, last_exit, at, arm.guard,
@@ -14573,7 +14573,7 @@ proc check_case(source:const SourceBytes in S, nodes:const ExprNodes in N, names
             context <- enter_case_context(facts, outer, item);
             if (!check_operand_range(source, nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local_interfaces, local_count, owners, fields,
                 views, members, schemas, cases, demand, generic, call_targets, report, recovery, alternatives,
-                                     cursor, item, used, revision, context, no_node())) return false;
+                                     cursor, item, used, revision, context, no_node(), no_node())) return false;
             diagnostic <- merge_case_breaks(nodes, names, facts, last_exit, at, expression, reached, used, revision);
             if (reached) {
                 if (facts[expression].kind == never_result()) {
@@ -18145,6 +18145,7 @@ data GenericCallSignature {
     second_formal:UInt64,
     third_formal:UInt64,
     here_formal:UInt64,
+    here_count:UInt64,
     result:UInt64,
     null_return:UInt64,
     body:UInt64,
@@ -18204,6 +18205,7 @@ data GenericCallWork {
     const ref requests:GenericBodyRequests,
     const ref owners:GenericOwnerMappings,
     const ref inherited:InheritedClaimChoices,
+    const ref deferred_here:DeferredHereSites,
     module:UInt64,
     calls:UInt64,
     bindings:UInt64,
@@ -18211,6 +18213,18 @@ data GenericCallWork {
     field_capacity:UInt64,
     lexical_fields:bool,
     regional_roles:bool,
+}
+
+data DeferredHereSite { supplier:UInt64, count:UInt64 }
+array DeferredHereSites[UInt64]:DeferredHereSite;
+
+func positional_generic_supplier(views:const SuppliedViews in H, at:UInt64) -> UInt64 where {const owner H} {
+    if (at >= views.size) return no_node();
+    return case views[at] of {
+        OrdinaryHereBody { val call <-, } | call > at && call < views.size &&
+            (case views[call] of { BoundGenericCall -> true; _ -> false }) -> call;
+        _ -> no_node()
+    }
 }
 
 func retain_generic_body(interfaces:const ModuleInterfaces in I, owners:const PreparedGenericOwners in O,
@@ -18365,8 +18379,8 @@ func read_generic_signature(interfaces:const ModuleInterfaces in I, header:UInt6
                 (signature.formal_count <- signature.formal_count + 1:UInt64):void
             };
             RecipeHereFormal -> {
-                if (signature.here_formal != no_node()) return false;
-                (signature.here_formal <- row):void
+                if (signature.here_count == 0:UInt64) { (signature.here_formal <- row):void };
+                (signature.here_count <- signature.here_count + 1:UInt64):void
             };
             RecipeResult -> {
                 if (signature.result != no_node()) return false;
@@ -19541,14 +19555,9 @@ func check_action_call(nodes:const ExprNodes in N, names:const NameBindings in B
 
 func prepare_generic_here_receivers(nodes:const ExprNodes in N, links:const NameWork in L, facts:OperandFacts in F,
     interfaces:const ModuleInterfaces in I, arguments:const TypeKeys in M, owners:const PreparedGenericOwners in O,
-    signature:const GenericCallSignature in H, first:UInt64, past:UInt64, argument_first:UInt64, arity:UInt64,
-    at:UInt64, supplier:UInt64, first_receiver:UInt64, used:UInt64, revision:UInt64, module:UInt64) -> UInt8
-    where {const owner N, const owner L, owner F, const owner I, const owner M, const owner O, const owner H} {
-    if (supplier == no_node() || signature.here_formal == no_node()) {
-        return if (supplier == no_node() && signature.here_formal == no_node()) { 0:UInt8 }
-            else { unsupported_generic_type() }
-    };
-    val header <- signature.here_formal;
+    header:UInt64, first:UInt64, past:UInt64, argument_first:UInt64, arity:UInt64,
+    supplier:UInt64, first_receiver:UInt64, used:UInt64, revision:UInt64, module:UInt64) -> UInt8
+    where {const owner N, const owner L, owner F, const owner I, const owner M, const owner O} {
     val entries <- case interfaces[header:InterfaceRow].payload of {
         RecipeHereFormal { val entries <-, } -> entries;
         _ -> no_node()
@@ -19569,7 +19578,7 @@ func prepare_generic_here_receivers(nodes:const ExprNodes in N, links:const Name
     for (row in header + 1:UInt64 .. here_past) {
         case interfaces[row:InterfaceRow].payload of {
             RecipeHereOffer { val mode <-, val owner_role <-, val readonly <-, } -> {
-                if (receiver <= at || receiver >= supplier || mode != ReferenceFormal ||
+                if (receiver >= supplier || mode != ReferenceFormal ||
                     inspect_sequence_entry(nodes, revision, used, receiver, entry) != HereReceiverSequence ||
                     inspect_binding(nodes, revision, used, entry.item, binding) != BareBinding ||
                     !scalar_generic_term(interfaces, first, past, row + 1:UInt64, arguments, argument_first, arity, key))
@@ -20080,11 +20089,11 @@ func supplied_receiver_access(rows:const ModuleInterfaces in I, header:UInt64, s
     where {const owner I, owner E} {
     ref signature = make GenericCallSignature {
         count <- 0:UInt64; formal_count <- 0:UInt64; first_formal <- no_node(); second_formal <- no_node();
-        third_formal <- no_node(); here_formal <- no_node(); result <- no_node(); null_return <- no_node();
+        third_formal <- no_node(); here_formal <- no_node(); here_count <- 0:UInt64; result <- no_node(); null_return <- no_node();
         body <- no_node(); exit <- UnprovedMethodBody; function_form <- false
     };
     if (!generic_call_signature(rows, header, signature_past, signature)) return 3:UInt8;
-    if (signature.here_formal == no_node() || signature.formal_count != 1:UInt64) return 0:UInt8;
+    if (signature.here_count != 1:UInt64 || signature.formal_count != 1:UInt64) return 0:UInt8;
     if (!(case rows[signature.here_formal:InterfaceRow].payload of {
         RecipeHereFormal { val offers <-, } -> offers == offer_count;
         _ -> false
@@ -20380,7 +20389,7 @@ func select_scalar_generic_method(nodes:const ExprNodes in N, links:const NameWo
     ref binders = make ScalarGenericBinders(count, no_node());
     ref signature = make GenericCallSignature {
         count <- 0:UInt64; formal_count <- 0:UInt64; first_formal <- no_node(); second_formal <- no_node();
-        third_formal <- no_node(); here_formal <- no_node(); result <- no_node(); null_return <- no_node();
+        third_formal <- no_node(); here_formal <- no_node(); here_count <- 0:UInt64; result <- no_node(); null_return <- no_node();
         body <- no_node(); exit <- UnprovedMethodBody; function_form <- false
     };
     val method <- head;
@@ -20400,6 +20409,7 @@ func select_scalar_generic_method(nodes:const ExprNodes in N, links:const NameWo
         past <- method + 1:UInt64 + span;
         signature.formal_count <- 0:UInt64;
         signature.here_formal <- no_node();
+        signature.here_count <- 0:UInt64;
         signature.result <- no_node();
         signature.null_return <- no_node();
         signature.body <- no_node();
@@ -22075,6 +22085,19 @@ func all_generic_methods_take_action(rows:const ModuleInterfaces in I, header:UI
     return false
 }
 
+func skip_written_generic_suppliers(nodes:const ExprNodes in N, links:const NameWork in L,
+    ref argument:UInt64 in A, used:UInt64, revision:UInt64) -> UInt64
+    where {const owner N, const owner L, owner A} {
+    val operand <- no_node();
+    for (count in 0:UInt64 .. used) {
+        if (argument == no_node()) return count;
+        operand <- ordinary_argument_value(nodes, used, revision, argument);
+        if (here_supply_first_node(nodes, operand) == no_node()) return count;
+        (argument <- links[argument].next):void
+    };
+    return no_node()
+}
+
 func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     selected:const SelectedExports in E, facts:OperandFacts in F, interfaces:const ModuleInterfaces in I, contracts:const ModuleInterfaces in C,
     contract_count:UInt64, local_interfaces:const ModuleInterfaces in J, local_count:UInt64,
@@ -22087,6 +22110,9 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     const ref arguments = members.arguments;
     ref argument = make UInt64 { no_node() };
     if (!first_sequence_entry(nodes, revision, used, tail, ArgumentSequence, argument)) return wrong_argument_count();
+    val first_written <- argument;
+    val written_supplier_count <- skip_written_generic_suppliers(nodes, links, argument, used, revision);
+    if (written_supplier_count == no_node()) return invalid_operand_tree();
     if (argument == no_node()) return wrong_argument_count();
     val first_argument <- argument;
     val first_actual <- ordinary_argument_value(nodes, used, revision, argument);
@@ -22100,7 +22126,8 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
             named_action_family(nodes, names, selected, contracts, contract_count, first_actual, used, revision) !=
                 (no_node()):InterfaceRow) &&
             all_generic_methods_take_action(interfaces, header, published))) {
-        if (supplier != no_node() || invocation_argument_order(nodes, links, used, at) != FormalArgumentOrder)
+        if (supplier != no_node() || written_supplier_count != 0:UInt64 ||
+            invocation_argument_order(nodes, links, used, at) != FormalArgumentOrder)
             return unsupported_generic_type();
         ref selected_method = make SelectedGenericMethod {
             method <- no_node(); arguments <- no_node(); arity <- 0:UInt64;
@@ -22133,7 +22160,7 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
         val action_past <- action_first + interfaces[selected_method.method:InterfaceRow].entry_count;
         ref selected_signature = make GenericCallSignature {
             count <- 0:UInt64; formal_count <- 0:UInt64; first_formal <- no_node(); second_formal <- no_node(); third_formal <- no_node();
-            here_formal <- no_node(); result <- no_node(); null_return <- no_node(); body <- no_node(); exit <- UnprovedMethodBody; function_form <- false
+            here_formal <- no_node(); here_count <- 0:UInt64; result <- no_node(); null_return <- no_node(); body <- no_node(); exit <- UnprovedMethodBody; function_form <- false
         };
         if (!generic_call_signature(interfaces, selected_method.method, action_past, selected_signature))
             return unsupported_generic_type();
@@ -22209,10 +22236,12 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     val first <- method + 1:UInt64;
     val past <- first + interfaces[method:InterfaceRow].entry_count;
     ref signature = make GenericCallSignature {
-        count <- 0:UInt64; formal_count <- 0:UInt64; first_formal <- no_node(); second_formal <- no_node(); third_formal <- no_node(); here_formal <- no_node();
+        count <- 0:UInt64; formal_count <- 0:UInt64; first_formal <- no_node(); second_formal <- no_node(); third_formal <- no_node(); here_formal <- no_node(); here_count <- 0:UInt64;
         result <- no_node(); null_return <- no_node(); body <- no_node(); exit <- UnprovedMethodBody; function_form <- false
     };
     if (!generic_call_signature(interfaces, method, past, signature)) return unsupported_generic_type();
+    val supplier_count <- written_supplier_count + (if (supplier == no_node()) { 0:UInt64 } else { 1:UInt64 });
+    if (signature.here_count != supplier_count) return wrong_argument_count();
     if (!has_receiver) {
         if (bound != no_node()) return unsupported_generic_type();
         val inference <- infer_value_type_arguments(nodes, links, facts, interfaces, members, first, past,
@@ -22301,9 +22330,28 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     };
     if (argument != no_node()) return wrong_argument_count();
     if (abrupt) { set_result(facts, at, never_result()); return 0:UInt8 };
-    diagnostic <- prepare_generic_here_receivers(nodes, links, facts, interfaces, arguments, owners, signature,
-        first, past, argument_first, arity, at, supplier, first_receiver, used, revision, work.module);
-    if (diagnostic != 0:UInt8) return diagnostic;
+    val written_supplier <- first_written;
+    val trailing_supplier <- supplier;
+    val supplied_body <- no_node();
+    ref supplied_receiver = make UInt64 { no_node() };
+    for (row in first .. past) {
+        if (case interfaces[row:InterfaceRow].payload of { RecipeHereFormal -> true; _ -> false }) {
+            if (written_supplier_count != 0:UInt64 && row >= signature.first_formal) return wrong_argument_count();
+            if (trailing_supplier != no_node()) {
+                supplied_body <- trailing_supplier;
+                (trailing_supplier <- no_node()):void
+            } else {
+                if (written_supplier == first_argument || written_supplier == no_node()) return invalid_operand_tree();
+                supplied_body <- ordinary_argument_value(nodes, used, revision, written_supplier);
+                (written_supplier <- links[written_supplier].next):void
+            };
+            if (generic_supplier_receivers(nodes, links, supplied_body, used, revision, supplied_receiver) == no_node())
+                return invalid_operand_tree();
+            diagnostic <- prepare_generic_here_receivers(nodes, links, facts, interfaces, arguments, owners, row,
+                first, past, argument_first, arity, supplied_body, supplied_receiver, used, revision, work.module);
+            if (diagnostic != 0:UInt8) return diagnostic
+        }
+    };
     if (object) { (facts[at].generic_operand <- (GenericInvocation:GenericOperand)):void };
     diagnostic <- apply_generic_result(names, links, facts, interfaces, contracts, contract_count, local_interfaces, local_count,
         members, schemas, owners, at, first, past, signature, argument_first, arity, first_argument, object, local, work);
@@ -22778,7 +22826,7 @@ func stage_selected_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64
     val first <- method + 1:UInt64;
     val past <- first + rows[method:InterfaceRow].entry_count;
     ref signature = make GenericCallSignature {
-        count <- 0:UInt64; formal_count <- 0:UInt64; first_formal <- no_node(); second_formal <- no_node(); third_formal <- no_node(); here_formal <- no_node();
+        count <- 0:UInt64; formal_count <- 0:UInt64; first_formal <- no_node(); second_formal <- no_node(); third_formal <- no_node(); here_formal <- no_node(); here_count <- 0:UInt64;
         result <- no_node(); null_return <- no_node(); body <- no_node(); exit <- UnprovedMethodBody; function_form <- false
     };
     if (!generic_call_signature(rows, method, past, signature) ||
@@ -23171,7 +23219,7 @@ func complete_generic_bodies(rows:const ModuleInterfaces in I, published:UInt64,
     ref plan = make GenericBodyPlan {
         allocation <- no_node(); may_use_incoming_policy <- true; array_read_completion <- NoArrayRead; first_operation <- 0:UInt64; past_operation <- 0:UInt64;
         formals <- 0:UInt64; slots <- 0:UInt64; placements <- 0:UInt64; fields_past <- 0:UInt64; storage_role <- no_node();
-        emit_operations <- false; fitted_result <- false; has_here <- false; action_entry <- false; action_result <- false
+        emit_operations <- false; fitted_result <- false; supplier_count <- 0:UInt64; action_entry <- false; action_result <- false
     };
     for (position in 0:UInt64 .. ordered) {
         site <- order[position];
@@ -23314,7 +23362,7 @@ proc finish_object_generic_calls(nodes:const ExprNodes in N, names:const NameBin
         };
         body <- make GenericBodyPlan {
             allocation <- no_node(); may_use_incoming_policy <- true; array_read_completion <- NoArrayRead; first_operation <- 0:UInt64; past_operation <- 0:UInt64;
-            formals <- 0:UInt64; slots <- 0:UInt64; placements <- 0:UInt64; fields_past <- 0:UInt64; storage_role <- no_node(); emit_operations <- true; fitted_result <- false; has_here <- false; action_entry <- false; action_result <- false
+            formals <- 0:UInt64; slots <- 0:UInt64; placements <- 0:UInt64; fields_past <- 0:UInt64; storage_role <- no_node(); emit_operations <- true; fitted_result <- false; supplier_count <- 0:UInt64; action_entry <- false; action_result <- false
         };
         valid <- false
     }) in P;
@@ -23388,7 +23436,7 @@ func complete_object_generic_bodies(rows:const ModuleInterfaces in I, published:
     -> void where {const owner I, const owner J, const owner L, const owner M, const owner Q, const owner S, const owner K, owner D, const owner G, owner P} {
     ref completed = make GenericBodyPlan {
         allocation <- no_node(); may_use_incoming_policy <- true; array_read_completion <- NoArrayRead; first_operation <- 0:UInt64; past_operation <- 0:UInt64;
-        formals <- 0:UInt64; slots <- 0:UInt64; placements <- 0:UInt64; fields_past <- 0:UInt64; storage_role <- no_node(); emit_operations <- true; fitted_result <- false; has_here <- false; action_entry <- false; action_result <- false
+        formals <- 0:UInt64; slots <- 0:UInt64; placements <- 0:UInt64; fields_past <- 0:UInt64; storage_role <- no_node(); emit_operations <- true; fitted_result <- false; supplier_count <- 0:UInt64; action_entry <- false; action_result <- false
     };
     val request <- no_node();
     val ready <- false;
@@ -23442,7 +23490,7 @@ func complete_object_generic_bodies(rows:const ModuleInterfaces in I, published:
                     bodies[group].body.past_operation <- completed.past_operation;
                     bodies[group].body.formals <- completed.formals;
                     bodies[group].body.fitted_result <- completed.fitted_result;
-                    bodies[group].body.has_here <- completed.has_here;
+                    bodies[group].body.supplier_count <- completed.supplier_count;
                     bodies[group].body.action_entry <- completed.action_entry;
                     bodies[group].body.action_result <- completed.action_result;
                     bodies[group].body.placements <- completed.placements;
@@ -27604,7 +27652,7 @@ proc finish_inferred_return_patterns(source:const SourceBytes in S, nodes:const 
             } else { branch.consequent };
             if (!check_operand_range(source, nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local_interfaces, local_count, owners, fields,
                 views, members, schemas, cases, demand, generic, call_targets, report, recovery, alternatives, test + 1:UInt64,
-                last + 1:UInt64, used, revision, facts[test].case_context, scope)) return false;
+                last + 1:UInt64, used, revision, facts[test].case_context, scope, no_node())) return false;
             if (!finish_pending_block(nodes, links, facts, branch.consequent, used, revision))
                 return operand_problem(report, test, invalid_operand_tree());
             facts[conditional].kind <- 0:UInt8;
@@ -27821,7 +27869,7 @@ proc check_operand_range(source:const SourceBytes in S, nodes:const ExprNodes in
                          ref var call_targets:CallTargets in F, report:OperandCheckResult in R, recovery:ReturnRecovery in R,
                 ref var alternatives:ConstructorAlternatives in R,
                          first:UInt64, past:UInt64, used:UInt64,
-                             revision:UInt64, context:UInt64, sealed_scope:UInt64) -> bool
+                             revision:UInt64, context:UInt64, sealed_scope:UInt64, entered_supplier:UInt64) -> bool
     where {const owner S, const owner N, const owner B, owner L, const owner E, owner F, const owner I, const owner J,
         owner O, const owner X, const owner H, owner M, const owner A, const owner C, const owner D, owner Q, owner R} {
     val at <- first;
@@ -27837,6 +27885,11 @@ proc check_operand_range(source:const SourceBytes in S, nodes:const ExprNodes in
     ref outstanding = make bool { false };
     ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
     ref recovery_sites = make ReturnRecoverySites(0:UInt64, make UnplannedReturn {});
+    const ref deferred_here = generic.deferred_here;
+    ref argument = make UInt64 { no_node() };
+    val supplier_arguments <- no_node();
+    val supplier <- no_node();
+    val supplier_start <- no_node();
     for (unused in first .. past) {
         if (at == rejected_definition) {
             at <- rejected_definition + 1:UInt64;
@@ -27844,6 +27897,12 @@ proc check_operand_range(source:const SourceBytes in S, nodes:const ExprNodes in
             (enclosing_case <- no_node()):void
         };
         if (at == past) return true;
+        if (at < deferred_here.size && deferred_here[at].supplier != no_node() &&
+            deferred_here[at].supplier != entered_supplier) {
+            if (deferred_here[at].supplier >= past) return operand_problem(report, at, invalid_operand_tree());
+            at <- deferred_here[at].supplier + 1:UInt64;
+            if (at == past) return true
+        };
         if (!names[at].object_body_deferred && needs_body_check(demand, at)) {
             full <- recovery.maximum != 0:UInt64 && recovery.rejected >= recovery.maximum;
             blocked <- rejected_definition != no_node() &&
@@ -27880,6 +27939,27 @@ proc check_operand_range(source:const SourceBytes in S, nodes:const ExprNodes in
                     if (diagnostic == 0:UInt8 && !facts[at].pending_forwarding &&
                         !raw_operand_use_is_valid(nodes, links, facts, at, used, revision)) {
                         (diagnostic <- raw_place_use_required()):void
+                    };
+                    if (diagnostic == 0:UInt8 && at < deferred_here.size && deferred_here[at].count != 0:UInt64) {
+                        supplier_arguments <- case views[at] of { BoundGenericCall { val arguments <-, } -> arguments; _ -> no_node() };
+                        if (!first_sequence_entry(nodes, revision, used, supplier_arguments, ArgumentSequence, argument))
+                            return operand_problem(report, at, invalid_operand_tree());
+                        for (unused in 0:UInt64 .. deferred_here[at].count) {
+                            if (argument == no_node()) return operand_problem(report, at, invalid_operand_tree());
+                            supplier <- ordinary_argument_value(nodes, used, revision, argument);
+                            if (positional_generic_supplier(views, supplier) != at)
+                                return operand_problem(report, argument, wrong_argument_count());
+                            supplier_start <- here_supply_first_node(nodes, supplier);
+                            if (supplier_start >= supplier || deferred_here[supplier_start].supplier != supplier)
+                                return operand_problem(report, supplier, invalid_operand_tree());
+                            if (!check_operand_range(source, nodes, names, links, selected, facts, interfaces,
+                                published, spellings, spelling_used, local_interfaces, local_count, owners, fields,
+                                views, members, schemas, cases, demand, generic, call_targets, report, recovery,
+                                alternatives, supplier_start, supplier + 1:UInt64, used, revision, context, sealed_scope, supplier))
+                                return false;
+                            if (recovery.budget_stopped) return true;
+                            (argument <- links[argument].next):void
+                        };
                     };
                     if (diagnostic != 0:UInt8) {
                         failed_body <- if (recovery.maximum != 0:UInt64 && context == no_node() &&
@@ -28795,7 +28875,9 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     } else {};
     val fixed_signature <- false;
     val fixed_locator <- false;
+    val has_deferred_here <- false;
     for (at in 0:UInt64 .. tree.used) {
+        if (positional_generic_supplier(views, at) != no_node()) { (has_deferred_here <- true):void };
         fixed_signature <- has_fixed_value_signature(facts, at);
         (fixed_locator <- fixed_signature && storage_locator_operand(facts, at)):void;
         if (!fixed_signature) { set_fact(facts, at, 0:UInt8, 0:UInt8, no_node(), 0:UInt64, 0:UInt8) };
@@ -29028,8 +29110,20 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     ref selection = make CaseSites { subject <- no_node(); items <- no_node(); };
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
     ref void_result_clause = make UInt64 { no_node() };
+    const ref deferred_here = make DeferredHereSites(if (has_deferred_here) { tree.used } else { 0:UInt64 },
+        make DeferredHereSite { supplier <- no_node(); count <- 0:UInt64 });
+    val supplied_call <- no_node();
+    val start <- no_node();
     for (offset in 0:UInt64 .. tree.used) {
         at <- tree.used - 1:UInt64 - offset;
+        supplied_call <- if (has_deferred_here) { positional_generic_supplier(views, at) } else { no_node() };
+        if (supplied_call != no_node()) {
+            start <- here_supply_first_node(nodes, at);
+            if (start >= at || deferred_here[start].supplier != no_node())
+                return operand_problem(report, at, invalid_operand_tree());
+            deferred_here[start].supplier <- at;
+            (deferred_here[supplied_call].count <- deferred_here[supplied_call].count + 1:UInt64):void
+        };
         if (links[at].next < tree.used &&
             inspect_sequence_entry(nodes, tree.revision, tree.used, at, entry) == BlockSequence) {
             set_statement_operand(facts, entry.item, true);
@@ -29069,11 +29163,13 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     val owner_capacity <- if (generic_capacity + inherited_capacity == 0:UInt64) { 0:UInt64 } else { tree.used + inherited_capacity };
     ref mappings = make GenericOwnerMappings(owner_capacity, make GenericOwnerMapping { role <- no_node(); actual <- no_node() });
     const ref generic = make GenericCallWork {
-        requests = requests; owners = mappings; inherited = inherited; module <- module; calls <- 0:UInt64; bindings <- 0:UInt64; inherited_used <- 0:UInt64; field_capacity <- 0:UInt64; lexical_fields <- imported_field_requirements; regional_roles <- false
+        requests = requests; owners = mappings; inherited = inherited; deferred_here = deferred_here;
+        module <- module; calls <- 0:UInt64; bindings <- 0:UInt64; inherited_used <- 0:UInt64;
+        field_capacity <- 0:UInt64; lexical_fields <- imported_field_requirements; regional_roles <- false
     };
     val ready <- check_operand_range(source, nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local, local_count, owners, fields, views,
         members, schemas, cases, demand, generic, call_targets, report, recovery, alternatives,
-        0:UInt64, tree.used, tree.used, tree.revision, no_node(), no_node());
+        0:UInt64, tree.used, tree.used, tree.revision, no_node(), no_node(), no_node());
     if (recovery.rejected != 0:UInt64) {
         if (!ready) {
             recovery.operand_past <- report.node;
