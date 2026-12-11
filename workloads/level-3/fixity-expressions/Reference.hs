@@ -3,7 +3,7 @@ build-depends: base, bytestring, containers, megaparsec == 9.8.3, parser-combina
 -}
 module Main (main) where
 
-import Control.Applicative (many, (<|>))
+import Control.Applicative (empty, many, (<|>))
 import Control.Monad (void)
 import Control.Monad.Combinators.Expr (Operator (..), makeExprParser)
 import Data.ByteString.Char8 (ByteString)
@@ -19,9 +19,10 @@ import System.Environment (getArgs)
 import System.Exit (die)
 import Text.Megaparsec
     ( ErrorItem (..), ParseError (..), Parsec, eof, errorBundlePretty, getOffset
-    , hidden, label, notFollowedBy, runParser, satisfy, sepBy, single, takeWhileP, try, withRecovery
+    , hidden, label, notFollowedBy, runParser, satisfy, sepBy, single, takeWhile1P, takeWhileP, try, withRecovery
     )
 import Text.Megaparsec.Byte (string)
+import qualified Text.Megaparsec.Byte.Lexer as Lexer
 
 type Parser = Parsec Void ByteString
 
@@ -82,7 +83,9 @@ byte :: Char -> Parser Word8
 byte = single . fromIntegral . fromEnum
 
 horizontalSpace :: Parser ()
-horizontalSpace = void (takeWhileP Nothing (ascii (\c -> c == ' ' || c == '\t')))
+horizontalSpace = Lexer.space horizontal (Lexer.skipLineComment (Bytes.pack "#")) empty
+  where
+    horizontal = void (takeWhile1P Nothing (ascii (\c -> c == ' ' || c == '\t')))
 
 lexeme :: Parser a -> Parser a
 lexeme parser = parser <* horizontalSpace

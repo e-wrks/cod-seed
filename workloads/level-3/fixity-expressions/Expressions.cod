@@ -1,7 +1,7 @@
 using "pcl" {
     Diagnostic, ParseOutcome, ParseSession, SourceBytes, InfixTable, OperatorSpan,
-    ResultSlot, classify_operator, expression_arguments, expression_end, expression_exit, infix_expression, match_chunk,
-    parenthesized_expression, take_byte_run,
+    ResultSlot, classify_operator, expression_arguments, expression_end, expression_exit, infix_expression, line_trivia_end,
+    match_chunk, parenthesized_expression, skip_line_trivia, take_byte_run,
 };
 
 # Spans index the caller's original source revision.
@@ -81,14 +81,11 @@ proc binary_node(ref destination:ResultSlot[Expr] in N, op:UInt8, ref left:const
     (destination.node = node):void
 }
 
-export func horizontal_space(ref input:const SourceBytes in S, first:UInt64)
-    -> UInt64 where {const owner S} {
-    val byte <- 0:UInt8;
-    for (at in first .. input.size) {
-        byte <- input[at];
-        if (byte != 32:UInt8 && byte != 9:UInt8) return at
-    };
-    return input.size
+func horizontal(byte:UInt8) -> bool { return byte == 32:UInt8 || byte == 9:UInt8 }
+
+export func skip_cost_trivia(ref input:const SourceBytes in S, ref run:ParseSession in P)
+    -> void where {const owner S, const owner P} {
+    skip_line_trivia(horizontal, run, input, input.size, "#")
 }
 
 func lowercase(byte:UInt8) -> bool { return byte >= 97:UInt8 && byte <= 122:UInt8 }
@@ -117,7 +114,7 @@ proc collect_arguments(ref table:const InfixTable in G, ref input:const SourceBy
     return expression_arguments(
         (item, exit) => {{ parse_expression(table, input, run, issue, operator, item, exit) }},
         (argument) => {{ append_argument(draft, argument) }},
-        () => {{ (run.state.offset <- horizontal_space(input, run.state.offset)):void }},
+        () => {{ skip_cost_trivia(input, run) }},
         input, run, issue, output, "closing parenthesis")
 }
 
@@ -126,10 +123,10 @@ proc call_suffix(ref table:const InfixTable in G, ref input:const SourceBytes in
     ref output:ResultSlot[Expr] in N, first:UInt64, name_past:UInt64)
     -> void where {const owner G, const owner S, owner P, owner N} {
     const ref draft = make ArgumentDraft in N { first = null; last = null };
-    run.state.offset <- horizontal_space(input, run.state.offset);
+    skip_cost_trivia(input, run);
     if (!collect_arguments(table, input, run, issue, operator, output, draft)) return;
     val past <- run.state.offset;
-    run.state.offset <- horizontal_space(input, past);
+    skip_cost_trivia(input, run);
     const ref arguments = make Arguments in N { first = draft.first };
     const ref node = make Call in N { first <- first; past <- past; name_past <- name_past; arguments = arguments };
     (output.node = node):void
@@ -140,13 +137,13 @@ proc term(ref table:const InfixTable in G, ref input:const SourceBytes in S,
     ref output:ResultSlot[Expr] in N) -> void where {const owner G, const owner S, owner P, owner N} {
     val first <- run.state.offset;
     if (parenthesized_expression(
-        () => {{ (run.state.offset <- horizontal_space(input, run.state.offset)):void }},
+        () => {{ skip_cost_trivia(input, run) }},
         (draft, exit) => {{ parse_expression(table, input, run, issue, operator, draft, exit) }},
         (child, first, past, draft) => {{ group_node(draft, first, past, child) }},
         input, run, issue, output, "closing parenthesis")) return;
     if (!read_identifier(input, run, issue, "term")) return;
     val past <- run.state.offset;
-    run.state.offset <- horizontal_space(input, past);
+    skip_cost_trivia(input, run);
     if (match_chunk(run, input, "(")) {
         call_suffix(table, input, run, issue, operator, output, first, past);
         return
@@ -161,10 +158,12 @@ proc parse_expression(ref table:const InfixTable in G, ref input:const SourceByt
     infix_expression(
         (draft) => {{ term(table, input, run, issue, operator, draft) }},
         (token, operators) => {{
-            if (token.first < input.size) {
+            if (token.first < token.limit) {
                 token.past <- token.first + 1:UInt64;
-                token.next <- horizontal_space(input, token.past);
-                classify_operator(input, operators, token)
+                classify_operator(input, operators, token);
+                if (token.available) {
+                    (token.next <- line_trivia_end(horizontal, input, token.past, token.limit, "#")):void
+                }
             }
         }},
         (left, right, token, draft) => {{ binary_node(draft, input[token.first], left, right) }},
