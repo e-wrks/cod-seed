@@ -41,6 +41,8 @@ using "./NativeCommands.cod" { NativeCommand, DbmrSchemaIds, dbmr_open, dbmr_pub
 using "./NativeCommands.cod" { array_literal, array_literal_element, array_literal_text };
 using "./../semantics/GenericBodyChecking.cod" GenericBodyOperation { ReturnGenericStaticArray, GenericStaticArrayElement, GenericStaticArrayText };
 using "./../semantics/GenericBodyChecking.cod" GenericBodyOperation { GenericYieldArgument };
+using "./../semantics/GenericBodyChecking.cod" { GenericMemberCall,
+    GenericBodyOperation { GenericYieldMember, InvokeGenericMember } };
 using "./../syntax/ParserStorage.cod" { ArrayLiteralSites, inspect_array_brackets, syntax_past };
 using "./../semantics/NameResolution.cod" { builtin_f32, builtin_f64 };
 using "./../semantics/NameResolution.cod" { static_array_literal_binding, static_text_owner };
@@ -7867,7 +7869,7 @@ func lower_region_acquisition(nodes:const ExprNodes in N, names:const NameBindin
 }
 
 data GenericFrame {
-    base:UInt64, owners:UInt64, allocation_role:UInt64, allocation_controller:UInt64,
+    base:UInt64, owners:UInt64, owner_views:UInt64, allocation_role:UInt64, allocation_controller:UInt64,
     allocator:UInt64, copy_first:UInt64, supplier:UInt64, supplier_count:UInt64, action_destination:UInt64,
 }
 
@@ -8606,6 +8608,32 @@ func prepare_generic_call_argument(code:NativeCommands in C, plan:NativePlan in 
     return
 }
 
+func lower_generic_member(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    frame:const GenericFrame in F, call:const GenericMemberCall in M, target:UInt64) -> void
+    where {owner C, owner P, owner R, const owner F, const owner M} {
+    val owner_view <- no_node();
+    if (call.owner_formal != no_node()) {
+        if (frame.owner_views == no_node()) { plan.diagnostic <- invalid_native_module(); return };
+        (owner_view <- frame.owner_views + call.owner_formal):void
+    };
+    val completion <- if (call.result_words != 0:UInt64 || target == no_node()) { new_slot(plan) } else { target };
+    if (call.result_words != 0:UInt64) {
+        emit(code, plan, allocate_words(), target, call.result_words)
+    };
+    emit(code, plan, pass_argument(), frame.base + call.receiver, 0:UInt64);
+    if (owner_view != no_node()) { emit(code, plan, pass_argument(), owner_view, 0:UInt64) };
+    if (call.result_words != 0:UInt64) { emit(code, plan, pass_argument(), target, 0:UInt64) };
+    command(code, plan, invoke_function(), call.entry, completion, call_category(), call_site());
+    propagate_invocation_failure(code, plan, state, completion, no_node())
+}
+
+func prepare_generic_yield_member(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    frame:const GenericFrame in F, call:const GenericMemberCall in M, prepared:GenericPreparedArgument in B) -> void
+    where {owner C, owner P, owner R, const owner F, const owner M, owner B} {
+    prepared.word <- new_slot(plan);
+    lower_generic_member(code, plan, state, frame, call, prepared.word)
+}
+
 func lower_generic_family_call(operations:const GenericBodyOperations in O, code:NativeCommands in C,
     plan:NativePlan in P, state:LoweringState in R, frame:const GenericFrame in F,
     supplier_first:UInt64, first:UInt64, past:UInt64, callee:UInt64, target:UInt64, supplied:bool) -> void
@@ -8618,6 +8646,8 @@ func lower_generic_family_call(operations:const GenericBodyOperations in O, code
             GenericYieldArgument { val place <-, val position <-, } | supplied && position < prepared.size -> {
                 (prepared[position].word <- lower_generic_place(code, plan, state, frame, place)):void
             };
+            GenericYieldMember { val call <-, val position <-, } | supplied && position < prepared.size ->
+                prepare_generic_yield_member(code, plan, state, frame, call, prepared[position]);
             _ -> { plan.diagnostic <- invalid_native_module(); return }
         }
     };
@@ -8718,6 +8748,9 @@ func lower_generic_operations(operations:const GenericBodyOperations in O,
         if (at == past || !state.live || plan.diagnostic != 0:UInt8) return;
         next <- at + 1:UInt64;
         case operations[at] of {
+            InvokeGenericMember { val call <-, val result <-, } ->
+                lower_generic_member(code, plan, state, frame, call,
+                    if (result == no_node()) { no_node() } else { frame.base + result });
             InvokeGenericFamily { val callee <-, val arguments <-, val result <-, val suppliers <-, } -> {
                 if (suppliers > past - next || arguments > past - next - suppliers) { plan.diagnostic <- invalid_native_module(); return };
                 lower_generic_family_call(operations, code, plan, state, frame, next, next + suppliers, next + suppliers + arguments,
@@ -13302,17 +13335,18 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
     val allocates <- allocation_role != no_node();
     val placements <- bodies[selected].body.placements;
     val owner_base <- no_node();
+    val view_base <- no_node();
     val allocation_controller <- no_node();
     plan.slots <- base + slots;
     if (placements != 0:UInt64) {
-        if (formals > no_node() - plan.slots) {
+        if (formals > (no_node() - plan.slots) / 2:UInt64) {
             plan.diagnostic <- invalid_native_module();
             return
         };
         owner_base <- plan.slots;
-        (plan.slots <- plan.slots + formals):void
+        view_base <- owner_base + formals;
+        (plan.slots <- view_base + formals):void
     };
-    val view <- if (placements != 0:UInt64) { new_slot(plan) } else { no_node() };
     val allocator <- if (allocates) { new_slot(plan) } else { no_node() };
     val supplier_count <- bodies[selected].body.supplier_count;
     val supplier <- plan.slots;
@@ -13340,6 +13374,7 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
     argument <- supplier_count;
     val placement <- bodies[selected].body.past_operation;
     val fields_past <- bodies[selected].method.fields_past;
+    val view <- no_node();
     for (formal in 0:UInt64 .. formals) {
         emit(code, plan, receive_parameter(), base + formal, argument);
         argument <- argument + 1:UInt64;
@@ -13351,6 +13386,7 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
                 GenericFormalPlacement { val position <- formal, val role <-, val receives_view <-, } | position == formal -> {
                     placement <- placement + 1:UInt64;
                     if (receives_view) {
+                        view <- view_base + formal;
                         emit(code, plan, receive_parameter(), view, argument);
                         emit(code, plan, load_target(), owner_base + formal, view);
                         if (allocates && role == allocation_role) {
@@ -13377,7 +13413,8 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
     val action_destination <- if (action_result) { new_slot(plan) } else { no_node() };
     if (action_result) { emit(code, plan, receive_parameter(), action_destination, argument) };
     const ref frame = make GenericFrame {
-        base <- base; owners <- owner_base; allocation_role <- allocation_role; allocation_controller <- allocation_controller;
+        base <- base; owners <- owner_base; owner_views <- view_base;
+        allocation_role <- allocation_role; allocation_controller <- allocation_controller;
         allocator <- allocator; copy_first <- copy_first; supplier <- supplier; supplier_count <- supplier_count; action_destination <- action_destination
     };
     lower_generic_operations(operations, code, plan, state, frame, bodies[selected].body.first_operation, bodies[selected].body.past_operation);

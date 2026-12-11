@@ -44,7 +44,7 @@ using "./../syntax/ParserStorage.cod" {
     IndexSites, inspect_index_selection, RangeSites, RangeBounds, inspect_range_loop, inspect_range_header,
     ConstructionSites, inspect_construction, inspect_managed_construction, inspect_managed_array_construction, ConstructionSyntax { BracedConstruction, PositionalConstruction },
     AssignmentSyntax { OtherAssignmentSyntax, PlaceRebind, PlaceTransfer, FieldTransfer, FieldRebind }, NodeLink { NoLink, LinkTo }, AstSlot { Vacant, Occupied },
-    ExprPayload { NullLiteral, DiscardedExpression, RaiseValue },
+    ExprPayload { NullLiteral, DiscardedExpression, RaiseValue, LexicalRecordBinding },
     CallableSites, inspect_callable, SignatureSites, inspect_signature, find_signature_clause, signature_formals,
     SequenceSyntax { TypeSequence, FormalSequence, BlockSequence, ArgumentSequence, HereReceiverSequence }, BindingSyntax { TypedBinding, BareBinding, InvalidBindingSyntax },
     FormalSyntax { OrdinaryFormal, HereFormalSyntax }, FormalMode { ValueFormal, ReferenceFormal, PointerFormal },
@@ -83,7 +83,7 @@ using "./../graph/ModuleExportStorage.cod" {
         RecipeRequiredRoot,
         RecipeFormal, RecipeFormalPack, RecipeHereFormal, RecipeHereOffer, RecipeField, RecipeResult, RecipeBuiltin, RecipeCallableKind, RecipeNominal, RecipeTypeParameter, RecipeApplication, RawExtentField,
         RecipeNullInitializer, RecipeWordInitializer, RecipeArgumentInitializer, RecipeReturnNull,
-        RecipeBodyLoanCall, RecipeBodyHereCall, RecipeBodyYieldArgument, RecipeBodyFamilyCall, RecipeBodyNestedCall, RecipeBodyHereForward,
+        RecipeBodyLoanCall, RecipeBodyHereCall, RecipeBodyYieldArgument, RecipeBodyFamilyCall, RecipeBodyNestedCall, RecipeBodyHereForward, RecipeBodyMember,
         RecipeBodyOperand, RecipeBodyOfferField, RecipeBodyRawTarget, RecipeBodyPointerLocal, RecipeBodyLayoutMeasure, RecipeBodyCountedLayoutMeasure, RecipeBodyRetain, RecipeBodyManagedArray, RecipeBodyManagedProduct, RecipeManagedClaim, RecipeBodyMake, RecipeBodyCopyString, RecipeBodyMakeOffer, RecipeBodyBoolean, RecipeBodyNominalField, RecipeBodyNominalStore, RecipeBodyInitialize, RecipeBodyStore, RecipeBodyReturn, RecipeBodyCase, RecipeBodyRefArm, RecipeBodyEnd, RecipeBodyFitCase, RecipeBodyExtentReturn, RecipeBodyCompare, RecipeBodyPredicate, RecipeBodyRelation, RecipeBodyShortCircuit, RecipeBodyNot, RecipeBodyConditionalWord, RecipeBodyWord, RecipeBodyEnum, RecipeBodyU64Assertion, RecipeBodyWordProjection, RecipeBodyArithmetic, RecipeBodyWordLocal, RecipeBodyWordStore, RecipeBodyBoundsRaise, RecipeBodyRange, RecipeBodyIndexedWrite, RecipeBodyIndexedReturn, RecipeBodyIndex },
 };
 
@@ -978,6 +978,42 @@ func append_body_operand(source:const SourceBytes in S, nodes:const ExprNodes in
     })
 }
 
+func append_body_member(nodes:const ExprNodes in N, names:const NameBindings in B,
+    interfaces:ModuleInterfaces in I, writer:RecipeWriter in W, site:UInt64, binding:UInt64) -> bool
+    where {const owner N, const owner B, owner I, owner W} {
+    val at <- ungrouped(nodes, writer.revision, writer.used, site);
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+    if (inspect_invocation(nodes, writer.revision, writer.used, at, call) != OrdinaryInvocation ||
+        call.arguments != no_node() ||
+        !inspect_field_selection(nodes, writer.revision, writer.used,
+            ungrouped(nodes, writer.revision, writer.used, call.callee), field)) return false;
+    val receiver <- ungrouped(nodes, writer.revision, writer.used, field.receiver);
+    if (name_syntax(nodes, writer.used, field.field) != OrdinaryName ||
+        (names[receiver].kind != formal_binding() && names[receiver].kind != local_binding())) return false;
+    return append_recipe(interfaces, writer, at, syntax_first(nodes, writer.used, field.field),
+        syntax_past(nodes, writer.used, field.field), make RecipeBodyMember {
+            receiver <- names[receiver].declaration; binding <- binding
+        })
+}
+
+func body_view_initializer(nodes:const ExprNodes in N, writer:const RecipeWriter in W, at:UInt64)
+    -> UInt64 where {const owner N, const owner W} {
+    ref sites = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    return case nodes[at:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            LexicalRecordBinding { val binding <-, val initializer <-, }
+                | published_syntax_id(nodes, writer.revision, at, binding) &&
+                  published_syntax_id(nodes, writer.revision, at, initializer) &&
+                  inspect_binding(nodes, writer.revision, writer.used, binding.index, sites) == BareBinding ->
+                initializer.index;
+            _ -> no_node()
+        };
+        Vacant -> no_node()
+    }
+}
 func append_body_boolean(interfaces:ModuleInterfaces in I, writer:RecipeWriter in W, site:UInt64, value:bool)
     -> bool where {owner I, owner W} {
     return append_recipe(interfaces, writer, site, 0:UInt64, 0:UInt64, make RecipeBodyBoolean { value <- value })
@@ -1706,7 +1742,8 @@ func append_body_here_call(source:const SourceBytes in S, nodes:const ExprNodes 
                 !append_yield_argument(interfaces, writer, argument, work[argument].yield_position)) return false;
             (operand <- named.operand):void
         };
-        if (!append_here_operand(source, nodes, names, selected, work, imported, spellings, interfaces, writer, operand))
+        if (!(labelled && append_body_member(nodes, names, interfaces, writer, operand, no_node())) &&
+            !append_here_operand(source, nodes, names, selected, work, imported, spellings, interfaces, writer, operand))
             return false;
         (count <- count + 1:UInt64):void;
         (argument <- work[argument].next):void
@@ -2236,7 +2273,8 @@ func append_body_predicate(source:const SourceBytes in S, nodes:const ExprNodes 
         }) && append_body_predicate(source, nodes, names, selected, work, interfaces, writer, logical.left_operand, depth + 1:UInt64, allows_calls) &&
             append_body_predicate(source, nodes, names, selected, work, interfaces, writer, logical.right_operand, depth + 1:UInt64, allows_calls)
     };
-    return (allows_calls && append_body_family_call(source, nodes, names, selected, work, interfaces, writer, at)) ||
+    return (allows_calls && (append_body_member(nodes, names, interfaces, writer, at, no_node()) ||
+        append_body_family_call(source, nodes, names, selected, work, interfaces, writer, at))) ||
         append_body_control_word(source, nodes, names, selected, work, interfaces, writer, at, 0:UInt64)
 }
 
@@ -2548,12 +2586,17 @@ func append_body_block(source:const SourceBytes in S, nodes:const ExprNodes in N
     ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() };
     val at <- no_node();
     val raised <- no_node();
+    val view_input <- no_node();
     for (unused in 0:UInt64 .. writer.used) {
         if (item == no_node()) return append_body_end(interfaces, writer, body);
         if (inspect_sequence_entry(nodes, writer.revision, writer.used, item, entry) != BlockSequence) return false;
         at <- ungrouped(nodes, writer.revision, writer.used, entry.item);
-        raised <- raised_operand(nodes, writer, at);
-        if (completion_syntax(nodes, at) == ReturnCompletion) {
+        view_input <- body_view_initializer(nodes, writer, at);
+        if (view_input != no_node()) {
+            if (!append_body_member(nodes, names, interfaces, writer, view_input, at)) return false
+        } else {
+            raised <- raised_operand(nodes, writer, at);
+            if (completion_syntax(nodes, at) == ReturnCompletion) {
             if (!append_body_return(source, nodes, names, selected, work, interfaces, writer, at)) return false
         } else { if (raised != no_node()) {
             if (!append_body_bounds_raise(source, nodes, names, selected, work, interfaces, writer, at, raised))
@@ -2584,13 +2627,14 @@ func append_body_block(source:const SourceBytes in S, nodes:const ExprNodes in N
                     if (!append_body_range(source, nodes, names, selected, work, imported, spellings, interfaces, writer, at, range, depth))
                         return false
                 } else {
-                    if (!append_body_here_call(source, nodes, names, selected, work, imported, spellings, interfaces, writer, at) &&
+                    if (!append_body_member(nodes, names, interfaces, writer, at, no_node()) &&
+                        !append_body_here_call(source, nodes, names, selected, work, imported, spellings, interfaces, writer, at) &&
                         !append_body_loan_call(source, nodes, names, work, interfaces, writer, at) &&
                         !append_body_store(source, nodes, names, selected, work, imported, spellings, interfaces, writer, at, work[item].next != no_node()) &&
                         !append_body_family_call(source, nodes, names, selected, work, interfaces, writer, at)) return false
                 } } }
             };
-        } };
+        } } };
         (item <- work[item].next):void
     };
     return false

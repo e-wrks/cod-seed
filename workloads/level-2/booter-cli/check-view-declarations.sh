@@ -41,6 +41,7 @@ for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/MovingTextRunes.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/__main__.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/MovingAlias.cod"
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/CursorPairClient.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/ViewDeclarations.cod")
     test "$output" = 42
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/HostedNamedText.cod")
@@ -56,6 +57,8 @@ for width in 32 64; do
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/__main__.cod")
     test "$output" = 41
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/MovingAlias.cod")
+    test "$output" = $'41\n41'
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/CursorPairClient.cod")
     test "$output" = $'41\n41'
 done
 
