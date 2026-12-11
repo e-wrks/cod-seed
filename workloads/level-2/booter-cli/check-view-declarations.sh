@@ -6,7 +6,7 @@ booter=$(realpath -- "${1:?usage: check-view-declarations.sh /path/to/cod-booter
 stage=$(mktemp -d "${TMPDIR:-/tmp}/cod-view-declarations.XXXXXXXX")
 trap 'rm -f -- "$stage"/{Accepted,Rejected,Cursors,CursorFacade,MemberSource,FirstText,SecondText,ConflictingText}.cod;
       if [[ -d "$stage/worlds" ]]; then
-          rm -f -- "$stage/worlds"/{Accepted,Rejected,CursorPairs,Utf8,OffsetUtf8,First,Second,Missing,read}.cod
+          rm -f -- "$stage/worlds"/{Accepted,Rejected,CursorPairs,OffsetUtf8,First,Second,Missing,read}.cod
           rmdir -- "$stage/worlds"
       fi
       rmdir -- "$stage"' EXIT
@@ -48,7 +48,6 @@ for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/MovingAlias.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/CursorPairClient.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/StringTypeView.cod"
-    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/Utf8.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/Utf8Client.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/Utf8Client.cod" -- 'a界🚀')
     test "$output" = 41
@@ -85,6 +84,16 @@ check_rejected 'func item() -> Rune { return "e\u{301}":Rune }' 'a Rune literal 
 check_rejected 'func item() -> Rune { return 97:Rune }' 'a Rune literal requires exactly one Unicode scalar'
 check_rejected 'func equal() -> bool { return ("1":Rune) == 49:UInt32 }' 'operand checking failed (code 2)'
 check_rejected 'func item() -> Rune { return ("1":Rune) + ("2":Rune) }' 'operand checking failed (code 2)'
+check_rejected 'using "string" String;
+func read(text:const String in O) -> bool where {const owner O} {
+    view cursor := iter(text);
+    return cursor.has_current()
+}' 'name binding failed (code 1)'
+check_rejected 'using "string" repr;
+func read(text:const String in O) -> bool where {const owner O} {
+    view cursor := text.iter();
+    return cursor.has_current()
+}' 'operand checking failed (code 11)'
 
 check_rejected 'view Cursor[owner O, O] { val position:UInt64 }' 'name binding failed (code 5)'
 check_rejected 'view Cursor[owner O] { val position:UInt64, val position:UInt64 }' 'name binding failed (code 5)'
@@ -464,10 +473,7 @@ done
 
 worlds="$stage/worlds"
 mkdir -- "$worlds"
-cp -- "$source_dir"/public-cursor/{CursorPairs,Utf8}.cod "$worlds/"
-sed -e 's/self -> source, 0:UInt64 -> offset/self -> source, 1:UInt64 -> offset/' \
-    -e 's/utf8_width_at(self.source, self.offset)/utf8_width_at(self.source, utf8_size(self.source))/' \
-    "$worlds/Utf8.cod" >"$worlds/OffsetUtf8.cod"
+cp -- "$source_dir"/public-cursor/{CursorPairs,OffsetUtf8}.cod "$worlds/"
 
 cat >"$worlds/read.cod" <<'COD'
 using "./CursorPairs.cod" pairs;
@@ -481,7 +487,7 @@ export func read() -> UInt64 {
     return 0:UInt64
 }
 COD
-{ printf '%s\n' 'using "./Utf8.cod" String;'; cat "$worlds/read.cod"; } >"$worlds/First.cod"
+{ printf '%s\n' 'using "string" String;'; cat "$worlds/read.cod"; } >"$worlds/First.cod"
 { printf '%s\n' 'using "./OffsetUtf8.cod" String;'; cat "$worlds/read.cod"; } >"$worlds/Second.cod"
 cat >"$worlds/Missing.cod" <<'COD'
 using "./First.cod" read as warmed;
