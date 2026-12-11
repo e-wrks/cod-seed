@@ -58,6 +58,10 @@ export proc sequence(here first() -> void, here next() -> void, ref session:Pars
     if (previous == (ConsumedFailure:ParseOutcome) || previous == (EmptyFailure:ParseOutcome)) return;
     next();
     if (previous != (ConsumedSuccess:ParseOutcome)) return;
+    retain_consumption(session)
+}
+
+proc retain_consumption(ref session:ParseSession in P) -> void where {const owner P} {
     if (session.outcome == (EmptySuccess:ParseOutcome)) {
         (session.outcome <- ConsumedSuccess:ParseOutcome):void
     } else {
@@ -94,8 +98,8 @@ export proc label(here parser() -> void, ref session:ParseSession in P,
     }
 }
 
-export proc ordered_choice(here left() -> void, here right() -> void,
-    ref session:ParseSession in P, ref diagnostic:Diagnostic in P) -> void where {owner P} {
+proc choose(here left() -> void, here right() -> void,
+    ref session:ParseSession in P, ref diagnostic:Diagnostic in P, merge_consumed:bool) -> void where {owner P} {
     val offset <- session.state.offset;
     val published <- session.state.published;
     val registered <- session.state.registered;
@@ -119,6 +123,7 @@ export proc ordered_choice(here left() -> void, here right() -> void,
     session.continuation = hint;
     right();
     if (session.outcome == (ConsumedSuccess:ParseOutcome) || session.outcome == (EmptySuccess:ParseOutcome)) return;
+    if (!merge_consumed && session.outcome == (ConsumedFailure:ParseOutcome)) return;
     if (left_offset > session.state.offset) {
         session.state.offset <- left_offset;
         session.state.published <- left_published;
@@ -129,6 +134,11 @@ export proc ordered_choice(here left() -> void, here right() -> void,
     };
     merge_choice_failure(diagnostic, failure, offset, session.outcome == (EmptyFailure:ParseOutcome));
     session.error.offset <- diagnostic.offset
+}
+
+export proc ordered_choice(here left() -> void, here right() -> void,
+    ref session:ParseSession in P, ref diagnostic:Diagnostic in P) -> void where {owner P} {
+    choose(left, right, session, diagnostic, true)
 }
 
 export proc with_recovery(here parser() -> void, here recover() -> void,
@@ -201,4 +211,39 @@ export proc repeat_to_end(here item() -> void, ref source:const SourceBytes in S
         };
         (entry <- next):void
     }
+}
+
+proc repeat_until_step(here closer() -> void, here item() -> void,
+    ref session:ParseSession in P, ref diagnostic:Diagnostic in P, start:UInt64, limit:UInt64)
+    -> bool where {owner P} {
+    val first <- session.state.offset;
+    val closed <- false;
+    choose(() => {{
+        closer();
+        (closed <- session.outcome == (EmptySuccess:ParseOutcome) ||
+            session.outcome == (ConsumedSuccess:ParseOutcome)):void
+    }}, item, session, diagnostic, false);
+    if (closed || session.outcome == (EmptyFailure:ParseOutcome) || session.outcome == (ConsumedFailure:ParseOutcome)) {
+        if (first != start) { retain_consumption(session) };
+        return false
+    };
+    val past <- session.state.offset;
+    if (past > first && past <= limit) return true;
+    custom_failure(diagnostic, first, "repeated parser must advance within input");
+    finish_error(session, 0:UInt8, first);
+    session.outcome <- if (first == start) { EmptyFailure:ParseOutcome } else { ConsumedFailure:ParseOutcome };
+    return false
+}
+
+# Try the closer before each item, including at EOF. A successful item
+# must advance in this revision. Results are delivered by the caller.
+export proc repeat_until(here closer() -> void, here item() -> void, ref source:const SourceBytes in S,
+    ref session:ParseSession in P, ref diagnostic:Diagnostic in P) -> void where {const owner S, owner P} {
+    val start <- session.state.offset;
+    val limit <- source.size;
+    assert start <= limit;
+    for (step in start .. limit) {
+        if (!repeat_until_step(closer, item, session, diagnostic, start, limit)) return
+    };
+    repeat_until_step(closer, item, session, diagnostic, start, limit):void
 }

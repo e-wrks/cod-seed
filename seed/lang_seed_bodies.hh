@@ -6734,12 +6734,11 @@ class BodyExtraction {
       if (program.builder_type(piece.type)) allocation.builder_inputs |= 1u << index;
     }
 
-    static void finish_text_allocation(const Expression &expr, CheckedOperation &operation) {
+    static void finish_text_allocation(CheckedOperation &operation) {
       if (operation.type == Type::never) return;
       using Allocation = CheckedOperation::TextAllocation;
       auto &plan = *operation.text_allocation;
       if (plan.kind == Allocation::text && plan.builder_inputs) {
-        expect(!operation.regional_storage, expr.at, "seed needs a lexical destination for a builder snapshot");
         plan.kind = Allocation::builder_snapshot;
       }
     }
@@ -6773,7 +6772,7 @@ class BodyExtraction {
             check_text_piece(declarations(), expr.children[i]->at, i, piece, plan);
           }))
         binding->operands = std::move(operands);
-      else finish_text_allocation(expr, op);
+      else finish_text_allocation(op);
       return op;
     }
 
@@ -13821,7 +13820,7 @@ class BodyExtraction {
             complete_text_operands(operation, *text, read, [&](size_t i, const CheckedOperation &piece) {
               check_text_piece(program, site.children[i]->at, i, piece, *operation.text_allocation);
             });
-            finish_text_allocation(site, operation);
+            finish_text_allocation(operation);
           } else {
             const auto &operands = std::get<PendingArrayOperands>(construction->operands);
             if (operands.length && check_array_operand(program, values.at(*operands.length).operation, Type::uint64,

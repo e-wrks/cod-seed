@@ -1249,18 +1249,22 @@ void *cod_lang_lexical_text_create(void **allocations, const void *input) {
     return lexical_text(allocations, source->bytes, source->size);
 }
 
+static uint64_t reserve_region_text(void *owner, uint64_t size) {
+    if (size > PTRDIFF_MAX - sizeof(struct cod_text) - 1) return COD_RUNTIME_REGION_INVALID;
+    return cod_lang_region_reserve(owner, sizeof(struct cod_text) + size + 1, _Alignof(struct cod_text));
+}
+
 uint64_t cod_lang_region_text_create(void *owner, const void *input, const void *source_owner, void **result) {
     *result = NULL;
     const struct cod_text *source = input;
     const uint64_t size = source->size;
-    if (size > PTRDIFF_MAX - sizeof(*source) - 1) return COD_RUNTIME_REGION_INVALID;
-    const uint64_t extent = sizeof(*source) + size + 1;
     const bool same_owner = owner == source_owner;
     uint64_t source_offset = 0;
     if (same_owner)
         source_offset = (uintptr_t)source - (uintptr_t)cod_lang_region_address(owner, 0, 0);
-    const uint64_t offset = cod_lang_region_reserve(owner, extent, _Alignof(struct cod_text));
+    const uint64_t offset = reserve_region_text(owner, size);
     if (offset >= COD_RUNTIME_REGION_IO) return offset;
+    const uint64_t extent = sizeof(*source) + size + 1;
     if (same_owner) source = cod_lang_region_address(owner, source_offset, extent);
     struct cod_text *text = cod_lang_region_address(owner, offset, extent);
     initialize_text(text, source->bytes, size);
@@ -1665,6 +1669,24 @@ void *cod_lang_lexical_builder_create(void **allocations, const void *left, cons
 void *cod_lang_lexical_builder_finish(void **allocations, const void *input) {
     const struct cod_lexical_builder *builder = input;
     return lexical_text(allocations, builder->bytes, builder->size);
+}
+
+uint64_t cod_lang_lexical_builder_size(const void *input) {
+    const struct cod_lexical_builder *builder = input;
+    return builder->size;
+}
+
+uint64_t cod_lang_region_builder_finish(void *owner, const void *input, void **result) {
+    *result = NULL;
+    const struct cod_lexical_builder *builder = input;
+    const uint64_t size = builder->size;
+    const uint64_t offset = reserve_region_text(owner, size);
+    if (offset >= COD_RUNTIME_REGION_IO) return offset;
+    const uint64_t extent = sizeof(struct cod_text) + size + 1;
+    struct cod_text *text = cod_lang_region_address(owner, offset, extent);
+    initialize_text(text, builder->bytes, size);
+    *result = text;
+    return 0;
 }
 
 void cod_lang_lexical_allocations_release(void *allocations) {

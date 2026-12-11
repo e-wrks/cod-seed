@@ -1,0 +1,94 @@
+using "pcl" {
+    Diagnostic, Expectation, ParseOutcome, ParseSession, SourceBytes,
+    custom_failure, expected_failure, match_chunk, move_cursor, repeat_until,
+};
+using "std:text-storage" try_append_utf8_span;
+using "string" { StringBuilder, append };
+
+func raw_character(byte:UInt8) -> bool {
+    return byte >= 32:UInt8 && byte != 34:UInt8 && byte != 92:UInt8
+}
+
+func raw_end(ref source:const SourceBytes in S, first:UInt64) -> UInt64 where {const owner S} {
+    for (at in first .. source.size) {
+        if (!raw_character(source[at])) return at
+    };
+    return source.size
+}
+
+# The complete run has already failed validation. Advance by one complete
+# scalar at a time to locate the first invalid byte in the original run.
+func malformed_offset(ref out:StringBuilder in B, ref source:const SourceBytes in S,
+    first:UInt64, past:UInt64) -> UInt64 where {owner B, const owner S} {
+    val cursor <- first;
+    val width <- 0:UInt64;
+    for (index in first .. past) {
+        if (index >= cursor) {
+            width <- scalar_width(source[index]);
+            if (width == 0:UInt64 || width > past - index ||
+                !try_append_utf8_span(out, source, index, index + width)) return index;
+            (cursor <- index + width):void
+        }
+    };
+    return past
+}
+
+func scalar_width(byte:UInt8) -> UInt64 {
+    if (byte < 128:UInt8) return 1:UInt64;
+    if (byte < 194:UInt8 || byte >= 245:UInt8) return 0:UInt64;
+    if (byte < 224:UInt8) return 2:UInt64;
+    if (byte < 240:UInt8) return 3:UInt64;
+    return 4:UInt64
+}
+
+proc close_quote(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P)
+    -> void where {const owner S, owner P} {
+    if (match_chunk(run, source, "\"")) return;
+    val at <- run.state.offset;
+    expected_failure(issue, source, at, 1:UInt64, Label:Expectation, "closing quote");
+    (run.error.offset <- at):void
+}
+
+proc escaped(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    ref out:StringBuilder in B) -> void where {const owner S, owner P, owner B} {
+    if (match_chunk(run, source, "\"")) { append(out, "\""); return };
+    if (match_chunk(run, source, "\\")) { append(out, "\\"); return };
+    if (match_chunk(run, source, "n")) { append(out, "\n"); return };
+    val at <- run.state.offset;
+    expected_failure(issue, source, at, 1:UInt64, Label:Expectation, "escape code");
+    run.error.offset <- at;
+    (run.outcome <- ConsumedFailure:ParseOutcome):void
+}
+
+proc quoted_piece(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    ref out:StringBuilder in B) -> void where {const owner S, owner P, owner B} {
+    if (match_chunk(run, source, "\\")) {
+        escaped(source, run, issue, out);
+        return
+    };
+    val first <- run.state.offset;
+    val past <- raw_end(source, first);
+    if (past == first) {
+        expected_failure(issue, source, first, 1:UInt64, Label:Expectation, "quoted character");
+        run.error.offset <- first;
+        return
+    };
+    if (!try_append_utf8_span(out, source, first, past)) {
+        val invalid <- malformed_offset(out, source, first, past);
+        move_cursor(run, invalid);
+        custom_failure(issue, invalid, "invalid UTF-8 in quoted text");
+        run.error.offset <- invalid;
+        run.outcome <- if (invalid == first) { EmptyFailure:ParseOutcome } else { ConsumedFailure:ParseOutcome };
+        return
+    };
+    move_cursor(run, past);
+    (run.outcome <- ConsumedSuccess:ParseOutcome):void
+}
+
+export proc quoted_body(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    ref out:StringBuilder in B) -> void where {const owner S, owner P, owner B} {
+    repeat_until(
+        () => {{ close_quote(source, run, issue) }},
+        () => {{ quoted_piece(source, run, issue, out) }},
+        source, run, issue)
+}

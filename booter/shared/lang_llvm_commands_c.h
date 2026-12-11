@@ -58,7 +58,8 @@ typedef enum cod_llvm_command_kind {
   COD_LLVM_MANAGER_CURRENT = 139, COD_LLVM_MANAGER_INSTALL, COD_LLVM_MANAGER_RESTORE, COD_LLVM_COPY_BYTES,
   COD_LLVM_EXCEPTION_STORAGE, COD_LLVM_LEXICAL_SPAN_WIDTH, COD_LLVM_ACTION_TAG,
   COD_LLVM_INVOKE_ACTION, COD_LLVM_DBMR_ACTION_PROFILE, COD_LLVM_DBMR_ACTION_CHOICE,
-  COD_LLVM_DBMR_ACTION_CONTRACT, COD_LLVM_BUILDER_APPEND_UTF8_SPAN
+  COD_LLVM_DBMR_ACTION_CONTRACT, COD_LLVM_BUILDER_APPEND_UTF8_SPAN,
+  COD_LLVM_REGION_BUILDER_FINISH
 } cod_llvm_command_kind;
 
 /* DBMR_SCHEMA defines both immutable width descriptors under module-wide ID a.
@@ -94,6 +95,7 @@ typedef enum cod_llvm_command_kind {
 /* TEXT_ALLOCATE.d selects the input layout (0 for String, 1 for builder).
    REGION_TEXT_CREATE.a receives the status and a+1 the new text address.
    b/c hold the owner and text. A nonzero d selects source owner slot d-1.
+   REGION_BUILDER_FINISH uses the same result words with owner b and builder c.
    BUILDER_CREATE.a receives the builder and b holds the allocation head address.
    BUILDER_APPEND.a receives success, b/c hold the builder and piece,
    and d selects the piece layout as in TEXT_ALLOCATE.

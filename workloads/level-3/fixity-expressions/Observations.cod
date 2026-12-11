@@ -1,8 +1,19 @@
-using "pcl" { Diagnostic, Expectation, ExpectedItem, SourceBytes, UnexpectedKind };
+using "pcl" { CustomMessage, Diagnostic, Expectation, ExpectedItem, SourceBytes, UnexpectedKind };
 using "std:text-storage" { utf8_byte, utf8_size };
-using "./Expressions.cod" { Argument, Arguments, Cost, CostFile, Expr, Expr { Name, Call, Group, Binary } };
+using "./Expressions.cod" { Argument, Arguments, Cost, CostFile, Expr, Expr { Name, Quoted, Call, Group, Binary } };
 
-export enum Exercise:UInt8 { Normal, Flipped, Valid, Recover, Names, Keywords, Calls, CallConflicts, Trivia, CommentOnly }
+export enum Exercise:UInt8 {
+    Normal, Flipped, Valid, Recover, Names, Keywords, Calls, CallConflicts, Trivia, CommentOnly, QuotedArguments, QuotedUtf8,
+}
+
+func bytes_match(ref bytes:const SourceBytes in B, expected:const String in S) -> bool where {const owner B, const owner S} {
+    val size <- utf8_size(expected);
+    if (bytes.size != size) return false;
+    for (index in 0:UInt64 .. size) {
+        if (bytes[index] != utf8_byte(expected, index)) return false
+    };
+    return true
+}
 
 func has_item(ref issue:const Diagnostic in P, limit:UInt64, kind:Expectation, spelling:const String in T,
     first:UInt64, past:UInt64) -> bool where {const owner P, const owner T} {
@@ -98,6 +109,23 @@ export func recovered_error(ref issue:const Diagnostic in P, ref source:const So
             (case issue.custom of { null -> true; _ -> false }) &&
             exact_item_count(issue, 1:UInt64) && has_item(issue, 1:UInt64, Token:Expectation, "cost", 0:UInt64, 4:UInt64)
     };
+    if (exercise == (QuotedArguments:Exercise)) {
+        if (ordinal == 1:UInt64) return has_error(issue, source, 106:UInt64, 113:UInt8, "escape code", "");
+        return ordinal == 2:UInt64 && issue.offset == 138:UInt64 && issue.unexpected == (UnexpectedBytes:UnexpectedKind) &&
+            issue.unexpected_past == 139:UInt64 && source[138:UInt64] == 10:UInt8 &&
+            (case issue.custom of { null -> true; _ -> false }) && exact_item_count(issue, 2:UInt64) &&
+            has_item(issue, 2:UInt64, Label:Expectation, "closing quote", 0:UInt64, 13:UInt64) &&
+            has_item(issue, 2:UInt64, Label:Expectation, "quoted character", 0:UInt64, 16:UInt64)
+    };
+    if (exercise == (QuotedUtf8:Exercise)) {
+        if ((ordinal == 1:UInt64 && issue.offset != 20:UInt64) ||
+            (ordinal == 2:UInt64 && issue.offset != 46:UInt64) || ordinal > 2:UInt64 ||
+            issue.unexpected != (NoUnexpected:UnexpectedKind) || !exact_item_count(issue, 0:UInt64)) return false;
+        return case issue.custom of {
+            null -> false;
+            ref message:const CustomMessage in P -> bytes_match(message.bytes, "invalid UTF-8 in quoted text")
+        }
+    };
     if (exercise != (Recover:Exercise)) return false;
     return case ordinal of {
         1:UInt64 -> has_error(issue, source, 16:UInt64, 60:UInt8, "end of declaration", "*+^");
@@ -120,11 +148,14 @@ func argument_count_matches(ref list:const Arguments in N, count:UInt64) -> bool
 
 func call_shape(ref arguments:const Arguments in N, first:UInt64, name_past:UInt64) -> bool where {const owner N} {
     return case first of {
-        13:UInt64 -> name_past == 16:UInt64 && argument_count_matches(arguments, 2:UInt64);
+        13:UInt64 -> (name_past == 16:UInt64 || name_past == 19:UInt64) && argument_count_matches(arguments, 2:UInt64);
         14:UInt64 -> name_past == 17:UInt64 && argument_count_matches(arguments, 2:UInt64);
         47:UInt64 -> name_past == 51:UInt64 && argument_count_matches(arguments, 0:UInt64);
         68:UInt64 -> name_past == 71:UInt64 && argument_count_matches(arguments, 2:UInt64);
         72:UInt64 -> name_past == 76:UInt64 && argument_count_matches(arguments, 0:UInt64);
+        35:UInt64 -> name_past == 39:UInt64 && argument_count_matches(arguments, 0:UInt64);
+        58:UInt64 -> name_past == 64:UInt64 && argument_count_matches(arguments, 1:UInt64);
+        63:UInt64 -> name_past == 69:UInt64 && argument_count_matches(arguments, 2:UInt64);
         _ -> false
     }
 }
@@ -152,6 +183,8 @@ func node_at(ref value:const Expr in N, path:const String in T, depth:UInt64,
     return case value of {
         Name { val start <- first, val end <- past } ->
             depth == utf8_size(path) && tag == 0:UInt8 && start == first && end == past;
+        Quoted { val start <- first, val end <- past } ->
+            depth == utf8_size(path) && tag == 34:UInt8 && start == first && end == past;
         Call { val start <- first, val end <- past, val name_past <-, const ref arguments = } -> {
             if (depth == utf8_size(path)) return tag == 67:UInt8 && start == first && end == past &&
                 call_shape(arguments, start, name_past);
@@ -314,6 +347,76 @@ func accepted_trivia(ref later:const Cost in N, ref source:const SourceBytes in 
     }
 }
 
+func quoted_value(ref value:const Expr in N, first:UInt64, past:UInt64, expected:const String in E)
+    -> bool where {const owner N, const owner E} {
+    return case value of {
+        Quoted { val begin <- first, val end <- past, const ref text = } -> {{
+            val size <- utf8_size(expected);
+            if (begin != first || end != past || utf8_size(text) != size) return false;
+            for (index in 0:UInt64 .. size) {
+                if (utf8_byte(text, index) != utf8_byte(expected, index)) return false
+            };
+            true
+        }};
+        _ -> false
+    }
+}
+
+func quoted_in_arguments(ref arguments:const Arguments in N, ordinal:UInt64, first:UInt64, past:UInt64,
+    expected:const String in E) -> bool where {const owner N, const owner E} {
+    ptr current:const Argument in N = arguments.first;
+    for (index in 0:UInt64 .. ordinal) {
+        case current of {
+            null -> { return false };
+            ref item:const Argument in N -> { (current = item.next):void }
+        }
+    };
+    return case current of {
+        null -> false;
+        ref item:const Argument in N -> quoted_value(item.expression, first, past, expected)
+    }
+}
+
+func quoted_in_call(ref value:const Expr in N, ordinal:UInt64, first:UInt64, past:UInt64, expected:const String in E)
+    -> bool where {const owner N, const owner E} {
+    return case value of {
+        Call { const ref arguments = } -> quoted_in_arguments(arguments, ordinal, first, past, expected);
+        _ -> false
+    }
+}
+
+func quoted_argument(ref row:const Cost in N, ordinal:UInt64, first:UInt64, past:UInt64, expected:const String in E)
+    -> bool where {const owner N, const owner E} {
+    return case row.value of {
+        null -> false;
+        ref value:const Expr in N -> quoted_in_call(value, ordinal, first, past, expected)
+    }
+}
+
+func accepted_quoted(ref later:const Cost in N, ref source:const SourceBytes in S)
+    -> bool where {const owner N, const owner S} {
+    if (!name_at(later, source, 139:UInt64, 159:UInt64, "later") ||
+        !node(later, "", 152:UInt64, 159:UInt64, 42:UInt8) ||
+        !node(later, "L", 152:UInt64, 157:UInt64, 40:UInt8) ||
+        !node(later, "LL", 153:UInt64, 156:UInt64, 43:UInt8)) return false;
+    return case later.previous of {
+        null -> false;
+        ref escaped:const Cost in N -> {
+            if (!name_at(escaped, source, 43:UInt64, 82:UInt64, "escaped") ||
+                !node(escaped, "", 58:UInt64, 82:UInt64, 67:UInt8) ||
+                !quoted_argument(escaped, 0:UInt64, 65:UInt64, 81:UInt64, "café \"A\" \\")) return false;
+            case escaped.previous of {
+                null -> false;
+                ref depot:const Cost in N -> name_at(depot, source, 0:UInt64, 42:UInt64, "depot") &&
+                    node(depot, "", 13:UInt64, 42:UInt64, 67:UInt8) &&
+                    node(depot, "1", 35:UInt64, 41:UInt64, 67:UInt8) &&
+                    quoted_argument(depot, 0:UInt64, 20:UInt64, 33:UInt64, "north depot") &&
+                    (case depot.previous of { null -> true; _ -> false })
+            }
+        }
+    }
+}
+
 export func accepted_result(ref file:const CostFile in N, ref source:const SourceBytes in S, exercise:Exercise)
     -> bool where {const owner N, const owner S} {
     if (exercise == (Valid:Exercise) || exercise == (Calls:Exercise)) {
@@ -330,6 +433,11 @@ export func accepted_result(ref file:const CostFile in N, ref source:const Sourc
             case exercise of {
                 Names -> accepted_names(row, source);
                 Trivia -> accepted_trivia(row, source);
+                QuotedArguments -> accepted_quoted(row, source);
+                QuotedUtf8 -> single && name_at(row, source, 50:UInt64, 82:UInt64, "later") &&
+                    node(row, "", 63:UInt64, 82:UInt64, 67:UInt8) &&
+                    quoted_argument(row, 0:UInt64, 70:UInt64, 77:UInt64, "a#b\n") &&
+                    quoted_argument(row, 1:UInt64, 79:UInt64, 81:UInt64, "");
                 CommentOnly -> single && name_at(row, source, 15:UInt64, 33:UInt64, "later") &&
                     node(row, "", 28:UInt64, 33:UInt64, 43:UInt8) &&
                     node(row, "L", 28:UInt64, 29:UInt64, 0:UInt8) &&

@@ -2139,14 +2139,25 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
       cod_llvm_write_word(state, a, LLVMBuildPtrToInt(builder, text, state->word, ""));
       return true;
     }
-    case COD_LLVM_REGION_TEXT_CREATE: {
+    case COD_LLVM_REGION_TEXT_CREATE:
+    case COD_LLVM_REGION_BUILDER_FINISH: {
       if (slots < 2 || a >= slots - 1 || b >= slots || c >= slots || d > slots) return false;
       LLVMValueRef result = cod_llvm_allocate_words(state, 1);
       LLVMBuildStore(builder, LLVMConstNull(state->pointer), result);
-      LLVMTypeRef types[] = {state->pointer, state->pointer, state->pointer, state->pointer};
-      LLVMValueRef source_owner = d ? cod_llvm_read_address(state, d - 1) : LLVMConstNull(state->pointer);
-      LLVMValueRef args[] = {cod_llvm_read_address(state, b), cod_llvm_read_address(state, c), source_owner, result};
-      LLVMValueRef status = cod_llvm_runtime_call(state, "cod_lang_region_text_create", state->word, types, args, 4);
+      LLVMValueRef owner = cod_llvm_read_address(state, b);
+      LLVMValueRef source = cod_llvm_read_address(state, c);
+      LLVMValueRef status;
+      if (command.opcode == COD_LLVM_REGION_BUILDER_FINISH) {
+        if (d) return false;
+        LLVMTypeRef types[] = {state->pointer, state->pointer, state->pointer};
+        LLVMValueRef args[] = {owner, source, result};
+        status = cod_llvm_runtime_call(state, "cod_lang_region_builder_finish", state->word, types, args, 3);
+      } else {
+        LLVMTypeRef types[] = {state->pointer, state->pointer, state->pointer, state->pointer};
+        LLVMValueRef source_owner = d ? cod_llvm_read_address(state, d - 1) : LLVMConstNull(state->pointer);
+        LLVMValueRef args[] = {owner, source, source_owner, result};
+        status = cod_llvm_runtime_call(state, "cod_lang_region_text_create", state->word, types, args, 4);
+      }
       cod_llvm_write_word(state, a, status);
       LLVMValueRef address = LLVMBuildLoad2(builder, state->pointer, result, "");
       cod_llvm_write_word(state, a + 1, LLVMBuildPtrToInt(builder, address, state->word, ""));

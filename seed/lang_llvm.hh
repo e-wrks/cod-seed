@@ -6259,12 +6259,27 @@ class LLVMEmission {
     if (!reachable()) return nullptr;
     const auto &allocator = checked_.at(&expr).extent_allocator.value();
     auto *backing = b_.CreateExtractValue(allocation_capability(allocator), 1);
-    auto *size = text_size(b_, selected.address);
+    const auto &plan = checked_.at(&expr).text_allocation.value();
+    const bool builder = plan.kind == CheckedOperation::TextAllocation::builder_snapshot;
+    llvm::Value *size;
+    if (builder) {
+      auto used = runtime("cod_lang_lexical_builder_size", b_.getInt64Ty(), {b_.getPtrTy()});
+      size = b_.CreateCall(used, {selected.address});
+    } else {
+      size = text_size(b_, selected.address);
+    }
     auto *extent = b_.CreateAdd(size, integer(sizeof(std::uint64_t) + 1));
     auto *result = slot(b_.getPtrTy(), "region.text");
-    auto create = runtime("cod_lang_region_text_create", b_.getInt64Ty(),
-        {b_.getPtrTy(), b_.getPtrTy(), b_.getPtrTy(), b_.getPtrTy()});
-    auto *status = b_.CreateCall(create, {backing, selected.address, selected.owner, result});
+    llvm::Value *status;
+    if (builder) {
+      auto finish = runtime("cod_lang_region_builder_finish", b_.getInt64Ty(),
+          {b_.getPtrTy(), b_.getPtrTy(), b_.getPtrTy()});
+      status = b_.CreateCall(finish, {backing, selected.address, result});
+    } else {
+      auto create = runtime("cod_lang_region_text_create", b_.getInt64Ty(),
+          {b_.getPtrTy(), b_.getPtrTy(), b_.getPtrTy(), b_.getPtrTy()});
+      status = b_.CreateCall(create, {backing, selected.address, selected.owner, result});
+    }
     check_region_reservation(backing, extent, status, expr.at);
     return discard ? empty_scalar() : load(result);
   }

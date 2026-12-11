@@ -138,6 +138,8 @@ void cod_lang_retain_deferred_failure(void *aggregate, uint64_t position, uint64
                                       uint64_t object);
 void *cod_lang_lexical_text_create(void **allocations, const void *input);
 uint64_t cod_lang_region_text_create(void *owner, const void *input, const void *source_owner, void **result);
+uint64_t cod_lang_region_builder_finish(void *owner, const void *input, void **result);
+uint64_t cod_lang_lexical_builder_size(const void *input);
 void *cod_lang_native_text_snapshot(const void *input, int c_string);
 
 typedef struct cod_lang_host_arguments cod_lang_host_arguments;
