@@ -35,6 +35,7 @@ check_rejected() {
 for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/ViewDeclarations.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/ViewFormals.cod"
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/NamedStringIterator.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/ViewDeclarations.cod")
     test "$output" = 42
 done
@@ -202,4 +203,31 @@ proc read(left:const String in A, right:const String in B) -> void $roles {
 }" 'name binding failed (code 1)'
 check_rejected 'func inspect(view it:const UInt64) -> UInt64 { return 7:UInt64 }' 'this binding requires a lexical record type'
 check_rejected 'func inspect() -> void { view it:UInt64 := 7:UInt64; return }' 'this binding requires a lexical record type'
-printf 'Lexical record declarations, factory results and borrowed fields checked\n'
+named_text_member='using "std:text-storage" utf8_size;
+func (const String in O).count_bytes() -> UInt64 where {const owner O} {
+    return utf8_size(self)
+}'
+check_accepted "$named_text_member"
+check_rejected "$named_text_member" 'named dotted method definition is outside the supported compiler profile' --run
+check_rejected "$named_text_member
+func use_bare(text:const String in T) -> UInt64 where {const owner T} {
+    return count_bytes(text)
+}" 'name binding failed (code 1)'
+check_rejected 'using "std:text-storage" utf8_size;
+func (const String in O).count_bytes() -> UInt64 where {owner O} {
+    return utf8_size(self)
+}' 'allocation through an owner requires a writable-target input or declared result under that owner'
+check_accepted 'data Marker { value:UInt64 }
+func (const String in O).read_marker(marker:Marker in O) -> UInt64 where {owner O} {
+    return marker.value
+}'
+check_rejected 'using "std:text-storage" utf8_size;
+func (const String in O).count_bytes() -> UInt64 where {const owner O} {
+    self = "replacement";
+    return utf8_size(self)
+}' 'operand checking failed (code 7)'
+check_rejected 'view Cursor[owner O] { const ref source:const String in O }
+func (const String in O).iter(text:const String in T) -> Cursor[T] where {const owner O, const owner T} {
+    return { self -> source }
+}' 'operand checking failed (code 5)'
+printf 'Lexical record declarations, borrowed fields and named text receivers checked\n'
