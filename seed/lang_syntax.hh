@@ -85,7 +85,7 @@ inline bool augmented_transfer_token(std::string_view spelling) {
 }
 
 inline size_t operator_character_width(std::string_view source, size_t at) {
-  if (std::string_view("!$%&*+-./:<=>|").find(source[at]) != std::string_view::npos) return 1;
+  if (std::string_view("!$%&*+-./:<=>\\|").find(source[at]) != std::string_view::npos) return 1;
   if (static_cast<unsigned char>(source[at]) == 0xc2 && at + 1 < source.size() &&
       static_cast<unsigned char>(source[at + 1]) == 0xb7) return 2;
   return 0;
