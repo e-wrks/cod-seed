@@ -11,7 +11,7 @@ workload="$PWD/workloads/level-3/fixity-expressions"
 ghc -Wall -Werror -package megaparsec -package parser-combinators \
     -outputdir "$stage/reference-objects" -o "$stage/reference" "$workload/Reference.hs"
 "$stage/reference" "$workload/precedence.cost" "$workload/valid.cost" "$workload/recover.cost" \
-    "$workload/names.cost" "$workload/keyword.cost"
+    "$workload/names.cost" "$workload/keyword.cost" "$workload/calls.cost" "$workload/call-conflict.cost"
 "$stage/reference" --flipped "$workload/precedence.cost"
 ```
 
@@ -31,6 +31,16 @@ In `recover.cost`, these are the original error offsets and structured items. Th
 | 16 | `<` | `*`, `+`, `^` | end of declaration |
 | 36 | `)` | | term |
 | 54 | LF | `*`, `+`, `<`, `^` | closing parenthesis |
+
+The reference parses `min(base, fee) + tax` as a call on the left of `+`, accepts `rate()`, and preserves both the nested call and the grouped product in `min(rate(), (a+b)*c)`. The argument rule applies `sepBy` to the same recursive expression parser. [Haskell term](Reference.hs#L107-L123) · [Call input](calls.cost)
+
+| Input | Offset | Unexpected | Expected |
+| --- | --- | --- | --- |
+| `min(a b)` | 110 | `b` | `*`, `+`, `,`, `<`, `^`, closing parenthesis |
+| `min(, a)` | 132 | `,` | closing parenthesis, term |
+| `min(a, )` | 158 | `)` | term |
+
+Recovery reaches the later declaration at `[160,178)`. The [conflict input](call-conflict.cost) checks a second `<` at byte 23 and a missing operand at byte 48. Recovery reaches the later declaration at `[52,70)`.
 
 ## CoD comparison
 

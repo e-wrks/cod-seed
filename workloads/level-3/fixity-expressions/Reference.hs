@@ -19,7 +19,7 @@ import System.Environment (getArgs)
 import System.Exit (die)
 import Text.Megaparsec
     ( ErrorItem (..), ParseError (..), Parsec, eof, errorBundlePretty, getOffset
-    , label, notFollowedBy, runParser, satisfy, single, takeWhileP, try, withRecovery
+    , hidden, label, notFollowedBy, runParser, satisfy, sepBy, single, takeWhileP, try, withRecovery
     )
 import Text.Megaparsec.Byte (string)
 
@@ -29,6 +29,7 @@ data Span = Span Int Int deriving (Show)
 
 data Expr
     = Name Span ByteString
+    | Call Span Span ByteString [Expr]
     | Group Span Expr
     | Binary Span Char Expr Expr
     deriving (Show)
@@ -54,6 +55,7 @@ rank (Fixity _ precedence _) = precedence
 
 exprSpan :: Expr -> Span
 exprSpan (Name location _) = location
+exprSpan (Call location _ _ _) = location
 exprSpan (Group location _) = location
 exprSpan (Binary location _ _ _) = location
 
@@ -107,7 +109,16 @@ expression rules = expr
   where
     expr = makeExprParser term (operatorTable rules)
     term = label "term" (grouped <|> atom)
-    atom = uncurry Name <$> lexeme (spanned identifier)
+    atom = do
+        (nameSpan@(Span first _), name) <- lexeme (spanned identifier)
+        call first nameSpan name <|> pure (Name nameSpan name)
+    call first nameSpan name = do
+        void (lexeme (hidden (byte '(')))
+        arguments <- expr `sepBy` lexeme (byte ',')
+        void (label "closing parenthesis" (byte ')'))
+        past <- getOffset
+        horizontalSpace
+        pure (Call (Span first past) nameSpan name arguments)
     grouped = uncurry Group <$> lexeme (spanned (lexeme (byte '(') *> expr <* label "closing parenthesis" (byte ')')))
 
 lineEnd :: Parser ()
