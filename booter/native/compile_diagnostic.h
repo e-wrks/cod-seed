@@ -20,6 +20,7 @@ enum {
     module_package_diagnostic = 19,
     module_package_delivery_failed = 20,
     module_entry_dependency = 22,
+    module_conflicting_string_members = 23,
 };
 
 typedef struct {

@@ -6,7 +6,7 @@ using "./GenericBodyChecking.cod" { BoundBodyAction, ConstructorFieldWrite, Cons
 using "./GenericTypes.cod" type_argument_domain_choice;
 using "./NameResolution.cod" {
     action_signature_type, nominal_receiver_method_binding, named_member_binding, named_member_call_head, implicit_receiver_binding,
-    same_name
+    same_name, unsupported_named_dotted_method
 };
 using "./GenericInterfaces.cod" action_member_recipe;
 using "./../syntax/ParserStorage.cod" { ReceiverLocalSites, ReceiverSignatureSites, inspect_receiver_local, inspect_receiver_signature };
@@ -16,7 +16,7 @@ using "./NameResolution.cod" { lexical_record_type, lexical_record_type_argument
 using "./../syntax/ParserStorage.cod" { FunctionLocalSites, inspect_function_local, fixed_reference_local };
 using "./../syntax/ParserStorage.cod" forwarding_callable_definition;
 using "./../graph/ModuleExportStorage.cod" {
-    lexical_record_interface, named_member_interface, write_payload_row,
+    lexical_record_interface, named_member_interface, intrinsic_type_view_interface, NamedTextMembers, write_payload_row,
     InterfacePayload { LexicalRecordShape, LexicalRecordParameter, LexicalRecordComponent, NamedMember }
 };
 using "./../syntax/ParserStorage.cod" generator_for_supply;
@@ -1165,6 +1165,9 @@ func nul_present() -> UInt8 { return 2:UInt8; }
 
 # The invocation backs this immutable loan independently of any lexical owner.
 func host_arguments_owner() -> UInt64 { return no_node() - 2:UInt64 }
+export func external_text_owner(owner_site:UInt64) -> bool {
+    return owner_site == static_text_owner() || owner_site == host_arguments_owner()
+}
 export func scalar_kind(kind:UInt8) -> bool {
     return kind == scalar_bool() || kind == scalar_enum() || brand_type(kind) || fixed_integer_kind(kind) ||
         floating_scalar(kind) || kind == scalar_rune()
@@ -1754,26 +1757,36 @@ export func has_public_named_members(links:const NameWork in L, root:UInt64, use
     return false
 }
 
-func append_named_member(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+func append_named_member(source:const SourceBytes in S, lines:const SourceLines in S,
+    nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     facts:const OperandFacts in F, rows:ModuleInterfaces in I, next:UInt64, definition:UInt64,
-    module:UInt64, object_base:UInt64, used:UInt64, revision:UInt64) -> bool
-    where {const owner N, const owner B, const owner L, const owner F, owner I} {
+    module:UInt64, string_view:UInt64, object_base:UInt64, used:UInt64, revision:UInt64) -> bool
+    where {const owner S, const owner N, const owner B, const owner L, const owner F, owner I} {
     ref first = make UInt64 { no_node() };
     if (!callable_formals(nodes, revision, used, definition, first) || first != no_node() ||
         operand_has_omitted_result(facts, definition) || facts[definition].checked_exception != 0:UInt8)
         return false;
     val receiver <- links[definition].receiver_parameter;
     val kind <- facts[receiver].kind;
-    if ((kind != source_array_loan() && kind != lexical_view_place()) ||
+    val text <- kind == string_kind();
+    if ((kind != source_array_loan() && kind != lexical_view_place() && !text) ||
         (facts[receiver].identity_module != 0:UInt64 && facts[receiver].identity_module != module)) return false;
-    val header <- find_interface(rows, next, module, facts[receiver].identity);
+    val identity <- if (text) { string_view } else { (facts[receiver].identity) };
+    if (identity == no_node()) return false;
+    val header <- find_interface(rows, next, module, identity);
+    val interface_kind <- if (text) { intrinsic_type_view_interface() } else {
+        if (kind == source_array_loan()) { array_type() } else { lexical_record_interface() }
+    };
     if (header:UInt64 >= next || rows[header].interface_kind !=
-        (if (kind == source_array_loan()) { array_type() } else { lexical_record_interface() })) return false;
+        interface_kind) return false;
+    val receiver_owner <- facts[receiver].owner;
+    val owner_readonly <- owner_constraint_syntax(nodes, receiver_owner) == ReadonlyOwnerConstraint;
+    if (text && (!owner_readonly || facts[receiver].target_readonly == 0:UInt8)) return false;
     val result <- facts[definition].kind;
     val words <- 0:UInt64;
     val result_identity <- no_node();
     if (result == lexical_record_result()) {
-        if (kind != source_array_loan()) return false;
+        if (kind != source_array_loan() && !text) return false;
         result_identity <- facts[definition].identity;
         val shape <- find_interface(rows, next, module, result_identity);
         if (shape:UInt64 >= next || rows[shape].interface_kind != lexical_record_interface()) return false;
@@ -1788,15 +1801,20 @@ func append_named_member(nodes:const ExprNodes in N, names:const NameBindings in
         if (object_base != no_node() && words == 0:UInt64) return false
     } else { if (!scalar_kind(result) && result != void_result() && result != never_result()) return false };
     val name <- definition_name(nodes, revision, used, definition);
+    ref origin = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
+    if (text) { locate_source_position(source, lines, syntax_first(nodes, used, name), origin) };
     write_payload_row(rows, next, module, definition, named_member_interface(), 0:UInt64,
         syntax_first(nodes, used, name), syntax_past(nodes, used, name), make NamedMember {
             next <- rows[header].named_member_head; receiver_kind <- kind;
-            result_builtin <- if (result == void_result()) { builtin_void() } else { interface_scalar(result) }
+            result_builtin <- if (result == void_result()) { builtin_void() } else { interface_scalar(result) };
+            line <- origin.line; column <- origin.column;
         });
     val member <- next:InterfaceRow;
     rows[member].target_readonly <- facts[receiver].target_readonly;
-    rows[member].owner_readonly <- if (kind == source_array_loan() &&
-        owner_constraint_syntax(nodes, facts[receiver].owner) == ReadonlyOwnerConstraint) { 1:UInt8 } else { 0:UInt8 };
+    rows[member].owner_readonly <- if ((kind == source_array_loan() || text) && owner_readonly) { 1:UInt8 } else { 0:UInt8 };
+    if (text && facts[receiver].passes_owner != 0:UInt8) {
+        (rows[member].native_passes_owner <- owner_requirement_code(facts[receiver_owner].owner_requirement)):void
+    };
     rows[member].storage_locator <- storage_locator_operand(facts, receiver);
     rows[member].callable_kind <- CheckedFunction;
     rows[member].failure_identity <- no_node();
@@ -1809,17 +1827,23 @@ func append_named_member(nodes:const ExprNodes in N, names:const NameBindings in
     return true
 }
 
-export func append_named_members(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+export func append_named_members(source:const SourceBytes in S, lines:const SourceLines in S,
+    nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     facts:const OperandFacts in F, rows:ModuleInterfaces in I, report:OperandCheckResult in R,
-    start:UInt64, root:UInt64, module:UInt64, object_base:UInt64, used:UInt64, revision:UInt64) -> UInt64
-    where {const owner N, const owner B, const owner L, const owner F, owner I, owner R} {
+    start:UInt64, root:UInt64, module:UInt64, string_view:UInt64, object_base:UInt64, used:UInt64, revision:UInt64) -> UInt64
+    where {const owner S, const owner N, const owner B, const owner L, const owner F, owner I, owner R} {
     val next <- start;
     val method <- links[root].first_receiver_method;
     for (unused in 0:UInt64 .. used) {
         if (method == no_node()) return next;
         if (links[method].named_member_public) {
-            if (next >= rows.size || !append_named_member(nodes, names, links, facts, rows, next, method,
-                module, object_base, used, revision)) {
+            if (facts[links[method].receiver_parameter].kind == string_kind() && string_view == no_node()) {
+                report.node <- definition_name(nodes, revision, used, method);
+                report.diagnostic <- unsupported_named_dotted_method();
+                return no_node()
+            };
+            if (next >= rows.size || !append_named_member(source, lines, nodes, names, links, facts, rows, next, method,
+                module, string_view, object_base, used, revision)) {
                 report.node <- method;
                 report.diagnostic <- unsupported_lexical_record_layout();
                 return no_node()
@@ -4138,7 +4162,7 @@ data ProductInitialization {
 export func check_owner_access(nodes:const ExprNodes in N, actual_owner:UInt64, requires_allocation:bool) -> UInt8
     where {const owner N} {
     if (actual_owner == no_node()) return unproved_owner();
-    val readonly_owner <- actual_owner == static_text_owner() || actual_owner == host_arguments_owner() ||
+    val readonly_owner <- external_text_owner(actual_owner) ||
         owner_constraint_syntax(nodes, actual_owner) == ReadonlyOwnerConstraint ||
         region_placement_access(nodes, actual_owner) == ReadonlyRegionHolder;
     if (readonly_owner && requires_allocation) return readonly_owner_argument();
@@ -8372,17 +8396,20 @@ func check_imported_named_member(nodes:const ExprNodes in N, links:NameWork in L
     source_only:bool) -> UInt8 where {const owner N, owner L, owner F, const owner I} {
     if (facts[callee].target_readonly != 0:UInt8 && rows[method].target_readonly == 0:UInt8)
         return expected_writable_place();
-    if (facts[callee].kind == source_array_loan()) {
+    val array <- facts[callee].kind == source_array_loan();
+    if (array || immutable_text_kind(facts[callee].kind)) {
         if (facts[callee].reception != borrowed_ref() || facts[callee].target_presence != present_target())
             return unproved_nonnull_borrow();
-        if (array_payload_readiness(facts, callee) != (ReadyPayload:PayloadReadiness)) return raw_place_use_required();
+        if (array && array_payload_readiness(facts, callee) != (ReadyPayload:PayloadReadiness)) return raw_place_use_required();
         val actual <- facts[callee].owner;
-        if (actual >= used) return unproved_owner();
+        if (array && actual >= used) return unproved_owner();
         val issue <- check_owner_access(nodes, actual, rows[method].owner_readonly == 0:UInt8);
         if (issue != 0:UInt8) return issue;
-        require_owner(facts, actual, OwnerPlacement:OwnerRequirement);
-        require_owner(facts, callee, OwnerPlacement:OwnerRequirement);
-        if (rows[method].storage_locator) { mark_storage_locator_operand(facts, callee) }
+        if (array || rows[method].native_passes_owner != 0:UInt8) {
+            if (actual < used) { require_owner(facts, actual, OwnerPlacement:OwnerRequirement) };
+            require_owner(facts, callee, OwnerPlacement:OwnerRequirement)
+        };
+        if (array && rows[method].storage_locator) { mark_storage_locator_operand(facts, callee) }
     };
     val kind <- rows[method].result_kind;
     if (kind == lexical_record_result()) {
@@ -8401,11 +8428,24 @@ func check_imported_named_member(nodes:const ExprNodes in N, links:NameWork in L
     return 0:UInt8
 }
 
+func selected_text_member(source:const SourceBytes in S, spellings:const SourceBytes in I,
+    interfaces:const ModuleInterfaces in I, members:const NamedTextMembers in M, count:UInt64,
+    first:UInt64, past:UInt64) -> UInt64 where {const owner S, const owner I, const owner M} {
+    val method <- no_node():InterfaceRow;
+    for (index in 0:UInt64 .. count) {
+        method <- members[index];
+        if (same_bytes(source, first, past, spellings, interfaces[method].name_first, interfaces[method].name_past))
+            return method:UInt64
+    };
+    return no_node()
+}
+
 func check_named_member_call(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
     links:NameWork in L, selected:const SelectedExports in E, facts:OperandFacts in F, owners:CallOwners in O,
     interfaces:const ModuleInterfaces in I, spellings:const SourceBytes in I, published:UInt64,
+    members:const ConcreteMembers in M,
     at:UInt64, callee:UInt64, spelling:UInt64, used:UInt64, revision:UInt64, source_only:bool)
-    -> UInt8 where {const owner S, const owner N, const owner B, owner L, const owner E, owner F, owner O, const owner I} {
+    -> UInt8 where {const owner S, const owner N, const owner B, owner L, const owner E, owner F, owner O, const owner I, const owner M} {
     if (facts[callee].kind == never_result()) {
         set_result(facts, at, never_result());
         return 0:UInt8
@@ -8415,10 +8455,20 @@ func check_named_member_call(source:const SourceBytes in S, nodes:const ExprNode
         callee, spelling, used, revision, method);
     if (selection_issue != 0:UInt8) return selection_issue;
     ref imported = make UInt64 { no_node() };
-    val imported_issue <- select_imported_named_member(source, spellings, interfaces, published,
-        facts[callee].identity_module, facts[callee].identity, facts[callee].kind,
-        syntax_first(nodes, used, spelling), syntax_past(nodes, used, spelling), imported);
-    if (imported_issue != 0:UInt8) return imported_issue;
+    val first <- syntax_first(nodes, used, spelling);
+    val past <- syntax_past(nodes, used, spelling);
+    if (immutable_text_kind(facts[callee].kind)) {
+        val exact_c_string <- method != no_node() && facts[callee].kind == c_string_kind() &&
+            facts[links[method].receiver_parameter].kind == c_string_kind();
+        if (!exact_c_string) {
+            (imported <- selected_text_member(source, spellings, interfaces, members.text_members,
+                members.text_member_count, first, past)):void
+        }
+    } else {
+        val imported_issue <- select_imported_named_member(source, spellings, interfaces, published,
+            facts[callee].identity_module, facts[callee].identity, facts[callee].kind, first, past, imported);
+        if (imported_issue != 0:UInt8) return imported_issue
+    };
     if (imported != no_node()) {
         if (method != no_node()) return ambiguous_value_call();
         return check_imported_named_member(nodes, links, facts, interfaces, imported:InterfaceRow, at, callee, used, source_only)
@@ -8528,7 +8578,7 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
         ref projection = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
         if (!inspect_field_selection(nodes, revision, used, member_head, projection)) return invalid_operand_tree();
         return check_named_member_call(source, nodes, names, links, selected, facts, owners, interfaces, spellings,
-            published, at, member_head, projection.field, used, revision, source_only)
+            published, members, at, member_head, projection.field, used, revision, source_only)
     };
     if (names[at].kind == raised_call_operand()) {
         val head <- ungrouped(nodes, revision, used, callee);
@@ -30339,7 +30389,7 @@ func demand_owner_inputs(facts:OperandFacts in F, owners:CallOwners in O, owner_
         if (argument == no_node()) return;
         require_owner(facts, argument, requirement);
         actual <- facts[argument].owner;
-        if (actual != static_text_owner() &&
+        if (!external_text_owner(actual) &&
             owner_requirement_code(facts[actual].owner_requirement) < owner_requirement_code(requirement)) {
             require_owner(facts, actual, requirement);
             owners[actual].call_site <- pending;

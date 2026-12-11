@@ -4,7 +4,7 @@ set -euo pipefail
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 booter=$(realpath -- "${1:?usage: check-view-declarations.sh /path/to/cod-booter}")
 stage=$(mktemp -d "${TMPDIR:-/tmp}/cod-view-declarations.XXXXXXXX")
-trap 'rm -f -- "$stage/Accepted.cod" "$stage/Rejected.cod" "$stage/Cursors.cod" "$stage/CursorFacade.cod" "$stage/MemberSource.cod"; rmdir -- "$stage"' EXIT
+trap 'rm -f -- "$stage"/{Accepted,Rejected,Cursors,CursorFacade,MemberSource,FirstText,SecondText,ConflictingText}.cod; rmdir -- "$stage"' EXIT
 export TMPDIR="$stage"
 
 check_accepted() {
@@ -43,6 +43,12 @@ for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/MovingAlias.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/CursorPairClient.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/StringTypeView.cod"
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/Utf8.cod"
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/Utf8Client.cod"
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/Utf8Client.cod" -- 'a界🚀')
+    test "$output" = 41
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/MovingUtf8.cod")
+    test "$output" = $'41\n41'
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/ViewDeclarations.cod")
     test "$output" = 42
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/HostedNamedText.cod")
@@ -271,7 +277,7 @@ func (const String in O).count_bytes() -> UInt64 where {const owner O} {
 }'
 check_accepted "$named_text_member"
 check_rejected 'export func (const String in O).count_bytes() -> UInt64 where {const owner O} { return 0:UInt64 }' \
-    'named dotted method definition is outside the supported compiler profile' --run
+    'public String method requires a published String type view' --run
 check_rejected "$named_text_member
 func use_bare(text:const String in T) -> UInt64 where {const owner T} {
     return count_bytes(text)
@@ -406,4 +412,45 @@ func (const String in O).count_bytes() -> UInt64 where {const owner O} { return 
 $free_text_family
 func use(text:const String in O) -> bool where {const owner O} { return text.count_bytes() }" \
     'ambiguous ordinary method selection'
+cat >"$stage/FirstText.cod" <<'COD'
+export String;
+export func (const String in O).rank() -> UInt64 where {const owner O} { return 41:UInt64 }
+COD
+cat >"$stage/SecondText.cod" <<'COD'
+export String;
+export func (const String in O).weight() -> UInt64 where {const owner O} { return 7:UInt64 }
+COD
+cat >"$stage/ConflictingText.cod" <<'COD'
+export String;
+export func (const String in O).rank() -> UInt64 where {const owner O} { return 9:UInt64 }
+COD
+cat >"$stage/Accepted.cod" <<'COD'
+using "./FirstText.cod" String as First;
+using "./SecondText.cod" String as Second;
+using symbol "std:io" @print;
+
+func (const CString in O).rank() -> UInt64 where {const owner O} { return 5:UInt64 }
+func rank(text:const String in O) -> UInt64 where {const owner O} { return 3:UInt64 }
+func read(text:const CString in A, left:const First in B, right:const Second in C) -> UInt64
+    where {const owner A, const owner B, const owner C} {
+    return text.rank() * 1000:UInt64 + right.rank() * 100:UInt64 + left.weight() * 10:UInt64 + rank(right)
+}
+
+behave @print(read("a", "b", "c"));
+COD
+first_text='using "./FirstText.cod" String as First;'
+conflicting_text='using "./ConflictingText.cod" String as Second;'
+for width in 32 64; do
+    output=$("$booter" --ptr-bits "$width" --run "$stage/Accepted.cod")
+    test "$output" = 9173
+    for order in "$first_text"$'\n'"$conflicting_text" "$conflicting_text"$'\n'"$first_text"; do
+        printf '%s\n' "$order" >"$stage/Rejected.cod"
+        if output=$("$booter" --ptr-bits "$width" --check-declarations "$stage/Rejected.cod" 2>&1); then
+            printf 'Unexpected acceptance of conflicting String views\n%s\n' "$order" >&2
+            exit 1
+        fi
+        [[ "$output" == *'selected String views define conflicting members'* &&
+           "$output" == *'/FirstText.cod:2:'* && "$output" == *'/ConflictingText.cod:2:'* ]]
+    done
+done
 printf 'Lexical records and named text receiver calls checked\n'

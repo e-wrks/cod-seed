@@ -119,6 +119,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fprintf(stderr, ": error: %s is outside the supported compiler profile\n", unsupported);
     else if (diagnostic->stage == 4 && diagnostic->code == 255)
         fputs(": error: lexical record is outside the supported compiler profile\n", stderr);
+    else if (diagnostic->stage == 4 && diagnostic->code == 244)
+        fputs(": error: public String method requires a published String type view\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 245)
         fputs(": error: a lexical record value component requires a fixed-size bits type\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 247)
@@ -679,6 +681,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: selected source dependency is outside the supported object profile\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == module_entry_dependency)
         fputs(": error: an entry module cannot be selected as a dependency\n", stderr);
+    else if (diagnostic->stage == 2 && diagnostic->code == module_conflicting_string_members)
+        fputs(": error: selected String views define conflicting members\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == module_graph_storage_failed)
         fputs(": error: could not allocate dependency graph storage\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == module_depth_unproved)

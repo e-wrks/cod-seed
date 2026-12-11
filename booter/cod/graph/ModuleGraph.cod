@@ -22,7 +22,11 @@ using "./ModuleExportStorage.cod" InterfacePayload { OrdinaryValueFamily };
 using "./ModuleExportStorage.cod" { receiver_call_interface, ordinary_here_interface };
 using "./../semantics/OperandChecking.cod" publish_ordinary_here_parameters;
 using "./../semantics/OperandChecking.cod" { append_lexical_record_shapes, has_public_named_members, append_named_members };
-using "./ModuleExportStorage.cod" { named_member_interface, intrinsic_type_view_interface };
+using "./ModuleExportStorage.cod" {
+    named_member_interface, intrinsic_type_view_interface, NamedTextMembers, InterfacePayload { NamedMember },
+};
+using "./NamedTextViews.cod" { TextViewConflict, named_text_member_capacity, stage_named_text_members };
+using "./../NativeDiagnostics.cod" report_text_note;
 using "./ModuleExports.cod" scalar_type_export;
 using "./ModuleExports.cod" lexical_record_export;
 using "./../semantics/NameResolution.cod" nominal_receiver_method_binding;
@@ -3294,6 +3298,27 @@ proc report_product_type_failures(source:const SourceBytes in S, lines:const Sou
     return if (recovery.incomplete) { DiagnosticsIncomplete } else { Complete }
 }
 
+proc report_text_member_origin(handle diagnostic:DiagnosticDestination in D, finding:UInt64,
+    visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64,
+    keys:const SourceBytes in G, key_used:UInt64, interfaces:const ModuleInterfaces in G, member:InterfaceRow)
+    -> bool where {owner D, const owner G} {
+    ref key = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 };
+    if (!published_module_key(visits, visit_count, key_used, interfaces[member].defining_module, key)) return false;
+    val line <- 0:UInt64;
+    val column <- 0:UInt64;
+    case interfaces[member].payload of {
+        NamedMember { val written_line <- line, val written_column <- column, } -> {
+            line <- written_line;
+            (column <- written_column):void
+        };
+        _ -> { return false }
+    };
+    const ref message = "conflicting String member defined here";
+    ref bytes = make SourceBytes(utf8_size(message), 0:UInt8);
+    for (i in 0:UInt64 .. bytes.size) { bytes[i] <- utf8_byte(message, i) };
+    return report_text_note(diagnostic, finding, keys, key.first, key.past, bytes, line, column)
+}
+
 proc report_symbol_binder(source:const SourceBytes in S, lines:const SourceLines in S,
     handle diagnostic:DiagnosticDestination in D, nodes:const ExprNodes in N, work:const NameWork in W,
     selections:const CheckedSelections in W, selected_used:UInt64, used:UInt64, revision:UInt64, binder:UInt64,
@@ -4076,11 +4101,32 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
     if (imported_fields_site != no_node()) {
         request_imported_product_fields(published_interfaces, interface_count, selected, imported_fields_site, used, imported_fields)
     };
+    val text_capacity <- named_text_member_capacity(checked_selections, checked_used, published_interfaces, interface_count);
+    if (text_capacity == no_node()) return ScratchFailed;
+    ref text_members = make NamedTextMembers(text_capacity, no_node():InterfaceRow);
+    ref text_member_count = make UInt64 { 0:UInt64 };
+    ref text_conflict = make TextViewConflict { site <- no_node(); first <- no_node():InterfaceRow; second <- no_node():InterfaceRow };
+    if (!stage_named_text_members(checked_selections, checked_used, published_interfaces, interface_count,
+        text_members, text_member_count, text_conflict)) {
+        if (text_conflict.site >= used || text_conflict.second:UInt64 >= interface_count ||
+            text_conflict.first:UInt64 >= interface_count) return ScratchFailed;
+        val finding <- run[0:UInt64].retained;
+        delivered <- report_graph_rejection(source, lines, diagnostic, module_selection_failed(), 23:UInt8,
+            syntax_first(nodes, used, text_conflict.site), syntax_past(nodes, used, text_conflict.site),
+            no_node(), keys, key_first, key_past, run);
+        if (delivered != Complete) return delivered;
+        if (!report_text_member_origin(diagnostic, finding, visits, visit_count, keys, key_used,
+                published_interfaces, text_conflict.first) ||
+            !report_text_member_origin(diagnostic, finding, visits, visit_count, keys, key_used,
+                published_interfaces, text_conflict.second)) return ScratchFailed;
+        return Rejected
+    };
     ref members = make ConcreteMembers {
         array_count <- 0:UInt64; abstract_count <- 0:UInt64; argument_count <- 0:UInt64; effect_sets <- no_node(); closed_actions <- no_node();
         formal_packs <- no_node();
         sum_count <- 0:UInt64; arm_count <- 0:UInt64;
         product_count <- 0:UInt64; field_count <- 0:UInt64; initializer_count <- 0:UInt64;
+        text_member_count <- text_member_count; text_members = text_members;
         products = member_products; arrays = array_members; abstractions = abstract_members; sums = sum_members; arms = sum_arms;
         arguments = member_arguments; fields = member_fields; initializers = initializer_writes;
         imported_fields = imported_fields
@@ -4570,8 +4616,8 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
                 interfaces, publication.module_identity, used, revision)):void
         };
         if (public_members && interfaces != no_node()) {
-            interfaces <- append_named_members(nodes, names, work, facts, staged_interfaces, operands,
-                interfaces, result.frontend.tree.root, publication.module_identity, object_base, used, revision);
+            interfaces <- append_named_members(source, lines, nodes, names, work, facts, staged_interfaces, operands,
+                interfaces, result.frontend.tree.root, publication.module_identity, string_view, object_base, used, revision);
             if (operands.diagnostic != 0:UInt8) {
                 binding_diagnostic(nodes, result, module_operands_failed(), operands.diagnostic, operands.node);
                 delivered <- report_graph_rejection(source, lines, diagnostic, result.stage, result.diagnostic,
