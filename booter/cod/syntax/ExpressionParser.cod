@@ -49,6 +49,7 @@ using "./ParserStorage.cod" ExprPayload {
     RaisePending, RaiseValue, RaiseWithCause, RethrowWithCause, CatchBinding, CatchHandler, CatchClause,
     FinallyClause, ProtectedBlock, DeferredBlock, DeferredInvocation, DeferredClauses, LocalBinding,
     BareReferenceBinding, ReferenceGroupItem, ReferenceBindingGroup, InitializeReservation, PredicateAssertion,
+    LexicalRecordBinding, LabelledResult,
     LocalCallableSlot, ReceiverCallableBinding, OwningHandleBinding, BorrowedHandleBinding, OwnHandleConstruction, BorrowHandleConstruction,
     OwningRegionBinding, RegionConstruction, RegionConstructionBinder, RegionOption,
     NullLiteral, Conditional, ReturningCondition, FieldSelection, IndexSelection, BracketSelection, StaticArrayLiteral,
@@ -78,7 +79,7 @@ using "./ParserStorage.cod" BindingSyntax { TypedBinding };
 using "./Lexer.cod" {
     exception_word, own_word, owner_word, here_word, handle_word, ref_word, make_word, typeof_word, from_word,
     rethrow_word, reserved_value_name, reserved_lexical_binder, reserved_module_name, proc_word,
-    func_word, region_word, capacity_word, capacity_hint_word, max_capacity_word, ptr_bits_word, publish_hint_word,
+    func_word, region_word, view_word, capacity_word, capacity_hint_word, max_capacity_word, ptr_bits_word, publish_hint_word,
     identifier, integer_literal, real_literal, defer_word,
     catch_word, finally_word, try_word, const_word, behave_word, perform_word, throw_word, symbol_name, in_word, by_word,
     ptr_word, raw_word, val_word, null_word, return_word, void_word, if_word, returning_word, for_word, continue_word,
@@ -236,7 +237,7 @@ func starts_recoverable_block_item(source:const SourceBytes in S, token:const To
     return return_word(source, token) || val_word(source, token) || ref_word(source, token) ||
         ptr_word(source, token) || const_word(source, token) || if_word(source, token) ||
         try_word(source, token) || throw_word(source, token) || defer_word(source, token) ||
-        for_word(source, token) || effect_word(source, token) || assert_word(source, token)
+        for_word(source, token) || effect_word(source, token) || assert_word(source, token) || view_word(source, token)
 }
 
 func starts_selected_assignment(source:const SourceBytes in S, tokens:const Tokens in T, first:UInt64, past:UInt64)
@@ -268,6 +269,7 @@ func follows_completed_statement(source:const SourceBytes in S, tokens:const Tok
     val complete <- case nodes[expression:AstRow] of {
         Occupied { val syntax <- node } -> case syntax.payload of {
             LocalBinding -> true;
+            LexicalRecordBinding -> true;
             LocalCallableSlot -> true;
             OwningRegionBinding -> true;
             ReceiverCallableBinding -> true;
@@ -346,7 +348,7 @@ func parse_misplaced_case_body(source:const SourceBytes in S, tokens:const Token
 
 func parse_block_item(source:const SourceBytes in S, tokens:const Tokens in T,
                       nodes:ExprNodes in A, result:ParseResult in R,
-                      past:UInt64, previous:UInt64, mode:BlockItemMode) -> bool
+                      past:UInt64, previous:UInt64, mode:BlockItemMode, return_open:UInt64) -> bool
     where {const owner S, const owner T, owner A, owner R} {
     val start <- result.next;
     val first_new <- result.used;
@@ -366,6 +368,12 @@ func parse_block_item(source:const SourceBytes in S, tokens:const Tokens in T,
         ConstructorInitializerItem -> { parse_constructor_initializer_item(source, tokens, nodes, result, past) };
         MisplacedCaseBodyItem -> { parse_misplaced_case_body(source, tokens, nodes, result, past) };
         DirectCaseArmItem -> { parse_case_arm(source, tokens, nodes, result, past) }
+    };
+    # The first operand of a returned brace form decides whether this is
+    # labelled delivery. Its parsed expression is also the first component.
+    if (return_open != no_node() && result.diagnostic == 0:UInt8 &&
+        punct_pair_at(source, tokens, result.next, past, MINUS, GREATER_THAN)) {
+        return parse_labelled_result(source, tokens, nodes, result, past, return_open)
     };
     val misplaced <- mode == (MisplacedCaseBodyItem:BlockItemMode) && result.diagnostic == 0:UInt8;
     if (result.diagnostic != 0:UInt8) {
@@ -445,7 +453,7 @@ func parse_quoted_items(source:const SourceBytes in S, tokens:const Tokens in T,
         if (punct_at(source, tokens, result.next, past) == APOSTROPHE) {
             if (!parse_quoted_statements(source, tokens, nodes, result, past, last)) return false
         } else {
-            if (!parse_block_item(source, tokens, nodes, result, past, last, OrdinaryBlockItem:BlockItemMode))
+            if (!parse_block_item(source, tokens, nodes, result, past, last, OrdinaryBlockItem:BlockItemMode, no_node()))
                 return false
         };
         last <- result.root
@@ -552,7 +560,8 @@ func finish_block(source:const SourceBytes in S, tokens:const Tokens in T,
 }
 
 func parse_braced_items(source:const SourceBytes in S, tokens:const Tokens in T,
-                        nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, mode:BlockItemMode, callable_body:bool) -> void
+                        nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, mode:BlockItemMode,
+                        callable_body:bool, return_operand:bool) -> void
     where {const owner S, const owner T, owner A, owner R} {
     val open <- result.next;
     if (punct_at(source, tokens, open, past) != LEFT_BRACE) { # '{'
@@ -568,6 +577,7 @@ func parse_braced_items(source:const SourceBytes in S, tokens:const Tokens in T,
     val body_start <- result.next;
     val last <- no_node();
     val ptr_bits <- 0:UInt64;
+    val return_open <- no_node();
     for (unused in body_start .. past + 1:UInt64) {
         if (punct_at(source, tokens, result.next, past) == RIGHT_BRACE) { # '}'
             finish_block(source, tokens, nodes, result, past, first, last, scoped, ptr_bits);
@@ -614,7 +624,9 @@ func parse_braced_items(source:const SourceBytes in S, tokens:const Tokens in T,
                 punct_at(source, tokens, result.next, past) == APOSTROPHE) {
                 if (!parse_quoted_statements(source, tokens, nodes, result, past, last)) return
             } else {
-                if (!parse_block_item(source, tokens, nodes, result, past, last, mode)) return
+                return_open <- if (return_operand && !scoped && result.next == body_start) { open } else { no_node() };
+                if (!parse_block_item(source, tokens, nodes, result, past, last, mode, return_open)) return;
+                if (return_open != no_node() && is_labelled_result(nodes, result.root)) return
             };
             last <- result.root
         };
@@ -625,7 +637,7 @@ func parse_braced_items(source:const SourceBytes in S, tokens:const Tokens in T,
 export func parse_block(source:const SourceBytes in S, tokens:const Tokens in T,
                         nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
     where {const owner S, const owner T, owner A, owner R} {
-    parse_braced_items(source, tokens, nodes, result, past, (OrdinaryBlockItem:BlockItemMode), false);
+    parse_braced_items(source, tokens, nodes, result, past, (OrdinaryBlockItem:BlockItemMode), false, false);
 }
 
 func parse_catch_binding(source:const SourceBytes in S, tokens:const Tokens in T,
@@ -831,7 +843,13 @@ func parse_completion(source:const SourceBytes in S, tokens:const Tokens in T,
         };
         return;
     } else {};
-    parse_expression_at(source, tokens, nodes, result, past, 1:UInt8);
+    if (kind == return_node() && following == LEFT_BRACE) {
+        parse_braced_items(source, tokens, nodes, result, past, OrdinaryBlockItem:BlockItemMode, false, true);
+        if (result.diagnostic == 0:UInt8 && !is_labelled_result(nodes, result.root)) {
+            parse_postfix(source, tokens, nodes, result, past, true);
+            if (result.diagnostic == 0:UInt8) { finish_expression_operand(source, tokens, nodes, result, past, 1:UInt8) }
+        }
+    } else { parse_expression_at(source, tokens, nodes, result, past, 1:UInt8) };
     if (result.diagnostic != 0:UInt8) return;
     val operand <- result.root;
     if (kind == return_node()) {
@@ -963,6 +981,26 @@ func parse_local_binding(source:const SourceBytes in S, tokens:const Tokens in T
         punct_at(source, tokens, result.next, past) == COMMA) {
         (result.diagnostic <- unsupported_fixed_reference_group()):void
     }
+}
+
+func parse_view_binding(source:const SourceBytes in S, tokens:const Tokens in T,
+    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    if (!parse_binding_name(source, tokens, nodes, result, past, false, false, false)) return;
+    val binding <- result.root;
+    if (!punct_pair_at(source, tokens, result.next, past, COLON, EQUAL)) {
+        result.diagnostic <- expected_binding_operator();
+        return
+    };
+    result.next <- result.next + 1:UInt64;
+    if (!parse_initializer_operand(source, tokens, nodes, result, past, true)) return;
+    val initializer <- result.root;
+    append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, initializer), make LexicalRecordBinding {
+        binding <- make NodeId { revision <- result.revision; index <- binding };
+        initializer <- make NodeId { revision <- result.revision; index <- initializer }
+    })
 }
 
 func append_reference_group_item(nodes:ExprNodes in A, result:ParseResult in R, previous:UInt64, item:UInt64) -> void
@@ -1918,7 +1956,7 @@ func parse_case_items(source:const SourceBytes in S, tokens:const Tokens in T, n
         if (close >= past) { result.diagnostic <- expected_block_close(); return; } else {};
         mode <- if (starts_case_arm(source, tokens, close, past)) { (DirectCaseArmItem:BlockItemMode) }
             else { (MisplacedCaseBodyItem:BlockItemMode) };
-        if (!parse_block_item(source, tokens, nodes, result, past, last, mode)) return;
+        if (!parse_block_item(source, tokens, nodes, result, past, last, mode, no_node())) return;
         last <- result.root;
     };
     (result.diagnostic <- expected_block_close()):void;
@@ -2050,7 +2088,7 @@ func parse_callable_body(source:const SourceBytes in S, tokens:const Tokens in T
     };
     result.supplied_here <- false;
     result.case_control <- false;
-    parse_braced_items(source, tokens, nodes, result, past, (OrdinaryBlockItem:BlockItemMode), true);
+    parse_braced_items(source, tokens, nodes, result, past, (OrdinaryBlockItem:BlockItemMode), true, false);
     restore_controls(result, controls);
     return;
 }
@@ -2147,7 +2185,7 @@ func call_method_name_at(source:const SourceBytes in S, tokens:const Tokens in T
         punct_at(source, tokens, at + 3:UInt64, past) == RIGHT_PAREN
 }
 
-func starts_call_method(source:const SourceBytes in S, tokens:const Tokens in T, start:UInt64, past:UInt64)
+func starts_receiver_method(source:const SourceBytes in S, tokens:const Tokens in T, start:UInt64, past:UInt64)
     -> bool where {const owner S, const owner T} {
     if (start >= past) return false;
     val at <- if (const_word(source, tokens[start])) { start + 1:UInt64 } else { start };
@@ -2166,11 +2204,13 @@ func starts_call_method(source:const SourceBytes in S, tokens:const Tokens in T,
         if (arguments_close == no_node()) return false;
         (after_type <- arguments_close + 1:UInt64):void
     };
-    return punct_at(source, tokens, after_type, past) == PERIOD &&
-        punct_at(source, tokens, after_type + 1:UInt64, past) == LEFT_PAREN
+    if (punct_at(source, tokens, after_type, past) != PERIOD) return false;
+    val name <- after_type + 1:UInt64;
+    return punct_at(source, tokens, name, past) == LEFT_PAREN ||
+        (name < past && tokens[name].kind == identifier() && punct_at(source, tokens, name + 1:UInt64, past) == LEFT_PAREN)
 }
 
-func parse_call_method_head(source:const SourceBytes in S, tokens:const Tokens in T,
+func parse_receiver_method_head(source:const SourceBytes in S, tokens:const Tokens in T,
     nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
     where {const owner S, const owner T, owner A, owner R} {
     val start <- result.next;
@@ -2200,14 +2240,28 @@ func parse_call_method_head(source:const SourceBytes in S, tokens:const Tokens i
     val receiver <- result.root;
     val dot <- result.next;
     val name_at <- dot + 1:UInt64;
-    val open <- name_at + 4:UInt64;
-    if (punct_at(source, tokens, dot, past) != PERIOD || !call_method_name_at(source, tokens, name_at, past) ||
-        punct_at(source, tokens, open, past) != LEFT_PAREN) {
+    val named <- name_at < past && tokens[name_at].kind == identifier();
+    if (punct_at(source, tokens, dot, past) != PERIOD) {
         result.diagnostic <- expected_parameter_list();
         return
     };
-    append_syntax_node(nodes, result, tokens[name_at].first, tokens[open - 1:UInt64].past, make NameReference {});
+    result.next <- name_at;
+    if (named) {
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return
+    } else {
+        if (!call_method_name_at(source, tokens, name_at, past)) {
+            result.diagnostic <- expected_parameter_list();
+            return
+        };
+        result.next <- name_at + 4:UInt64;
+        append_syntax_node(nodes, result, tokens[name_at].first, tokens[result.next - 1:UInt64].past, make NameReference {})
+    };
     if (result.diagnostic != 0:UInt8) return;
+    val open <- result.next;
+    if (punct_at(source, tokens, open, past) != LEFT_PAREN) {
+        result.diagnostic <- expected_parameter_list();
+        return
+    };
     val name <- result.root;
     result.next <- open + 1:UInt64;
     val parameters <- parse_callable_parameters(source, tokens, nodes, result, past, false, false, true);
@@ -2223,7 +2277,8 @@ func parse_call_method_head(source:const SourceBytes in S, tokens:const Tokens i
         readonly <- readonly;
         name <- make NodeId { revision <- result.revision; index <- name };
         parameters <- entries;
-        opening <- tokens[open].first
+        opening <- tokens[open].first;
+        named <- named
     });
     if (result.diagnostic == 0:UInt8) { (result.next <- close + 1:UInt64):void }
 }
@@ -2231,8 +2286,8 @@ func parse_call_method_head(source:const SourceBytes in S, tokens:const Tokens i
 func parse_callable_signature(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
     result:ParseResult in R, past:UInt64, native:bool, operators:bool, symbolic:bool) -> void
     where {const owner S, const owner T, owner A, owner R} {
-    if (operators && !symbolic && starts_call_method(source, tokens, result.next, past)) {
-        parse_call_method_head(source, tokens, nodes, result, past)
+    if (operators && !symbolic && starts_receiver_method(source, tokens, result.next, past)) {
+        parse_receiver_method_head(source, tokens, nodes, result, past)
     } else {
         if (operators && !symbolic && call_method_name_at(source, tokens, result.next, past)) {
             result.diagnostic <- 78:UInt8;
@@ -2430,7 +2485,7 @@ export func parse_callable(source:const SourceBytes in S, tokens:const Tokens in
     result.next <- result.next + 1:UInt64;
     val native <- result.next < past && tokens[result.next].kind == quoted_text();
     if (forwarding && (native || result.next >= past || tokens[result.next].kind == symbol_name() ||
-        starts_call_method(source, tokens, result.next, past))) {
+        starts_receiver_method(source, tokens, result.next, past))) {
         result.diagnostic <- expected_name();
         return
     };
@@ -2589,6 +2644,10 @@ func parse_primary(source:const SourceBytes in S, tokens:const Tokens in T,
     if (at + 1:UInt64 < past && own_word(source, tokens[at]) && region_word(source, tokens[at + 1:UInt64])) {
         parse_region_binding(source, tokens, nodes, result, past);
         return;
+    };
+    if (at + 1:UInt64 < past && tokens[at + 1:UInt64].kind == identifier() && view_word(source, tokens[at])) {
+        parse_view_binding(source, tokens, nodes, result, past);
+        return
     };
     if (make_word(source, tokens[at])) { parse_construction(source, tokens, nodes, result, past); return; } else {};
     if (action_local_head(source, tokens, at, past)) {
@@ -2760,6 +2819,89 @@ func append_argument(nodes:ExprNodes in A, result:ParseResult in R, first:UInt64
     });
 }
 
+func is_labelled_result(nodes:const ExprNodes in A, at:UInt64) -> bool where {const owner A} {
+    if (at >= nodes.size) return false;
+    return case nodes[at:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of { LabelledResult -> true; _ -> false };
+        Vacant -> false
+    }
+}
+
+func finish_labelled_result(nodes:ExprNodes in A, result:ParseResult in R, first:UInt64, past:UInt64, tail:UInt64)
+    -> void where {owner A, owner R} {
+    append_syntax_node(nodes, result, first, past, make LabelledResult {
+        components <- make NodeId { revision <- result.revision; index <- tail }
+    })
+}
+
+func parse_labelled_result(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+    result:ParseResult in R, past:UInt64, open:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val tail <- no_node();
+    val operand <- no_node();
+    val first <- 0:UInt64;
+    val separator <- 0:UInt8;
+    val close <- no_node();
+    for (unused in result.next .. past) {
+        operand <- result.root;
+        first <- syntax_first(nodes, result.used, operand);
+        if (!parse_labelled_operand(source, tokens, nodes, result, past, operand, first, true)) return false;
+        append_argument(nodes, result, first, syntax_past(nodes, result.used, result.root),
+            tail, result.root, false, first, no_node());
+        if (result.diagnostic != 0:UInt8) return false;
+        tail <- result.root;
+        separator <- punct_at(source, tokens, result.next, past);
+        if (separator == COMMA) {
+            (result.next <- result.next + 1:UInt64):void
+        } else {
+            if (separator != RIGHT_BRACE) {
+                result.diagnostic <- expected_argument_separator();
+                return false
+            }
+        };
+        close <- result.next;
+        if (punct_at(source, tokens, close, past) == RIGHT_BRACE) {
+            finish_labelled_result(nodes, result, tokens[open].first, tokens[close].past, tail);
+            if (result.diagnostic != 0:UInt8) return false;
+            result.next <- close + 1:UInt64;
+            return true
+        };
+        parse_expression_at(source, tokens, nodes, result, past, 1:UInt8);
+        if (result.diagnostic != 0:UInt8) return false
+    };
+    result.diagnostic <- expected_block_close();
+    return false
+}
+
+func parse_labelled_operand(source:const SourceBytes in S, tokens:const Tokens in T,
+    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64,
+    argument:UInt64, operand_first:UInt64, field_label:bool) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val marker <- result.next;
+    if (!punct_pair_at(source, tokens, marker, past, MINUS, GREATER_THAN)) {
+        result.diagnostic <- expected_binding_operator();
+        return false
+    };
+    val arrow <- tokens[marker].first;
+    result.next <- marker + 1:UInt64;
+    if (!field_label && result.next < past && reserved_value_name(source, tokens[result.next])) {
+        result.diagnostic <- expected_name();
+        return false
+    };
+    if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return false;
+    val label <- result.root;
+    ref operand = make NoLink {};
+    if (argument != no_node()) {
+        operand = make LinkTo { node <- make NodeId { revision <- result.revision; index <- argument } };
+        {}
+    };
+    append_syntax_node(nodes, result, if (argument == no_node()) { arrow } else { operand_first },
+        syntax_past(nodes, result.used, label), make NamedArgument {
+            operand <- operand; label <- make NodeId { revision <- result.revision; index <- label }; arrow <- arrow
+        });
+    return result.diagnostic == 0:UInt8
+}
+
 enum ArgumentContext:UInt8 { UnlabelledOperands, ReservationOperands, ConstructorOperands, CallOperands, }
 
 func parse_argument(source:const SourceBytes in S, tokens:const Tokens in T,
@@ -2793,24 +2935,7 @@ func parse_argument(source:const SourceBytes in S, tokens:const Tokens in T,
         (argument <- result.root):void;
     } else {};
     if (named && punct_pair_at(source, tokens, result.next, past, MINUS, GREATER_THAN)) {
-        val arrow <- tokens[result.next].first;
-        result.next <- result.next + 1:UInt64;
-        if (!field_labels && result.next < past && reserved_value_name(source, tokens[result.next])) {
-            result.diagnostic <- expected_name();
-            return false;
-        } else {};
-        if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return false;
-        val label <- result.root;
-        val named_first <- if (argument == no_node()) { arrow } else { operand_first };
-        ref operand = make NoLink {};
-        if (argument != no_node()) {
-            operand = make LinkTo { node <- make NodeId { revision <- result.revision; index <- argument; }; };
-            {};
-        };
-        append_syntax_node(nodes, result, named_first, syntax_past(nodes, result.used, label), make NamedArgument {
-            operand <- operand; label <- make NodeId { revision <- result.revision; index <- label; }; arrow <- arrow;
-        });
-        if (result.diagnostic != 0:UInt8) return false;
+        if (!parse_labelled_operand(source, tokens, nodes, result, past, argument, operand_first, field_labels)) return false;
         (argument <- result.root):void;
     } else {};
     val expansion <- no_node();
@@ -3244,7 +3369,7 @@ func parse_region_construction(source:const SourceBytes in S, tokens:const Token
                 return
             }
         };
-        parse_braced_items(source, tokens, nodes, result, past, (ConstructorInitializerItem:BlockItemMode), false);
+        parse_braced_items(source, tokens, nodes, result, past, (ConstructorInitializerItem:BlockItemMode), false, false);
         if (result.diagnostic != 0:UInt8) return;
         initializers = make LinkTo { node <- make NodeId { revision <- result.revision; index <- result.root } };
         {}
@@ -3405,7 +3530,7 @@ func parse_construction(source:const SourceBytes in S, tokens:const Tokens in T,
             if (result.diagnostic != 0:UInt8) return;
             (result.next <- result.next + 1:UInt64):void;
         } else {
-            parse_braced_items(source, tokens, nodes, result, past, (ConstructorInitializerItem:BlockItemMode), false);
+            parse_braced_items(source, tokens, nodes, result, past, (ConstructorInitializerItem:BlockItemMode), false, false);
             (arguments <- result.root):void;
         };
         if (result.diagnostic != 0:UInt8) return;
@@ -3855,6 +3980,12 @@ func parse_expression_operand(source:const SourceBytes in S, tokens:const Tokens
         parse_selector_tail(source, tokens, nodes, result, past, no_node(), written, delimiter == 2:UInt8)
     } else { parse_prefix(source, tokens, nodes, result, past) };
     if (result.diagnostic != 0:UInt8) return;
+    finish_expression_operand(source, tokens, nodes, result, past, minimum)
+}
+
+func finish_expression_operand(source:const SourceBytes in S, tokens:const Tokens in T,
+    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, minimum:UInt8) -> void
+    where {const owner S, const owner T, owner A, owner R} {
     parse_binary(source, tokens, nodes, result, past, minimum);
     if (result.diagnostic != 0:UInt8 || minimum != 1:UInt8) return;
     val assignment <- result.next;
