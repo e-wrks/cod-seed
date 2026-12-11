@@ -858,8 +858,10 @@ func check_packed_receiver(rows:const ModuleInterfaces in I, published:UInt64,
     ref packed = make PackedReceiverCall { target <- no_node(); capture <- no_node(); binder <- no_node() };
     if (!read_packed_receiver_call(rows, members.products, members.fields, member, signature, first, past, packed))
         return false;
+    const ref capture = members.fields[packed.capture];
+    val borrowed <- capture.mode == ReferenceFormal;
     if (members.fields[packed.target].target.type_kind != action_signature_type() ||
-        members.fields[packed.capture].raw_target || members.fields[packed.capture].mode != ValueFormal) return false;
+        capture.raw_target || (!borrowed && capture.mode != ValueFormal)) return false;
     val method_pack <- closed_action_pack(rows, members.arguments, method, packed.binder);
     if (method_pack == no_node()) return false;
     ref field = make BoundBodyAction {
@@ -874,8 +876,15 @@ func check_packed_receiver(rows:const ModuleInterfaces in I, published:UInt64,
     if (!read_action_pattern(rows, field.term, field.past, target, target_binder) || target.slots != 2:UInt64 ||
         target.receiver == no_node() ||
         !same_bound_action_pack(rows, members.arguments, members.arguments, field, method, target_binder, packed.binder) ||
-        !value_action_slot(rows, field.term + 1:UInt64) || !value_action_slot(rows, target.result - 1:UInt64))
+        !value_action_slot(rows, target.result - 1:UInt64))
         return false;
+    if (borrowed) {
+        if (!capture.readonly || !(case rows[(field.term + 1:UInt64):InterfaceRow].payload of {
+            RecipeActionSlot { val mode <-, val readonly <-, val owner_role <-, } ->
+                mode == ReferenceFormal && readonly && owner_role == target.receiver;
+            _ -> false
+        })) return false
+    } else { if (!value_action_slot(rows, field.term + 1:UInt64)) return false };
     ref given = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
     if (!close_action_atom(rows, members.arguments, field, field.term + 2:UInt64, given) ||
         !same_contract_type(members.fields[packed.capture].target, given)) return false;
@@ -1154,6 +1163,22 @@ func scalar_constructor_transfer(rows:const ModuleInterfaces in I, arguments:con
         key.mode == 0:UInt8 && same_contract_type(field.target, key)
 }
 
+func reference_constructor_binding(rows:const ModuleInterfaces in I, arguments:const TypeKeys in A,
+    formal:const BoundBodyAction in B, field:const MemberField in F, owner_role:UInt64) -> bool
+    where {const owner I, const owner A, const owner B, const owner F} {
+    if (formal.term == 0:UInt64 || field.mode != ReferenceFormal || field.raw_target || !field.readonly) return false;
+    if (!(case rows[(formal.term - 1:UInt64):InterfaceRow].payload of {
+        RecipeFormal { val mode <-, val declared <- owner_role, val readonly <-, val raw_target <-, } ->
+            mode == ReferenceFormal && declared == owner_role && readonly && !raw_target;
+        _ -> false
+    })) return false;
+    ref key = make TypeKey {
+        category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
+    };
+    return close_action_atom(rows, arguments, formal, formal.term, key) &&
+        key.mode == 0:UInt8 && same_contract_type(field.target, key)
+}
+
 # The field and parameter are chosen by the written initializer. The
 # completed field and formal contracts establish the write before lowering.
 export func prepare_argument_constructor_writes(rows:const ModuleInterfaces in I, published:UInt64,
@@ -1189,9 +1214,12 @@ export func prepare_argument_constructor_writes(rows:const ModuleInterfaces in I
                 if (ordinal >= initialized.size || (initialized[ordinal] && members.fields[field].fixed)) return false;
                 formal.term <- formals[parameter] + 1:UInt64;
                 if (binds_target) {
-                    if (members.fields[field].target.type_kind != action_signature_type() ||
-                        !action_initializer_matches(rows, published, field_arguments, arguments, members.products[member],
+                    if (members.fields[field].target.type_kind == action_signature_type()) {
+                        if (!action_initializer_matches(rows, published, field_arguments, arguments, members.products[member],
                             members.fields[field].target.identity, formal, owner_role)) return false
+                    } else {
+                        if (!reference_constructor_binding(rows, arguments, formal, members.fields[field], owner_role)) return false
+                    }
                 } else {
                     if (!scalar_constructor_transfer(rows, arguments, formal, members.fields[field])) return false
                 };
@@ -5422,7 +5450,7 @@ export func plan_checked_receiver_body(rows:const ModuleInterfaces in I, publish
             (!record_receiver_capture(operations, start, selection_slot, product, members.fields[packed.target]) ||
              !record_receiver_projection(operations, start + 1:UInt64, capture_slot, product, members.fields[packed.capture]) ||
              !record_receiver_invocation(operations, start + 2:UInt64, selection_slot, capture_slot, answer_slot,
-                forwarded, false, false))) return false;
+                forwarded, members.fields[packed.capture].mode == ReferenceFormal, false))) return false;
         return finish_action_receiver_plan(plan, operations, start, start + 3:UInt64, selection_slot, answer_slot, false)
     };
     case rows[first:InterfaceRow].payload of {
