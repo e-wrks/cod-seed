@@ -1,5 +1,5 @@
 {- cabal:
-build-depends: base, bytestring, containers, megaparsec == 9.8.3, parser-combinators == 1.3.0
+build-depends: base, bytestring, containers, text, megaparsec == 9.8.3, parser-combinators == 1.3.0
 -}
 module Main (main) where
 
@@ -13,13 +13,14 @@ import Data.List (groupBy, sortOn)
 import qualified Data.List.NonEmpty as NonEmpty
 import Data.Ord (Down (..))
 import qualified Data.Set as Set
+import qualified Data.Text.Encoding as Text
 import Data.Void (Void)
 import Data.Word (Word8)
 import System.Environment (getArgs)
 import System.Exit (die)
 import Text.Megaparsec
     ( ErrorItem (..), ParseError (..), Parsec, eof, errorBundlePretty, getOffset
-    , hidden, label, notFollowedBy, runParser, satisfy, sepBy, single, takeWhile1P, takeWhileP, try, withRecovery
+    , hidden, label, lookAhead, manyTill, notFollowedBy, runParser, satisfy, sepBy, single, takeWhile1P, takeWhileP, try, withRecovery
     )
 import Text.Megaparsec.Byte (string)
 import qualified Text.Megaparsec.Byte.Lexer as Lexer
@@ -30,6 +31,7 @@ data Span = Span Int Int deriving (Show)
 
 data Expr
     = Name Span ByteString
+    | Quoted Span ByteString
     | Call Span Span ByteString [Expr]
     | Group Span Expr
     | Binary Span Char Expr Expr
@@ -56,6 +58,7 @@ rank (Fixity _ precedence _) = precedence
 
 exprSpan :: Expr -> Span
 exprSpan (Name location _) = location
+exprSpan (Quoted location _) = location
 exprSpan (Call location _ _ _) = location
 exprSpan (Group location _) = location
 exprSpan (Binary location _ _ _) = location
@@ -111,7 +114,29 @@ expression :: [Fixity] -> Parser Expr
 expression rules = expr
   where
     expr = makeExprParser term (operatorTable rules)
-    term = label "term" (grouped <|> atom)
+    term = label "term" (grouped <|> quoted <|> atom)
+    quoted = uncurry Quoted <$> lexeme (spanned (byte '"' *> (Bytes.concat <$> manyTill quotedPiece closeQuote)))
+    closeQuote = label "closing quote" (byte '"')
+    quotedPiece = (Bytes.singleton . toEnum . fromIntegral <$> escape) <|> rawPiece
+    raw c = c >= ' ' && c /= '"' && c /= '\\'
+    rawPiece = do
+        bytes <- lookAhead (takeWhile1P (Just "quoted character") (ascii raw))
+        case Text.decodeUtf8' bytes of
+            Right _ -> string bytes
+            Left _ -> do
+                void (string (Bytes.take (validPrefix 0 bytes) bytes))
+                fail "invalid UTF-8 in quoted text"
+    -- On the error path, use the text decoder to find the first invalid scalar.
+    validPrefix offset bytes
+        | Bytes.null bytes = offset
+        | otherwise = case filter (validScalar bytes) [1 .. min 4 (Bytes.length bytes)] of
+            width : _ -> validPrefix (offset + width) (Bytes.drop width bytes)
+            [] -> offset
+    validScalar bytes width = case Text.decodeUtf8' (Bytes.take width bytes) of
+        Right _ -> True
+        Left _ -> False
+    escape = hidden (byte '\\') *> label "escape code"
+        (byte '"' <|> byte '\\' <|> (10 <$ byte 'n'))
     atom = do
         (nameSpan@(Span first _), name) <- lexeme (spanned identifier)
         call first nameSpan name <|> pure (Name nameSpan name)

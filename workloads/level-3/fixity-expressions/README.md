@@ -8,12 +8,13 @@ With the pinned packages available to GHC, run the reference from the repository
 
 ```sh
 workload="$PWD/workloads/level-3/fixity-expressions"
-ghc -Wall -Werror -package megaparsec -package parser-combinators \
+ghc -Wall -Werror -package megaparsec -package parser-combinators -package text \
     -outputdir "$stage/reference-objects" -o "$stage/reference" "$workload/Reference.hs"
 "$stage/reference" "$workload/precedence.cost" "$workload/valid.cost" "$workload/recover.cost" \
     "$workload/names.cost" "$workload/keyword.cost" "$workload/calls.cost" "$workload/call-conflict.cost" \
     "$workload/trivia.cost" "$workload/comment-only.cost"
 "$stage/reference" --flipped "$workload/precedence.cost"
+"$stage/reference" "$workload/quoted.cost" "$workload/quoted-utf8.cost"
 ```
 
 | Input | Reference result |
@@ -42,6 +43,8 @@ The reference parses `min(base, fee) + tax` as a call on the left of `+`, accept
 | `min(a, )` | 158 | `)` | term |
 
 Recovery reaches the later declaration at `[160,178)`. The [conflict input](call-conflict.cost) checks a second `<` at byte 23 and a missing operand at byte 48. Recovery reaches the later declaration at `[52,70)`.
+
+The quoted-argument reference uses `manyTill` to read text through a closing quote. It checks UTF-8 in raw runs and decodes quote, backslash and newline escapes. The first fixture accepts `"north depot"` at `[20,33)` and decoded `café` with escaped quotes and a backslash at `[65,81)`. It reports only `escape code` at byte 106, then `closing quote` and `quoted character` at LF 138. The later declaration survives at `[139,159)`. The UTF-8 fixture rejects a literal FF byte at 20 and a partial scalar at 46. Recovery reaches `[50,82)`, with a literal `#`, a decoded LF and an empty quoted argument. [Quoted input](quoted.cost) · [UTF-8 input](quoted-utf8.cost)
 
 ## CoD comparison
 
