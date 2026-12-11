@@ -4,7 +4,12 @@ set -euo pipefail
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 booter=$(realpath -- "${1:?usage: check-view-declarations.sh /path/to/cod-booter}")
 stage=$(mktemp -d "${TMPDIR:-/tmp}/cod-view-declarations.XXXXXXXX")
-trap 'rm -f -- "$stage"/{Accepted,Rejected,Cursors,CursorFacade,MemberSource,FirstText,SecondText,ConflictingText}.cod; rmdir -- "$stage"' EXIT
+trap 'rm -f -- "$stage"/{Accepted,Rejected,Cursors,CursorFacade,MemberSource,FirstText,SecondText,ConflictingText}.cod;
+      if [[ -d "$stage/worlds" ]]; then
+          rm -f -- "$stage/worlds"/{Accepted,Rejected,CursorPairs,Utf8,OffsetUtf8,First,Second,Missing,read}.cod
+          rmdir -- "$stage/worlds"
+      fi
+      rmdir -- "$stage"' EXIT
 export TMPDIR="$stage"
 
 check_accepted() {
@@ -49,6 +54,9 @@ for width in 32 64; do
     test "$output" = 41
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/MovingUtf8.cod")
     test "$output" = $'41\n41'
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/TextPairClient.cod"
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/TextPairClient.cod" -- a)
+    test "$output" = $'41\n41\n41'
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/ViewDeclarations.cod")
     test "$output" = 42
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/HostedNamedText.cod")
@@ -452,5 +460,69 @@ for width in 32 64; do
         [[ "$output" == *'selected String views define conflicting members'* &&
            "$output" == *'/FirstText.cod:2:'* && "$output" == *'/ConflictingText.cod:2:'* ]]
     done
+done
+
+worlds="$stage/worlds"
+mkdir -- "$worlds"
+cp -- "$source_dir"/public-cursor/{CursorPairs,Utf8}.cod "$worlds/"
+sed -e 's/self -> source, 0:UInt64 -> offset/self -> source, 1:UInt64 -> offset/' \
+    -e 's/utf8_width_at(self.source, self.offset)/utf8_width_at(self.source, utf8_size(self.source))/' \
+    "$worlds/Utf8.cod" >"$worlds/OffsetUtf8.cod"
+
+cat >"$worlds/read.cod" <<'COD'
+using "./CursorPairs.cod" pairs;
+
+export func read() -> UInt64 {
+    for { val left <- left_item, val right <- right_item } := pairs("ab", "cd") {
+        if (left == "a":Rune && right == "c":Rune) return 41:UInt64;
+        if (left == "b":Rune && right == "d":Rune) return 42:UInt64;
+        return 0:UInt64
+    };
+    return 0:UInt64
+}
+COD
+{ printf '%s\n' 'using "./Utf8.cod" String;'; cat "$worlds/read.cod"; } >"$worlds/First.cod"
+{ printf '%s\n' 'using "./OffsetUtf8.cod" String;'; cat "$worlds/read.cod"; } >"$worlds/Second.cod"
+cat >"$worlds/Missing.cod" <<'COD'
+using "./First.cod" read as warmed;
+
+view PrivateCursor[owner O] {
+    const ref source:const String in O,
+    val index:UInt64,
+}
+
+func (const String in O).iter() -> PrivateCursor[O] where {const owner O} {
+    return { self -> source, 0:UInt64 -> index }
+}
+COD
+cat "$worlds/read.cod" >>"$worlds/Missing.cod"
+cat >"$worlds/Rejected.cod" <<'COD'
+using "./Missing.cod" read;
+using symbol "std:io" @print;
+behave @print(read());
+COD
+
+for order in First Second; do
+    other=Second
+    expected=$'41\n42'
+    if [[ "$order" == Second ]]; then other=First; expected=$'42\n41'; fi
+    cat >"$worlds/Accepted.cod" <<COD
+using "./$order.cod" read as first;
+using "./$other.cod" read as second;
+using symbol "std:io" @print;
+behave @print(first());
+behave @print(second());
+COD
+    for width in 32 64; do
+        output=$("$booter" --ptr-bits "$width" --run "$worlds/Accepted.cod")
+        test "$output" = "$expected"
+    done
+done
+for width in 32 64; do
+    if output=$("$booter" --ptr-bits "$width" --run "$worlds/Rejected.cod" 2>&1); then
+        printf 'A private String member satisfied generic lookup after cache reuse\n' >&2
+        exit 1
+    fi
+    [[ "$output" == *'/Missing.cod:'* && "$output" == *"could not prove the generic method's field operations"* ]]
 done
 printf 'Lexical records and named text receiver calls checked\n'
