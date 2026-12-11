@@ -137,7 +137,7 @@ export data ObjectAggregateOperation =
     } |
     ReadProductRootReceiver { formal:UInt64, } |
     RetainRecordLoan { size32:UInt64, size64:UInt64, } |
-    ReceiveBackedProduct { size32:UInt64, size64:UInt64, } |
+    ReceiveBackedAggregate { size32:UInt64, size64:UInt64, } |
     ProjectStoredReference {
         receiver:UInt64, owner_site:UInt64, offset:UInt64, extent:UInt64, nullable:bool,
         offset32:UInt64, offset64:UInt64, extent32:UInt64, extent64:UInt64,
@@ -169,6 +169,10 @@ export data ObjectAggregateOperation =
         offset32:UInt64, offset64:UInt64, scalar_bytes:UInt64,
     } |
     ReceiveTextField { offset:UInt64, next:UInt64, } |
+    ReceiveStoredSumField {
+        offset:UInt64, next:UInt64, offset32:UInt64, offset64:UInt64,
+        extent:UInt64, extent32:UInt64, extent64:UInt64,
+    } |
     ProjectBitsField { receiver:UInt64, offset:UInt64, byte_offset:bool, } |
     ProjectRecordField { receiver:UInt64, offset:UInt64, offset32:UInt64, offset64:UInt64, scalar_bytes:UInt64, } |
     EraseBoundedPlace { operand:UInt64, size32:UInt64, size64:UInt64, } |
@@ -896,7 +900,7 @@ func prepare_reference_record(cases:const ConstructorCaseFacts in C, links:const
     layouts:const AggregateFacts in L, interfaces:const ModuleInterfaces in I,
     local_types:const ModuleInterfaces in K, prefixes:const LayoutPrefixes in B,
     plans:ObjectAggregateSites in P, at:UInt64, record:const DeclaredType in D, owner_site:UInt64,
-    first:UInt64, last:UInt64, formal_region:bool, lexical_graph:bool, reuser:UInt64) -> UInt64
+    first:UInt64, last:UInt64, formal_region:bool, lexical_graph:bool, reuser:UInt64, tag:UInt64) -> UInt64
     where {const owner C, const owner N, const owner L, const owner I, const owner K, const owner B, owner P, const owner D} {
     val published <- prefixes.imported;
     val words <- object_extent(record, layouts, interfaces, published);
@@ -929,7 +933,7 @@ func prepare_reference_record(cases:const ConstructorCaseFacts in C, links:const
                 root_offset32 <- no_node(); root_offset64 <- no_node(); abstract_root <- false; formal_region <- formal_region; reuser <- reuser;
                 size32 <- shape.size32; align32 <- shape.align32;
                 size64 <- shape.size64; align64 <- shape.align64;
-                lexical_graph <- lexical_graph; constructor_member <- no_node(); tag <- no_node()
+                lexical_graph <- lexical_graph; constructor_member <- no_node(); tag <- tag
             };
             return no_node()
         };
@@ -944,7 +948,7 @@ func prepare_reference_record(cases:const ConstructorCaseFacts in C, links:const
                 raw_edge <- raw_target && nullable;
                 erased_edge <- target.kind == builtin_void() && raw_edge;
                 if (parent != at || (!raw_edge && target.kind != array_type() && target.kind != record_type() && target.kind != builtin_string() &&
-                    target.kind != closed_product_binding()) ||
+                    target.kind != closed_product_binding() && target.kind != sum_type()) ||
                     (target.kind == record_type() &&
                         declared_c_layout(layouts, interfaces, published, target.defining_module, target.identity))) return item;
                 operand <- input;
@@ -1755,9 +1759,10 @@ func prepare_inferred_member_projection(facts:const OperandFacts in F, layouts:c
     if (index >= members.field_count) return false;
     const ref field = members.fields[index];
     if (field.object_offset == no_node() || field.backed.size32 == 0:UInt64) return false;
-    if (facts[at].kind == source_product_loan() && facts[at].reception == nullable_ptr()) {
+    if ((facts[at].kind == source_product_loan() || facts[at].kind == source_sum_target()) &&
+        facts[at].reception == nullable_ptr()) {
         const ref target = make DeclaredType {
-            kind <- record_type(); defining_module <- facts[at].identity_module; identity <- facts[at].identity
+            kind <- field.target.type_kind; defining_module <- facts[at].identity_module; identity <- facts[at].identity
         };
         return prepare_member_reference_projection(facts, layouts, members.products, interfaces, published,
             plans, graph_target, at, receiver, field.object_offset, field.backed.offset32, field.backed.offset64, target, true)
@@ -2069,6 +2074,12 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
                     if (!plan_record_loan(argument_type, layouts, interfaces, published, graph_target, plans, at, true))
                         return at
                 };
+                if (facts[at].kind == source_sum_target() && facts[at].generic_operand == (GenericHereRecord:GenericOperand)) {
+                    argument_type.kind <- sum_type();
+                    argument_type.defining_module <- facts[at].identity_module;
+                    argument_type.identity <- facts[at].identity;
+                    if (!plan_record_loan(argument_type, layouts, interfaces, published, graph_target, plans, at, true)) return at
+                };
                 if (facts[at].product_field != no_node()) {
                     if (!inspect_field_selection(nodes, revision, used, at, projection)) return at;
                     if (facts[projection.receiver].kind == generic_member_loan()) {
@@ -2228,7 +2239,11 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
             };
             BitsFieldInitializer -> {};
             CaseSumFormal { val type <- value_type, } -> {
-                if (object_extent(type, layouts, interfaces, published) == 0:UInt64) return at
+                if (object_extent(type, layouts, interfaces, published) == 0:UInt64) return at;
+                if (storage_locator_operand(facts, at)) {
+                    if (!read_record_layout(type, layouts, interfaces, published, graph_target)) return at;
+                    (plans[at] <- make ReceiveBackedAggregate { size32 <- graph_target.size32; size64 <- graph_target.size64 }):void
+                }
             };
             GuardedSumField { val receiver <-, val field <-, val module <-, } -> {
                 offset <- field_word_offset(module, field, layouts, interfaces, published, true);
@@ -2315,14 +2330,14 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
             RegionLocalInitializer -> {};
             RegionalArrayInitializer -> {};
             ReferenceRecordConstruction {
-                val record <-, val owner_site <-, val first <- first_initializer, val last <- last_initializer, val formal_region <-, val lexical_graph <-,
+                val record <-, val owner_site <-, val first <- first_initializer, val last <- last_initializer, val formal_region <-, val lexical_graph <-, val tag <-,
             } -> {
                 record_reuser <- case views[at] of {
                     PreparedFixedConstruction { val selected_reuser <- reuser, } -> selected_reuser;
                     _ -> no_node()
                 };
                 problem <- prepare_reference_record(cases, links, layouts, interfaces, local_types, prefixes,
-                    plans, at, record, owner_site, first, last, formal_region, lexical_graph, record_reuser);
+                    plans, at, record, owner_site, first, last, formal_region, lexical_graph, record_reuser, tag);
                 if (problem != no_node()) return problem
             };
             ReferenceFieldInitializer -> {};
@@ -2332,7 +2347,7 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
                 if (size32 == 0:UInt64 || size64 == 0:UInt64) return at;
                 case plans[at] of {
                     ReceiveActionReceiver -> {};
-                    _ -> { (plans[at] <- make ReceiveBackedProduct { size32 <- size32; size64 <- size64 }):void }
+                    _ -> { (plans[at] <- make ReceiveBackedAggregate { size32 <- size32; size64 <- size64 }):void }
                 }
             };
             LexicalProductRoot { val offset <-, val words <-, } -> {
@@ -2470,7 +2485,11 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
                 words <- 1:UInt64;
                 recipe <- no_node();
                 if (mode != CaseFieldValue) {
-                    if (!immutable_text_kind(facts[at].kind)) return at
+                    if (type.kind == sum_type()) {
+                        words <- object_extent(type, layouts, interfaces, published);
+                        if (words == 0:UInt64 || words > 1152921504606846975:UInt64 ||
+                            !read_record_layout(type, layouts, interfaces, published, graph_target)) return at
+                    } else { if (!immutable_text_kind(facts[at].kind)) { return at } }
                 } else { if (type.kind == record_type() || type.kind == sum_type()) {
                     words <- object_extent(type, layouts, interfaces, published);
                     recipe <- copy_layout(type, interfaces, local_types, prefixes, plans);
@@ -2502,7 +2521,13 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
                     _ -> no_node()
                 };
                 if (mode != CaseFieldValue) {
-                    (plans[at] <- make ReceiveTextField { offset <- offset; next <- next }):void
+                    if (type.kind == sum_type()) {
+                        if (graph_field.size32 != 4:UInt64 || graph_field.size64 != 8:UInt64) return at;
+                        (plans[at] <- make ReceiveStoredSumField {
+                            offset <- offset; next <- next; offset32 <- graph_field.offset32; offset64 <- graph_field.offset64;
+                            extent <- words * 8:UInt64; extent32 <- graph_target.size32; extent64 <- graph_target.size64
+                        }):void
+                    } else { (plans[at] <- make ReceiveTextField { offset <- offset; next <- next }):void }
                 } else {
                     (plans[at] <- make ReceiveBitsField {
                         offset <- offset; words <- words; layout <- recipe; next <- next;

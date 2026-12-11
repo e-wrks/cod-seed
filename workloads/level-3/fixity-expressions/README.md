@@ -34,7 +34,7 @@ In `recover.cost`, these are the original error offsets and structured items. Th
 
 ## CoD comparison
 
-The CoD declaration scans `cost name =` and calls `formula`. It publishes the completed tree only after `formula` accepts a line break or EOF. The hosted caller selects two different rankings of `+` and `*` for the same input. The parser borrows an immutable grammar, reads the indexed source, and writes nodes in the independent result owner. [CoD declaration](CostFile.cod) · [Hosted caller](IndexedCosts.cod)
+The CoD declaration scans `cost name =` and calls `formula`. It publishes the completed tree only after `formula` accepts a line break or EOF. The hosted caller selects two different rankings of `+` and `*` for the same input. The parser borrows an immutable grammar, reads the indexed source, and constructs the `Name`, `Group` and `Binary` alternatives of `Expr` in the independent result owner. Group and binary alternatives have required readonly child references. Their spans index the original source revision. [CoD declaration](CostFile.cod) · [Expression type and constructors](Expressions.cod) · [Hosted caller](IndexedCosts.cod)
 
 The Haskell term combines a recursive group and an identifier with `<|>`. It brackets the recursive expression and passes its span to `Group`. The CoD term tries `pcl.parenthesized_expression` before scanning an identifier. It supplies trivia, the recursive expression and its `group_node` constructor. The numeric term makes the same group-or-leaf choice with its own number scanner and Group constructor. In both CoD clients, the shared group operation commits after the opener, completes the close diagnostic and keeps the delimiter span separate from trailing trivia. [Haskell term](Reference.hs#L106-L111) · [Cost term](Expressions.cod#L93-L112) · [Numeric term](../authored-operators/NumericTerms.cod#L71-L92)
 
@@ -58,7 +58,22 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
 
 Expect six lines containing `1` for the normal ranks, flipped ranks, valid file, recovery file, name-token file and keyword file. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
 
+On Linux, repeat the hosted run with the movement observer. The valid-file case grows the result region after the run owner closes. Expect two lines reading `result region moved` before the third `1`. The readonly visitor checks the same trees and spans at each new backing address. [Movement observer](observe_move.c)
+
+```sh
+"$PCL_WORKLOAD_CLANG" -c observe_move.c -o "$stage/observe_move.o"
+cat >"$stage/link-observe-move" <<'SH'
+#!/bin/sh
+exec "$PCL_WORKLOAD_CLANG" -Wl,--gc-sections -Wl,--wrap=mremap "$@" "$PCL_MOVE_OBJECT"
+SH
+chmod +x "$stage/link-observe-move"
+CC="$stage/link-observe-move" PCL_MOVE_OBJECT="$stage/observe_move.o" TMPDIR="$stage" \
+    "$repo/build/checked/bin/cod-booter" --run IndexedCosts.cod "$stage/source-driver.a"
+```
+
 After `./build.sh`, run `build/bin/cod-booter --check-declarations workloads/level-3/fixity-expressions/IndexedCosts.cod` from the repository root. This checks the readonly diagnostic and result loans used by the imported observers.
+
+Standalone checking of [ForeignChild.cod](ForeignChild.cod) and [WrongChild.cod](WrongChild.cod) rejects the initializer at `child = child`. The first child belongs to a different region. The second has the same leaf fields as `Name` and belongs to a different nominal sum.
 
 Run `CheckPredicateArguments.cod` with the same hosted booter and linker wrapper. It needs no source-driver archive. The output is `1`, `0`, `0`, `1` on separate lines. It exercises two argument positions through one imported signature, a renamed selection and a runtime-selected function value. [Predicate witness](CheckPredicateArguments.cod)
 

@@ -82,8 +82,8 @@ using "./AggregateObjectPlan.cod" {
         ConstructReferenceRecord, CaptureActionReceiver, InvokeActionReceiver, BindActionView, ForwardNamedReceiver, WriteFunctorSelection,
         ReadStoredAction, InvokeStoredAction, InitializeStoredAction,
         ReceiveActionReceiver, InvokeNominalAction,
-        ReadProductRootReceiver, RetainRecordLoan, ReceiveBackedProduct, ProjectStoredReference, ProjectStoredAbstract, ProjectTextField,
-        InitializeStoredReference, InitializeTextPlace, InitializeBitsField, ReceiveCaseFields, ReceiveBitsField, ReceiveTextField, LexicalSumTag,
+        ReadProductRootReceiver, RetainRecordLoan, ReceiveBackedAggregate, ProjectStoredReference, ProjectStoredAbstract, ProjectTextField,
+        InitializeStoredReference, InitializeTextPlace, InitializeBitsField, ReceiveCaseFields, ReceiveBitsField, ReceiveTextField, ReceiveStoredSumField, LexicalSumTag,
         ProjectBitsField, ProjectRecordField, ConstructArray, ConstructReferenceArray, IndexReferenceArray, BindReferenceArraySlot, IndexArray, IndexValuePack, ReplaceBits, GenericOperationCopy, GenericOperationLayout, GenericRecordFieldLayout, GenericRecordLayout, GenericArrayLayout, GenericManagedArrayLayout, GenericElementRead, GenericElementWrite, CopyProduct, CopySum, CopyAlternative, CopyField, CopyCRecord, CopyCField, MeasureRawLayout, FitArrayExtent, FitFixedExtent
     }
 };
@@ -3782,6 +3782,7 @@ func receive_case_fields(facts:const OperandFacts in F, state:LoweringState in R
     val controller <- bits_place_controller(facts, code, plan, state, subject);
     val receipt <- first;
     val address <- no_node();
+    val backing <- no_node();
     for (unused in 0:UInt64 .. used) {
         if (receipt == no_node()) return;
         case state.aggregates[receipt] of {
@@ -3795,6 +3796,15 @@ func receive_case_fields(facts:const OperandFacts in F, state:LoweringState in R
                     emit(code, plan, allocate_words(), slot(receipt), words);
                     copy_bits_between_placements(code, plan, state, slot(receipt), address, layout, no_node(), controller)
                 };
+                (receipt <- next):void
+            };
+            ReceiveStoredSumField { val offset <-, val next <-, val offset32 <-, val offset64 <-,
+                val extent <-, val extent32 <-, val extent64 <-, } -> {
+                backing <- record_place_controller(facts, code, plan, state, subject);
+                access_record_reference(code, plan, state, slot(subject), slot(receipt), no_node(), backing,
+                    offset, offset32, offset64, extent, extent32, extent64, false);
+                retain_storage_address_from(facts, code, plan, state, facts[receipt].owner,
+                    direct_record_controller(facts, code, plan, state, subject), slot(receipt));
                 (receipt <- next):void
             };
             ReceiveTextField { val offset <-, val next <-, } -> {
@@ -4998,7 +5008,7 @@ func retained_region_extent(nodes:const ExprNodes in N, facts:const OperandFacts
         }
     };
     val kind <- facts[at].kind;
-    if (kind != source_product_loan()) return 0:UInt64;
+    if (kind != source_product_loan() && kind != source_sum_target()) return 0:UInt64;
     return case state.aggregates[input] of {
         ConstructReferenceRecord { val owner <- owner_site, val words <-, val size32 <-, } | owner == owner_site ->
             if (size32 != 0:UInt64) { size32 } else { words * 8:UInt64 };
@@ -10012,16 +10022,21 @@ func read_record_formal(facts:const OperandFacts in F, code:NativeCommands in C,
     where {const owner F, owner C, owner P, owner R} {
     emit(code, plan, copy_word(), slot(at), slot(formal));
     if (facts[formal].kind == generic_member_loan()) {
-        resolve_received_product(facts, code, plan, state, at, formal)
+        resolve_received_aggregate(facts, code, plan, state, at, formal)
     }
 }
 
-func resolve_received_product(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+func resolve_received_aggregate(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:LoweringState in R, at:UInt64, formal:UInt64) -> void
     where {const owner F, owner C, owner P, owner R} {
     case state.aggregates[formal] of {
-        ReceiveBackedProduct { val size32 <-, val size64 <-, } -> {
-            resolve_storage_range(facts, code, plan, state, facts[formal].owner, slot(at), size32, size64)
+        ReceiveBackedAggregate { val size32 <-, val size64 <-, } -> {
+            if (facts[formal].reception == nullable_ptr()) {
+                nullable_storage_range_from(facts, code, plan, state, facts[formal].owner,
+                    direct_record_controller(facts, code, plan, state, formal), slot(at), size32, size64, false)
+            } else {
+                resolve_storage_range(facts, code, plan, state, facts[formal].owner, slot(at), size32, size64)
+            }
         };
         _ -> { (plan.diagnostic <- invalid_native_module()):void }
     }
@@ -10140,6 +10155,19 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
             return
         };
         case state.aggregates[declaration] of {
+            ReceiveBackedAggregate -> {
+                if (captured == no_node()) { emit(code, plan, copy_word(), slot(at), slot(declaration)) }
+                else { emit(code, plan, load_target(), slot(at), captured) };
+                resolve_received_aggregate(facts, code, plan, state, at, declaration);
+                return
+            };
+            ReceiveStoredSumField { val size32 <- extent32, val size64 <- extent64, } -> {
+                if (captured == no_node()) { emit(code, plan, copy_word(), slot(at), slot(declaration)) }
+                else { emit(code, plan, load_target(), slot(at), captured) };
+                resolve_storage_range_from(facts, code, plan, state, facts[declaration].owner,
+                    direct_record_controller(facts, code, plan, state, declaration), slot(at), size32, size64);
+                return
+            };
             RetainRecordLoan { val size32 <-, val size64 <-, } -> {
                 if (captured == no_node()) { emit(code, plan, copy_word(), slot(at), slot(declaration)) }
                 else { emit(code, plan, load_target(), slot(at), captured) };
@@ -10168,7 +10196,7 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
             (facts[at].kind == source_array_loan() && storage_locator_operand(facts, at)))) {
         if (captured == no_node()) { emit(code, plan, copy_word(), slot(at), slot(declaration)) }
         else { emit(code, plan, load_target(), slot(at), captured) };
-        if (facts[at].kind == source_product_loan()) {
+        if (facts[at].kind == source_product_loan() || facts[at].kind == source_sum_target()) {
             case state.aggregates[declaration] of {
                 RetainRecordLoan { val size32 <-, val size64 <-, } -> {
                     resolve_storage_range_from(facts, code, plan, state, facts[at].owner,
@@ -10188,7 +10216,7 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
         val read <- if (facts[at].reception == local_place()) { copy_word() } else { load_target() };
         emit(code, plan, read, slot(at), captured);
         if (facts[at].kind == generic_member_loan()) {
-            resolve_received_product(facts, code, plan, state, at, facts[declaration].selection);
+            resolve_received_aggregate(facts, code, plan, state, at, facts[declaration].selection);
             return
         };
         if (declaration < state.here.size && state.here[declaration].regional_record_slot) {
