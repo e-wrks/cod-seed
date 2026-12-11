@@ -81,7 +81,7 @@ inlineFrame :: Int -> Parser Declaration
 inlineFrame first = do
     name <- try (frameName <* lexeme (byte '['))
     size <- payloadLength
-    void (lexeme (byte ']'))
+    void (lexeme (label "closing payload bracket" (byte ']')))
     void (byte ':')
     payload <- spanned $ Bytes.pack . map (toEnum . fromIntegral) <$> count size (label "payload byte" (satisfy (ascii (/= '\n'))))
     past <- getOffset

@@ -1,7 +1,8 @@
 using "pcl" {
     Diagnostic, Expectation, ExpectedItem, Hints, ParseError, ParseOutcome, ParseSession, ParseState, SourceBytes,
-    UnexpectedKind, attempt, expect_chunk, look_ahead, match_chunk, read_bounded_decimal_with_hint, restore_choice_entry,
+    UnexpectedKind, attempt, expect_chunk, expected_failure, look_ahead, match_chunk, read_bounded_decimal_with_hint, restore_choice_entry, sequence, sequence_with_diagnostics,
 };
+using "std:text-storage" { utf8_byte, utf8_size };
 using symbol "std:io" @print;
 
 region Input { ref bytes:SourceBytes }
@@ -35,13 +36,61 @@ proc read_number(ref source:const SourceBytes in S, ref session:ParseSession in 
         "missing digit", "number exceeds bound", "continuation"):void
 }
 
+func spells(ref bytes:const SourceBytes in B, spelling:const String in T)
+    -> bool where {const owner B, const owner T} {
+    val size <- utf8_size(spelling);
+    if (bytes.size != size) return false;
+    for (i in 0:UInt64 .. size) {
+        if (bytes[i] != utf8_byte(spelling, i)) return false
+    };
+    return true
+}
+
+func carries(ref issue:const Diagnostic in P, offset:UInt64, both:bool) -> bool where {const owner P} {
+    if (issue.offset != offset || issue.unexpected != (UnexpectedBytes:UnexpectedKind) ||
+        issue.unexpected_past != offset + 1:UInt64) return false;
+    case issue.expected of {
+        null -> { return false };
+        ref first:const ExpectedItem in P -> {
+            if (first.kind != (Label:Expectation)) return false;
+            case first.next of {
+                null -> { return false };
+                ref second:const ExpectedItem in P -> {
+                    if (!both) return spells(first.bytes, "continuation") && second.kind == (Token:Expectation) &&
+                        spells(second.bytes, "]") && (case second.next of { null -> true; _ -> false });
+                    if (second.kind != (Label:Expectation)) return false;
+                    case second.next of {
+                        null -> { return false };
+                        ref third:const ExpectedItem in P -> {
+                            return ((spells(first.bytes, "continuation") && spells(second.bytes, "qualifier")) ||
+                                (spells(first.bytes, "qualifier") && spells(second.bytes, "continuation"))) &&
+                                third.kind == (Token:Expectation) && spells(third.bytes, "]") &&
+                                (case third.next of { null -> true; _ -> false })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+proc empty_with_hint(ref source:const SourceBytes in S, ref session:ParseSession in P,
+    ref issue:Diagnostic in P) -> void where {const owner S, owner P} {
+    val offset <- session.state.offset;
+    expected_failure(issue, source, offset, 1:UInt64, Label:Expectation, "qualifier");
+    session.hints.offset <- offset;
+    session.continuation = issue.expected;
+    session.outcome <- EmptySuccess:ParseOutcome
+}
+
 proc observe(width:UInt64) -> UInt64 {
     own region input:Input <- make region(width -> ptr_bits) {
-        bytes = make SourceBytes(3:UInt64, 49:UInt8)
+        bytes = make SourceBytes(4:UInt64, 49:UInt8)
     };
     const ref source = input.bytes;
     source[1:UInt64] <- 50:UInt8;
     source[2:UInt64] <- 120:UInt8;
+    source[3:UInt64] <- 121:UInt8;
     own region run:Parsing <- make region(width -> ptr_bits) {
         session = make ParseSession {
             state <- make ParseState { offset <- 0:UInt64; published <- 0:UInt64; registered <- 0:UInt64 };
@@ -72,6 +121,28 @@ proc observe(width:UInt64) -> UInt64 {
     if (session.outcome != (EmptyFailure:ParseOutcome) || session.state.offset != 0:UInt64 ||
         session.error.offset != 2:UInt64 || !expected_after_decimal(issue, true) ||
         (case session.continuation of { null -> false; _ -> true })) return 4:UInt64;
+    restore_choice_entry(session, 0:UInt64);
+    sequence_with_diagnostics(
+        () => {{ read_number(source, session, issue) }},
+        () => {{ attempt(() => {{
+            sequence(
+                () => {{ match_chunk(session, source, "x"):void }},
+                () => {{ expect_chunk(session, source, issue, "]"):void }},
+                session
+            )
+        }}, session) }},
+        session, issue
+    );
+    if (session.outcome != (ConsumedFailure:ParseOutcome) || session.state.offset != 2:UInt64 ||
+        session.error.offset != 3:UInt64 || !carries(issue, 3:UInt64, false)) return 5:UInt64;
+    restore_choice_entry(session, 0:UInt64);
+    sequence_with_diagnostics(
+        () => {{ read_number(source, session, issue) }},
+        () => {{ empty_with_hint(source, session, issue) }},
+        session, issue
+    );
+    if (session.outcome != (ConsumedSuccess:ParseOutcome) || session.state.offset != 2:UInt64) return 6:UInt64;
+    if (expect_chunk(session, source, issue, "]") || !carries(issue, 2:UInt64, true)) return 7:UInt64;
     return 1:UInt64
 }
 
