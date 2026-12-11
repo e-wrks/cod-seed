@@ -1,7 +1,7 @@
 using "pcl" {
     CustomMessage, Diagnostic, DiagnosticBundle, Expectation, ExpectedItem, Hints, ParseError, ParseOutcome, ParseSession, ParseState,
     ParseRun, SourceBytes, SourceLines, SourcePosition, fresh_run,
-    attempt, end_of_input, label, locate_source_position, look_ahead, match_chunk, restore_choice_entry,
+    attempt, end_of_input, expect_chunk, label, locate_source_position, look_ahead, match_chunk, observing, restore_choice_entry,
     UnexpectedKind, finish_diagnostics, visit_diagnostics, render_diagnostic, repeat_to_end, run_in, sequence, recover_line, with_recovery,
 };
 using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
@@ -180,6 +180,32 @@ func labelled(ref issue:const Diagnostic in P, label:const String in T) -> bool 
     return expects_only(issue, Label:Expectation, label)
 }
 
+proc check_observed_rewind(inline:const InlineFrameRule in G, alias:const ReferenceRule in G,
+    selected_route:const RouteRule in G, source:const SourceBytes in S, lines:const SourceLines in S,
+    ref session:ParseSession in P, ref issue:Diagnostic in P,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N) -> bool
+    where {const owner G, const owner S, owner P, const owner N} {
+    ptr observed:const Diagnostic in P = observing(() => {{
+        rewind_declarations(inline, alias, selected_route, source, lines, session, issue, frame, reference, route)
+    }}, session, issue);
+    if (session.outcome != (EmptySuccess:ParseOutcome) || session.state.offset != 0:UInt64 ||
+        session.state.published != 0:UInt64 || session.state.registered != 0:UInt64 ||
+        (case session.continuation of { null -> false; _ -> true })) return false;
+    parse_declaration(inline, alias, selected_route, source, lines, session, issue, frame, reference, route);
+    if (session.outcome != (ConsumedSuccess:ParseOutcome) || session.state.offset != 23:UInt64 ||
+        frame.declaration.first != 0:UInt64 || frame.declaration.past != 22:UInt64 ||
+        frame.payload.first != 17:UInt64 || frame.payload.past != 22:UInt64) return false;
+    if (expect_chunk(session, source, issue, "route") || issue.offset != 23:UInt64 ||
+        !expects_only(issue, Token:Expectation, "route")) return false;
+    return case observed of {
+        null -> false;
+        ref saved:const Diagnostic in P -> saved.offset == 47:UInt64 &&
+            saved.unexpected == (UnexpectedBytes:UnexpectedKind) &&
+            spelling_matches(source, saved.offset, saved.unexpected_past, "f") &&
+            position_at(source, lines, saved.offset) == 301:UInt64 && labelled(saved, "end of manifest")
+    }
+}
+
 func expected_keywords(ref issue:const Diagnostic in P) -> bool where {const owner P} {
     case issue.expected of {
         null -> { return false };
@@ -274,13 +300,19 @@ proc check_failed_recovery(inline:const InlineFrameRule in G, alias:const Refere
     source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P,
     frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, mode:ManifestCase) -> bool
     where {const owner G, const owner S, owner P, const owner N} {
-    with_recovery(
-        () => {{ parse_declaration(inline, alias, selected_route, source, lines, run, issue, frame, reference, route) }},
-        () => {{ parse_route(selected_route, source, run, issue, route) }},
-        run, issue
-    );
-    return run.outcome == (ConsumedFailure:ParseOutcome) && run.state.offset == issue.offset &&
-        run.state.registered == 0:UInt64 && check_diagnostic(issue, source, lines, mode)
+    ptr observed:const Diagnostic in P = observing(() => {{
+        with_recovery(
+            () => {{ parse_declaration(inline, alias, selected_route, source, lines, run, issue, frame, reference, route) }},
+            () => {{ parse_route(selected_route, source, run, issue, route) }},
+            run, issue
+        )
+    }}, run, issue);
+    if (run.outcome != (ConsumedSuccess:ParseOutcome) || run.state.registered != 0:UInt64 ||
+        (case run.continuation of { null -> false; _ -> true })) return false;
+    return case observed of {
+        null -> false;
+        ref saved:const Diagnostic in P -> run.state.offset == saved.offset && check_diagnostic(saved, source, lines, mode)
+    }
 }
 
 proc check_bundle(ref bundle:const DiagnosticBundle in P,
@@ -423,11 +455,9 @@ proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S,
     if (session.outcome != (EmptySuccess:ParseOutcome) || session.state.offset != 0:UInt64 ||
         session.state.published != 0:UInt64 || alias.declaration.first != 23:UInt64 || alias.declaration.past != 46:UInt64)
         return false;
-    rewind_declarations(inline_rule, alias_rule, route_rule, source, lines, session, issue, frame, alias, route);
-    if (session.outcome != (EmptyFailure:ParseOutcome) || session.state.offset != 0:UInt64 ||
-        session.state.published != 0:UInt64 || session.state.registered != 0:UInt64 || issue.offset != 47:UInt64 ||
-        issue.unexpected != (UnexpectedBytes:UnexpectedKind) || !spelling_matches(source, issue.offset, issue.unexpected_past, "f") ||
-        position_at(source, lines, issue.offset) != 301:UInt64 || !labelled(issue, "end of manifest")) return false;
+    if (!check_observed_rewind(inline_rule, alias_rule, route_rule, source, lines, session, issue, frame, alias, route)) return false;
+    restore_choice_entry(session, 0:UInt64);
+    session.state.published <- 0:UInt64;
     recover_from_rewind(inline_rule, alias_rule, route_rule, source, lines, session, issue, frame, alias, route);
     if (session.outcome != (ConsumedSuccess:ParseOutcome) || session.state.offset != 23:UInt64 ||
         session.state.published != 0:UInt64 || session.state.registered != 1:UInt64 || issue.offset != 47:UInt64 ||
