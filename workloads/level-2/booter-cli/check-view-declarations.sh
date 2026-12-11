@@ -36,12 +36,15 @@ for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/ViewDeclarations.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/ViewFormals.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/NamedStringIterator.cod"
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/AllowedByteIterator.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/ViewDeclarations.cod")
     test "$output" = 42
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/HostedNamedText.cod")
     test "$output" = 41
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/MovingNamedCursor.cod")
     test "$output" = $'41\n41'
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/AllowedByteIterator.cod")
+    test "$output" = $'41\n41\n41'
 done
 
 check_rejected 'view Cursor[owner O, O] { val position:UInt64 }' 'name binding failed (code 5)'
@@ -292,6 +295,27 @@ func use(view it:const Cursor) -> void { it.advance() }' 'operand checking faile
 check_rejected "$iterator
 func Cursor[O].advance() -> void where {owner O} { self.offset <- self.offset + 1:UInt64; return }" \
     'allocation through an owner requires a writable-target input or declared result under that owner' --run
+
+array_iterator='array AllowedBytes[UInt64]:UInt8;
+view Cursor[owner O] { const ref items:const AllowedBytes in O, val index:UInt64 }
+func (const AllowedBytes in O).iter() -> Cursor[O] where {const owner O} {
+    return { self -> items, 0:UInt64 -> index }
+}'
+check_rejected "$array_iterator
+array OtherBytes[UInt64]:UInt8;
+proc use() -> void {
+    const ref items = make OtherBytes(2:UInt64, 17:UInt8);
+    view iter := items.iter();
+    return
+}" 'operand checking failed (code 11)' --run
+check_rejected "$array_iterator
+region Input {}
+proc use() -> void {
+    own region input:Input <- make region() {};
+    const ref items = make AllowedBytes(2:UInt64, raw) in input;
+    view iter := items.iter();
+    return
+}" 'operand checking failed (code 196)' --run
 
 cursor_result='using "std:text-storage" utf8_size;
 using symbol "std:io" @print;

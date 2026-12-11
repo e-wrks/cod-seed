@@ -2789,6 +2789,9 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
         lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, field.receiver);
         if (!state.live || plan.diagnostic != 0:UInt8) return;
         emit(code, plan, copy_word(), slot(receiver), slot(field.receiver));
+        if (facts[receiver].kind == source_array_loan() && storage_locator_operand(facts, receiver)) {
+            adapt_array_loan(facts, code, plan, state, facts[receiver].owner, slot(receiver), true)
+        };
         if (facts[receiver].owner_chain != no_node()) {
             prepare_call_owner(nodes, facts, code, plan, state, receiver)
         };
@@ -9880,30 +9883,49 @@ func lower_place_address(nodes:const ExprNodes in N, names:const NameBindings in
 func lower_view_field(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:LoweringState in R, at:UInt64, receiver:UInt64) -> void where {const owner F, owner C, owner P, owner R} {
     val word <- facts[facts[at].selection].word_offset;
-    if (!immutable_text_kind(facts[at].kind)) {
+    val array <- facts[at].kind == source_array_loan();
+    if (!immutable_text_kind(facts[at].kind) && !array) {
         command(code, plan, offset_address(), slot(at), slot(receiver), word, 0:UInt64);
         return
     };
     emit(code, plan, load_target(), slot(at), descriptor_word(code, plan, slot(receiver), word));
+    if (array && moving_array_owner(state, facts[at].owner)) return;
     val controller <- descriptor_load(code, plan, slot(receiver), word + 1:UInt64);
     val backed <- new_block(plan);
     val ready <- new_block(plan);
     command(code, plan, branch_equal(), controller, 0:UInt64, ready, backed);
     position(code, plan, state, backed);
     val header <- new_slot(plan);
-    emit(code, plan, word_constant(), header, 8:UInt64);
+    emit(code, plan, word_constant(), header, if (array) { 16:UInt64 } else { 8:UInt64 });
     command(code, plan, region_address(), slot(at), controller, slot(at), header);
     finish_block(code, plan, state, ready);
     position(code, plan, state, ready)
 }
 
-func retain_view_text(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+func retain_view_loan(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:LoweringState in R, input:UInt64) -> UInt64 where {const owner F, owner C, owner P, owner R} {
-    val controller <- record_controller(facts, code, plan, state, facts[input].owner);
+    val owner_site <- facts[input].owner;
+    val array <- facts[input].kind == source_array_loan();
+    if (array && moving_array_owner(state, owner_site)) {
+        val span <- new_slot(plan);
+        command(code, plan, offset_address(), span, span_anchor(code, plan, state, facts, owner_site), 1:UInt64, 0:UInt64);
+        return span
+    };
+    val controller <- record_controller(facts, code, plan, state, owner_site);
     if (controller == no_node()) {
         val direct <- new_slot(plan);
         emit(code, plan, word_constant(), direct, 0:UInt64);
         return direct
+    };
+    val view <- if (array) { incoming_storage_view(facts, owner_site) } else { no_node() };
+    if (view != no_node()) {
+        val lexical <- new_block(plan);
+        val joined <- new_block(plan);
+        command(code, plan, branch_equal(), controller, 0:UInt64, lexical, joined);
+        position(code, plan, state, lexical);
+        emit(code, plan, copy_word(), controller, descriptor_load(code, plan, view, 2:UInt64));
+        finish_block(code, plan, state, joined);
+        position(code, plan, state, joined)
     };
     val backed <- new_block(plan);
     val ready <- new_block(plan);
@@ -9981,7 +10003,7 @@ func save_return_word(facts:const OperandFacts in F, code:NativeCommands in C, p
 }
 
 # Write the checked components to the hidden result area in evaluation order.
-# A backed text loan carries its controller and locator across cleanup and growth.
+# A backed loan carries its controller and locator across cleanup and growth.
 func lower_view_return(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, value:UInt64) -> void
@@ -10018,10 +10040,10 @@ func lower_view_return(nodes:const ExprNodes in N, names:const NameBindings in B
         };
         input <- named.operand;
         word <- facts[names[item].declaration].word_offset;
-        if (immutable_text_kind(facts[input].kind)) {
+        if (immutable_text_kind(facts[input].kind) || facts[input].kind == source_array_loan()) {
             lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
             if (!state.live || plan.diagnostic != 0:UInt8) return;
-            controller <- retain_view_text(facts, code, plan, state, input);
+            controller <- retain_view_loan(facts, code, plan, state, input);
             emit(code, plan, store_target(), descriptor_word(code, plan, destination, word + 1:UInt64), controller)
         } else {
             lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
@@ -10231,6 +10253,11 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
         if (receiver < at) {
             if (immutable_text_kind(facts[receiver].kind) || facts[receiver].kind == lexical_view_place()) {
                 emit(code, plan, copy_word(), slot(at), slot(receiver));
+                return
+            };
+            if (facts[receiver].kind == source_array_loan()) {
+                emit(code, plan, copy_word(), slot(at), slot(receiver));
+                adapt_array_loan(facts, code, plan, state, facts[receiver].owner, slot(at), false);
                 return
             };
             case state.aggregates[receiver] of {
@@ -10593,7 +10620,7 @@ func named_call_receiver(nodes:const ExprNodes in N, names:const NameBindings in
     val head <- ungrouped(nodes, revision, used, callee);
     if (head < used && names[head].kind == named_member_call_head() &&
         (immutable_text_kind(facts[head].kind) || facts[head].kind == lexical_view_place() ||
-         facts[head].kind == never_result())) return head;
+         facts[head].kind == source_array_loan() || facts[head].kind == never_result())) return head;
     return no_node()
 }
 
@@ -12135,7 +12162,8 @@ func receiver_parameter_count(facts:const OperandFacts in F, receiver:UInt64, de
     -> UInt64 where {const owner F} {
     if (receiver >= definition) return 0:UInt64;
     return if (facts[receiver].kind == lexical_view_place() ||
-        (immutable_text_kind(facts[receiver].kind) && formal_owner_word(facts, receiver) == no_node())) {
+        ((immutable_text_kind(facts[receiver].kind) || facts[receiver].kind == source_array_loan()) &&
+         formal_owner_word(facts, receiver) == no_node())) {
         1:UInt64
     } else { 2:UInt64 }
 }
@@ -13871,7 +13899,7 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
         if (receiver < scope) {
             emit(code, plan, receive_parameter(), slot(receiver), 0:UInt64);
             first_argument <- receiver_parameter_count(facts, receiver, scope);
-            if (immutable_text_kind(facts[receiver].kind)) {
+            if (immutable_text_kind(facts[receiver].kind) || facts[receiver].kind == source_array_loan()) {
                 if (first_argument == 2:UInt64) {
                     emit(code, plan, receive_parameter(), slot(formal_owner_word(facts, receiver)), 1:UInt64)
                 }
@@ -14984,7 +15012,8 @@ func write_checked_activations(nodes:const ExprNodes in N, tree:const ParseResul
                 constructor_parameter_count(state, at) + (if (result_destination) { 1:UInt64 } else { 0:UInt64 }),
                 0:UInt64, if (links[at].receiver_parameter < at &&
                     !immutable_text_kind(facts[links[at].receiver_parameter].kind) &&
-                    facts[links[at].receiver_parameter].kind != lexical_view_place()) { 2:UInt64 } else { 0:UInt64 });
+                    facts[links[at].receiver_parameter].kind != lexical_view_place() &&
+                    facts[links[at].receiver_parameter].kind != source_array_loan()) { 2:UInt64 } else { 0:UInt64 });
             if (form == CEntry && !write_entry_bridge(links, facts, interfaces, published, local_types, type_prefix,
                 state, at, first, code, plan)) {
                 plan.diagnostic <- native_unsupported();
