@@ -1140,6 +1140,7 @@ class BodyExtraction {
     op.binding = local.binding;
     op.place = local.place;
     op.owners.insert(local.owner);
+    op.view_owners = binding.view_owners;
     op.view = true;
     op.read_only = binding.read_only;
     op.selector_inclusive = binding.selector_inclusive;
@@ -1367,8 +1368,13 @@ class BodyExtraction {
   void require_callable_body(size_t method_id, const Location &at, bool allow_omitted_void) const {
     const auto &method = this->method(method_id);
     const auto &source = *method.source;
-    if ((method.result.type && method.result.type->kind == Type::lexical_record) ||
-        std::ranges::any_of(method.parameters, [](const Type &type) { return type.kind == Type::lexical_record; }))
+    const auto unsupported_view = [&](const Type &type) {
+      return type.kind == Type::lexical_record &&
+          (source.c_linkage || !method.here.empty() || !declarations_.declarations_.supported_view_layout(type) ||
+           std::ranges::any_of(type.owners, [&](size_t role) { return !method.input_owners()[role].read_only; }));
+    };
+    if ((method.result.type && unsupported_view(*method.result.type)) ||
+        std::ranges::any_of(method.parameters, unsupported_view))
       implementation_gap(at, "lexical record delivery or borrowing");
     const bool eager = fixed_eager_method(declarations_.declarations_, method);
     expect(source.body && !source.implicit_scope && !source.supplied_scope && !source.supplied_group &&
@@ -1381,6 +1387,7 @@ class BodyExtraction {
            (method.result.type ?
             ordinary_borrowed_result(method) || method.result.owns_region() ||
             method.result.owns_exception() ||
+            method.result.lexical_record() ||
             bits_completion_result(declarations_.declarations_, method.result) ||
             (method.result.mode == ResultMode::value && !source.c_linkage && method.here.empty() &&
              fixed_function_value(*method.result.type)) :
@@ -2442,6 +2449,24 @@ class BodyExtraction {
       return nullptr;
     }
 
+    const CheckedFamily *view_member(const Type &receiver, const std::string &name) const {
+      const auto key = std::pair{receiver.kind, receiver.identity};
+      const auto &local = names().receiver_members;
+      const auto &published = extraction_.declarations_.modules_.at(
+          declarations().views.at(receiver.identity).module).public_receiver_members;
+      const auto &views = local.contains(key) ? local : published;
+      if (const auto view = views.find(key); view != views.end()) {
+        if (const auto found = view->second.find(name); found != view->second.end())
+          return &declarations().families.at(found->second);
+      }
+      return nullptr;
+    }
+
+    static bool same_view_type(const Type &left, const Type &right) {
+      return left.kind == Type::lexical_record && right.kind == Type::lexical_record &&
+          left.identity == right.identity && left.parameters == right.parameters;
+    }
+
     const CheckedMethod *lexical_method() const {
       const auto *body = &body_;
       while (body->outline && body->outline->source->implicit_scope)
@@ -2482,6 +2507,8 @@ class BodyExtraction {
       if (source.exception_read && source.exception_read->part == CheckedOperation::ExceptionRead::view)
         result.exception_read = source.exception_read;
       result.owners = source.owners;
+      result.view_owners = source.view_owners;
+      result.fresh_view = source.fresh_view;
       result.targets = source.targets;
       result.read_only = source.read_only;
       result.fixed_binding = source.fixed_binding;
@@ -2681,6 +2708,18 @@ class BodyExtraction {
     }
 
     void bind_input(const Parameter &parameter, const Type &type) {
+      if (type.kind == Type::lexical_record) {
+        require_local_name(owners(), parameter.at, parameter.name);
+        const auto local = add_input(declarations(), body_, parameter, type, ArgumentMode::borrowed_ref, 0);
+        body_.instance.storage.at(*local.place).borrowed = true;
+        auto &selected = body_.instance.bindings.at(local.binding).view_owners;
+        for (const auto role : type.owners) {
+          selected.push_back(input_owner(role));
+          body_.instance.frame.owners.try_emplace(selected.back(), std::nullopt);
+        }
+        publish_local(parameter.at, parameter.name, local);
+        return;
+      }
       if (parameter.variadic) {
         expect(method_ && supports_value_pack(*method_), parameter.at, "seed needs an independent UInt64 or Slice pack");
         require_local_name(method_->input_owners(), parameter.at, parameter.name);
@@ -2747,7 +2786,10 @@ class BodyExtraction {
       const bool here_loan = body_.outline && body_.outline->here && !body_.native_here_body() &&
           body_.instance.frame.inputs.size() <= body_.outline->here->reception.selected.size() &&
           adaptive_here_loan(type, mode);
-      if (here_loan || (ordinary_loan_transport && (ordinary_bits_sum || (scalar_type(type) && !body_.input_placements.empty()))))
+      const bool ordinary_text_loan = ordinary_borrow && !slot && text_type(type) &&
+          ordinary_loan_callable(*method_) && !body_.instance.frame.inputs.back().regional_loan_owner;
+      if (here_loan || ordinary_text_loan ||
+          (ordinary_loan_transport && (ordinary_bits_sum || (scalar_type(type) && !body_.input_placements.empty()))))
         body_.instance.frame.inputs.back().adaptive_address_owner = owner;
       const bool lexical_array = owner_placement(owner) == OwnerPlacement::lexical &&
           intrinsic_scalar_array(declarations(), type);
@@ -2777,6 +2819,9 @@ class BodyExtraction {
                  "a supplier defer cannot retain a binding local to the group invocation");
           const auto *source = std::get_if<Local>(&outer->value);
           expect(source, expr.at, "seed needs a direct lexical procedure call");
+          if (extraction_.bodies_.at(outer->supplier).instance.bindings.at(source->binding).type.kind ==
+              Type::lexical_record)
+            implementation_gap(expr.at, "capturing a lexical record in a supplied body");
           auto local = *source;
           const auto path = capture_path(outer->supplier);
           for (const auto id : path)
@@ -3838,7 +3883,8 @@ class BodyExtraction {
             continue;
           }
         }
-        if (types[i] == formal || (mode == ArgumentMode::borrowed_ref && widens_text(types[i], formal))) continue;
+        if (types[i] == formal || (mode == ArgumentMode::borrowed_ref &&
+            (widens_text(types[i], formal) || same_view_type(types[i], formal)))) continue;
         if (!widening) return false;
         if (mode == ArgumentMode::borrowed_ref && formal == Type::c_string && call &&
             types[i] == Type::string && c_string_literal(*call->children[i])) continue;
@@ -5024,6 +5070,19 @@ class BodyExtraction {
       const auto &parameter = target.input_parameters()[index];
       const auto mode = argument_mode(parameter);
       const auto &formal = target.parameters.at(index);
+      if (formal.kind == Type::lexical_record) {
+        expect(!deferred && !source.checked_ref_argument && mode == ArgumentMode::borrowed_ref &&
+               (arg.view || arg.fresh_view) && same_view_type(arg.type, formal) &&
+               arg.view_owners.size() == formal.owners.size(),
+               source.at, "seed needs a synchronous loan of the selected lexical record type");
+        expect(parameter.read_only || !arg.read_only, source.at, "a writable lexical record requires writable access");
+        for (size_t i = 0; i < formal.owners.size(); ++i) {
+          const auto [actual, inserted] = loans.owners.emplace(formal.owners[i], arg.view_owners[i]);
+          expect(inserted || actual->second == arg.view_owners[i],
+                 source.at, "one formal owner needs the same actual owner");
+        }
+        return {mode, formal};
+      }
       if (readonly_selector_input(declarations(), parameter, mode, formal)) {
         const auto &roles = target.input_owners();
         const auto role = std::ranges::find(roles, parameter.owner, &OwnerParameter::name);
@@ -5277,6 +5336,15 @@ class BodyExtraction {
     static void bind_ordinary_result(const CheckedProgram &program, const CheckedMethod &target,
                                      const OrdinaryLoans &loans, const Location &at, CheckedOperation &op) {
       op.type = *target.result.type;
+      if (target.result.lexical_record()) {
+        op.fresh_view = true;
+        for (const auto role : op.type.owners) {
+          const auto actual = loans.owners.find(role);
+          expect(actual != loans.owners.end(), at, "lexical record result needs an established owner");
+          op.view_owners.push_back(actual->second);
+        }
+        return;
+      }
       bind_bits_result(target.result, op);
       op.owns_exception_result = target.result.owns_exception();
       if (op.owns_exception_result) op.read_only = target.result.read_only;
@@ -5327,7 +5395,8 @@ class BodyExtraction {
           return op;
         }
         const auto kind = prepared_first->type.kind;
-        member = text_member(kind, expr.text);
+        if (kind == Type::lexical_record) member = view_member(prepared_first->type, expr.text);
+        else member = text_member(kind, expr.text);
         if (!member && kind == Type::c_string) member = text_member(Type::string, expr.text);
       }
       if (expr.collection_membership_syntax) {
@@ -5622,6 +5691,14 @@ class BodyExtraction {
       }
       if (target.caller_result_owner)
         bind_caller_result_scope(target, extraction_.owner_facts(body_), named_owner("", expr.at), deferred, expr.at, loans);
+      if (std::ranges::any_of(target.parameters, [](const Type &type) { return type.kind == Type::lexical_record; })) {
+        op.owner_arguments.resize(target.input_owners().size());
+        for (size_t role = 0; role < op.owner_arguments.size(); ++role) {
+          const auto actual = loans.owners.find(role);
+          expect(actual != loans.owners.end(), expr.at, "lexical record call needs an established owner");
+          op.owner_arguments[role] = actual->second;
+        }
+      }
       const auto callee = extraction_.demand_direct_body(method_id, expr.at, std::move(loans.placements));
       BoundCall edge{&expr, callee, {}};
       edge.deferred_to_supplier = deferred && supplied_group();
@@ -5673,8 +5750,8 @@ class BodyExtraction {
       if (!target) {
         const auto &receiver = extract(source, false, false,
             member.text == "size" ? OperandUse::array_view : OperandUse::raw_slot);
-        if (text_type(receiver.type) || receiver.type == Type::never) {
-          expect(!expr.has_here_body(), expr.at, "seed needs a niladic text call without a supplied body");
+        if (text_type(receiver.type) || receiver.type.kind == Type::lexical_record || receiver.type == Type::never) {
+          expect(!expr.has_here_body(), expr.at, "seed needs a niladic member call without a supplied body");
           require_readiness(receiver, OperandUse::ordinary_argument, source.at);
           return call(expr, CallSite::value, &receiver, &source).value();
         }
@@ -7903,7 +7980,7 @@ class BodyExtraction {
     }
 
     static CheckedOperation transfer_target(const Expression &expr, const CheckedOperation &target) {
-      expect(target.view && !target.read_only && (target.indexed_target || target.binding),
+      expect(target.view && !target.read_only && (target.indexed_target || target.binding || target.view_component),
              expr.at, "bits transfer needs a writable place");
       CheckedOperation op;
       op.type = op.operand_type = target.type;
@@ -8136,10 +8213,17 @@ class BodyExtraction {
 
     CheckedOperation alias_scalar_place(const Expression &expr) {
       expect(!expr.annotation && expr.owner_name.empty() && !expr.fixed_binding && !expr.read_only &&
-             (expr.declaration_kind.empty() || expr.declaration_kind == "val") &&
-             expr.children.front()->kind == Kind::name,
+             (expr.declaration_kind.empty() || expr.declaration_kind == "val"),
              expr.at, "seed needs an unqualified alias of a lexical scalar val");
       const auto &source = operand(expr, 0);
+      if (source.view_component && scalar_type(source.type)) {
+        const auto local = declare(expr.at, expr.text, source.type, false, source.read_only, true,
+                                   single_owner(source, expr.at));
+        CheckedOperation op;
+        op.binding = local.binding;
+        return op;
+      }
+      expect(expr.children.front()->kind == Kind::name, expr.at, "seed needs a lexical scalar val alias");
       expect(source.view && source.binding && source.place && scalar_type(source.type) &&
              body_.instance.bindings.at(*source.binding).value_binding && source.owners.size() == 1 && source.owners.contains(0),
              expr.at, "seed needs an alias of a lexical scalar val");
@@ -10168,7 +10252,72 @@ class BodyExtraction {
       return op;
     }
 
+    size_t view_component(const Type &type, const Expression &expr) const {
+      const auto &fields = declarations().views.at(type.identity).components;
+      const auto selected = std::ranges::find_if(fields, [&](const CheckedView::Component &field) {
+        return field.source->name == expr.text;
+      });
+      if (selected == fields.end()) fail(expr.at, "unknown lexical record component '" + expr.text + "'");
+      return static_cast<size_t>(selected - fields.begin());
+    }
+
+    void prepare_view_return(const Expression &source, const Type &type) {
+      if (source.kind != Kind::labelled_result) {
+        const auto &value = extract(source);
+        expect(value.type == Type::never || (value.fresh_view && same_view_type(value.type, type) &&
+               std::ranges::equal(type.owners, value.view_owners, {}, input_owner, std::identity{})),
+               source.at, "return needs a freshly delivered lexical record with the declared owners");
+        return;
+      }
+      const auto &fields = declarations().views.at(type.identity).components;
+      std::set<size_t> initialized;
+      CheckedOperation delivery;
+      delivery.type = type;
+      for (const auto &item : source.children) {
+        const auto ordinal = view_component(type, *item);
+        if (!initialized.insert(ordinal).second)
+          fail(item->at, "repeated lexical record component '" + item->text + "'");
+        const auto &field = fields.at(ordinal);
+        const auto &input = *item->children.front();
+        const auto &component_type = declarations().view_component_type(type, ordinal);
+        const auto *numeral = field.owner ? nullptr : contextual_numeric_operand(input, component_type);
+        const auto &value = numeral ? *numeral : extract(input);
+        delivery.view_initializers.push_back(ordinal);
+        if (value.type == Type::never) {
+          delivery.type = Type::never;
+          break;
+        }
+        CheckedOperation component;
+        component.type = component_type;
+        if (field.owner) {
+          const auto owner = input_owner(type.owners.at(*field.owner));
+          expect(value.view && !value.targets.contains(null_target) &&
+                 admits_reference(value, component_type, owner, false, true, input.at),
+                 input.at, "lexical record component requires a present loan in its declared owner");
+        } else takes_complete_value(input, value, component_type);
+        remember(*item, std::move(component));
+      }
+      expect(delivery.type == Type::never || initialized.size() == fields.size(),
+             source.at, "missing lexical record component");
+      remember(source, std::move(delivery));
+    }
+
     CheckedOperation field(const Expression &expr, const CheckedOperation &base) {
+      if (base.type.kind == Type::lexical_record) {
+        expect(base.view, expr.at, "lexical record projection needs a live record");
+        const auto index = view_component(base.type, expr);
+        const auto &component = declarations().views.at(base.type.identity).components.at(index);
+        CheckedOperation op;
+        op.type = declarations().view_component_type(base.type, index);
+        op.operand_type = base.type;
+        op.view_component = index;
+        op.view = true;
+        op.read_only = base.read_only || component.source->read_only ||
+            (!component.owner && component.source->fixed_binding);
+        op.fixed_binding = component.source->fixed_binding;
+        op.owners = component.owner ? std::set{base.view_owners.at(*component.owner)} : base.owners;
+        return op;
+      }
       if (base.type.kind == Type::raw_extent) {
         if (expr.text == "layout_nbytes" || expr.text == "layout_alignment")
           return raw_layout(expr, base, expr.text == "layout_nbytes" ? BuiltinOperation::layout_bytes
@@ -11281,6 +11430,8 @@ class BodyExtraction {
         if (!method.here.empty() || std::ranges::any_of(parameters, &Parameter::variadic)) return {};
         if (parameters.size() != expr.children.size()) continue;
         if (!method.type_parameters.empty() || method.interpretation || method.scope_inputs || !method.result.type) return {};
+        if (method.result.lexical_record() || std::ranges::any_of(method.parameters,
+            [](const Type &type) { return type.kind == Type::lexical_record; })) return {};
         if (method.result.borrowed() && !scalar_type(*method.result.type) &&
             (!single_method || site == CallSite::deferred || !extraction_.ordinary_borrowed_result(method))) return {};
         if (method.result.owns_exception()) {
@@ -12893,8 +13044,42 @@ class BodyExtraction {
         expect(discard_iteration_result, expr.at, "seed needs an owning or discarded exception destination");
         return exception_construction(expr);
       case Kind::labelled_result:
-      case Kind::view_binding:
-        implementation_gap(expr.at, "lexical record delivery or borrowing");
+        fail(expr.at, "labelled delivery needs a declared lexical record result");
+      case Kind::view_binding: {
+        const auto &value = operand(expr, 0);
+        if (value.type == Type::never) return value_return(Type::never);
+        expect(value.fresh_view,
+               expr.at, "lexical record binding needs a freshly delivered record");
+        if (expr.annotation) {
+          const auto selected = names().types.find(expr.annotation->name);
+          expect(selected != names().types.end() && selected->second.kind == Type::lexical_record,
+                 expr.at, "annotated lexical record binding needs a selected type and input owner roles");
+          const auto &positions = declarations().views.at(selected->second.identity).source->view_owner_positions;
+          const auto &arguments = expr.annotation->parameters;
+          expect(selected->second.identity == value.type.identity &&
+                 arguments.size() == value.type.parameters.size() + positions.size(),
+                 expr.at, "lexical record result differs from the annotated type or owners");
+          size_t next_type = 0, next_owner = 0;
+          for (size_t i = 0; i < arguments.size(); ++i) {
+            const auto &argument = arguments[i];
+            if (next_owner < positions.size() && positions[next_owner] == i) {
+              expect(argument.kind == Type::named && !argument.target && argument.parameters.empty() &&
+                     argument.element_mode == ElementMode::unspecified &&
+                     named_owner(argument.name, expr.at) == value.view_owners.at(next_owner++),
+                     expr.at, "lexical record result differs from the annotated owners");
+            } else {
+              expect(resolve_annotation(argument, expr.at) == value.type.parameters.at(next_type++),
+                     expr.at, "lexical record result differs from the annotated type arguments");
+            }
+          }
+        }
+        const auto local = declare(expr.at, expr.text, value.type, false, false, true, 0);
+        body_.instance.bindings.at(local.binding).view_owners = value.view_owners;
+        CheckedOperation op;
+        op.type = Type::void_type;
+        op.binding = local.binding;
+        return op;
+      }
       case Kind::make_object: return make(expr);
       case Kind::init_reserved: return init_fitted(expr);
       case Kind::region_binding: return bind_region(expr);
@@ -13040,6 +13225,10 @@ class BodyExtraction {
         expect(!supplied_group(), expr.at, "seed needs a local callable result at the tail");
         const auto &result = result_contract();
         const auto &value = ungrouped_expression(*expr.children.front());
+        if (result.lexical_record()) {
+          prepare_view_return(*expr.children.front(), *result.type);
+          return value_return(*result.type);
+        }
         if (result.owns_exception() && (value.kind == Kind::call || value.kind == Kind::name || value.kind == Kind::make_exception)) {
           prepare_exception_source(value, *result.type, result.read_only);
           op.owns_exception_result = true;
@@ -13137,7 +13326,10 @@ class BodyExtraction {
           } else prepare_scope_value(source, *result.type);
           return value_return(*result.type);
         }
-        if (result.owns_exception()) {
+        if (result.lexical_record()) {
+          expect(expr.children.size() == 1, expr.at, "return needs a lexical record result");
+          prepare_view_return(*expr.children.front(), *result.type);
+        } else if (result.owns_exception()) {
           expect(expr.children.size() == 1, expr.at, "return needs an owning exception result");
           prepare_exception_source(*expr.children.front(), *result.type, result.read_only);
           op.owns_exception_result = true;

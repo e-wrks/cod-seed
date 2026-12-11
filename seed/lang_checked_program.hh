@@ -93,6 +93,7 @@ struct CheckedArgument {
   bool operator==(const CheckedArgument &) const = default;
 };
 inline ArgumentMode argument_mode(const Parameter &parameter) {
+  if (parameter.declaration_kind == "view") return ArgumentMode::borrowed_ref;
   if (parameter.type.kind == Type::exception_holder) return ArgumentMode::owning_exception;
   if (parameter.type.kind == Type::region && parameter.type.owned) return ArgumentMode::owning_region;
   if (parameter.selects_caller_ref_slot()) return ArgumentMode::borrowed_ref;
@@ -249,6 +250,11 @@ struct CheckedOperation {
   bool reborrows_native_owner = false;
   std::optional<size_t> binding;
   std::set<size_t> targets, owners;
+  // Record owners belong to the components, independently of the lexical slot's owner.
+  std::vector<size_t> view_owners;
+  std::optional<size_t> view_component;
+  std::vector<size_t> view_initializers;
+  bool fresh_view = false;
   bool read_only = false;
   bool fixed_binding = false;
   bool view = false;
@@ -411,6 +417,7 @@ struct CheckedView {
     std::optional<size_t> owner;
   };
   const Form *source;
+  size_t module;
   std::vector<Component> components;
 };
 
@@ -584,6 +591,7 @@ struct CheckedBinding {
   // A lexical slot holds the selected offset under a proved regional owner.
   std::optional<bool> selector_inclusive = {};
   bool regional_record_slot = false;
+  std::vector<size_t> view_owners;
 };
 
 enum class ResultMode { value, borrowed_ref, borrowed_ptr, borrowed_handle, owned_region, owned_exception };
@@ -593,6 +601,7 @@ struct ResultContract {
   std::string owner = {};
   bool read_only = false;
   bool aggregate_value() const { return mode == ResultMode::value && type && inline_aggregate_type(*type); }
+  bool lexical_record() const { return mode == ResultMode::value && type && type->kind == Type::lexical_record; }
   bool borrowed() const { return mode == ResultMode::borrowed_ref || mode == ResultMode::borrowed_ptr || native_borrow(); }
   bool nullable() const { return mode == ResultMode::borrowed_ptr; }
   bool fitted_extent() const { return nullable() && type && type->kind == Type::raw_extent; }
@@ -905,6 +914,22 @@ struct CheckedProgram {
   std::vector<const Form *> brand_definitions;
   std::vector<ProductTemplate> product_templates;
   std::vector<CheckedView> views;
+  const Type &view_component_type(const Type &view, size_t ordinal) const {
+    const auto &type = views.at(view.identity).components.at(ordinal).type;
+    return type.kind == Type::parameter ? view.parameters.at(type.identity) : type;
+  }
+  bool supported_view_layout(const Type &view) const {
+    const auto &components = views.at(view.identity).components;
+    for (size_t i = 0; i < components.size(); ++i) {
+      const auto &field = components[i];
+      const auto &type = view_component_type(view, i);
+      if (!field.owner) {
+        if (!scalar_type(type)) return false;
+      } else if (!text_type(type) || field.source->declaration_kind != "ref" ||
+                 !field.source->fixed_binding || !field.source->read_only) return false;
+    }
+    return true;
+  }
   std::vector<SumTemplate> sum_templates;
   std::deque<CheckedSum> sums;
   std::vector<CheckedAbstractType> abstract_types;

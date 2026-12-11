@@ -1611,7 +1611,7 @@ class ModuleBinder {
         const Type type{Type::lexical_record, form->name, program_.views.size()};
         if (!module_names().types.emplace(form->name, type).second)
           fail(form->at, "duplicate type binding '" + form->name + "'");
-        program_.views.push_back({form.get(), {}});
+        program_.views.push_back({form.get(), module_, {}});
         continue;
       }
       const bool product = form->kind == Form::Kind::data;

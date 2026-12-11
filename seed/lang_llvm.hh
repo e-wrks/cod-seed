@@ -117,10 +117,13 @@ class LLVMEmission {
     std::vector<size_t> allocation_owners{};
     bool exception_result = false;
     bool aggregate_destination = false;
+    bool view_destination = false;
     bool fitted_destination = false;
     size_t allocation_owners_begin() const { return operands + owners; }
     size_t result_index() const { return allocation_owners_begin() + allocation_owners.size(); }
-    bool value_destination() const { return callable_destination || aggregate_destination || fitted_destination; }
+    bool value_destination() const {
+      return callable_destination || aggregate_destination || view_destination || fitted_destination;
+    }
     size_t native_result_index() const { return result_index() + value_destination(); }
     size_t exception_result_index() const { return native_result_index() + native_borrow_destination; }
     bool has_result_destination() const { return value_destination() || native_borrow_destination || exception_result; }
@@ -238,6 +241,7 @@ class LLVMEmission {
   const ResultContract *inspected_result_ = nullptr;
   const Type *aggregate_body_result_ = nullptr;
   llvm::Value *fitted_return_destination_ = nullptr;
+  llvm::Value *view_return_destination_ = nullptr;
   std::optional<ReturnObservation> observed_return_;
   llvm::StructType *supplier_return_layout_ = nullptr;
   llvm::AllocaInst *supplier_return_ = nullptr;
@@ -2839,8 +2843,22 @@ class LLVMEmission {
       prepared.push_back(llvm::Constant::getNullValue(allocation_capability_));
     }
   }
+  llvm::StructType *view_text_layout() {
+    return llvm::StructType::get(context_, {b_.getInt64Ty(), b_.getPtrTy()});
+  }
+  llvm::StructType *lexical_view_layout(const Type &type) {
+    std::vector<llvm::Type *> fields;
+    const auto &components = program_->views.at(type.identity).components;
+    for (size_t i = 0; i < components.size(); ++i) {
+      llvm::Type *field = components[i].owner ? view_text_layout()
+          : native_type(program_->view_component_type(type, i));
+      fields.push_back(field);
+    }
+    return llvm::StructType::get(context_, fields);
+  }
   llvm::Type *value_destination_type(const CallLayout &layout, const CheckedInstance &instance) {
     if (layout.fitted_destination) return raw_extent_;
+    if (layout.view_destination) return lexical_view_layout(*instance.result.type);
     return layout.aggregate_destination ? inline_layout(*instance.result.type) : scalar_;
   }
   PreparedNativeCall prepare_native_call(const Expression &expr, size_t method, std::vector<llvm::Value *> prepared,
@@ -2856,7 +2874,8 @@ class LLVMEmission {
     if (layout.value_destination())
       destination = slot(value_destination_type(layout, instance),
                          layout.fitted_destination ? "fit.result" :
-                         layout.aggregate_destination ? "aggregate.result" : "callable.result");
+                         layout.aggregate_destination ? "aggregate.result" :
+                         layout.view_destination ? "view.result" : "callable.result");
     else if (layout.native_borrow_destination)
       destination = slot(native_handle_pair(), "native.call.result");
     if (destination) prepared.push_back(destination);
@@ -2914,7 +2933,7 @@ class LLVMEmission {
         auto *selected = b_.CreateSelect(available, destination, null_pointer());
         const auto &type = *program_->instances.at(method_instance ? *method_instance : checked_.at(&expr).callee.value()).result.type;
         result = b_.CreateInsertValue(result, pack_view(selected, type), 0);
-      } else if (layout.aggregate_destination)
+      } else if (layout.aggregate_destination || layout.view_destination)
         result = b_.CreateInsertValue(result, pack_address(destination), 0);
       else if (layout.callable_destination)
         result = b_.CreateInsertValue(result, load(destination), 0);
@@ -5424,11 +5443,23 @@ class LLVMEmission {
     }
     if (argument.literal_bits) return emit_scalar_literal(*argument.literal_bits, argument.type);
     const auto &operand = checked_.at(&child);
+    if (argument.type.kind == Type::lexical_record) {
+      auto *address = emit_expression(child, Projection::target);
+      return reachable() ? pack_address(address) : nullptr;
+    }
     if (argument.erase_array_extent) {
       auto *extent = emit_erased_place(child, operand.type, child.at);
       return reachable() ? pack_view(extent, argument.type) : nullptr;
     }
     const auto *formal = call.callee ? &program_->instances.at(*call.callee).frame.inputs.at(index) : nullptr;
+    if (formal && formal->adaptive_address_owner && text_type(argument.type)) {
+      const auto &selected = ungrouped_expression(child);
+      const auto &selection = checked_.at(&selected);
+      if (selection.view_component && selected.kind == Expression::Kind::field) {
+        const auto saved = load_view_text(selected, selection);
+        return reachable() ? encode_adaptive_text(saved.first, saved.second, argument.type) : nullptr;
+      }
+    }
     if (formal && formal->regional_slot_owner) {
       if (!operand.binding) throw std::logic_error("regional record capture lacks its binding");
       const auto &loan = bindings_.at(*operand.binding).regional_loan;
@@ -5663,7 +5694,8 @@ class LLVMEmission {
     std::vector<llvm::Value *> current_owners;
     auto *value = emit_ordinary_call(expr, current_owners);
     if (!reachable()) return nullptr;
-    if (!fact.view && inline_aggregate_type(fact.type)) return view_address(value);
+    if (!fact.view && (inline_aggregate_type(fact.type) || fact.type.kind == Type::lexical_record))
+      return view_address(value);
     if (!fact.borrowed_result) return value;
     auto *address = [&]() -> llvm::Value * {
       if (fact.lexical_array_result) {
@@ -6868,6 +6900,70 @@ class LLVMEmission {
     return b_.CreateCall(getter, {owner, index});
   }
 
+  llvm::Value *view_component_address(const Expression &expr, const CheckedOperation &fact) {
+    auto *base = emit_expression(*expr.children.front(), Projection::target);
+    if (!reachable()) return nullptr;
+    return b_.CreateStructGEP(lexical_view_layout(fact.operand_type), base, *fact.view_component);
+  }
+
+  std::pair<llvm::Value *, llvm::Value *> load_view_text(const Expression &expr, const CheckedOperation &fact) {
+    auto *field = view_component_address(expr, fact);
+    if (!reachable()) return {};
+    auto *layout = view_text_layout();
+    auto *position = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(layout, field, 0));
+    auto *controller = b_.CreateLoad(b_.getPtrTy(), b_.CreateStructGEP(layout, field, 1));
+    return {position, controller};
+  }
+
+  llvm::Value *encode_adaptive_text(llvm::Value *position, llvm::Value *controller, const Type &type) {
+    auto *direct = b_.CreateSelect(b_.CreateIsNull(controller), b_.getInt32(tag(type)), b_.getInt32(0));
+    return b_.CreateInsertValue(b_.CreateInsertValue(empty_scalar(), position, 0), direct, 1);
+  }
+
+  void emit_view_return(const Expression &source, const Type &type) {
+    auto *layout = lexical_view_layout(type);
+    if (source.kind != Expression::Kind::labelled_result) {
+      auto *value = emit_expression(source);
+      if (reachable()) b_.CreateStore(b_.CreateLoad(layout, value), view_return_destination_);
+      return;
+    }
+    const auto &delivery = checked_.at(&source);
+    for (size_t i = 0; i < delivery.view_initializers.size(); ++i) {
+      const auto &item = *source.children[i];
+      const auto &input = *item.children.front();
+      const auto &actual = checked_.at(&input);
+      if (actual.type == Type::never) {
+        emit_expression(input, Projection::value, true);
+        return;
+      }
+      const auto &component = checked_.at(&item);
+      auto *field = b_.CreateStructGEP(layout, view_return_destination_, delivery.view_initializers[i]);
+      if (!text_type(component.type)) {
+        auto *value = emit_expression(input);
+        if (!reachable()) return;
+        b_.CreateStore(convert(value, actual.type, component.type), field);
+        continue;
+      }
+      const auto &selected_source = ungrouped_expression(input);
+      const auto &selected = checked_.at(&selected_source);
+      auto *loan = view_text_layout();
+      if (selected.view_component && selected_source.kind == Expression::Kind::field) {
+        auto *previous = view_component_address(selected_source, selected);
+        if (!reachable()) return;
+        b_.CreateStore(b_.CreateLoad(loan, previous), field);
+        continue;
+      }
+      const auto text = prepare_reference(input);
+      if (!reachable()) return;
+      auto *encoded = pack_adaptive_loan(text.address, input);
+      auto *owner = b_.CreateSelect(b_.CreateIsNull(b_.CreateExtractValue(encoded, 1)),
+                                    text.owner, null_pointer());
+      auto *position = b_.CreateExtractValue(encoded, 0);
+      b_.CreateStore(position, b_.CreateStructGEP(loan, field, 0));
+      b_.CreateStore(owner, b_.CreateStructGEP(loan, field, 1));
+    }
+  }
+
   llvm::Value *emit_checked_expression(const Expression &expr, Projection projection, bool discard) {
     const bool read = carries_value(projection);
     using K = Expression::Kind;
@@ -6991,7 +7087,8 @@ class LLVMEmission {
     case K::membership: return emit_membership(expr, fact, discard);
     case K::grouped: {
       const auto &operand = *expr.children.front();
-      if (projection != Projection::value) return emit_expression(operand, projection, discard);
+      if (projection != Projection::value || fact.type.kind == Type::lexical_record)
+        return emit_expression(operand, projection, discard);
       return emit_projected_value(operand, result_source(checked_.at(&operand)), discard);
     }
     case K::typed_expression: {
@@ -7057,6 +7154,7 @@ class LLVMEmission {
       }
     }
     case K::name: {
+      if (fact.type.kind == Type::lexical_record) return binding_address(*fact.binding, fact.place);
       if (fact.function_value_entry) {
         const auto method = program_->instances.at(*fact.function_value_entry).method;
         auto *entry = methods_.at(method);
@@ -7294,7 +7392,9 @@ class LLVMEmission {
       return empty_scalar();
     }
     case K::alias: {
-      emit_expression(*expr.children.front(), Projection::target, true);
+      auto *target = emit_expression(*expr.children.front(), Projection::target, !fact.binding);
+      if (reachable() && fact.binding)
+        b_.CreateStore(target, bindings_.at(*fact.binding).reference_slot);
       return reachable() ? empty_scalar() : nullptr;
     }
     case K::pointer_group: {
@@ -7353,7 +7453,10 @@ class LLVMEmission {
       llvm::Value *value = empty_scalar();
       llvm::Value *result_owner = nullptr;
       const bool region_result = fact.operand_type.kind == Type::region && fact.operand_type.owned;
-      if (fact.owns_exception_result) {
+      if (fact.operand_type.kind == Type::lexical_record) {
+        emit_view_return(*expr.children.front(), fact.operand_type);
+        if (!reachable()) return nullptr;
+      } else if (fact.owns_exception_result) {
         const auto prepared = emit_exception_source(*expr.children.front(), &fact.operand_type);
         if (!reachable()) return nullptr;
         result_owner = prepared.owner;
@@ -7424,6 +7527,15 @@ class LLVMEmission {
     }
     case K::field: {
       if (fact.type == Type::never) return emit_expression(*expr.children.front(), Projection::value, true);
+      if (fact.view_component) {
+        if (text_type(fact.type)) {
+          const auto [position, controller] = load_view_text(expr, fact);
+          return reachable() ? resolve_selection(controller, position, integer(sizeof(uint64_t)), true) : nullptr;
+        }
+        auto *field = view_component_address(expr, fact);
+        if (!reachable()) return nullptr;
+        return !read ? field : discard ? empty_scalar() : load_place(field, expr);
+      }
       if (const auto *root = std::get_if<CheckedOperation::InstanceRoot>(&fact.selected_root)) {
         auto *target = emit_instance_root(expr, *root);
         if (!read) return target;
@@ -7518,6 +7630,12 @@ class LLVMEmission {
       auto *field = b_.CreateExtractValue(payload, index);
       if (expr.text == "cause_count") field = b_.CreateCall(runtime("cod_lang_exception_count", b_.getInt64Ty(), {b_.getInt64Ty()}), {field});
       return pack(field, Type::uint64);
+    }
+    case K::view_binding: {
+      auto *value = emit_expression(*expr.children.front());
+      if (!reachable()) return nullptr;
+      b_.CreateStore(value, bindings_.at(*fact.binding).reference_slot);
+      return empty_scalar();
     }
     case K::region_binding:
       return acquire_region(expr);
@@ -8174,6 +8292,7 @@ class LLVMEmission {
     inspected_result_ = nullptr;
     aggregate_body_result_ = nullptr;
     fitted_return_destination_ = nullptr;
+    view_return_destination_ = nullptr;
     observed_return_.reset();
     supplier_return_ = nullptr;
     reads_supplier_return_ = false;
@@ -8392,6 +8511,7 @@ class LLVMEmission {
     result_mode_ = layout.result.mode;
     if (call.aggregate_destination) aggregate_body_result_ = &*layout.result.type;
     if (call.fitted_destination) fitted_return_destination_ = function->getArg(call.result_index());
+    if (call.view_destination) view_return_destination_ = function->getArg(call.result_index());
     if (layout.inspects_return || layout.exposes_return_to_here) inspected_result_ = &layout.result;
     reads_supplier_return_ = layout.inspects_supplier_return;
     if (layout.exposes_return_to_here) {
@@ -8893,6 +9013,7 @@ public:
         allocation_owners.insert(required.begin(), required.end());
         call.callable_destination |= !result.borrowed() && result.type->kind == Type::procedure;
         call.aggregate_destination = result.aggregate_value();
+        call.view_destination = result.lexical_record();
         call.fitted_destination = result.fitted_extent();
         call.native_borrow_destination |= result.native_borrow();
         call.exception_result |= result.owns_exception();
