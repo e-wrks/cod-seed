@@ -1,17 +1,26 @@
 using "pcl" {
-    Diagnostic, ParseSession, SourceBytes, InfixTable, OperatorSpan,
-    ResultSlot, classify_operator, expression_end, expression_exit, infix_expression, parenthesized_expression, take_byte_run,
+    Diagnostic, ParseOutcome, ParseSession, SourceBytes, InfixTable, OperatorSpan,
+    ResultSlot, classify_operator, expression_arguments, expression_end, expression_exit, infix_expression, match_chunk,
+    parenthesized_expression, take_byte_run,
 };
 
 # Spans index the caller's original source revision.
 export data Expr =
     Name { first:UInt64, past:UInt64 } |
+    Call {
+        first:UInt64, past:UInt64, name_past:UInt64, const ref arguments:const Arguments,
+    } |
     Group { first:UInt64, past:UInt64, const ref child:const Expr } |
     Binary { first:UInt64, past:UInt64, op:UInt8, const ref left:const Expr, const ref right:const Expr };
+
+export data Argument { const ref expression:const Expr, ptr next:Argument }
+export data Arguments { ptr first:const Argument }
+data ArgumentDraft { ptr first:const Argument, ptr last:Argument }
 
 func expression_first(ref value:const Expr in N) -> UInt64 where {const owner N} {
     return case value of {
         Name { val first <- } -> first;
+        Call { val first <- } -> first;
         Group { val first <- } -> first;
         Binary { val first <- } -> first
     }
@@ -20,6 +29,7 @@ func expression_first(ref value:const Expr in N) -> UInt64 where {const owner N}
 func expression_past(ref value:const Expr in N) -> UInt64 where {const owner N} {
     return case value of {
         Name { val past <- } -> past;
+        Call { val past <- } -> past;
         Group { val past <- } -> past;
         Binary { val past <- } -> past
     }
@@ -91,6 +101,40 @@ export proc read_identifier(ref input:const SourceBytes in S, ref run:ParseSessi
     return take_byte_run(lowercase, identifier_byte, run, input, issue, label)
 }
 
+proc append_argument(ref list:ArgumentDraft in N, ref expression:const Expr in N) -> void where {owner N} {
+    ref entry = make Argument in N { expression = expression; next = null };
+    case list.last of {
+        null -> { (list.first = entry):void };
+        ref last:Argument in N -> { (last.next = entry):void }
+    };
+    (list.last = entry):void
+}
+
+proc collect_arguments(ref table:const InfixTable in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
+    ref output:ResultSlot[Expr] in N, ref draft:ArgumentDraft in N)
+    -> bool where {const owner G, const owner S, owner P, owner N} {
+    return expression_arguments(
+        (item, exit) => {{ parse_expression(table, input, run, issue, operator, item, exit) }},
+        (argument) => {{ append_argument(draft, argument) }},
+        () => {{ (run.state.offset <- horizontal_space(input, run.state.offset)):void }},
+        input, run, issue, output, "closing parenthesis")
+}
+
+proc call_suffix(ref table:const InfixTable in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
+    ref output:ResultSlot[Expr] in N, first:UInt64, name_past:UInt64)
+    -> void where {const owner G, const owner S, owner P, owner N} {
+    const ref draft = make ArgumentDraft in N { first = null; last = null };
+    run.state.offset <- horizontal_space(input, run.state.offset);
+    if (!collect_arguments(table, input, run, issue, operator, output, draft)) return;
+    val past <- run.state.offset;
+    run.state.offset <- horizontal_space(input, past);
+    const ref arguments = make Arguments in N { first = draft.first };
+    const ref node = make Call in N { first <- first; past <- past; name_past <- name_past; arguments = arguments };
+    (output.node = node):void
+}
+
 proc term(ref table:const InfixTable in G, ref input:const SourceBytes in S,
     ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
     ref output:ResultSlot[Expr] in N) -> void where {const owner G, const owner S, owner P, owner N} {
@@ -103,6 +147,11 @@ proc term(ref table:const InfixTable in G, ref input:const SourceBytes in S,
     if (!read_identifier(input, run, issue, "term")) return;
     val past <- run.state.offset;
     run.state.offset <- horizontal_space(input, past);
+    if (match_chunk(run, input, "(")) {
+        call_suffix(table, input, run, issue, operator, output, first, past);
+        return
+    };
+    run.outcome <- ConsumedSuccess:ParseOutcome;
     name_node(output, first, past)
 }
 

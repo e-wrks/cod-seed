@@ -1,6 +1,6 @@
 # Cost formula expressions
 
-A declaration spells `cost name = expression`. Terms are names or parenthesized formulas. The host supplies the operator ranks and associativity at runtime. The parser uses the original bytes for half-open declaration and expression spans. A line break or EOF completes the declaration. An invalid declaration yields a diagnostic and recovery continues on the next line.
+A declaration spells `cost name = expression`. Terms are names, named calls or parenthesized formulas. Calls accept zero or more comma-separated expressions. The host supplies the operator ranks and associativity at runtime. The parser uses the original bytes for half-open declaration and expression spans. A line break or EOF completes the declaration. An invalid declaration yields a diagnostic and recovery continues on the next line.
 
 The [Haskell reference](Reference.hs) uses Megaparsec 9.8.3 and `makeExprParser` from parser-combinators 1.3.0. The author supplies the recursive term, maps the runtime table to `InfixL`, `InfixR` and `InfixN`, and wraps declarations in `withRecovery`. `makeExprParser` handles recursive operator binding, including the scope of the operator expectations shown by the closing delimiter.
 
@@ -44,17 +44,19 @@ Recovery reaches the later declaration at `[160,178)`. The [conflict input](call
 
 ## CoD comparison
 
-The CoD declaration scans `cost name =` and calls `formula`. It publishes the completed tree only after `formula` accepts a line break or EOF. The hosted caller selects two different rankings of `+` and `*` for the same input. The parser borrows an immutable grammar, reads the indexed source, and constructs the `Name`, `Group` and `Binary` alternatives of `Expr` in the independent result owner. Group and binary alternatives have required readonly child references. Their spans index the original source revision. [CoD declaration](CostFile.cod) · [Expression type and constructors](Expressions.cod) · [Hosted caller](IndexedCosts.cod)
+The CoD declaration scans `cost name =` and calls `formula`. It publishes the completed tree only after `formula` accepts a line break or EOF. The hosted caller selects two different rankings of `+` and `*` for the same input. The parser borrows an immutable grammar, reads the indexed source, and constructs `Name`, `Call`, `Group` and `Binary` nodes in the independent result owner. Their spans index the original source revision. [CoD declaration](CostFile.cod) · [Expression type and constructors](Expressions.cod) · [Hosted caller](IndexedCosts.cod)
 
-The Haskell term combines a recursive group and an identifier with `<|>`. It brackets the recursive expression and passes its span to `Group`. The CoD term tries `pcl.parenthesized_expression` before scanning an identifier. It supplies trivia, the recursive expression and its `group_node` constructor. The numeric term makes the same group-or-leaf choice with its own number scanner and Group constructor. In both CoD clients, the shared group operation commits after the opener, completes the close diagnostic and keeps the delimiter span separate from trailing trivia. [Haskell term](Reference.hs#L106-L111) · [Cost term](Expressions.cod#L93-L112) · [Numeric term](../authored-operators/NumericTerms.cod#L71-L92)
+The Haskell term combines a recursive group and a named atom with `<|>`. It brackets the recursive expression and passes its span to `Group`. The CoD term tries `pcl.parenthesized_expression` before scanning an identifier. It supplies trivia, the recursive expression and its `group_node` constructor. The numeric term makes the same group-or-leaf choice with its own number scanner and Group constructor. In both CoD clients, the shared group operation commits after the opener, completes the close diagnostic and keeps the delimiter span separate from trailing trivia. [Haskell term](Reference.hs#L107-L122) · [Cost term](Expressions.cod#L138-L156) · [Numeric term](../authored-operators/NumericTerms.cod#L71-L92)
 
-The Haskell identifier pairs `satisfy` with `takeWhileP`. The cost and manifest grammars pass their first-byte and continuation predicates to `pcl.take_byte_run`. Each grammar supplies its own label, keeps the byte span before consuming trivia, and handles keyword boundaries separately. [Haskell identifier](Reference.hs#L95-L103) · [Cost identifier](Expressions.cod#L82-L87) · [Manifest identifier](../transfer-manifest/ManifestTokens.cod#L18-L25)
+The Haskell identifier pairs `satisfy` with `takeWhileP`. The cost and manifest grammars pass their first-byte and continuation predicates to `pcl.take_byte_run`. Each grammar supplies its own label, keeps the byte span before consuming trivia, and handles keyword boundaries separately. [Haskell identifier](Reference.hs#L97-L105) · [Cost identifier](Expressions.cod#L99-L102) · [Manifest identifier](../transfer-manifest/ManifestTokens.cod#L18-L25)
 
-The Haskell keyword composes `string` with `notFollowedBy` and `try`. Both CoD grammars use `pcl.match_keyword` with their identifier-continuation predicate. The cost fixture locates `l` in `costly` at `[4,5)` with an empty expected set, accepts the declaration at `[17,31)`, and reports the short `cos` at EOF with the literal `cost` expected. [Haskell declaration](Reference.hs#L116-L125) · [CoD declaration](CostFile.cod) · [Keyword fixture](keyword.cost)
+The Haskell keyword composes `string` with `notFollowedBy` and `try`. Both CoD grammars use `pcl.match_keyword` with their identifier-continuation predicate. The cost fixture locates `l` in `costly` at `[4,5)` with an empty expected set, accepts the declaration at `[17,31)`, and reports the short `cos` at EOF with the literal `cost` expected. [Haskell declaration](Reference.hs#L127-L136) · [CoD declaration](CostFile.cod) · [Keyword fixture](keyword.cost)
 
 The Haskell author supplies a term and the fixity table to `makeExprParser`. The CoD author supplies its term, scanner and binary constructor to `pcl.infix_expression` with the runtime fixity table. The shared parser owns precedence, associativity and the expected operators at each exit. The declaration terminator uses `pcl.expression_end`, and recovery uses `pcl.with_recovery`. [Numeric grammar comparison](../authored-operators/README.md#indexed-cod-formulas)
 
-The CoD source parser uses `pcl.repeat_to_end` for the sequence of declarations. Its item runs the declaration and its LF recovery and records the expected observer results. The indexed line table serves recovery. [CoD source parser](IndexedCosts.cod) · [Megaparsec source parser](Reference.hs#L127-L130)
+The Haskell call uses `sepBy` inside its parentheses. The CoD term reads the name and chooses its optional call suffix. After the opener, it supplies its recursive expression, trivia and typed argument receiver to `pcl.expression_arguments`. That operation handles the empty list, comma commitment, closer and expectations from the previous expression. The grammar builds the Call after the closer and keeps the arguments in source order. [CoD call production](Expressions.cod#L104-L136) · [Haskell call production](Reference.hs#L112-L121)
+
+The CoD source parser uses `pcl.repeat_to_end` for the sequence of declarations. Its item runs the declaration and its LF recovery and records the expected observer results. The indexed line table serves recovery. [CoD source parser](IndexedCosts.cod) · [Megaparsec source parser](Reference.hs#L138-L141)
 
 Use the [transfer manifest source-driver setup](../transfer-manifest/README.md) through `chmod +x "$stage/link"` to prepare the archive and linker wrapper. Run the checked booter with that same stage.
 
@@ -66,15 +68,15 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedCosts.cod "$stage/source-driver.a"
 ```
 
-Expect six lines containing `1` for the normal ranks, flipped ranks, valid file, recovery file, name-token file and keyword file. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
+Expect eight lines containing `1` for the normal ranks, flipped ranks, valid file, recovery file, name-token file, keyword file and both call files. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
 
-On Linux, repeat the hosted run with the movement observer. The valid-file case grows the result region after the run owner closes. Expect two lines reading `result region moved` before the third `1`. The readonly visitor checks the same trees and spans at each new backing address. [Movement observer](observe_move.c)
+On Linux, repeat the hosted run with the movement observer. The valid and call cases grow the result region after the run owner closes. Expect two lines reading `result region moved` before the third and seventh `1`. The readonly visitor checks the trees, nested argument lists and spans at each new backing address. [Movement observer](observe_move.c)
 
 ```sh
 "$PCL_WORKLOAD_CLANG" -c observe_move.c -o "$stage/observe_move.o"
 cat >"$stage/link-observe-move" <<'SH'
 #!/bin/sh
-exec "$PCL_WORKLOAD_CLANG" -Wl,--gc-sections -Wl,--wrap=mremap "$@" "$PCL_MOVE_OBJECT"
+exec "$PCL_WORKLOAD_CLANG" -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=mremap "$@" "$PCL_MOVE_OBJECT"
 SH
 chmod +x "$stage/link-observe-move"
 CC="$stage/link-observe-move" PCL_MOVE_OBJECT="$stage/observe_move.o" TMPDIR="$stage" \

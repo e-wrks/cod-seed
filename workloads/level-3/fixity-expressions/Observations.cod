@@ -1,8 +1,8 @@
 using "pcl" { Diagnostic, Expectation, ExpectedItem, SourceBytes, UnexpectedKind };
 using "std:text-storage" { utf8_byte, utf8_size };
-using "./Expressions.cod" { Cost, CostFile, Expr, Expr { Name, Group, Binary } };
+using "./Expressions.cod" { Argument, Arguments, Cost, CostFile, Expr, Expr { Name, Call, Group, Binary } };
 
-export enum Exercise:UInt8 { Normal, Flipped, Valid, Recover, Names, Keywords }
+export enum Exercise:UInt8 { Normal, Flipped, Valid, Recover, Names, Keywords, Calls, CallConflicts }
 
 func has_item(ref issue:const Diagnostic in P, limit:UInt64, kind:Expectation, spelling:const String in T,
     first:UInt64, past:UInt64) -> bool where {const owner P, const owner T} {
@@ -68,6 +68,25 @@ export func recovered_error(ref issue:const Diagnostic in P, ref source:const So
             source[32:UInt64] == 99:UInt8 && source[33:UInt64] == 111:UInt8 && source[34:UInt64] == 115:UInt8 &&
             exact_item_count(issue, 1:UInt64) && has_item(issue, 1:UInt64, Token:Expectation, "cost", 0:UInt64, 4:UInt64)
     };
+    if (exercise == (Calls:Exercise)) {
+        return case ordinal of {
+            1:UInt64 -> has_error(issue, source, 110:UInt64, 98:UInt8, "closing parenthesis", "*+,<^");
+            2:UInt64 -> issue.offset == 132:UInt64 && issue.unexpected == (UnexpectedBytes:UnexpectedKind) &&
+                issue.unexpected_past == 133:UInt64 && source[132:UInt64] == 44:UInt8 &&
+                (case issue.custom of { null -> true; _ -> false }) && exact_item_count(issue, 2:UInt64) &&
+                has_item(issue, 2:UInt64, Label:Expectation, "closing parenthesis", 0:UInt64, 19:UInt64) &&
+                has_item(issue, 2:UInt64, Label:Expectation, "term", 0:UInt64, 4:UInt64);
+            3:UInt64 -> has_error(issue, source, 158:UInt64, 41:UInt8, "term", "");
+            _ -> false
+        }
+    };
+    if (exercise == (CallConflicts:Exercise)) {
+        return case ordinal of {
+            1:UInt64 -> has_error(issue, source, 23:UInt64, 60:UInt8, "closing parenthesis", "*+,^");
+            2:UInt64 -> has_error(issue, source, 48:UInt64, 44:UInt8, "term", "");
+            _ -> false
+        }
+    };
     if (exercise != (Recover:Exercise)) return false;
     return case ordinal of {
         1:UInt64 -> has_error(issue, source, 16:UInt64, 60:UInt8, "end of declaration", "*+^");
@@ -77,12 +96,55 @@ export func recovered_error(ref issue:const Diagnostic in P, ref source:const So
     }
 }
 
+func argument_count_matches(ref list:const Arguments in N, count:UInt64) -> bool where {const owner N} {
+    ptr current:const Argument in N = list.first;
+    for (index in 0:UInt64 .. count) {
+        case current of {
+            null -> { return false };
+            ref argument:const Argument in N -> { (current = argument.next):void }
+        }
+    };
+    return case current of { null -> true; _ -> false }
+}
+
+func call_shape(ref arguments:const Arguments in N, first:UInt64, name_past:UInt64) -> bool where {const owner N} {
+    return case first of {
+        14:UInt64 -> name_past == 17:UInt64 && argument_count_matches(arguments, 2:UInt64);
+        47:UInt64 -> name_past == 51:UInt64 && argument_count_matches(arguments, 0:UInt64);
+        68:UInt64 -> name_past == 71:UInt64 && argument_count_matches(arguments, 2:UInt64);
+        72:UInt64 -> name_past == 76:UInt64 && argument_count_matches(arguments, 0:UInt64);
+        _ -> false
+    }
+}
+
+func argument_node(ref list:const Arguments in N, path:const String in T, depth:UInt64,
+    first:UInt64, past:UInt64, tag:UInt8) -> bool where {const owner N, const owner T} {
+    val position <- utf8_byte(path, depth);
+    if (position < 48:UInt8 || position > 57:UInt8) return false;
+    ptr current:const Argument in N = list.first;
+    for (step in 0:UInt64 .. (position - 48:UInt8):UInt64) {
+        case current of {
+            null -> { return false };
+            ref argument:const Argument in N -> { (current = argument.next):void }
+        }
+    };
+    return case current of {
+        null -> false;
+        ref argument:const Argument in N -> node_at(argument.expression, path, depth + 1:UInt64, first, past, tag)
+    }
+}
+
 # Each case checks the selected arm and exact span before visiting a child.
 func node_at(ref value:const Expr in N, path:const String in T, depth:UInt64,
     first:UInt64, past:UInt64, tag:UInt8) -> bool where {const owner N, const owner T} {
     return case value of {
         Name { val start <- first, val end <- past } ->
             depth == utf8_size(path) && tag == 0:UInt8 && start == first && end == past;
+        Call { val start <- first, val end <- past, val name_past <-, const ref arguments = } -> {
+            if (depth == utf8_size(path)) return tag == 67:UInt8 && start == first && end == past &&
+                call_shape(arguments, start, name_past);
+            return argument_node(arguments, path, depth, first, past, tag)
+        };
         Group { val start <- first, val end <- past, const ref child = } -> {
             if (depth == utf8_size(path)) return tag == 40:UInt8 && start == first && end == past;
             return utf8_byte(path, depth) == 76:UInt8 && node_at(child, path, depth + 1:UInt64, first, past, tag)
@@ -159,13 +221,49 @@ func valid_tree(ref row:const Cost in N, ref source:const SourceBytes in S, rema
     }
 }
 
-func accepted_rows(ref row:const Cost in N, ref source:const SourceBytes in S, remaining:UInt64)
+func later_formula(ref row:const Cost in N, ref source:const SourceBytes in S, first:UInt64, past:UInt64)
     -> bool where {const owner N, const owner S} {
-    if (!valid_tree(row, source, remaining)) return false;
+    return name_at(row, source, first, past, "later") &&
+        node(row, "", past - 5:UInt64, past, 43:UInt8) &&
+        node(row, "L", past - 5:UInt64, past - 2:UInt64, 42:UInt8) &&
+        node(row, "LL", past - 5:UInt64, past - 4:UInt64, 0:UInt8) &&
+        node(row, "LR", past - 3:UInt64, past - 2:UInt64, 0:UInt8) &&
+        node(row, "R", past - 1:UInt64, past, 0:UInt8)
+}
+
+func call_tree(ref row:const Cost in N, ref source:const SourceBytes in S, remaining:UInt64)
+    -> bool where {const owner N, const owner S} {
+    return case remaining of {
+        4:UInt64 -> later_formula(row, source, 160:UInt64, 178:UInt64);
+        3:UInt64 -> name_at(row, source, 54:UInt64, 88:UInt64, "nested") &&
+            node(row, "", 68:UInt64, 88:UInt64, 67:UInt8) &&
+            node(row, "0", 72:UInt64, 78:UInt64, 67:UInt8) &&
+            node(row, "1", 80:UInt64, 87:UInt64, 42:UInt8) &&
+            node(row, "1L", 80:UInt64, 85:UInt64, 40:UInt8) &&
+            node(row, "1LL", 81:UInt64, 84:UInt64, 43:UInt8) &&
+            node(row, "1LLL", 81:UInt64, 82:UInt64, 0:UInt8) &&
+            node(row, "1LLR", 83:UInt64, 84:UInt64, 0:UInt8) &&
+            node(row, "1R", 86:UInt64, 87:UInt64, 0:UInt8);
+        2:UInt64 -> name_at(row, source, 35:UInt64, 53:UInt64, "zero") &&
+            node(row, "", 47:UInt64, 53:UInt64, 67:UInt8);
+        1:UInt64 -> name_at(row, source, 0:UInt64, 34:UInt64, "quoted") &&
+            node(row, "", 14:UInt64, 34:UInt64, 43:UInt8) &&
+            node(row, "L", 14:UInt64, 28:UInt64, 67:UInt8) &&
+            node(row, "L0", 18:UInt64, 22:UInt64, 0:UInt8) &&
+            node(row, "L1", 24:UInt64, 27:UInt64, 0:UInt8) &&
+            node(row, "R", 31:UInt64, 34:UInt64, 0:UInt8);
+        _ -> false
+    }
+}
+
+func accepted_rows(ref row:const Cost in N, ref source:const SourceBytes in S, remaining:UInt64, exercise:Exercise)
+    -> bool where {const owner N, const owner S} {
+    val valid <- if (exercise == (Calls:Exercise)) { call_tree(row, source, remaining) } else { valid_tree(row, source, remaining) };
+    if (!valid) return false;
     ptr prior:const Cost in N = row.previous;
     return case prior of {
         null -> remaining == 1:UInt64;
-        ref previous:const Cost in N -> remaining > 1:UInt64 && accepted_rows(previous, source, remaining - 1:UInt64)
+        ref previous:const Cost in N -> remaining > 1:UInt64 && accepted_rows(previous, source, remaining - 1:UInt64, exercise)
     }
 }
 
@@ -188,10 +286,10 @@ func accepted_names(ref later:const Cost in N, ref source:const SourceBytes in S
 
 export func accepted_result(ref file:const CostFile in N, ref source:const SourceBytes in S, exercise:Exercise)
     -> bool where {const owner N, const owner S} {
-    if (exercise == (Valid:Exercise)) {
+    if (exercise == (Valid:Exercise) || exercise == (Calls:Exercise)) {
         return case file.last of {
             null -> false;
-            ref row:const Cost in N -> accepted_rows(row, source, 4:UInt64)
+            ref row:const Cost in N -> accepted_rows(row, source, 4:UInt64, exercise)
         }
     };
     return case file.last of {
@@ -203,12 +301,8 @@ export func accepted_result(ref file:const CostFile in N, ref source:const Sourc
                 Names -> accepted_names(row, source);
                 Keywords -> single && name_at(row, source, 17:UInt64, 31:UInt64, "valid") &&
                     node(row, "", 30:UInt64, 31:UInt64, 0:UInt8);
-                Recover -> single && name_at(row, source, 55:UInt64, 73:UInt64, "later") &&
-                    node(row, "", 68:UInt64, 73:UInt64, 43:UInt8) &&
-                    node(row, "L", 68:UInt64, 71:UInt64, 42:UInt8) &&
-                    node(row, "LL", 68:UInt64, 69:UInt64, 0:UInt8) &&
-                    node(row, "LR", 70:UInt64, 71:UInt64, 0:UInt8) &&
-                    node(row, "R", 72:UInt64, 73:UInt64, 0:UInt8);
+                Recover -> single && later_formula(row, source, 55:UInt64, 73:UInt64);
+                CallConflicts -> single && later_formula(row, source, 52:UInt64, 70:UInt64);
                 _ -> single && name_at(row, source, 0:UInt64, 23:UInt64, "precedence") &&
                     precedence(row, exercise == (Flipped:Exercise))
             }

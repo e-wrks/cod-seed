@@ -2,7 +2,7 @@ using "./IndexedSource.cod" SourceBytes;
 using "./Session.cod" { ParseOutcome, ParseSession };
 using "./ByteStream.cod" match_chunk;
 using "./Diagnostics.cod" {
-    Diagnostic, Expectation, UnexpectedKind, diagnostic_scratch, expect, expect_token_span,
+    Diagnostic, Expectation, UnexpectedKind, copy_failure, custom_failure, diagnostic_scratch, expect, expect_token_span,
     expected_failure, union_expected,
 };
 using "./Fixities.cod" { Associativity, InfixTable, infix_at };
@@ -153,13 +153,14 @@ proc report_conflict(ref session:ParseSession in P,
 
 # Complete a conflict at this expression's boundary. A failure from a nested
 # term has already been completed in that term's own invocation.
-export proc expression_end(ref source:const SourceBytes in S, ref session:ParseSession in P,
+proc finish_expression(ref source:const SourceBytes in S, ref session:ParseSession in P,
     ref issue:Diagnostic in P, ref exit:Diagnostic in P,
-    spelling:const String in T, label:const String in L, allow_eof:bool) -> bool
+    spelling:const String in T, label:const String in L, allow_eof:bool, allow_comma:bool) -> bool
     where {const owner S, owner P, const owner T, const owner L} {
     if (expression_rejected(session)) {
         if (stopped_at_conflict(exit) && issue.offset == exit.offset) {
             expect(issue, Label:Expectation, label);
+            if (allow_comma) { expect(issue, Token:Expectation, ",") };
             union_expected(issue, exit);
             (exit.unexpected <- NoUnexpected:UnexpectedKind):void
         };
@@ -172,10 +173,18 @@ export proc expression_end(ref source:const SourceBytes in S, ref session:ParseS
         exit.unexpected_past - first
     } else { 1:UInt64 };
     expected_failure(issue, source, first, count, Label:Expectation, label);
+    if (allow_comma) { expect(issue, Token:Expectation, ",") };
     if (exit.offset == first) { union_expected(issue, exit) };
     session.error.offset <- first;
     commit(session);
     return false
+}
+
+export proc expression_end(ref source:const SourceBytes in S, ref session:ParseSession in P,
+    ref issue:Diagnostic in P, ref exit:Diagnostic in P,
+    spelling:const String in T, label:const String in L, allow_eof:bool) -> bool
+    where {const owner S, owner P, const owner T, const owner L} {
+    return finish_expression(source, session, issue, exit, spelling, label, allow_eof, false)
 }
 
 func parse_offset(ref session:const ParseSession in P) -> UInt64 where {const owner P} {
@@ -232,6 +241,88 @@ export proc parenthesized_expression(
         }
     };
     return true
+}
+
+func empty_failure(ref session:const ParseSession in P) -> bool where {const owner P} {
+    return session.outcome == (EmptyFailure:ParseOutcome)
+}
+
+proc close_empty_arguments(ref source:const SourceBytes in S, ref session:ParseSession in P,
+    ref issue:Diagnostic in P, ref exit:Diagnostic in P, label:const String in L, first:UInt64) -> bool
+    where {const owner S, owner P, const owner L} {
+    val eligible <- issue.offset == first && (case issue.custom of { null -> true; _ -> false });
+    if (match_chunk(session, source, ")")) return true;
+    if (eligible) { copy_failure(exit, issue) };
+    expected_failure(issue, source, first, 1:UInt64, Label:Expectation, label);
+    if (eligible) { union_expected(issue, exit) };
+    session.error.offset <- first;
+    commit(session);
+    return false
+}
+
+func consume_comma(ref source:const SourceBytes in S, ref session:ParseSession in P)
+    -> bool where {const owner S, const owner P} {
+    val offset <- session.state.offset;
+    return offset < source.size && source[offset] == 44:UInt8 && match_chunk(session, source, ",")
+}
+
+proc require_argument_progress(ref session:ParseSession in P, ref issue:Diagnostic in P, first:UInt64, size:UInt64)
+    -> bool where {owner P} {
+    val past <- session.state.offset;
+    if (past > first && past <= size) return true;
+    custom_failure(issue, first, "argument expression must advance within input");
+    session.error.offset <- first;
+    commit(session);
+    return false
+}
+
+proc finish_arguments(ref source:const SourceBytes in S, ref session:ParseSession in P,
+    ref issue:Diagnostic in P, ref exit:Diagnostic in P, label:const String in L) -> bool
+    where {const owner S, owner P, const owner L} {
+    if (finish_expression(source, session, issue, exit, ")", label, false, true)) return true;
+    commit(session);
+    return false
+}
+
+# Enter after consuming the opener and its trivia. Each item uses full
+# precedence. The receiver collects readonly arguments in source order.
+# Return with the closer consumed and its trailing trivia still available.
+export proc expression_arguments(
+    here item(ref output:ResultSlot[T] in N, ref exit:Diagnostic in P) -> void,
+    here accept(ref argument:const T in N) -> void,
+    here trivia() -> void,
+    ref source:const SourceBytes in S, ref session:ParseSession in P, ref issue:Diagnostic in P,
+    ref output:ResultSlot[T] in N, label:const String in L)
+    -> bool where {T, const owner S, owner P, owner N, const owner L} {
+    const ref exit = expression_exit(issue);
+    val bound <- source.size;
+    val first <- 0:UInt64;
+    # The opener accounts for one byte. Each continuation consumes a comma.
+    for (iteration in 0:UInt64 .. bound) {
+        first <- parse_offset(session);
+        (output.node = null in N):void;
+        item(output, exit);
+        if (expression_rejected(session)) {
+            (output.node = null in N):void;
+            if (iteration == 0:UInt64 && empty_failure(session))
+                return close_empty_arguments(source, session, issue, exit, label, first);
+            return finish_arguments(source, session, issue, exit, label)
+        };
+        if (!require_argument_progress(session, issue, first, bound)) {
+            (output.node = null in N):void;
+            return false
+        };
+        case output.node of {
+            null -> { missing_result(session, issue); commit(session); return false };
+            ref argument:const T in N -> {
+                output.node = null in N;
+                accept(argument)
+            }
+        };
+        if (!consume_comma(source, session)) return finish_arguments(source, session, issue, exit, label);
+        trivia()
+    };
+    return false
 }
 
 proc climb(
