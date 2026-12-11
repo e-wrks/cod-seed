@@ -483,6 +483,7 @@ struct Expression {
   bool preceding_operator = false;
   bool indexed_write_syntax = false;
   bool collection_membership_syntax = false;
+  bool named_dotted = false;
   enum SelectorField : unsigned { selector_start = 1, selector_stop = 2, selector_step = 4 };
   unsigned selector_fields = 0;
   std::array<const Expression *, 3> selector_operands() const {
@@ -719,6 +720,7 @@ struct Form {
   bool explicit_procedure_symbol = false;
   bool conversion = false;
   bool operation = false;
+  bool named_receiver = false;
   bool alias_operation = false;
   bool c_data = false;
   bool c_linkage = false;
@@ -758,7 +760,7 @@ struct Form {
   SourceSpan span = {};
 
   bool publishes_definition() const {
-    return exporting && (kind == Kind::symbol || kind == Kind::data || kind == Kind::sum_data || kind == Kind::abstract_type || kind == Kind::native_handle_type || kind == Kind::array || kind == Kind::enumeration ||
+    return exporting && !named_receiver && (kind == Kind::symbol || kind == Kind::data || kind == Kind::sum_data || kind == Kind::abstract_type || kind == Kind::native_handle_type || kind == Kind::array || kind == Kind::enumeration ||
                          kind == Kind::type_synonym || kind == Kind::numeric_brand || kind == Kind::opaque_brand ||
                          kind == Kind::function || kind == Kind::procedure);
   }
@@ -1902,8 +1904,25 @@ class Parser {
       form.c_linkage = true;
     }
     form.symbolic = !function && peek().kind == TokenKind::symbol;
-    if (!(expression_form && (is("(") || is("["))))
+    const auto close = closing_delimiter_[cursor_];
+    if (!expression_form && !inline_effect && is("(") && close + 1 < tokens_.size() && tokens_[close + 1].text == ".") {
+      Parameter receiver{"self", Type::void_type, expect("(").at};
+      receiver.fixed_binding = true;
+      receiver.read_only = take("const");
+      receiver.type = parse_type();
+      expect("in");
+      receiver.owner = ordinary_name().text;
+      receiver.declaration_kind = "ref";
+      expect(")");
+      expect(".");
+      form.name = ordinary_name().text;
+      form.named_receiver = true;
+      form.parameters.push_back(std::move(receiver));
+      if (form.c_linkage || form.default_exporting)
+        fail(form.at, "a named receiver method publishes through its type");
+    } else if (!(expression_form && (is("(") || is("[")))) {
       form.name = form.symbolic ? name(TokenKind::symbol).text : lexical_name(&form.operation).text;
+    }
     if (take("[")) {
       form.explicit_captures = true;
       if (!take("]")) {
@@ -3200,6 +3219,10 @@ class Parser {
         left = finish(std::move(left));
       } else if (is("(") && !(pipeline_operand && here_header())) {
         auto call = make(Expression::Kind::value_call, peek());
+        if (left->kind == Expression::Kind::field && is(")", 1)) {
+          call->named_dotted = true;
+          call->text = left->text;
+        }
         call->children.push_back(std::move(left));
         arguments(*call, !pipeline_operand);
         left = finish(std::move(call));

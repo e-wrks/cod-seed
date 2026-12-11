@@ -48,7 +48,9 @@ class ModuleBinder {
   }
 
   struct ModuleNames {
+    using TextMembers = std::map<std::string, size_t>;
     std::map<std::string, size_t> callables;
+    std::map<Type::Kind, TextMembers> text_members, public_text_members;
     std::map<std::string, size_t> native_operations;
     std::map<std::string, cod_lang_export_kind> intrinsic_operations;
     std::map<std::string, HostedSelection> host_selections;
@@ -84,6 +86,7 @@ class ModuleBinder {
       std::optional<size_t> native_operation = {};
       SumInitializers sum_initializers = {};
       std::set<size_t> generic_sum_initializers = {};
+      TextMembers text_members = {};
       bool operator==(const Resource &) const = default;
     };
     struct SelectedMember {
@@ -692,14 +695,51 @@ class ModuleBinder {
     return importing ? import_family(combined, at) : combined;
   }
 
+  void select_text_members(ModuleNames::TextMembers &selected, const ModuleNames::TextMembers &incoming,
+                           const Location &at) const {
+    for (const auto &[name, family] : incoming) {
+      const auto [previous, inserted] = selected.emplace(name, family);
+      if (!inserted && previous->second != family) {
+        const auto &first = program_.families.at(previous->second);
+        const auto &second = program_.families.at(family);
+        fail(at, "conflicting receiver methods for '" + name + "': " +
+            location_text(first.at) + " and " + location_text(second.at));
+      }
+    }
+  }
+
+  void register_text_member(CheckedMethod method) {
+    const auto &source = *method.source;
+    if (source.kind != Form::Kind::function || !source.body || !method.result.type ||
+        method.parameters.size() != 1 || !text_type(method.parameters.front()) ||
+        !source.parameters.front().read_only || !method.type_parameters.empty() ||
+        source.owner_parameters.size() != 1 || !source.owner_parameters.front().read_only)
+      implementation_gap(source.at, "named receiver method outside a niladic readonly text function");
+    const auto type = method.parameters.front().kind;
+    const auto family = register_family({}, source.at, {});
+    const ModuleNames::TextMembers member{{source.name, family}};
+    select_text_members(module_names().text_members[type], member, source.at);
+    if (source.exporting) select_text_members(module_names().public_text_members[type], member, source.at);
+    method.family = family;
+    method.definition = program_.methods.size();
+    program_.families[family].methods.push_back(method.definition);
+    program_.methods.push_back(std::move(method));
+  }
+
   void publish(const std::string &name, const ModuleNames::Resource &resource, const Location &at,
                bool reexporting = false) {
     const auto [published, inserted] = module_names().exports.emplace(name, resource);
     if (!inserted && published->second != resource) {
       using Kind = ModuleNames::Resource::Kind;
-      if (!reexporting || published->second.kind != Kind::callable || resource.kind != Kind::callable)
+      auto &previous = published->second;
+      if (previous.kind == Kind::type && resource.kind == Kind::type &&
+          previous.type == resource.type && text_type(resource.type)) {
+        select_text_members(previous.text_members, resource.text_members, at);
+      } else if (reexporting && previous.kind == Kind::callable && resource.kind == Kind::callable) {
+        previous.family = compose_callable_view(*previous.family, *resource.family, false, name, at);
+      } else {
         fail(at, "conflicting public alias '" + name + "'");
-      published->second.family = compose_callable_view(*published->second.family, *resource.family, false, name, at);
+      }
     }
     if (inserted) module_names().public_order.push_back(name);
   }
@@ -851,6 +891,10 @@ class ModuleBinder {
     } else if (resource.kind == Resource::Kind::type) {
       const auto [alias, inserted] = module_names().types.emplace(local, resource.type);
       if (!inserted && alias->second != resource.type) fail(form.at, "conflicting type alias '" + local + "'");
+      if (!resource.text_members.empty()) {
+        select_text_members(module_names().text_members[resource.type.kind], resource.text_members, form.at);
+        select_text_members(module_names().public_text_members[resource.type.kind], resource.text_members, form.at);
+      }
     } else {
       if (importing) resource.family = import_family(*resource.family, form.at);
       const auto [alias, inserted] = module_names().callables.emplace(local, *resource.family);
@@ -966,6 +1010,11 @@ class ModuleBinder {
       if (!resource) {
         if (form->symbolic) fail(form->at, "unknown exported symbol '" + form->name + "'");
         fail(form->at, "unknown exported resource '" + form->name + "'");
+      }
+      if (resource->kind == Resource::Kind::type && text_type(resource->type)) {
+        const auto &views = module_names().public_text_members;
+        if (const auto members = views.find(resource->type.kind); members != views.end())
+          resource->text_members = members->second;
       }
       if (form->resource_nature && publication_nature(*resource) != form->resource_nature)
         fail(form->at, "symbolic resource kind does not match its definition");
@@ -1192,7 +1241,7 @@ class ModuleBinder {
   }
 
   std::optional<SumConstructor> sum_initializer(const Form &form) const {
-    if (form.symbolic || form.operation) return {};
+    if (form.symbolic || form.operation || form.named_receiver) return {};
     const auto selected = module_names().constructors.find(form.name);
     if (selected == module_names().constructors.end() || selected->second.generic) return {};
     const SumConstructor constructor{selected->second.nominal, selected->second.alternative};
@@ -2073,7 +2122,7 @@ class ModuleBinder {
       program_.symbols.at(id).reference_region = owner->second;
     }
     for (const auto *form : definitions) {
-      if (!form->symbolic && !form->operation) {
+      if (!form->symbolic && !form->operation && !form->named_receiver) {
         if (const auto found = module_names().constructors.find(form->name);
             found != module_names().constructors.end() && found->second.generic) {
           const auto &constructor = found->second;
@@ -2101,7 +2150,7 @@ class ModuleBinder {
       }
       const auto *here = !form->parameters.empty() && form->parameters.front().here ? &form->parameters.front() : nullptr;
       std::string operation = form->operation ? form->name : "";
-      if (!form->symbolic)
+      if (!form->symbolic && !form->named_receiver)
         if (const auto family = module_names().callables.find(form->name); family != module_names().callables.end())
           operation = program_.families[family->second].operation;
       if (identity_operation(operation))
@@ -2504,6 +2553,10 @@ class ModuleBinder {
           implementation_gap(form->at, "indexed operation outside a fixed product loan and positional operands");
       }
       check_aggregate_owner_roles(prepared, prepared.parameters);
+      if (form->named_receiver) {
+        register_text_member(std::move(prepared));
+        continue;
+      }
       const auto nominal = module_names().types.find(form->name);
       if (nominal != module_names().types.end() && nominal->second.kind == Type::product_template) {
         auto &product = program_.product_templates.at(nominal->second.identity);

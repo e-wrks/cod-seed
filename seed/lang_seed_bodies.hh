@@ -2430,6 +2430,15 @@ class BodyExtraction {
       return extraction_.declarations_.ordinary_family(module_, name);
     }
 
+    const CheckedFamily *text_member(Type::Kind receiver, const std::string &name) const {
+      const auto &views = names().text_members;
+      if (const auto view = views.find(receiver); view != views.end()) {
+        if (const auto found = view->second.find(name); found != view->second.end())
+          return &declarations().families.at(found->second);
+      }
+      return nullptr;
+    }
+
     const CheckedMethod *lexical_method() const {
       const auto *body = &body_;
       while (body->outline && body->outline->source->implicit_scope)
@@ -5296,7 +5305,8 @@ class BodyExtraction {
     }
 
     std::optional<CheckedOperation> call(const Expression &expr, CallSite site = CallSite::value,
-                                           const CheckedOperation *prepared_first = nullptr) {
+                                           const CheckedOperation *prepared_first = nullptr,
+                                           const Expression *dotted_receiver = nullptr) {
       const bool region_receiver = site == CallSite::region_binding;
       const bool intermediate_statement = site == CallSite::statement;
       const bool deferred = site == CallSite::deferred;
@@ -5305,6 +5315,18 @@ class BodyExtraction {
         return call_named_procedure(expr, deferred);
       }
       CheckedOperation op;
+      const CheckedFamily *member = nullptr;
+      if (dotted_receiver) {
+        op.argument_sources = std::vector<const Expression *>{dotted_receiver};
+        if (prepared_first->type == Type::never) {
+          op.type = Type::never;
+          op.arguments.push_back({ArgumentMode::value, Type::never});
+          return op;
+        }
+        const auto kind = prepared_first->type.kind;
+        member = text_member(kind, expr.text);
+        if (!member && kind == Type::c_string) member = text_member(Type::string, expr.text);
+      }
       if (expr.collection_membership_syntax) {
         if (visible_local(expr.text) || names().native_operations.contains(expr.text) || find_here(expr))
           implementation_gap(expr.at, "collection membership through an indirect or native contains");
@@ -5336,7 +5358,7 @@ class BodyExtraction {
           op.argument_order.push_back(1);
         }
       }
-      if (!expr.preceding_operator) {
+      if (!dotted_receiver && !expr.preceding_operator) {
         if (const auto *local = std::get_if<LocalProcedure>(find(expr.text)))
           return call_local(expr, *local, region_receiver, deferred);
         if (const auto *local = std::get_if<Local>(find(expr.text));
@@ -5348,7 +5370,7 @@ class BodyExtraction {
           return bind_function_invocation(expr, value, 0, std::move(invocation));
         }
       }
-      if (!expr.preceding_operator && !visible_local(expr.text)) {
+      if (!dotted_receiver && !expr.preceding_operator && !visible_local(expr.text)) {
         if (const auto *formal = find_here(expr)) return invoke_here(expr, *formal, deferred);
         if (const auto primitive = names().intrinsic_operations.find(expr.text);
             primitive != names().intrinsic_operations.end() &&
@@ -5371,7 +5393,7 @@ class BodyExtraction {
         if (expr.text == "publish" && !family(expr.text)) return publish_region(expr, deferred);
       }
       const auto *lexical = lexical_method();
-      const auto *selected = family(expr.text);
+      const auto *selected = member ? member : family(expr.text);
       if (expr.preceding_operator) {
         expect(lexical && lexical->operation == expr.text, expr.at,
                "default must name the enclosing operator");
@@ -5466,7 +5488,7 @@ class BodyExtraction {
           operands[ordinal] = &remember(*expr.children[ordinal],
               prepared_numeral(*expr.children[ordinal], numeral, method.parameters[ordinal]));
       }
-      expect((expr.preceding_operator || !visible_local(expr.text)) && selected && !selected->symbol &&
+      expect((dotted_receiver || expr.preceding_operator || !visible_local(expr.text)) && selected && !selected->symbol &&
              !selected->methods.empty() && (selected->operation.empty() || selected->declarations.empty()),
              expr.at, "seed needs an unambiguous ordinary source call");
       if (selected->operation == "<-") {
@@ -5478,7 +5500,7 @@ class BodyExtraction {
         if (target.type == Type::never) return abrupt_write_target(expr);
         return explicit_text_transfer(expr, target, selected);
       }
-      if (!operator_method) {
+      if (!dotted_receiver && !operator_method) {
         if (const auto place = selector_field_argument(expr)) {
           expect(!deferred && !region_receiver && !expr.has_here_body() && !body_.outline,
                  expr.at, "a direct ordinary call of a matched selector field");
@@ -5639,6 +5661,25 @@ class BodyExtraction {
       bind_ordinary_result(declarations(), target, loans, expr.at, op);
       prepare_here_arguments(expr, target, here_actuals, loans.owners, op, deferred);
       return op;
+    }
+
+    CheckedOperation call_niladic_member(const Expression &expr, const Expression &member) {
+      const auto &source = *member.children.front();
+      if (member.text == "size" && selects_host_arguments(source)) return call_function_value(expr);
+      auto target = instance_root(member);
+      if (!target) {
+        const auto &receiver = extract(source, false, false,
+            member.text == "size" ? OperandUse::array_view : OperandUse::raw_slot);
+        if (text_type(receiver.type) || receiver.type == Type::never) {
+          expect(!expr.has_here_body(), expr.at, "seed needs a niladic text call without a supplied body");
+          require_readiness(receiver, OperandUse::ordinary_argument, source.at);
+          return call(expr, CallSite::value, &receiver, &source).value();
+        }
+        target = field(member, receiver);
+      }
+      CheckedOperation invocation;
+      invocation.function_value_operand = &member;
+      return bind_function_invocation(expr, remember(member, std::move(*target)), 1, std::move(invocation));
     }
 
     std::optional<Type> specialized_annotation(const Type &annotation) const {
@@ -12824,6 +12865,7 @@ class BodyExtraction {
         return call(expr, discard_iteration_result ? CallSite::exception_source : CallSite::value).value();
       case Kind::value_call: {
         const auto &callee = ungrouped_expression(*expr.children.front());
+        if (expr.named_dotted) return call_niladic_member(expr, callee);
         if (callee.kind == Kind::field && callee.text == "spare") return call_shallow_spare(expr, callee);
         if (callee.kind == Kind::field && callee.text == "layout_nbytes") {
           const auto &receiver = extract(*callee.children.front());
