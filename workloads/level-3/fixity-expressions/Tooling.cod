@@ -1,0 +1,119 @@
+using "pcl" {
+    Diagnostic, Expectation, ExpectedItem, InfixTable, OperatorSpan, ParseOutcome, ParseSession, ResultSlot,
+    SourceBytes, SourceLines, expression_exit, match_keyword, ordered_choice, recover_line, register_diagnostic, with_recovery,
+};
+using "std:text-storage" utf8_byte;
+using "./Expressions.cod" {
+    CostFile, Expr, Expr { Missing }, expression_past, finish_formula, formula, identifier_byte,
+    parse_expression, publish_cost, skip_cost_trivia,
+};
+using "./CostFile.cod" { CostHead, read_cost_head };
+
+export data Return {
+    first:UInt64,
+    past:UInt64,
+    const ref value:const Expr,
+    ptr previous:const Return,
+}
+
+export data ReturnFile { ptr last:const Return }
+
+func expects_term(ref issue:const Diagnostic in P) -> bool where {const owner P} {
+    if (case issue.custom of { null -> false; _ -> true }) return false;
+    case issue.expected of {
+        null -> { return false };
+        ref item:const ExpectedItem in P -> {
+            if (item.kind != (Label:Expectation) || item.bytes.size != 4:UInt64) return false;
+            for (index in 0:UInt64 .. 4:UInt64) {
+                if (item.bytes[index] != utf8_byte("term", index)) return false
+            };
+            return case item.next of { null -> true; _ -> false }
+        }
+    }
+}
+
+proc insert_initializer(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    ref draft:ResultSlot[Expr] in N, entry:UInt64) -> void where {const owner S, owner P, owner N} {
+    if (run.outcome != (EmptyFailure:ParseOutcome) || run.state.offset != entry || issue.offset != entry) return;
+    if (entry > source.size || (entry < source.size && source[entry] != 10:UInt8)) return;
+    if (!expects_term(issue)) return;
+    const ref missing = make Missing in N { at <- entry };
+    register_diagnostic(run, issue);
+    draft.node = missing;
+    run.outcome <- EmptySuccess:ParseOutcome
+}
+
+proc cost_line(ref rule:const InfixTable in G, ref source:const SourceBytes in S, ref run:ParseSession in P,
+    ref issue:Diagnostic in P, ref token:OperatorSpan in P, ref draft:ResultSlot[Expr] in N, ref output:CostFile in N)
+    -> void where {const owner G, const owner S, owner P, owner N} {
+    ref head = make CostHead { first <- 0:UInt64; name <- 0:UInt64; name_past <- 0:UInt64 };
+    if (!read_cost_head(source, run, issue, head)) return;
+    val entry <- run.state.offset;
+    const ref exit = expression_exit(issue);
+    const ref destination = draft;
+    with_recovery(
+        () => {{ parse_expression(rule, source, run, issue, token, destination, exit) }},
+        () => {{ insert_initializer(source, run, issue, destination, entry) }},
+        run, issue
+    );
+    if (!finish_formula(source, run, issue, exit, destination)) {
+        (run.outcome <- ConsumedFailure:ParseOutcome):void;
+        return
+    };
+    publish_cost(output, destination, head.first, head.name, head.name_past);
+    run.state.published <- run.state.published + 1:UInt64;
+    run.outcome <- ConsumedSuccess:ParseOutcome
+}
+
+proc return_line(ref rule:const InfixTable in G, ref source:const SourceBytes in S, ref run:ParseSession in P,
+    ref issue:Diagnostic in P, ref token:OperatorSpan in P, ref draft:ResultSlot[Expr] in N, ref output:ReturnFile in N)
+    -> void where {const owner G, const owner S, owner P, owner N} {
+    val first <- run.state.offset;
+    if (!match_keyword(identifier_byte, run, source, issue, "return")) return;
+    skip_cost_trivia(source, run);
+    formula(rule, source, run, issue, token, draft);
+    if (run.outcome != (ConsumedSuccess:ParseOutcome)) {
+        (run.outcome <- ConsumedFailure:ParseOutcome):void;
+        return
+    };
+    case draft.node of {
+        null -> {};
+        ref value:const Expr in N -> {{
+            const ref accepted = make Return in N {
+                first <- first; past <- expression_past(value); value = value; previous = output.last
+            };
+            output.last = accepted;
+            (run.state.published <- run.state.published + 1:UInt64):void
+        }}
+    }
+}
+
+proc statement(ref rule:const InfixTable in G, ref source:const SourceBytes in S, ref run:ParseSession in P,
+    ref issue:Diagnostic in P, ref token:OperatorSpan in P, ref draft:ResultSlot[Expr] in N,
+    ref costs:CostFile in N, ref returns:ReturnFile in N)
+    -> void where {const owner G, const owner S, owner P, owner N} {
+    val entry <- run.state.offset;
+    skip_cost_trivia(source, run);
+    const ref destination = draft;
+    ordered_choice(
+        () => {{ return_line(rule, source, run, issue, token, destination, returns) }},
+        () => {{ cost_line(rule, source, run, issue, token, destination, costs) }},
+        run, issue
+    );
+    if (run.outcome == (EmptyFailure:ParseOutcome) && run.state.offset > entry) {
+        (run.outcome <- ConsumedFailure:ParseOutcome):void
+    }
+}
+
+export proc parse_tooling_line(ref rule:const InfixTable in G, ref source:const SourceBytes in S,
+    ref lines:const SourceLines in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    ref token:OperatorSpan in P, ref draft:ResultSlot[Expr] in N,
+    ref costs:CostFile in N, ref returns:ReturnFile in N)
+    -> void where {const owner G, const owner S, owner P, owner N} {
+    const ref destination = draft;
+    with_recovery(
+        () => {{ statement(rule, source, run, issue, token, destination, costs, returns) }},
+        () => {{ recover_line(run, source, lines, issue) }},
+        run, issue
+    )
+}

@@ -1,0 +1,138 @@
+using "pcl" {
+    Associativity, Diagnostic, DiagnosticBundle, Expectation, ExpectedItem, InfixTable, OperatorSpan,
+    ParseOutcome, ParseRun, ParseSession, ResultSlot, SourceBytes, SourceLines, UnexpectedKind,
+    fresh_run, repeat_to_end, run_in, visit_diagnostics,
+};
+using "std:text-storage" utf8_byte;
+using "./Expressions.cod" { Cost, CostFile, Expr, Expr { Missing } };
+using "./Observations.cod" returned_formula_matches;
+using "./Tooling.cod" { Return, ReturnFile, parse_tooling_line };
+
+export enum ToolingCase:UInt8 { MissingLines, Started, MissingAtEof }
+region ToolingResult { ref costs:CostFile, ref returns:ReturnFile }
+array GrowthBytes[UInt64]:UInt8;
+
+func has_term(ref issue:const Diagnostic in P) -> bool where {const owner P} {
+    if (case issue.custom of { null -> false; _ -> true }) return false;
+    case issue.expected of {
+        null -> { return false };
+        ref item:const ExpectedItem in P -> {
+            if (item.kind != (Label:Expectation) || item.bytes.size != 4:UInt64) return false;
+            for (index in 0:UInt64 .. 4:UInt64) {
+                if (item.bytes[index] != utf8_byte("term", index)) return false
+            };
+            return case item.next of { null -> true; _ -> false }
+        }
+    }
+}
+
+func expected_issue(ref issue:const Diagnostic in P, ref source:const SourceBytes in S,
+    exercise:ToolingCase, ordinal:UInt64) -> bool where {const owner P, const owner S} {
+    if (!has_term(issue)) return false;
+    if (exercise == (MissingAtEof:ToolingCase)) return ordinal == 1:UInt64 &&
+        issue.offset == 10:UInt64 && issue.unexpected_past == 10:UInt64 && issue.unexpected == (UnexpectedEnd:UnexpectedKind);
+    val first <- exercise == (MissingLines:ToolingCase);
+    val offset <- if (ordinal == 1:UInt64) {
+        if (first) { 11:UInt64 } else { 24:UInt64 }
+    } else {
+        if (first) { 22:UInt64 } else { 42:UInt64 }
+    };
+    val byte <- if (first || ordinal == 1:UInt64) { 10:UInt8 } else { 41:UInt8 };
+    return ordinal <= 2:UInt64 && issue.offset == offset && issue.unexpected_past == offset + 1:UInt64 &&
+        issue.unexpected == (UnexpectedBytes:UnexpectedKind) && source[offset] == byte
+}
+
+proc report_matches(ref bundle:const DiagnosticBundle in P, ref state:const ParseSession in P,
+    ref source:const SourceBytes in S, exercise:ToolingCase) -> bool where {const owner P, const owner S} {
+    val expected <- if (exercise == (MissingAtEof:ToolingCase)) { 1:UInt64 } else { 2:UInt64 };
+    val published <- if (exercise == (MissingLines:ToolingCase)) { 3:UInt64 } else { 1:UInt64 };
+    if (state.outcome != (ConsumedSuccess:ParseOutcome) || state.state.offset != source.size ||
+        state.state.published != published || state.state.registered != expected || bundle.size != expected) return false;
+    val ordinal <- 0:UInt64;
+    val valid <- true;
+    visit_diagnostics((issue) => {{
+        ordinal <- ordinal + 1:UInt64;
+        (valid <- valid && expected_issue(issue, source, exercise, ordinal)):void
+    }}, bundle);
+    return valid && ordinal == expected
+}
+
+proc parse_tooling(ref rule:const InfixTable in G, ref source:const SourceBytes in S, ref lines:const SourceLines in S,
+    width:UInt64, exercise:ToolingCase, ref costs:CostFile in N, ref returns:ReturnFile in N)
+    -> bool where {const owner G, const owner S, owner N} {
+    own region parsing:ParseRun <- fresh_run(width);
+    const ref token = make OperatorSpan in parsing {
+        first <- 0:UInt64; past <- 0:UInt64; next <- 0:UInt64; row <- 0:UInt64;
+        available <- false; rank <- 0:UInt64; associativity <- Leftward:Associativity; limit <- source.size
+    };
+    const ref draft = make ResultSlot[Expr] in N { node = null };
+    val reported <- false;
+    run_in(
+        (run, issue) => {{
+            repeat_to_end(() => {{ parse_tooling_line(rule, source, lines, run, issue, token, draft, costs, returns) }},
+                source, run, issue)
+        }},
+        (state, bundle) => {{ (reported <- report_matches(bundle, state, source, exercise)):void }},
+        parsing.session, parsing.issue
+    );
+    return reported
+}
+
+func missing_at(ref value:const Expr in N, at:UInt64) -> bool where {const owner N} {
+    return case value of {
+        Missing { val actual <- at } -> actual == at;
+        _ -> false
+    }
+}
+
+func missing_cost(ref row:const Cost in N, first:UInt64, at:UInt64, name_past:UInt64) -> bool where {const owner N} {
+    if (row.first != first || row.past != at || row.name_first != first + 5:UInt64 ||
+        row.name_past != name_past) return false;
+    return case row.value of {
+        null -> false;
+        ref value:const Expr in N -> missing_at(value, at)
+    }
+}
+
+func costs_match(ref costs:const CostFile in N, exercise:ToolingCase) -> bool where {const owner N} {
+    if (exercise == (Started:ToolingCase)) return case costs.last of { null -> true; _ -> false };
+    case costs.last of {
+        null -> { return false };
+        ref last:const Cost in N -> {
+            if (exercise == (MissingAtEof:ToolingCase)) return missing_cost(last, 0:UInt64, 10:UInt64, 8:UInt64) &&
+                (case last.previous of { null -> true; _ -> false });
+            if (!missing_cost(last, 12:UInt64, 22:UInt64, 20:UInt64)) return false;
+            return case last.previous of {
+                null -> false;
+                ref earlier:const Cost in N -> missing_cost(earlier, 0:UInt64, 11:UInt64, 9:UInt64) &&
+                    (case earlier.previous of { null -> true; _ -> false })
+            }
+        }
+    }
+}
+
+func return_matches(ref returns:const ReturnFile in N, exercise:ToolingCase) -> bool where {const owner N} {
+    if (exercise == (MissingAtEof:ToolingCase)) return case returns.last of { null -> true; _ -> false };
+    val first <- if (exercise == (MissingLines:ToolingCase)) { 23:UInt64 } else { 44:UInt64 };
+    return case returns.last of {
+        null -> false;
+        ref value:const Return in N -> value.first == first && value.past == first + 22:UInt64 &&
+            returned_formula_matches(value, first + 7:UInt64) && (case value.previous of { null -> true; _ -> false })
+    }
+}
+
+export proc observe_tooling(ref rule:const InfixTable in G, ref source:const SourceBytes in S,
+    ref lines:const SourceLines in S, width:UInt64, exercise:ToolingCase)
+    -> bool where {const owner G, const owner S} {
+    own region result:ToolingResult <- make region(128:UInt64 -> capacity_hint, width -> ptr_bits) {
+        costs = make CostFile { last = null };
+        returns = make ReturnFile { last = null }
+    };
+    if (!parse_tooling(rule, source, lines, width, exercise, result.costs, result.returns)) return false;
+    if (exercise == (MissingLines:ToolingCase)) {
+        # Force backing growth after the run owner closes, before following result edges.
+        const ref growth = make GrowthBytes(1048576:UInt64, 41:UInt8) in result;
+        if (growth[1048575:UInt64] != 41:UInt8) return false
+    };
+    return costs_match(result.costs, exercise) && return_matches(result.returns, exercise)
+}

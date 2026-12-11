@@ -8,7 +8,7 @@ With the pinned packages available to GHC, run the reference from the repository
 
 ```sh
 workload="$PWD/workloads/level-3/fixity-expressions"
-ghc -Wall -Werror -package megaparsec -package parser-combinators -package text \
+ghc -Wall -Werror -package megaparsec -package parser-combinators -package text -package transformers \
     -outputdir "$stage/reference-objects" -o "$stage/reference" "$workload/Reference.hs"
 "$stage/reference" "$workload/precedence.cost" "$workload/valid.cost" "$workload/recover.cost" \
     "$workload/names.cost" "$workload/keyword.cost" "$workload/calls.cost" "$workload/call-conflict.cost" \
@@ -76,9 +76,9 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedCosts.cod "$stage/source-driver.a"
 ```
 
-Expect thirteen lines containing `1` for the normal ranks, flipped ranks, recovery file, valid file, name-token file, keyword file, call and conflict files, both trivia files, both quoted files and the optional call file. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
+Expect seventeen lines containing `1`. The first thirteen cover the ranks, recovery, valid, name-token, keyword, call, conflict, trivia, quoted and optional-call cases. The final four cover the tooling cases and one strict parse of the same input. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
 
-On Linux, repeat the hosted run with the movement observer. The valid, call and both quoted cases grow the result region after the run owner closes. Expect two lines reading `result region moved` before the fourth, seventh, eleventh and twelfth `1`. The readonly visitor checks the trees, nested lists, decoded text and spans at each new backing address. [Movement observer](observe_move.c)
+On Linux, repeat the hosted run with the movement observer. The valid, call, quoted and missing-initializer cases grow the result region after the run owner closes. Expect two lines reading `result region moved` before the fourth, seventh, eleventh, twelfth and fourteenth `1`. The readonly observers then check the trees, nested lists, decoded text and spans at the new backing addresses. [Movement observer](observe_move.c)
 
 ```sh
 "$PCL_WORKLOAD_CLANG" -c observe_move.c -o "$stage/observe_move.o"
@@ -104,3 +104,16 @@ Run `CheckOptionalHints.cod` the same way. It prints `1` at each width after che
 Run `CheckLineTrivia.cod` the same way. It prints `1` at each width. It checks a partial comment prefix at a supplied limit, a complete comment ending at the limit or LF, disabled comments and invalid bounds. A predicate departure preserves the cursor and live decimal hint. Advancing trivia discards the hint. [Trivia state witness](CheckLineTrivia.cod)
 
 Run `CheckRegionalText.cod` the same way. It prints `1` at each width after checking empty text and text with an interior NUL. It appends to the builder after taking both snapshots, then grows the incoming result owner before reading them. [Regional text witness](CheckRegionalText.cod)
+
+## Tooling recovery
+
+The tooling entry shares the cost declaration prefix and expression grammar with the strict entry. At LF or EOF immediately after the prefix and trivia, `pcl.with_recovery` can turn the original missing-term error into an empty success carrying a `Missing` initializer in the result owner. The callback registers the error and leaves the terminator for the enclosing declaration. A started expression that fails keeps its diagnostic and is skipped through the ordinary line recovery. [Tooling grammar](Tooling.cod) · [Strict grammar](CostFile.cod)
+
+The missing-initializer fixture retains two `Missing` expressions at `[11,11)` and `[22,22)` and a `Return` at `[23,45)` with the tree for `subtotal+rate()`. The run reports both errors, and the three roots remain observable after the parse owner closes. The started-expression case retains only its later return. The EOF case retains a missing initializer at `[10,10)`. The strict entry reports three errors on the first fixture and publishes no roots. [Missing input](tooling-missing.cost) · [Started-expression input](tooling-started.cost) · [EOF input](tooling-eof.cost) · [Tooling observers](ToolingObservations.cod)
+
+Run the reference in tooling mode to see both its registered errors and the roots published after each successful line boundary.
+
+```sh
+"$stage/reference" --tooling "$workload/tooling-missing.cost" \
+    "$workload/tooling-started.cost" "$workload/tooling-eof.cost"
+```
