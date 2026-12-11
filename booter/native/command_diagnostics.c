@@ -90,6 +90,7 @@ static const char *unsupported_source_form(uint32_t code) {
     case 237: return "private workspace limit outside the sole region maximum";
     case 243: return "lexical record";
     case 244: return "named dotted method definition";
+    case 246: return "lexical record value component layout";
     case 248: return "validating a published DBMR against its expected schema";
     default: return NULL;
     }
@@ -116,6 +117,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fprintf(stderr, ": error: %s\n", provider_error(diagnostic->code));
     else if (unsupported)
         fprintf(stderr, ": error: %s is outside the supported compiler profile\n", unsupported);
+    else if (diagnostic->stage == 3 && diagnostic->code == 245)
+        fputs(": error: a lexical record value component requires a fixed-size bits type\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code >= 151 && diagnostic->code <= 155) {
         static const char *const types[] = {"UInt8", "UInt32", "UInt64", "Float32", "Float64"};
         fprintf(stderr, ": error: numeric type suffix has been retired. Write the numeral followed by :%s\n",

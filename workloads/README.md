@@ -12,4 +12,6 @@ Run `bash workloads/level-2/booter-cli/check.sh build/checked/bin/cod-booter` to
 
 The [lexical-record reader workload](level-2/booter-cli/CheckViewSyntax.cod) checks owner order, component qualifiers, labelled returns, cursor bindings and receiver syntax at both owner widths. Run it with `cod-booter --run`. It prints `1` four times.
 
+Run `bash workloads/level-2/booter-cli/check-view-declarations.sh build/bin/cod-booter` to check nominal view declarations, owner roles, and the bits requirement for value components.
+
 Develop the parser-combinator library in this repository, starting from the [stored expression rule](level-3/stored-expression-rule/README.md). The production compiler will build on the workload after its library behavior has been exercised here.
