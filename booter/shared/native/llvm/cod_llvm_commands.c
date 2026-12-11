@@ -2100,6 +2100,16 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
       cod_llvm_write_word(state, a, LLVMBuildZExt(builder, value, state->word, ""));
       return true;
     }
+    case COD_LLVM_READ_TEXT_SCALAR: {
+      if (a >= slots || b >= slots || c >= slots || d > 1) return false;
+      LLVMTypeRef types[] = {state->pointer, state->word, state->word};
+      LLVMValueRef args[] = {
+        cod_llvm_read_address(state, b), cod_llvm_read_word(state, c), LLVMConstInt(state->word, d, 0)
+      };
+      LLVMValueRef value = cod_llvm_runtime_call(state, "cod_lang_read_text_scalar", state->word, types, args, 3);
+      cod_llvm_write_word(state, a, value);
+      return true;
+    }
     case COD_LLVM_TEXT_SLICE: {
       if (a >= slots || b >= slots || c >= slots || d >= slots || a == c) return false;
       cod_llvm_supply_exception_site(state);

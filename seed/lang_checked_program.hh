@@ -49,7 +49,7 @@ inline bool inline_aggregate_type(const Type &type) { return type.kind == Type::
 enum class BuiltinOperation {
   none, unary, binary, identity, null_test, array_length, array_transfer, array_rebind, reference_swap, bits_swap, print,
   host_argument_count, host_argument_item, host_process_exit,
-  builder_append, builder_append_utf8_span, text_size, text_byte, text_slice, raw_ref_assertion,
+  builder_append, builder_append_utf8_span, text_size, text_byte, text_slice, text_rune, text_rune_width, raw_ref_assertion,
   erase_extent, fit_extent, init_fitted_array, init_fitted_scalar, init_fitted_product, select_raw_element,
   layout_bytes, layout_alignment, layout_array_bytes,
   extent_bytes, extent_alignment, extent_prefix, extent_leftover, extent_size,
@@ -59,15 +59,18 @@ inline std::optional<BuiltinOperation> text_access(std::optional<cod_lang_export
   if (primitive == COD_LANG_TEXT_SIZE_EXPORT) return BuiltinOperation::text_size;
   if (primitive == COD_LANG_TEXT_BYTE_EXPORT) return BuiltinOperation::text_byte;
   if (primitive == COD_LANG_TEXT_SLICE_EXPORT) return BuiltinOperation::text_slice;
+  if (primitive == COD_LANG_TEXT_RUNE_EXPORT) return BuiltinOperation::text_rune;
+  if (primitive == COD_LANG_TEXT_RUNE_WIDTH_EXPORT) return BuiltinOperation::text_rune_width;
   return {};
 }
 inline Type text_access_result(BuiltinOperation operation, const Expression &expr) {
-  const size_t arity = operation == BuiltinOperation::text_size ? 1 : operation == BuiltinOperation::text_byte ? 2 : 3;
+  const size_t arity = operation == BuiltinOperation::text_size ? 1 : operation == BuiltinOperation::text_slice ? 3 : 2;
   if (expr.children.size() != arity || expr.has_here_body())
     fail(expr.at, "text access requires a String and its byte offsets, if any");
-  if (operation == BuiltinOperation::text_size) return Type::uint64;
   if (operation == BuiltinOperation::text_byte) return Type::uint8;
-  return Type::string;
+  if (operation == BuiltinOperation::text_slice) return Type::string;
+  if (operation == BuiltinOperation::text_rune) return Type::rune;
+  return Type::uint64;
 }
 // Nominal schema identities for a selected abstract target. An empty set carries no narrowing.
 inline bool eager_operation(std::string_view name) {

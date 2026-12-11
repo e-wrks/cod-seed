@@ -4643,27 +4643,31 @@ class LLVMEmission {
     auto *bytes = integer(data.getTypeAllocSize(layout).getFixedValue());
     return allocate_lexical_extent(owner, bytes, data.getABITypeAlign(layout).value(), expr.at);
   }
-  struct PreparedDbmrPath {
+  struct PreparedTextLoan {
     llvm::Value *text = nullptr, *owner = nullptr, *offset = nullptr, *extent = nullptr;
   };
-  PreparedDbmrPath prepare_dbmr_path(const Expression &written) {
+  PreparedTextLoan retain_text_loan(const Expression &written, llvm::Value *address, llvm::Value *selected_owner) {
+    const auto &fact = checked_.at(&written);
+    auto *owner = fact.regional_storage ? selected_owner : native_region_owner(written);
+    if (llvm::isa<llvm::ConstantPointerNull>(owner)) return {address};
+    return {address, owner, regional_locator(owner, address),
+            b_.CreateAdd(text_size(b_, address), integer(sizeof(std::uint64_t) + 1))};
+  }
+  llvm::Value *resolve_text_loan(const PreparedTextLoan &loan) {
+    if (!loan.owner) return loan.text;
+    auto *current = region_address(loan.owner, loan.offset, loan.extent);
+    return b_.CreateSelect(b_.CreateIsNull(loan.owner), loan.text, current);
+  }
+  PreparedTextLoan prepare_dbmr_path(const Expression &written) {
     const auto selection = prepare_reference(written);
     if (!reachable()) return {};
     const auto &fact = checked_.at(&written);
     if (fact.type == Type::string && ungrouped_expression(written).kind != Expression::Kind::string_literal)
       check_c_string(selection.address, written.at);
-    auto *owner = fact.regional_storage ? selection.owner : native_region_owner(written);
-    if (llvm::isa<llvm::ConstantPointerNull>(owner)) return {selection.address};
-    return {selection.address, owner, regional_locator(owner, selection.address),
-            b_.CreateAdd(text_size(b_, selection.address), integer(sizeof(std::uint64_t) + 1))};
+    return retain_text_loan(written, selection.address, selection.owner);
   }
-  llvm::Value *dbmr_path_bytes(const PreparedDbmrPath &path) {
-    auto *text = path.text;
-    if (path.owner) {
-      auto *current = region_address(path.owner, path.offset, path.extent);
-      text = b_.CreateSelect(b_.CreateIsNull(path.owner), text, current);
-    }
-    return text_bytes(b_, text);
+  llvm::Value *dbmr_path_bytes(const PreparedTextLoan &path) {
+    return text_bytes(b_, resolve_text_loan(path));
   }
   llvm::GlobalVariable *dbmr_schema(const Type &root, bool narrow, const Location &at) {
     const auto key = std::pair{root.identity, narrow};
@@ -4742,7 +4746,7 @@ class LLVMEmission {
     llvm::Value *hint = integer(0);
     llvm::Value *maximum = integer(COD_RUNTIME_REGION_NO_LIMIT);
     llvm::Value *width = integer(32);
-    PreparedDbmrPath path;
+    PreparedTextLoan path;
     for (const auto &option : make.region_options()) {
       const auto &written = *option->children.front();
       if (option->text == "publish_hint") {
@@ -6213,7 +6217,17 @@ class LLVMEmission {
     }
   }
   llvm::Value *emit_text_access(const Expression &expr, BuiltinOperation operation, bool discard) {
-    auto *view = emit_expression(*expr.children[0], Projection::target);
+    const auto &source = *expr.children[0];
+    const bool rune_access = operation == BuiltinOperation::text_rune || operation == BuiltinOperation::text_rune_width;
+    PreparedTextLoan retained;
+    llvm::Value *view = nullptr;
+    if (rune_access) {
+      const auto selected = prepare_reference(source);
+      if (!reachable()) return nullptr;
+      retained = retain_text_loan(source, selected.address, selected.owner);
+    } else {
+      view = emit_expression(source, Projection::target);
+    }
     if (!reachable()) return nullptr;
     if (operation == BuiltinOperation::text_size) {
       auto *size = text_size(b_, view);
@@ -6222,6 +6236,21 @@ class LLVMEmission {
     auto *first = emit_expression(*expr.children[1]);
     if (!reachable()) return nullptr;
     first = unpack(first, Type::uint64);
+    if (rune_access) {
+      view = resolve_text_loan(retained);
+      const bool width_only = operation == BuiltinOperation::text_rune_width;
+      auto decode = runtime("cod_lang_read_text_scalar", b_.getInt64Ty(),
+          {b_.getPtrTy(), b_.getInt64Ty(), b_.getInt64Ty()});
+      auto *value = b_.CreateCall(decode, {view, first, integer(width_only)});
+      auto *ready = block("text.scalar.ready"), *invalid = block("text.scalar.invalid");
+      b_.CreateCondBr(b_.CreateICmpNE(value, integer(UINT64_MAX)), ready, invalid);
+      b_.SetInsertPoint(invalid);
+      save_abrupt(outcome(empty_scalar(), integer(exception_id(ExceptionCategory::index_out_of_bounds)),
+                         integer(site(expr.at)), null_pointer(), first, text_size(b_, view)));
+      b_.CreateBr(control_->exit);
+      b_.SetInsertPoint(ready);
+      return pack(value, width_only ? Type::uint64 : Type::rune);
+    }
     if (operation == BuiltinOperation::text_byte) {
       auto *size = text_size(b_, view);
       auto *ready = block("text.byte.ready"), *invalid = block("text.byte.invalid");
@@ -7095,7 +7124,8 @@ class LLVMEmission {
       if (fact.owns_exception_result) return discard_exception(expr);
       if (fact.invokes_handler) return invoke_scoped_effect(expr, fact);
       if (fact.builtin == BuiltinOperation::text_size || fact.builtin == BuiltinOperation::text_byte ||
-          fact.builtin == BuiltinOperation::text_slice)
+          fact.builtin == BuiltinOperation::text_slice || fact.builtin == BuiltinOperation::text_rune ||
+          fact.builtin == BuiltinOperation::text_rune_width)
         return emit_text_access(expr, fact.builtin, discard);
       if (fact.builtin == BuiltinOperation::builder_append_utf8_span) {
         auto *builder = emit_expression(*expr.children[0], Projection::target);
