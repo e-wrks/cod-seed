@@ -285,6 +285,14 @@ check_rejected "$iterator
 proc allocate(view it:Cursor[O]) -> void where {owner O} { return }" \
     'allocation through an owner requires a writable-target input or declared result under that owner' --run
 
+check_rejected 'view Cursor { val offset:UInt64 }
+func Cursor.advance() -> void { self.offset <- self.offset + 1:UInt64; return }
+func advance(view it:const Cursor) -> void { return }
+func use(view it:const Cursor) -> void { it.advance() }' 'operand checking failed (code 7)' --run
+check_rejected "$iterator
+func Cursor[O].advance() -> void where {owner O} { self.offset <- self.offset + 1:UInt64; return }" \
+    'allocation through an owner requires a writable-target input or declared result under that owner' --run
+
 cursor_result='using "std:text-storage" utf8_size;
 using symbol "std:io" @print;
 view Cursor[owner O] { const ref source:const String in O, val offset:UInt64 }'
