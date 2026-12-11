@@ -22,6 +22,10 @@ The inline frame passes its configured payload bound, error text and a continuat
 
 [CheckDecimalHint.cod](CheckDecimalHint.cod) checks an ordinary `12` literal replayed after a hinted decimal lookahead, an empty success at the digit exit and a failed attempt that retains the completed diagnostic. Check it with `--check-declarations` and `--run`. It prints `1` at each owner width.
 
+The length supplies the count to `pcl.take_bounded_bytes`. The caller supplies the exclusive end of the admissible bytes, which is this line's LF or EOF. The operation publishes a span into the original source revision on success. Zero bytes yield an empty span. A short read advances through the available bytes and reports the boundary with the caller's label. A limit outside the revision or before the cursor raises `AssertionFailedError`. The [counted input](count.manifest) includes a CRLF line. CR at `[108,109)` belongs to its payload while LF ends the declaration. [CoD payload](InlineFrame.cod) · [Megaparsec payload](Reference.hs#L81-L88) · [CoD v0.3.0 built-in exceptions](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/BuiltinModules.md#standard-exceptions-and-output)
+
+[CheckCountedBytes.cod](CheckCountedBytes.cod) prints `1` at both widths. It checks exact fit, zero at LF and EOF, empty and consuming shortages, an outsize count, and invalid bounds. The span remains readable with its original offsets after a failed call.
+
 Run the hosted check after `./build.sh selfcheck`. Set `stage` to an absolute writable directory for temporary files, then run these commands from the repository root. The archive uses the booter's existing source driver.
 
 ```sh
@@ -45,7 +49,7 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedManifest.cod "$stage/source-driver.a"
 ```
 
-Expect nine lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `21` encodes the two keyword-boundary errors at bytes 0 and 21. `25` reports the leading digit in a frame name, with accepted names `item_2` and `next_3` around the error. `6` reports the missing frame name at EOF. `16` and `17` locate the adjacent and spaced failures after a length. The final `1` checks the rendering of printable and escaped bytes, EOF, and a literal and label with the same spelling. The rendered bytes remain readable after the input region closes. [Name-token input](names.manifest) · [Missing name input](name-at-eof.manifest)
+Expect eleven lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `21` encodes the two keyword-boundary errors at bytes 0 and 21. `25` reports the leading digit in a frame name, with accepted names `item_2` and `next_3` around the error. `6` reports the missing frame name at EOF. `16` and `17` locate the adjacent and spaced failures after a length. `5473` encodes both short-payload LF errors and the route at `[74,94)` survives. `19` reports EOF inside a partial payload. The final `1` checks the rendering of printable and escaped bytes, EOF, and a literal and label with the same spelling. The rendered bytes remain readable after the input region closes. [Name-token input](names.manifest) · [Missing name input](name-at-eof.manifest) · [Short payload at EOF](payload-at-eof.manifest)
 
 After `./build.sh`, run `build/bin/cod-booter --check-declarations workloads/level-3/transfer-manifest/IndexedManifest.cod` from the repository root. The standalone check exercises the direct calls with readonly grammar loans and the run’s writable fixed loans.
 

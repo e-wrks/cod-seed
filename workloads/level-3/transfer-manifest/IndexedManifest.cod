@@ -20,7 +20,9 @@ using "string" StringBuilder;
 using "std:text-storage" { utf8_byte, utf8_size };
 using symbol "std:io" @print;
 
-enum ManifestCase:UInt8 { Valid, Recover, Oversize, Boundaries, Names, NameAtEof, LengthAdjacent, LengthSpaced }
+enum ManifestCase:UInt8 {
+    Valid, Recover, Oversize, Boundaries, Names, NameAtEof, LengthAdjacent, LengthSpaced, CountedPayloads, PayloadAtEof,
+}
 region CursorRun { ref session:ParseSession }
 region ParseRun { ref session:ParseSession, ref issue:Diagnostic }
 region FrameGrammar { ref frame:InlineFrameRule, ref alias:ReferenceRule, ref route:RouteRule }
@@ -209,6 +211,10 @@ func check_diagnostic(ref issue:const Diagnostic in P, source:const SourceBytes 
         return offset == 6:UInt64 && position == 107:UInt64 && issue.unexpected == (UnexpectedEnd:UnexpectedKind) &&
             issue.unexpected_past == offset && labelled(issue, "frame name")
     };
+    if (mode == (PayloadAtEof:ManifestCase)) {
+        return offset == 19:UInt64 && issue.unexpected == (UnexpectedEnd:UnexpectedKind) &&
+            issue.unexpected_past == offset && labelled(issue, "payload byte")
+    };
     if (mode == (Oversize:ManifestCase)) {
         if (offset != 22:UInt64 || position != 123:UInt64 || issue.unexpected != (NoUnexpected:UnexpectedKind)) return false;
         if (!(case issue.expected of { null -> true; _ -> false })) return false;
@@ -222,6 +228,10 @@ func check_diagnostic(ref issue:const Diagnostic in P, source:const SourceBytes 
     };
     if (issue.unexpected != (UnexpectedBytes:UnexpectedKind) ||
         !(case issue.custom of { null -> true; _ -> false })) return false;
+    if (mode == (CountedPayloads:ManifestCase)) {
+        return (offset == 54:UInt64 || offset == 73:UInt64) &&
+            spelling_matches(source, offset, issue.unexpected_past, "\n") && labelled(issue, "payload byte")
+    };
     if (mode == (LengthAdjacent:ManifestCase)) {
         return offset == 16:UInt64 && position == 117:UInt64 &&
             spelling_matches(source, offset, issue.unexpected_past, "x") &&
@@ -287,16 +297,39 @@ proc check_bundle(ref bundle:const DiagnosticBundle in P,
     return if (passed && visited == bundle.size) { offsets } else { 18446744073709551615:UInt64 }
 }
 
+func observed_payload(ref frame:const InlineFrame in N, ref source:const SourceBytes in S,
+    entry:UInt64) -> bool where {const owner N, const owner S} {
+    if (entry == 36:UInt64 || entry == 55:UInt64) {
+        return frame.declaration.past == 35:UInt64 && frame.payload.first == 33:UInt64 && frame.payload.past == 35:UInt64
+    };
+    return case entry of {
+        0:UInt64 -> frame.declaration.past == 16:UInt64 &&
+            frame.payload.first == 16:UInt64 && frame.payload.past == 16:UInt64;
+        17:UInt64 -> frame.declaration.first == 17:UInt64 && frame.declaration.past == 35:UInt64 &&
+            frame.payload.first == 33:UInt64 && frame.payload.past == 35:UInt64 &&
+            spelling_matches(source, frame.payload.first, frame.payload.past, "xy");
+        95:UInt64 -> frame.declaration.first == 95:UInt64 && frame.declaration.past == 109:UInt64 &&
+            frame.payload.first == 108:UInt64 && frame.payload.past == 109:UInt64 &&
+            spelling_matches(source, frame.payload.first, frame.payload.past, "\r");
+        _ -> true
+    }
+}
+
 proc check_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
     source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P,
     frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, mode:ManifestCase) -> bool
     where {const owner G, const owner S, owner P, const owner N} {
+    val payloads_match <- true;
     repeat_to_end(() => {{
+        val entry <- run.state.offset;
         with_recovery(
             () => {{ parse_declaration(inline, alias, selected_route, source, lines, run, issue, frame, reference, route) }},
             () => {{ recover_declaration(source, lines, run, issue) }},
             run, issue
-        )
+        );
+        if (mode == (CountedPayloads:ManifestCase)) {
+            (payloads_match <- observed_payload(frame, source, entry) && payloads_match):void
+        }
     }}, source, run, issue);
     if (run.outcome != (ConsumedSuccess:ParseOutcome) || run.state.offset != source.size) return false;
     const ref bundle = finish_diagnostics(run, issue);
@@ -304,6 +337,9 @@ proc check_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule
     val registered <- bundle.size;
     if (mode == (Names:ManifestCase)) return registered == 1:UInt64 && offsets == 25:UInt64 && run.state.published == 2:UInt64;
     if (mode == (NameAtEof:ManifestCase)) return registered == 1:UInt64 && offsets == 6:UInt64 && run.state.published == 0:UInt64;
+    if (mode == (PayloadAtEof:ManifestCase)) return registered == 1:UInt64 && offsets == 19:UInt64 && run.state.published == 0:UInt64;
+    if (mode == (CountedPayloads:ManifestCase))
+        return payloads_match && registered == 2:UInt64 && offsets == 5473:UInt64 && run.state.published == 4:UInt64;
     if (run.state.published != 1:UInt64) return false;
     if (mode == (LengthAdjacent:ManifestCase) || mode == (LengthSpaced:ManifestCase)) {
         val expected <- if (mode == (LengthAdjacent:ManifestCase)) { 16:UInt64 } else { 17:UInt64 };
@@ -455,11 +491,13 @@ proc check_frame_choices(source:const SourceBytes in S, lines:const SourceLines 
             spelling_matches(source, result.route.target.first, result.route.target.past, "item_2")
     };
     if (mode == (NameAtEof:ManifestCase)) return result.frame.name.past == 0:UInt64 && result.route.name.past == 0:UInt64;
+    if (mode == (PayloadAtEof:ManifestCase)) return result.frame.payload.past == 0:UInt64 && result.route.declaration.past == 0:UInt64;
     val start <- case mode of {
         Oversize -> 32:UInt64;
         Boundaries -> 34:UInt64;
         LengthAdjacent -> 23:UInt64;
         LengthSpaced -> 24:UInt64;
+        CountedPayloads -> 74:UInt64;
         _ -> 75:UInt64
     };
     return result.route.declaration.first == start && result.route.declaration.past == start + 20:UInt64
@@ -476,6 +514,8 @@ proc observe_revision(source:const SourceBytes in S, lines:const SourceLines in 
                 NameAtEof -> 6:UInt64;
                 LengthAdjacent -> 16:UInt64;
                 LengthSpaced -> 17:UInt64;
+                CountedPayloads -> 5473:UInt64;
+                PayloadAtEof -> 19:UInt64;
                 _ -> 14395455:UInt64
             };
         return 0:UInt64
@@ -513,4 +553,6 @@ behave @print(check_index("names.manifest":CString, Names:ManifestCase));
 behave @print(check_index("name-at-eof.manifest":CString, NameAtEof:ManifestCase));
 behave @print(check_index("length-adjacent.manifest":CString, LengthAdjacent:ManifestCase));
 behave @print(check_index("length-spaced.manifest":CString, LengthSpaced:ManifestCase));
+behave @print(check_index("count.manifest":CString, CountedPayloads:ManifestCase));
+behave @print(check_index("payload-at-eof.manifest":CString, PayloadAtEof:ManifestCase));
 behave @print(if (check_rendered_bytes(32:UInt64) && check_rendered_bytes(64:UInt64)) { 1:UInt64 } else { 0:UInt64 });
