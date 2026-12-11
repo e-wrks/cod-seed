@@ -1,0 +1,164 @@
+using "pcl" {
+    Diagnostic, Expectation, ExpectedItem, ParseOutcome, ParseRun, ParseSession, SourceBytes, UnexpectedKind,
+    attempt, custom_failure, expect_chunk, fresh_run, label, match_chunk, ordered_choice, register_diagnostic,
+    restore_choice_entry, sequence, with_recovery,
+};
+using "std:text-storage" { utf8_byte, utf8_size };
+using symbol "std:io" @print;
+
+region Input { ref bytes:SourceBytes }
+enum Scenario:UInt8 {
+    ConsumedThenEmpty, ConsumedThenConsumed, EmptyThenEmpty, EmptyThenConsumed, Rewound, RecoveredToError,
+    Custom, SameExit, Failed,
+}
+
+proc missing(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P)
+    -> void where {const owner S, owner P} {
+    label(() => {{ expect_chunk(run, source, issue, "b"):void }}, run, issue, "original")
+}
+
+proc committed(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P)
+    -> void where {const owner S, owner P} {
+    sequence(
+        () => {{ match_chunk(run, source, "a"):void }},
+        () => {{ missing(source, run, issue) }},
+        run
+    )
+}
+
+proc parse(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P, scenario:Scenario)
+    -> void where {const owner S, owner P} {
+    case scenario of {
+        EmptyThenEmpty -> { missing(source, run, issue) };
+        EmptyThenConsumed -> { missing(source, run, issue) };
+        Rewound -> { attempt(() => {{ committed(source, run, issue) }}, run) };
+        RecoveredToError -> { attempt(() => {{ committed(source, run, issue) }}, run) };
+        Custom -> {
+            if (match_chunk(run, source, "a")) {
+                custom_failure(issue, run.state.offset, "custom");
+                (run.outcome <- ConsumedFailure:ParseOutcome):void
+            }
+        };
+        _ -> { committed(source, run, issue) }
+    }
+}
+
+proc optional_fallback(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P)
+    -> void where {const owner S, owner P} {
+    ordered_choice(
+        () => {{ label(() => {{ expect_chunk(run, source, issue, "x"):void }}, run, issue, "fallback") }},
+        () => {{ (run.outcome <- EmptySuccess:ParseOutcome):void }},
+        run, issue
+    )
+}
+
+proc repair(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P, scenario:Scenario)
+    -> void where {const owner S, owner P} {
+    register_diagnostic(run, issue);
+    run.state.published <- 1:UInt64;
+    val entry <- run.state.offset;
+    if (scenario == (Failed:Scenario)) {
+        sequence(
+            () => {{ match_chunk(run, source, "z"):void }},
+            () => {{ expect_chunk(run, source, issue, "c"):void }},
+            run
+        );
+        return
+    };
+    if (scenario == (EmptyThenConsumed:Scenario) || scenario == (RecoveredToError:Scenario)) {
+        sequence(
+            () => {{ match_chunk(run, source, "a"):void }},
+            () => {{ optional_fallback(source, run, issue) }},
+            run
+        );
+        return
+    };
+    if (scenario == (ConsumedThenConsumed:Scenario) || scenario == (SameExit:Scenario)) {
+        sequence(
+            () => {{ match_chunk(run, source, "z"):void }},
+            () => {{ optional_fallback(source, run, issue) }},
+            run
+        );
+        if (scenario == (SameExit:Scenario)) { restore_choice_entry(run, entry) };
+        return
+    };
+    optional_fallback(source, run, issue)
+}
+
+func spells_original(ref bytes:const SourceBytes in P) -> bool where {const owner P} {
+    val count <- utf8_size("original");
+    if (bytes.size != count) return false;
+    for (index in 0:UInt64 .. count) {
+        if (bytes[index] != utf8_byte("original", index)) return false
+    };
+    return true
+}
+
+func matches(ref run:const ParseSession in P, scenario:Scenario) -> bool where {const owner P} {
+    val expected_offset <- case scenario of {
+        EmptyThenEmpty -> 0:UInt64;
+        Rewound -> 0:UInt64;
+        ConsumedThenConsumed -> 2:UInt64;
+        _ -> 1:UInt64
+    };
+    val expected_outcome <- case scenario of {
+        ConsumedThenConsumed -> ConsumedSuccess:ParseOutcome;
+        EmptyThenConsumed -> ConsumedSuccess:ParseOutcome;
+        RecoveredToError -> ConsumedSuccess:ParseOutcome;
+        SameExit -> ConsumedSuccess:ParseOutcome;
+        Failed -> ConsumedFailure:ParseOutcome;
+        _ -> EmptySuccess:ParseOutcome
+    };
+    if (run.state.offset != expected_offset || run.outcome != expected_outcome) return false;
+    val has_hint <- scenario == (ConsumedThenEmpty:Scenario) || scenario == (EmptyThenEmpty:Scenario) ||
+        scenario == (RecoveredToError:Scenario);
+    return case run.continuation of {
+        null -> !has_hint;
+        ref hint:const ExpectedItem in P -> has_hint && run.hints.offset == expected_offset &&
+            hint.kind == (Label:Expectation) && spells_original(hint.bytes) &&
+            (case hint.next of { null -> true; _ -> false })
+    }
+}
+
+func original_failure(ref issue:const Diagnostic in P, ref run:const ParseSession in P) -> bool where {const owner P} {
+    return issue.offset == 1:UInt64 && run.error.offset == 1:UInt64 && issue.unexpected == (UnexpectedBytes:UnexpectedKind) &&
+        issue.unexpected_past == 2:UInt64 && (case issue.expected of {
+            null -> false;
+            ref hint:const ExpectedItem in P -> hint.kind == (Label:Expectation) && spells_original(hint.bytes) &&
+                (case hint.next of { null -> true; _ -> false })
+        })
+}
+
+proc exercise(ref input:const SourceBytes in S, width:UInt64, scenario:Scenario) -> bool where {const owner S} {
+    own region parsing:ParseRun <- fresh_run(width);
+    const ref run = parsing.session;
+    const ref issue = parsing.issue;
+    with_recovery(
+        () => {{ parse(input, run, issue, scenario) }},
+        () => {{ repair(input, run, issue, scenario) }},
+        run, issue
+    );
+    if (!matches(run, scenario)) return false;
+    val publications <- if (scenario == (Failed:Scenario)) { 0:UInt64 } else { 1:UInt64 };
+    if (run.state.published != publications || run.state.registered != publications) return false;
+    return scenario != (Failed:Scenario) || original_failure(issue, run)
+}
+
+proc check(width:UInt64) -> UInt64 {
+    own region input:Input <- make region(width -> ptr_bits) { bytes = make SourceBytes(3:UInt64, 33:UInt8) };
+    input.bytes[0:UInt64] <- 97:UInt8;
+    input.bytes[1:UInt64] <- 122:UInt8;
+    if (!exercise(input.bytes, width, ConsumedThenEmpty:Scenario)) return 2:UInt64;
+    if (!exercise(input.bytes, width, ConsumedThenConsumed:Scenario)) return 3:UInt64;
+    if (!exercise(input.bytes, width, EmptyThenEmpty:Scenario)) return 4:UInt64;
+    if (!exercise(input.bytes, width, EmptyThenConsumed:Scenario)) return 5:UInt64;
+    if (!exercise(input.bytes, width, Rewound:Scenario)) return 6:UInt64;
+    if (!exercise(input.bytes, width, RecoveredToError:Scenario)) return 7:UInt64;
+    if (!exercise(input.bytes, width, Custom:Scenario)) return 8:UInt64;
+    if (!exercise(input.bytes, width, SameExit:Scenario)) return 9:UInt64;
+    if (!exercise(input.bytes, width, Failed:Scenario)) return 10:UInt64;
+    return 1:UInt64
+}
+
+behave @print(check(32:UInt64));
+behave @print(check(64:UInt64));
