@@ -40,6 +40,8 @@ for width in 32 64; do
     test "$output" = 42
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/HostedNamedText.cod")
     test "$output" = 41
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/MovingNamedCursor.cod")
+    test "$output" = $'41\n41'
 done
 
 check_rejected 'view Cursor[owner O, O] { val position:UInt64 }' 'name binding failed (code 5)'
@@ -249,6 +251,50 @@ func use(left:const CString in L, right:const String in R) -> ref const String i
     view selected := left.iter();
     return selected.source
 }" 'borrowed text result does not retain its declared owner'
+
+view_and_text="$iterator
+func read(view it:const Cursor[O], expected:const String in O) -> ref const String in O
+    where {const owner O} { return it.source }"
+check_accepted "$view_and_text
+func use(left:const String in L) -> ref const String in L where {const owner L} {
+    view selected := left.iter();
+    return read(selected, left)
+}"
+check_rejected "$view_and_text
+func use(left:const String in L, right:const String in R) -> ref const String in L
+    where {const owner L, const owner R} {
+    view selected := left.iter();
+    return read(selected, right)
+}" 'operand checking failed (code 5)'
+check_rejected "$iterator
+func read(expected:const String in O, view it:const Cursor[O]) -> ref const String in O
+    where {const owner O} { return it.source }
+func use(left:const String in L, right:const String in R) -> ref const String in L
+    where {const owner L, const owner R} {
+    view selected := left.iter();
+    return read(right, selected)
+}" 'operand checking failed (code 5)'
+
+cursor_result='using "std:text-storage" utf8_size;
+using symbol "std:io" @print;
+view Cursor[owner O] { const ref source:const String in O, val offset:UInt64 }'
+open_cursor='func open(text:const String in O) -> UInt64 where {const owner O} {
+    view cursor := text.iter();
+    return cursor.offset
+}
+behave @print(open(""));
+behave @print(42:UInt64);'
+check_rejected "$cursor_result
+func (const String in O).iter() -> Cursor[O] where {const owner O} {
+    return { self -> source, 1:UInt64 / utf8_size(self) -> offset }
+}
+$open_cursor" 'division by zero' --run
+check_rejected "$cursor_result
+func (const String in O).iter() -> Cursor[O] where {const owner O} {
+    defer { (1:UInt64 / utf8_size(self)):void; };
+    return { self -> source, 0:UInt64 -> offset }
+}
+$open_cursor" 'division by zero' --run
 
 c_string_member='func (const CString in O).count_bytes() -> bool where {const owner O} { return true }'
 free_text_family='func count_bytes(text:const String in O) -> bool where {const owner O} { return false }'
