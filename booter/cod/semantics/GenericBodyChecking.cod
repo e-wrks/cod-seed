@@ -19,7 +19,7 @@ using "./NameResolution.cod" { NameWork, builtin_u8, builtin_u32, builtin_u64, b
 using "./../syntax/ParserStorage.cod" { no_node, ArithmeticOperation, ComparisonRelation, ComparisonRelation { Equal, Unequal }, FormalMode, FormalMode { ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal } };
 using "./GenericTypes.cod" {
     Products, Product, ArrayMembers, TypeKeys, TypeKey, MemberFields, MemberField, TypeCategory, store_type_key,
-    ActionRecipeShape, read_action_recipe, read_action_pattern, action_slot_past,
+    ActionRecipeShape, read_action_recipe, read_action_pattern, action_slot_past, packed_input_words,
     GenericMethodEntry, canonical_element_mode, same_underlying_type, type_argument_domain_choice,
     TypeCategory { UnknownType, ScalarType, BitsNominal, NonBitsNominal, ConcreteProductType, ConcreteArrayType, CheckedExceptionSet, IncomingSymbolSet, ActionEffectMember, ClosedActionType, FormalPackType },
     matches_member_application, matches_counted_type_parameter, find_member_field, type_argument_ordinal, array_recipe_past, array_recipe_body, same_type,
@@ -143,7 +143,7 @@ export data GenericBodyOperation =
     CaptureGenericReceiverAction {
         output:UInt64, offset32:UInt64, offset64:UInt64, extent32:UInt64, extent64:UInt64,
     } |
-    InvokeGenericReceiverAction { action_slot:UInt64, argument:UInt64, output:UInt64, borrowed_argument:bool, action_result:bool, } |
+    InvokeGenericReceiverAction { action_slot:UInt64, argument:UInt64, output:UInt64, forwarded_words:UInt64, borrowed_argument:bool, action_result:bool, } |
     ProjectGenericActionResult {
         output:UInt64, offset32:UInt64, offset64:UInt64, extent32:UInt64, extent64:UInt64, bytes:UInt64,
     } |
@@ -851,7 +851,7 @@ func read_packed_receiver_call(rows:const ModuleInterfaces in I, products:const 
     return packed.target != no_node() && packed.capture != no_node()
 }
 
-func check_empty_pack_receiver(rows:const ModuleInterfaces in I, published:UInt64,
+func check_packed_receiver(rows:const ModuleInterfaces in I, published:UInt64,
     members:const ConcreteMembers in M, member:UInt64, method:const BoundBodyAction in B,
     expected:const TypeKey in E, signature:UInt64, first:UInt64, past:UInt64)
     -> bool where {const owner I, const owner M, const owner B, const owner E} {
@@ -861,7 +861,7 @@ func check_empty_pack_receiver(rows:const ModuleInterfaces in I, published:UInt6
     if (members.fields[packed.target].target.type_kind != action_signature_type() ||
         members.fields[packed.capture].raw_target || members.fields[packed.capture].mode != ValueFormal) return false;
     val method_pack <- closed_action_pack(rows, members.arguments, method, packed.binder);
-    if (method_pack == no_node() || members.arguments[method_pack].identity != 0:UInt64) return false;
+    if (method_pack == no_node()) return false;
     ref field = make BoundBodyAction {
         first <- 0:UInt64; past <- 0:UInt64; arguments <- no_node(); arity <- 0:UInt64; term <- no_node()
     };
@@ -918,7 +918,7 @@ export func check_receiver_invocations(rows:const ModuleInterfaces in I, publish
     if (!close_action_atom(rows, arguments, method, result + 1:UInt64, expected)) return false;
     if (case rows[(body_past - 1:UInt64):InterfaceRow].payload of { RecipeReceiverPackedArguments -> true; _ -> false }) {
         return input == no_node() && !reference && !function_body &&
-            check_empty_pack_receiver(rows, published, members, member, method, expected, signature, first, body_past)
+            check_packed_receiver(rows, published, members, member, method, expected, signature, first, body_past)
     };
     val short_circuit <- case rows[first:InterfaceRow].payload of { RecipeBodyShortCircuit -> true; _ -> false };
     if (short_circuit && (reference || expected.category != ScalarType || expected.type_kind != builtin_bool() ||
@@ -5282,10 +5282,11 @@ func record_receiver_capture(operations:GenericBodyOperations in O, at:UInt64, o
 }
 
 func record_receiver_invocation(operations:GenericBodyOperations in O, at:UInt64, action_slot:UInt64,
-    argument:UInt64, output:UInt64, borrowed_argument:bool, action_result:bool) -> bool where {owner O} {
+    argument:UInt64, output:UInt64, forwarded_words:UInt64, borrowed_argument:bool, action_result:bool) -> bool where {owner O} {
     if (at >= operations.size) return false;
     (operations[at] <- make InvokeGenericReceiverAction {
-        action_slot <- action_slot; argument <- argument; output <- output; borrowed_argument <- borrowed_argument; action_result <- action_result
+        action_slot <- action_slot; argument <- argument; output <- output; forwarded_words <- forwarded_words;
+        borrowed_argument <- borrowed_argument; action_result <- action_result
     }):void;
     return true
 }
@@ -5358,7 +5359,7 @@ func record_receiver_predicate(rows:const ModuleInterfaces in I, members:const C
     val field <- find_member_field(members.fields, members.products[member].first_field, declaration);
     if (field == no_node()) return false;
     return record_receiver_capture(operations, start, 2:UInt64, members.products[member], members.fields[field]) &&
-        record_receiver_invocation(operations, start + 1:UInt64, 2:UInt64, no_node(), 3:UInt64, false, false)
+        record_receiver_invocation(operations, start + 1:UInt64, 2:UInt64, no_node(), 3:UInt64, 0:UInt64, false, false)
 }
 
 func plan_receiver_short_circuit(rows:const ModuleInterfaces in I, members:const ConcreteMembers in M, member:UInt64,
@@ -5404,12 +5405,25 @@ export func plan_checked_receiver_body(rows:const ModuleInterfaces in I, publish
             first <- signature; past <- first; arguments <- product.arguments; arity <- product.arity; term <- no_node()
         };
         val pack <- closed_action_pack(rows, members.arguments, method, packed.binder);
-        if (pack == no_node() || members.arguments[pack].identity != 0:UInt64) return false;
+        if (pack == no_node()) return false;
+        val entries <- members.arguments[pack].identity;
+        if (entries >= members.argument_count - pack || entries % 2:UInt64 != 0:UInt64) return false;
+        val forwarded <- 0:UInt64;
+        val input_words <- 0:UInt64;
+        for (input_index in 0:UInt64 .. entries / 2:UInt64) {
+            input_words <- packed_input_words(members.arguments[pack + 1:UInt64 + input_index * 2:UInt64]);
+            if (input_words == 0:UInt64) return false;
+            (forwarded <- forwarded + input_words):void
+        };
+        val selection_slot <- 2:UInt64 + forwarded;
+        val capture_slot <- selection_slot + 1:UInt64;
+        val answer_slot <- capture_slot + 1:UInt64;
         if (plan.emit_operations &&
-            (!record_receiver_capture(operations, start, 2:UInt64, product, members.fields[packed.target]) ||
-             !record_receiver_projection(operations, start + 1:UInt64, 3:UInt64, product, members.fields[packed.capture]) ||
-             !record_receiver_invocation(operations, start + 2:UInt64, 2:UInt64, 3:UInt64, 4:UInt64, false, false))) return false;
-        return finish_action_receiver_plan(plan, operations, start, start + 3:UInt64, 2:UInt64, 4:UInt64, false)
+            (!record_receiver_capture(operations, start, selection_slot, product, members.fields[packed.target]) ||
+             !record_receiver_projection(operations, start + 1:UInt64, capture_slot, product, members.fields[packed.capture]) ||
+             !record_receiver_invocation(operations, start + 2:UInt64, selection_slot, capture_slot, answer_slot,
+                forwarded, false, false))) return false;
+        return finish_action_receiver_plan(plan, operations, start, start + 3:UInt64, selection_slot, answer_slot, false)
     };
     case rows[first:InterfaceRow].payload of {
         RecipeBodyShortCircuit { val conjunction <-, } -> {
@@ -5463,8 +5477,8 @@ export func plan_checked_receiver_body(rows:const ModuleInterfaces in I, publish
                 if (unary || has_input || call != first || call + 1:UInt64 + fields != chain_past) return false;
                 if (plan.emit_operations &&
                     (!record_receiver_capture(operations, start, 2:UInt64, members.products[member], members.fields[field]) ||
-                     !record_receiver_invocation(operations, start + 1:UInt64, 2:UInt64, no_node(), 3:UInt64, false, true) ||
-                     !record_receiver_invocation(operations, start + 2:UInt64, 3:UInt64, no_node(), 4:UInt64, false, false)))
+                     !record_receiver_invocation(operations, start + 1:UInt64, 2:UInt64, no_node(), 3:UInt64, 0:UInt64, false, true) ||
+                     !record_receiver_invocation(operations, start + 2:UInt64, 3:UInt64, no_node(), 4:UInt64, 0:UInt64, false, false)))
                     return false;
                 return finish_action_receiver_plan(plan, operations, start, start + 3:UInt64, formals, 4:UInt64, false)
             };
@@ -5503,7 +5517,8 @@ export func plan_checked_receiver_body(rows:const ModuleInterfaces in I, publish
     if (plan.emit_operations) {
         for (step in formals .. result) {
             slot <- slot - 1:UInt64;
-            if (!record_receiver_invocation(operations, next, slot, input, result, inputs[slot - formals], slot == formals && action_result)) return false;
+            if (!record_receiver_invocation(operations, next, slot, input, result, 0:UInt64,
+                inputs[slot - formals], slot == formals && action_result)) return false;
             input <- result;
             (next <- next + 1:UInt64):void
         }
