@@ -2,7 +2,7 @@ using "pcl" {
     CustomMessage, Diagnostic, DiagnosticBundle, Expectation, ExpectedItem, Hints, ParseError, ParseOutcome, ParseSession, ParseState,
     ParseRun, SourceBytes, SourceLines, SourcePosition, fresh_run,
     attempt, end_of_input, label, locate_source_position, look_ahead, match_chunk, restore_choice_entry,
-    UnexpectedKind, finish_diagnostics, visit_diagnostics, render_diagnostic, repeat_to_end, sequence, with_recovery,
+    UnexpectedKind, finish_diagnostics, visit_diagnostics, render_diagnostic, repeat_to_end, run_in, sequence, with_recovery,
 };
 using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
 using "./../../../booter/cod/NativeSource.cod" {
@@ -315,24 +315,10 @@ func observed_payload(ref frame:const InlineFrame in N, ref source:const SourceB
     }
 }
 
-proc check_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
-    source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P,
-    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, mode:ManifestCase) -> bool
-    where {const owner G, const owner S, owner P, const owner N} {
-    val payloads_match <- true;
-    repeat_to_end(() => {{
-        val entry <- run.state.offset;
-        with_recovery(
-            () => {{ parse_declaration(inline, alias, selected_route, source, lines, run, issue, frame, reference, route) }},
-            () => {{ recover_declaration(source, lines, run, issue) }},
-            run, issue
-        );
-        if (mode == (CountedPayloads:ManifestCase)) {
-            (payloads_match <- observed_payload(frame, source, entry) && payloads_match):void
-        }
-    }}, source, run, issue);
+proc check_recovery_report(ref run:const ParseSession in P, ref bundle:const DiagnosticBundle in P,
+    ref source:const SourceBytes in S, ref lines:const SourceLines in S, route:const Route in N,
+    mode:ManifestCase, payloads_match:bool) -> bool where {const owner P, const owner S, const owner N} {
     if (run.outcome != (ConsumedSuccess:ParseOutcome) || run.state.offset != source.size) return false;
-    const ref bundle = finish_diagnostics(run, issue);
     val offsets <- check_bundle(bundle, source, lines, mode);
     val registered <- bundle.size;
     if (mode == (Names:ManifestCase)) return registered == 1:UInt64 && offsets == 25:UInt64 && run.state.published == 2:UInt64;
@@ -368,6 +354,45 @@ proc check_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule
         route.target.first == 90:UInt64 && route.target.past == 95:UInt64
 }
 
+proc parse_recovering(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, mode:ManifestCase) -> bool
+    where {const owner G, const owner S, owner P, const owner N} {
+    val payloads_match <- true;
+    repeat_to_end(() => {{
+        val entry <- run.state.offset;
+        with_recovery(
+            () => {{ parse_declaration(inline, alias, selected_route, source, lines, run, issue, frame, reference, route) }},
+            () => {{ recover_declaration(source, lines, run, issue) }},
+            run, issue
+        );
+        if (mode == (CountedPayloads:ManifestCase)) {
+            (payloads_match <- observed_payload(frame, source, entry) && payloads_match):void
+        }
+    }}, source, run, issue);
+    return payloads_match
+}
+
+proc check_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, mode:ManifestCase) -> bool
+    where {const owner G, const owner S, const owner N} {
+    own region scratch:ParseRun <- fresh_run(width);
+    val payloads_match <- true;
+    val passed <- false;
+    run_in(
+        (run, issue) => {{
+            (payloads_match <- parse_recovering(inline, alias, selected_route, source, lines, run, issue,
+                frame, reference, route, mode)):void
+        }},
+        (state, bundle) => {{
+            (passed <- check_recovery_report(state, bundle, source, lines, route, mode, payloads_match)):void
+        }},
+        scratch.session, scratch.issue
+    );
+    return passed
+}
+
 proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64, mode:ManifestCase,
     frame:InlineFrame in N, alias:FrameReference in N, route:Route in N)
     -> bool where {const owner S, const owner N} {
@@ -376,29 +401,31 @@ proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S,
         alias = make ReferenceRule { separator <- 61:UInt8 }
         route = make RouteRule { arrow <- 45:UInt8 }
     };
-    own region run:ParseRun <- fresh_run(width);
-    const ref session = run.session;
-    const ref issue = run.issue;
     if (mode != (Valid:ManifestCase)) {
         if (mode == (Recover:ManifestCase) || mode == (Oversize:ManifestCase) ||
             mode == (LengthAdjacent:ManifestCase) || mode == (LengthSpaced:ManifestCase)) {
-            choose_frame(grammar.frame, grammar.alias, source, lines, session, issue, frame, alias);
+            own region probe:ParseRun <- fresh_run(width);
+            const ref probe_session = probe.session;
+            const ref probe_issue = probe.issue;
+            choose_frame(grammar.frame, grammar.alias, source, lines, probe_session, probe_issue, frame, alias);
             val expected_offset <- case mode of {
                 Oversize -> 22:UInt64;
                 LengthAdjacent -> 16:UInt64;
                 LengthSpaced -> 17:UInt64;
                 _ -> 14:UInt64
             };
-            if (session.outcome != (ConsumedFailure:ParseOutcome) || session.error.offset != expected_offset ||
-                session.state.offset != expected_offset || alias.name.past != 0:UInt64) return false;
-            restore_choice_entry(session, 0:UInt64);
-            if (!check_failed_recovery(grammar.frame, grammar.alias, grammar.route, source, lines, session, issue,
+            if (probe_session.outcome != (ConsumedFailure:ParseOutcome) || probe_session.error.offset != expected_offset ||
+                probe_session.state.offset != expected_offset || alias.name.past != 0:UInt64) return false;
+            restore_choice_entry(probe_session, 0:UInt64);
+            if (!check_failed_recovery(grammar.frame, grammar.alias, grammar.route, source, lines, probe_session, probe_issue,
                 frame, alias, route, mode)) return false;
-            restore_choice_entry(session, 0:UInt64);
         };
-        return check_recovery(grammar.frame, grammar.alias, grammar.route, source, lines, session, issue,
+        return check_recovery(grammar.frame, grammar.alias, grammar.route, source, lines, width,
             frame, alias, route, mode)
     };
+    own region run:ParseRun <- fresh_run(width);
+    const ref session = run.session;
+    const ref issue = run.issue;
     const ref inline_rule = grammar.frame;
     const ref alias_rule = grammar.alias;
     const ref route_rule = grammar.route;

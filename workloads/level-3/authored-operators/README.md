@@ -63,7 +63,7 @@ The numeric grammar supplies space and tab as trivia and disables line comments.
 
 The [hosted driver](IndexedFormulas.cod) checks the baseline and equal-rank vocabularies at both owner widths. It publishes each root after the line terminator accepts and checks the published trees after the parse region closes. It compares the complete unexpected spans and expected sets, including the closing-parenthesis conflict and the missing operand. It checks that rejected declarations leave the draft empty and recovery reaches the next valid indexed line.
 
-The driver composes `pcl.repeat_to_end` with `pcl.with_recovery`. The repetition follows the byte cursor through EOF. The formula grammar owns each declaration, its line recovery and its publication. A blank line reaches the grammar, and an empty file runs no item. The EOF fixture leaves the first root published and recovers a blank line at `[2,3)` and an unfinished right operand at byte 8. Both errors expect only `term`. [CoD driver](IndexedFormulas.cod) · [Megaparsec production](Reference.hs#L141-L145)
+The driver supplies a declaration grammar and diagnostic observer to `pcl.run_in`. The grammar composes `pcl.repeat_to_end` with `pcl.with_recovery`. The repetition follows the byte cursor through EOF. The formula grammar owns each declaration, its line recovery and its publication. A blank line reaches the grammar, and an empty file runs no item. The EOF fixture leaves the first root published and recovers a blank line at `[2,3)` and an unfinished right operand at byte 8. Both errors expect only `term`. [CoD driver](IndexedFormulas.cod) · [Megaparsec production](Reference.hs#L141-L145)
 
 With the source driver prepared as above, run the following from `workloads/level-3/authored-operators`.
 

@@ -64,7 +64,7 @@ The quoted production supplies a closer and a text contribution to `pcl.repeat_u
 
 The reference uses Megaparsec's `Lexer.space` for horizontal space and line comments. The CoD grammar supplies a space/tab predicate and `#` to the shared `pcl` trivia scan. The call span is `[13,22)` before its comment. A comment after a comma leaves LF at byte 90 with only `term` expected. Recovery reaches the declaration at `[91,111)`, whose comment reaches EOF. A comment-only line still requires `cost` at LF 14 and recovery reaches `[15,33)`. [Trivia input](trivia.cost) · [Comment-only input](comment-only.cost)
 
-The CoD source parser uses `pcl.repeat_to_end` for the sequence of declarations. Its item runs the declaration and its LF recovery and records the expected observer results. The indexed line table serves recovery. [CoD source parser](IndexedCosts.cod) · [Megaparsec source parser](Reference.hs#L166-L169)
+The CoD source parser uses `pcl.repeat_to_end` for the sequence of declarations. Its item runs the declaration and its LF recovery and records the expected observer results. The indexed line table serves recovery. The driver creates the session with `fresh_run` and observes the grammar exit and ordered diagnostics through `run_in`. [CoD source parser](IndexedCosts.cod) · [Megaparsec source parser](Reference.hs#L166-L169)
 
 Use the [transfer manifest source-driver setup](../transfer-manifest/README.md) through `chmod +x "$stage/link"` to prepare the archive and linker wrapper. Run the checked booter with that same stage.
 
@@ -76,9 +76,9 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedCosts.cod "$stage/source-driver.a"
 ```
 
-Expect twelve lines containing `1` for the normal ranks, flipped ranks, valid file, recovery file, name-token file, keyword file, both call files, both trivia files and both quoted files. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
+Expect twelve lines containing `1` for the normal ranks, flipped ranks, recovery file, valid file, name-token file, keyword file, both call files, both trivia files and both quoted files. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
 
-On Linux, repeat the hosted run with the movement observer. The valid, call and both quoted cases grow the result region after the run owner closes. Expect two lines reading `result region moved` before the third, seventh, eleventh and twelfth `1`. The readonly visitor checks the trees, nested lists, decoded text and spans at each new backing address. [Movement observer](observe_move.c)
+On Linux, repeat the hosted run with the movement observer. The valid, call and both quoted cases grow the result region after the run owner closes. Expect two lines reading `result region moved` before the fourth, seventh, eleventh and twelfth `1`. The readonly visitor checks the trees, nested lists, decoded text and spans at each new backing address. [Movement observer](observe_move.c)
 
 ```sh
 "$PCL_WORKLOAD_CLANG" -c observe_move.c -o "$stage/observe_move.o"

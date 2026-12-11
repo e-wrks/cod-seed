@@ -12,7 +12,9 @@ The CoD grammar uses the same files. The source driver gives it one readonly rev
 
 The manifest supplies a declaration with recovery to `pcl.repeat_to_end`. The shared operation owns EOF and advances by the cursor. The grammar owns where recovery resumes and what a completed declaration publishes. The final route in the boundary fixture ends at EOF without LF. [CoD driver](IndexedManifest.cod) · [Megaparsec production](Reference.hs#L116-L120)
 
-After skipping a malformed declaration, the recovery callback registers its original diagnostic with `pcl.register_diagnostic`. The driver uses `pcl.finish_diagnostics` and `pcl.visit_diagnostics` after parsing to check and render the ordered bundle against the indexed source. An empty bundle is a clean run. The result region still holds the completed route after the run region closes.
+After skipping a malformed declaration, the recovery callback registers its original diagnostic with `pcl.register_diagnostic`. The driver opens a fresh run region with `fresh_run` and supplies the grammar and completion observer to `run_in`. The observer uses `visit_diagnostics` to check and render the ordered bundle against the indexed source. The recovered manifest reaches EOF with a successful grammar exit and four errors in its report. A clean run has an empty bundle. The result region still holds the completed route after the run region closes.
+
+[CheckRunCompletion.cod](CheckRunCompletion.cod) checks a normal terminal failure, a subsequent clean run, and departures from the grammar and the completion observer. It prints `2`, `1`, `3` and `4` at each width. The public runner calls the observer once after a normal grammar exit, and a grammar departure skips the observer.
 
 [CheckDiagnosticHistory.cod](CheckDiagnosticHistory.cod) exercises registration from two working diagnostics, rollback on failed attempts and successful lookahead, choice and failed recovery, and terminal-first ordering at equal offsets. Check it with `--check-declarations` and `--run`. It prints eight lines containing `1`, four observations at each owner width.
 
