@@ -4,8 +4,17 @@ set -euo pipefail
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 booter=$(realpath -- "${1:?usage: check-view-declarations.sh /path/to/cod-booter}")
 stage=$(mktemp -d "${TMPDIR:-/tmp}/cod-view-declarations.XXXXXXXX")
-trap 'rm -f -- "$stage/Rejected.cod"; rmdir -- "$stage"' EXIT
+trap 'rm -f -- "$stage/Accepted.cod" "$stage/Rejected.cod"; rmdir -- "$stage"' EXIT
 export TMPDIR="$stage"
+
+check_accepted() {
+    local written=$1
+    local width
+    printf '%s\n' "$written" >"$stage/Accepted.cod"
+    for width in 32 64; do
+        "$booter" --ptr-bits "$width" --check-declarations "$stage/Accepted.cod"
+    done
+}
 
 check_rejected() {
     local written=$1
@@ -52,12 +61,52 @@ roles='where {const owner A, const owner B}'
 ordered='{ offset_value -> offset, right -> right, left -> left }'
 valid_factory="$view
 $factory -> Cursor[A, String, B] $roles { val offset_value <- 0:UInt64; return $ordered }"
-check_rejected "$valid_factory" 'lexical record is outside the supported compiler profile'
+check_accepted "$valid_factory"
 check_rejected "$valid_factory" 'lexical record is outside the supported compiler profile' --run
-check_rejected "$view
+check_accepted "$view
 func shared(text:const String in A) -> Cursor[A, String, A] where {const owner A} {
     return { 0:UInt64 -> offset, text -> right, text -> left }
-}" 'lexical record is outside the supported compiler profile'
+}"
+check_accepted "$view
+func cursor(left:const CString in A, right:const String in B) -> Cursor[A, String, B] $roles {
+    return { 0:UInt64 -> offset, right -> right, left -> left }
+}"
+nullable_view='view Cursor[owner O] { const ptr source:const UInt64 in O }'
+check_accepted "$nullable_view
+func cursor(source:const UInt64 in O) -> Cursor[O] where {const owner O} {
+    return { null in O -> source }
+}"
+check_rejected "$nullable_view
+func cursor(left:const UInt64 in A, right:const UInt64 in B) -> Cursor[A] $roles {
+    return { null in B -> source }
+}" 'operand checking failed (code 5)'
+check_rejected "$view
+$factory -> Cursor[A, String, B] $roles {
+    return { 0:UInt64 -> offset, left -> right, right -> left }
+}" 'operand checking failed (code 5)'
+check_rejected "$view
+$factory -> Cursor[A, String, B] $roles { val offset_value <- false; return $ordered }" 'operand checking failed (code 2)'
+check_rejected "$view
+$factory -> Cursor[A, UInt64, B] $roles {
+    return { 0:UInt64 -> offset, right -> right, left -> left }
+}" 'operand checking failed (code 2)'
+check_rejected "$view
+$factory -> Cursor[A, String, B] $roles {
+    return { 0:UInt64 -> offset, right -> right, null in A -> left }
+}" 'operand checking failed (code 2)'
+writable_view='view Cursor[owner O] { ref source:UInt64 in O }'
+check_accepted "$writable_view
+func cursor(ref value:UInt64 in O) -> Cursor[O] where {owner O} {
+    return { value -> source }
+}"
+check_rejected "$writable_view
+func cursor(value:const UInt64 in O) -> Cursor[O] where {const owner O} {
+    return { value -> source }
+}" 'operand checking failed (code 7)'
+check_rejected "$view
+$factory -> Cursor[A, String, B] $roles { return 0:UInt64 }" 'operand checking failed (code 10)'
+check_rejected "$view
+$factory -> Cursor[A, String, B] $roles { val offset_value <- 0:UInt64 }" 'operand checking failed (code 10)'
 check_rejected "$view
 $factory -> Cursor[A, String] $roles { return $ordered }" 'wrong number of generic type arguments'
 check_rejected "$view
@@ -96,4 +145,4 @@ proc read(left:const String in A, right:const String in B) -> void $roles {
 }" 'name binding failed (code 1)'
 check_rejected 'func inspect(view it:const UInt64) -> UInt64 { return 7:UInt64 }' 'this binding requires a lexical record type'
 check_rejected 'func inspect() -> void { view it:UInt64 := 7:UInt64; return }' 'this binding requires a lexical record type'
-printf 'Lexical record declarations and result labels checked\n'
+printf 'Lexical record declarations, result labels and operands checked\n'
