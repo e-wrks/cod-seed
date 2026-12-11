@@ -10,4 +10,6 @@ An observer or helper stays with the source it serves. A hosted command starts a
 
 Run `bash workloads/level-2/booter-cli/check.sh build/checked/bin/cod-booter` to check option parsing and hosted argument forwarding through the normal booter entry point.
 
+The [lexical-record reader workload](level-2/booter-cli/CheckViewSyntax.cod) checks the written owner order and component qualifiers at both owner widths. Run it with `cod-booter --run`. It prints `1` twice.
+
 Develop the parser-combinator library in this repository, starting from the [stored expression rule](level-3/stored-expression-rule/README.md). The production compiler will build on the workload after its library behavior has been exercised here.

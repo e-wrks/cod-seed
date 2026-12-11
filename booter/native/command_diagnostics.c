@@ -88,6 +88,7 @@ static const char *unsupported_source_form(uint32_t code) {
     case 161: return "checking a generic constructor body";
     case 165: return "generic constructor placement";
     case 237: return "private workspace limit outside the sole region maximum";
+    case 243: return "lexical record";
     case 248: return "validating a published DBMR against its expected schema";
     default: return NULL;
     }

@@ -6,7 +6,7 @@ using "./Lexer.cod" {
     own_word, quoted_text, multiline_text, identifier, using_word, as_word, symbol_word, symbol_name,
     from_word, proc_word, func_word, ref_word, ptr_word, where_word, const_word, in_word, catch_word,
     data_word, array_word, export_word, handle_word, c_linkage, enum_word,
-    import_word, type_word, region_word, default_word, mixin_word, var_word, val_word, valid_module_path,
+    import_word, type_word, region_word, view_word, default_word, mixin_word, var_word, val_word, valid_module_path,
         invalid_module_path_escape, integer_literal, punctuation, operator_past, source_spelling_is,
 };
 using "./ExpressionParser.cod" {
@@ -20,10 +20,10 @@ using "./ParserInput.cod" {
     action_operator_rank,
     expected_c_linkage,
     closing_token, recover_syntax, recover_syntax_until, seed_lexical_reports, parse_type_parameters, parse_product_parameters,
-    parse_named_type, append_type_item, starts_postpon,
+    parse_named_type, parse_view_parameters, parse_binding_name, append_type_item, starts_postpon,
 };
 using "./CallableSyntax.cod" {
-    expected_owner_clause, parse_constraints, parse_parameter, parse_procedure_symbol_type
+    expected_owner_clause, parse_constraints, parse_parameter, ParameterPrefix, finish_parameter, parse_procedure_symbol_type
 };
 using "./ParserStorage.cod" {
     AstRow, Tokens, ExprNodes, NodeId, SourceSpan, InfixDirection, len as token_len, no_node, syntax_first, syntax_past, ModuleSelectionMode,
@@ -33,13 +33,13 @@ using "./ParserStorage.cod" AstSlot { Vacant, Occupied };
 using "./ParserStorage.cod" SyntaxRole { ModuleItemRole, ModuleSelectionItemRole };
 using "./ParserStorage.cod" ExprPayload {
     CallableDefinition, GroupedModuleMethods, CEntryDefinition, ModulePathSyntax, ModuleSelection, AllMembers, ChosenMembers, ChosenMember,
-    HandleType, NominalParent, RecordDefinition, GenericRecordDefinition, AbstractType, GenericAbstractType, TypeSynonym, ScalarBrand,
+    HandleType, NominalParent, RecordDefinition, GenericRecordDefinition, LexicalRecordDefinition, AbstractType, GenericAbstractType, TypeSynonym, ScalarBrand,
     HandleSymbol, ValueSymbol, ReferenceSymbol, Publication,
     ArrayDefinition, GenericArrayDefinition, EnumMember, EnumDefinition, SumDefinition, GenericSumDefinition, SumArm, RegionDefinition,
     BulkModuleSelection, DefaultPublicSet, DefaultMark, NumericDefaults, CompilerDefault, InfixDeclaration,
 };
 using "./ParserStorage.cod" FormalSyntax { OrdinaryFormal };
-using "./ParserStorage.cod" FormalMode { ValueFormal, HandleFormal, RetainedHandleFormal };
+using "./ParserStorage.cod" FormalMode { ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal, HandleFormal, RetainedHandleFormal };
 using "./ParserStorage.cod" BindingSyntax { TypedBinding };
 using "./ParserStorage.cod" SignatureSyntax { OwnerSignatureClause };
 using "./ParserStorage.cod" NodeLink { NoLink, LinkTo };
@@ -331,10 +331,51 @@ func skip_member_doclet(tokens:const Tokens in T, result:ParseResult in R, past:
     };
 }
 
+enum RecordFields:UInt8 { StoredFields, NativeFields, ViewFields }
+
+func parse_view_component(source:const SourceBytes in S, tokens:const Tokens in T,
+    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, previous:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    val start <- result.next;
+    val fixed <- start < past && const_word(source, tokens[start]);
+    if (fixed) { (result.next <- start + 1:UInt64):void };
+    val marker <- result.next;
+    if (marker >= past) { result.diagnostic <- expected_record_fields(); return false };
+    val mode <- if (val_word(source, tokens[marker])) { ExplicitValueFormal } else {
+        if (ref_word(source, tokens[marker])) { ReferenceFormal } else {
+            if (ptr_word(source, tokens[marker])) { PointerFormal } else { ValueFormal }
+        }
+    };
+    if (mode == ValueFormal) { result.diagnostic <- expected_record_fields(); return false };
+    result.next <- marker + 1:UInt64;
+    if (!parse_binding_name(source, tokens, nodes, result, past, true, true, true)) return false;
+    val component <- result.root;
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    if (inspect_binding(nodes, result.revision, result.used, component, binding) != TypedBinding) {
+        result.diagnostic <- expected_type();
+        return false
+    };
+    if (mode != ExplicitValueFormal && binding.owner_name == no_node()) {
+        result.diagnostic <- expected_owner_clause();
+        return false
+    };
+    if (mode == ExplicitValueFormal && binding.owner_name != no_node()) {
+        result.diagnostic <- expected_record_fields();
+        return false
+    };
+    const ref prefix = make ParameterPrefix {
+        binding <- component; first <- tokens[start].first; past <- syntax_past(nodes, result.used, component); mode <- mode;
+        binding_const <- fixed; field <- true; raw_target <- false; variadic_at <- no_node()
+    };
+    return finish_parameter(nodes, result, prefix, previous, no_node())
+}
+
 # A record links its fields in source order through the preceding field.
 func parse_record_fields(source:const SourceBytes in S, tokens:const Tokens in T,
                          nodes:ExprNodes in A, result:ParseResult in R,
-                         past:UInt64, native:bool) -> UInt64
+                         past:UInt64, form:RecordFields) -> UInt64
     where {const owner S, const owner T, owner A, owner R} {
     if (punct_at(source, tokens, result.next, past) != LEFT_BRACE) {
         result.diagnostic <- expected_record_fields();
@@ -349,7 +390,7 @@ func parse_record_fields(source:const SourceBytes in S, tokens:const Tokens in T
     val delimiter <- 0:UInt8;
     for (unused in result.next .. past) {
         if (punct_at(source, tokens, result.next, past) == RIGHT_BRACE) {
-            if (native && last == no_node()) {
+            if (form == (NativeFields:RecordFields) && last == no_node()) {
                 result.diagnostic <- expected_record_fields();
                 return no_node();
             } else {};
@@ -357,14 +398,18 @@ func parse_record_fields(source:const SourceBytes in S, tokens:const Tokens in T
             return last;
         } else {};
         skip_member_doclet(tokens, result, past);
-        if (!parse_parameter(source, tokens, nodes, result, past, last, true)) return no_node();
+        if (form == (ViewFields:RecordFields)) {
+            if (!parse_view_component(source, tokens, nodes, result, past, last)) return no_node()
+        } else {
+            if (!parse_parameter(source, tokens, nodes, result, past, last, true)) return no_node();
+            if (inspect_formal(nodes, result.revision, result.used, result.root, formal) != OrdinaryFormal ||
+                inspect_binding(nodes, result.revision, result.used, formal.binding, binding) != TypedBinding ||
+                formal.mode == HandleFormal || formal.mode == RetainedHandleFormal || binding.owner_name != no_node()) {
+                result.diagnostic <- expected_record_fields();
+                return no_node()
+            }
+        };
         last <- result.root;
-        if (inspect_formal(nodes, result.revision, result.used, last, formal) != OrdinaryFormal ||
-            inspect_binding(nodes, result.revision, result.used, formal.binding, binding) != TypedBinding ||
-            formal.mode == HandleFormal || formal.mode == RetainedHandleFormal || binding.owner_name != no_node()) {
-            result.diagnostic <- expected_record_fields();
-            return no_node();
-        } else {};
         delimiter <- punct_at(source, tokens, result.next, past);
         if (delimiter == RIGHT_BRACE) { result.next <- result.next + 1:UInt64; return last; } else {};
         if (delimiter != COMMA) { result.diagnostic <- expected_record_fields(); return no_node(); } else {};
@@ -381,7 +426,7 @@ func parse_sum_arm(source:const SourceBytes in S, tokens:const Tokens in T,
     if (!parse_module_name(source, tokens, nodes, result, past)) return false;
     val name <- result.root;
     val first <- syntax_first(nodes, result.used, name);
-    val fields <- parse_record_fields(source, tokens, nodes, result, past, false);
+    val fields <- parse_record_fields(source, tokens, nodes, result, past, StoredFields:RecordFields);
     if (result.diagnostic != 0:UInt8) return false;
     ref preceding = make NoLink {};
     if (previous != no_node()) {
@@ -481,7 +526,7 @@ func parse_region_definition(source:const SourceBytes in S, tokens:const Tokens 
     result.next <- result.next + 1:UInt64;
     if (!parse_module_name(source, tokens, nodes, result, past)) return;
     val name <- result.root;
-    val fields <- parse_record_fields(source, tokens, nodes, result, past, false);
+    val fields <- parse_record_fields(source, tokens, nodes, result, past, StoredFields:RecordFields);
     if (result.diagnostic != 0:UInt8) return;
     ref entries = make NoLink {};
     if (fields != no_node()) {
@@ -492,6 +537,32 @@ func parse_region_definition(source:const SourceBytes in S, tokens:const Tokens 
         name <- make NodeId { revision <- result.revision; index <- name; };
         fields <- entries;
     });
+}
+
+func parse_view_definition(source:const SourceBytes in S, tokens:const Tokens in T,
+    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
+    where {const owner S, const owner T, owner A, owner R} {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    if (!parse_module_name(source, tokens, nodes, result, past)) return;
+    val name <- result.root;
+    ref parameters = make NoLink {};
+    if (punct_at(source, tokens, result.next, past) == LEFT_BRACKET) {
+        if (!parse_view_parameters(source, tokens, nodes, result, past)) return;
+        parameters = make LinkTo { node <- make NodeId { revision <- result.revision; index <- result.root } };
+        {}
+    };
+    val fields <- parse_record_fields(source, tokens, nodes, result, past, ViewFields:RecordFields);
+    if (result.diagnostic != 0:UInt8) return;
+    ref entries = make NoLink {};
+    if (fields != no_node()) {
+        entries = make LinkTo { node <- make NodeId { revision <- result.revision; index <- fields } };
+        {}
+    };
+    append_syntax_node(nodes, result, first, tokens[result.next - 1:UInt64].past, make LexicalRecordDefinition {
+        name <- make NodeId { revision <- result.revision; index <- name };
+        parameters <- parameters; fields <- entries
+    })
 }
 
 func parse_nominal_type(source:const SourceBytes in S, tokens:const Tokens in T,
@@ -596,7 +667,8 @@ func parse_nominal_type(source:const SourceBytes in S, tokens:const Tokens in T,
             if (generic) { parameters } else { no_node() });
         return;
     };
-    val fields <- parse_record_fields(source, tokens, nodes, result, past, native);
+    val fields <- parse_record_fields(source, tokens, nodes, result, past,
+        if (native) { NativeFields:RecordFields } else { StoredFields:RecordFields });
     if (result.diagnostic != 0:UInt8) return;
     ref entries = make NoLink {};
     if (fields != no_node()) {
@@ -921,6 +993,10 @@ func parse_module_form(source:const SourceBytes in S, tokens:const Tokens in T,
         parse_region_definition(source, tokens, nodes, result, past);
         return;
     };
+    if (named_declaration && view_word(source, tokens[at])) {
+        parse_view_definition(source, tokens, nodes, result, past);
+        return
+    };
     if (data_definition_head(source, tokens, at, past) || (type_word(source, tokens[at]) && named_declaration)) {
         parse_nominal_type(source, tokens, nodes, result, past);
         return;
@@ -952,7 +1028,8 @@ func named_definition_head(source:const SourceBytes in S, tokens:const Tokens in
         ((func_word(source, tokens[at]) || proc_word(source, tokens[at])) &&
             !callable_local_head(source, tokens, at, past)) ||
         data_definition_head(source, tokens, at, past) ||
-        ((type_word(source, tokens[at]) || array_word(source, tokens[at]) || enum_word(source, tokens[at])) && next_kind == identifier());
+        ((type_word(source, tokens[at]) || array_word(source, tokens[at]) || enum_word(source, tokens[at]) ||
+          view_word(source, tokens[at])) && next_kind == identifier());
 }
 
 func module_doclet_target(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64) -> bool
@@ -1293,7 +1370,8 @@ func parse_module_item(source:const SourceBytes in S, tokens:const Tokens in T,
     } else {
         val braced_type <- definition_start + 1:UInt64 < result.next &&
             punct_at(source, tokens, result.next - 1:UInt64, past) == RIGHT_BRACE &&
-            (((enum_word(source, tokens[definition_start]) || region_word(source, tokens[definition_start])) &&
+            (((enum_word(source, tokens[definition_start]) || region_word(source, tokens[definition_start]) ||
+               view_word(source, tokens[definition_start])) &&
               tokens[definition_start + 1:UInt64].kind == identifier()) ||
              data_definition_head(source, tokens, definition_start, past));
         val starts_marks <- result.next < past && default_word(source, tokens[result.next]) &&
