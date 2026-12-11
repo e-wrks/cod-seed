@@ -1367,6 +1367,9 @@ class BodyExtraction {
   void require_callable_body(size_t method_id, const Location &at, bool allow_omitted_void) const {
     const auto &method = this->method(method_id);
     const auto &source = *method.source;
+    if ((method.result.type && method.result.type->kind == Type::lexical_record) ||
+        std::ranges::any_of(method.parameters, [](const Type &type) { return type.kind == Type::lexical_record; }))
+      implementation_gap(at, "lexical record delivery or borrowing");
     const bool eager = fixed_eager_method(declarations_.declarations_, method);
     expect(source.body && !source.implicit_scope && !source.supplied_scope && !source.supplied_group &&
            !source.case_scan_scope && !source.symbolic &&
@@ -2431,8 +2434,8 @@ class BodyExtraction {
     }
 
     const CheckedFamily *text_member(Type::Kind receiver, const std::string &name) const {
-      const auto &views = names().text_members;
-      if (const auto view = views.find(receiver); view != views.end()) {
+      const auto &views = names().receiver_members;
+      if (const auto view = views.find({receiver, 0}); view != views.end()) {
         if (const auto found = view->second.find(name); found != view->second.end())
           return &declarations().families.at(found->second);
       }
@@ -12889,6 +12892,9 @@ class BodyExtraction {
       case Kind::make_exception:
         expect(discard_iteration_result, expr.at, "seed needs an owning or discarded exception destination");
         return exception_construction(expr);
+      case Kind::labelled_result:
+      case Kind::view_binding:
+        implementation_gap(expr.at, "lexical record delivery or borrowing");
       case Kind::make_object: return make(expr);
       case Kind::init_reserved: return init_fitted(expr);
       case Kind::region_binding: return bind_region(expr);

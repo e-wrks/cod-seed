@@ -48,9 +48,10 @@ class ModuleBinder {
   }
 
   struct ModuleNames {
-    using TextMembers = std::map<std::string, size_t>;
+    using ReceiverType = std::pair<Type::Kind, size_t>;
+    using ReceiverMembers = std::map<std::string, size_t>;
     std::map<std::string, size_t> callables;
-    std::map<Type::Kind, TextMembers> text_members, public_text_members;
+    std::map<ReceiverType, ReceiverMembers> receiver_members, public_receiver_members;
     std::map<std::string, size_t> native_operations;
     std::map<std::string, cod_lang_export_kind> intrinsic_operations;
     std::map<std::string, HostedSelection> host_selections;
@@ -86,7 +87,7 @@ class ModuleBinder {
       std::optional<size_t> native_operation = {};
       SumInitializers sum_initializers = {};
       std::set<size_t> generic_sum_initializers = {};
-      TextMembers text_members = {};
+      ReceiverMembers receiver_members = {};
       bool operator==(const Resource &) const = default;
     };
     struct SelectedMember {
@@ -209,6 +210,46 @@ class ModuleBinder {
 
   static bool caller_bindings(const CheckedMethod &method) {
     return method.operation == "<=>";
+  }
+
+  static bool named_receiver_type(const Type &type) {
+    return text_type(type) || type.kind == Type::lexical_record;
+  }
+
+  Type bind_view_type(const Type &name, Type view, const CheckedMethod &method, const Location &at) const {
+    const auto &shape = program_.views.at(view.identity);
+    const auto &definition = *shape.source;
+    const auto &positions = definition.view_owner_positions;
+    if (name.parameters.size() != definition.type_parameters.size() + positions.size())
+      fail(at, "wrong number of type and owner arguments for lexical record '" + name.name + "'");
+    const auto &owners = method.input_owners();
+    size_t next_owner = 0;
+    for (size_t ordinal = 0; ordinal < name.parameters.size(); ++ordinal) {
+      const auto &argument = name.parameters[ordinal];
+      if (next_owner < positions.size() && ordinal == positions[next_owner]) {
+        const auto owner = std::ranges::find(owners, argument.name, &OwnerParameter::name);
+        if (argument.kind != Type::named || argument.target || !argument.parameters.empty() ||
+            argument.element_mode != ElementMode::unspecified || owner == owners.end())
+          fail(at, "lexical record '" + name.name + "' requires an in-scope owner at argument " +
+              std::to_string(ordinal + 1));
+        view.owners.push_back(static_cast<size_t>(owner - owners.begin()));
+        ++next_owner;
+      } else {
+        auto type = resolve_type(argument, &method);
+        if ((type.kind == Type::named && !binder(method, type)) || type.element_mode != ElementMode::unspecified)
+          fail(at, "lexical record '" + name.name + "' requires a type at argument " + std::to_string(ordinal + 1));
+        view.parameters.push_back(std::move(type));
+      }
+    }
+    for (const auto &component : shape.components) {
+      if (component.type.kind != Type::parameter) continue;
+      const auto &actual = view.parameters.at(component.type.identity);
+      if (actual.kind == Type::lexical_record)
+        fail(at, "a lexical record is not a component payload or target");
+      if (!component.owner && !binder(method, actual) && !nominal_application(actual) && !program_.bits_payload(actual))
+        fail(at, "value component '" + component.source->name + "' needs a fixed-size bits argument");
+    }
+    return view;
   }
 
   Type resolve_type(Type type, const CheckedMethod *method = nullptr) const {
@@ -695,8 +736,8 @@ class ModuleBinder {
     return importing ? import_family(combined, at) : combined;
   }
 
-  void select_text_members(ModuleNames::TextMembers &selected, const ModuleNames::TextMembers &incoming,
-                           const Location &at) const {
+  void select_receiver_members(ModuleNames::ReceiverMembers &selected, const ModuleNames::ReceiverMembers &incoming,
+                               const Location &at) const {
     for (const auto &[name, family] : incoming) {
       const auto [previous, inserted] = selected.emplace(name, family);
       if (!inserted && previous->second != family) {
@@ -708,18 +749,20 @@ class ModuleBinder {
     }
   }
 
-  void register_text_member(CheckedMethod method) {
+  void register_named_receiver(CheckedMethod method) {
     const auto &source = *method.source;
     if (source.kind != Form::Kind::function || !source.body || !method.result.type ||
-        method.parameters.size() != 1 || !text_type(method.parameters.front()) ||
-        !source.parameters.front().read_only || !method.type_parameters.empty() ||
-        source.owner_parameters.size() != 1 || !source.owner_parameters.front().read_only)
-      implementation_gap(source.at, "named receiver method outside a niladic readonly text function");
-    const auto type = method.parameters.front().kind;
+        method.parameters.size() != 1 || !named_receiver_type(method.parameters.front()) || !method.type_parameters.empty())
+      implementation_gap(source.at, "named receiver method outside a niladic text or lexical record function");
+    const auto &receiver = method.parameters.front();
+    if (text_type(receiver) && (!source.parameters.front().read_only || source.owner_parameters.size() != 1 ||
+        !source.owner_parameters.front().read_only))
+      implementation_gap(source.at, "a named text method needs a readonly receiver under a readonly owner");
+    const ModuleNames::ReceiverType type{receiver.kind, receiver.identity};
     const auto family = register_family({}, source.at, {});
-    const ModuleNames::TextMembers member{{source.name, family}};
-    select_text_members(module_names().text_members[type], member, source.at);
-    if (source.exporting) select_text_members(module_names().public_text_members[type], member, source.at);
+    const ModuleNames::ReceiverMembers member{{source.name, family}};
+    select_receiver_members(module_names().receiver_members[type], member, source.at);
+    if (source.exporting) select_receiver_members(module_names().public_receiver_members[type], member, source.at);
     method.family = family;
     method.definition = program_.methods.size();
     program_.families[family].methods.push_back(method.definition);
@@ -733,8 +776,8 @@ class ModuleBinder {
       using Kind = ModuleNames::Resource::Kind;
       auto &previous = published->second;
       if (previous.kind == Kind::type && resource.kind == Kind::type &&
-          previous.type == resource.type && text_type(resource.type)) {
-        select_text_members(previous.text_members, resource.text_members, at);
+          previous.type == resource.type && named_receiver_type(resource.type)) {
+        select_receiver_members(previous.receiver_members, resource.receiver_members, at);
       } else if (reexporting && previous.kind == Kind::callable && resource.kind == Kind::callable) {
         previous.family = compose_callable_view(*previous.family, *resource.family, false, name, at);
       } else {
@@ -891,9 +934,10 @@ class ModuleBinder {
     } else if (resource.kind == Resource::Kind::type) {
       const auto [alias, inserted] = module_names().types.emplace(local, resource.type);
       if (!inserted && alias->second != resource.type) fail(form.at, "conflicting type alias '" + local + "'");
-      if (!resource.text_members.empty()) {
-        select_text_members(module_names().text_members[resource.type.kind], resource.text_members, form.at);
-        select_text_members(module_names().public_text_members[resource.type.kind], resource.text_members, form.at);
+      if (!resource.receiver_members.empty()) {
+        const ModuleNames::ReceiverType type{resource.type.kind, resource.type.identity};
+        select_receiver_members(module_names().receiver_members[type], resource.receiver_members, form.at);
+        select_receiver_members(module_names().public_receiver_members[type], resource.receiver_members, form.at);
       }
     } else {
       if (importing) resource.family = import_family(*resource.family, form.at);
@@ -1011,10 +1055,10 @@ class ModuleBinder {
         if (form->symbolic) fail(form->at, "unknown exported symbol '" + form->name + "'");
         fail(form->at, "unknown exported resource '" + form->name + "'");
       }
-      if (resource->kind == Resource::Kind::type && text_type(resource->type)) {
-        const auto &views = module_names().public_text_members;
-        if (const auto members = views.find(resource->type.kind); members != views.end())
-          resource->text_members = members->second;
+      if (resource->kind == Resource::Kind::type && named_receiver_type(resource->type)) {
+        const auto &views = module_names().public_receiver_members;
+        if (const auto members = views.find({resource->type.kind, resource->type.identity}); members != views.end())
+          resource->receiver_members = members->second;
       }
       if (form->resource_nature && publication_nature(*resource) != form->resource_nature)
         fail(form->at, "symbolic resource kind does not match its definition");
@@ -1509,6 +1553,29 @@ class ModuleBinder {
     return valid;
   }
 
+  void bind_view_components(CheckedView &shape) const {
+    const auto &definition = *shape.source;
+    std::set<std::string> names;
+    std::vector<CheckedView::Component> components;
+    for (const auto &field : definition.parameters) {
+      if (!names.insert(field.name).second) fail(field.at, "duplicate lexical record component '" + field.name + "'");
+      auto type = nominal_recipe_type(field.type, definition, field.at);
+      if (type.kind == Type::lexical_record)
+        fail(field.at, "a lexical record is not a component payload or target");
+      if (field.declaration_kind == "val") {
+        if (type.kind != Type::parameter && !nominal_application(type) && !program_.bits_payload(type))
+          fail(field.at, "a lexical record value component needs fixed-size bits");
+        components.push_back({&field, std::move(type), {}});
+      } else {
+        const auto &owners = definition.owner_parameters;
+        const auto role = std::ranges::find(owners, field.owner, &OwnerParameter::name);
+        if (role == owners.end()) fail(field.at, "unknown lexical record owner role '" + field.owner + "'");
+        components.push_back({&field, std::move(type), static_cast<size_t>(role - owners.begin())});
+      }
+    }
+    shape.components = std::move(components);
+  }
+
   bool register_nominal_types(const SourceModule &source, CompilationDiagnostics *diagnostics) {
     synonym_targets_ = complete_type_synonym_targets(source);
     const auto &synonyms = synonym_targets_;
@@ -1532,11 +1599,19 @@ class ModuleBinder {
     const auto first_array_template = program_.array_templates.size();
     const auto first_array = program_.arrays.size();
     const auto first_sum = program_.sums.size();
+    const auto first_view = program_.views.size();
     for (const auto &form : source.forms()) {
       if (form->placement_owner && (form->kind != Form::Kind::data || form->c_data))
         implementation_gap(form->placement_owner->at, "structural owner requirements outside CoD product data");
       if (form->kind == Form::Kind::sum_data) {
         register_sum_type(*form);
+        continue;
+      }
+      if (form->kind == Form::Kind::lexical_record) {
+        const Type type{Type::lexical_record, form->name, program_.views.size()};
+        if (!module_names().types.emplace(form->name, type).second)
+          fail(form->at, "duplicate type binding '" + form->name + "'");
+        program_.views.push_back({form.get(), {}});
         continue;
       }
       const bool product = form->kind == Form::Kind::data;
@@ -1677,6 +1752,10 @@ class ModuleBinder {
       else valid = false;
     }
     valid &= complete_array_member_layouts(program_, end_array, unavailable, diagnostics);
+    for (size_t id = first_view; id < program_.views.size(); ++id) {
+      valid &= check_schema_part(diagnostics, [&] { bind_view_components(program_.views[id]); });
+      if (diagnostics && !diagnostics->complete()) return false;
+    }
     if (valid) nominal_layouts_.publish(members);
     return valid;
   }
@@ -2037,6 +2116,7 @@ class ModuleBinder {
       }
       if (form->kind == Form::Kind::expression || form->kind == Form::Kind::export_resource ||
           form->kind == Form::Kind::default_exports || form->kind == Form::Kind::data || form->kind == Form::Kind::sum_data || form->kind == Form::Kind::abstract_type ||
+          form->kind == Form::Kind::lexical_record ||
           form->kind == Form::Kind::type_synonym || form->kind == Form::Kind::native_handle_type ||
           form->kind == Form::Kind::numeric_brand || form->kind == Form::Kind::opaque_brand ||
           form->kind == Form::Kind::region_definition || form->kind == Form::Kind::array ||
@@ -2212,6 +2292,11 @@ class ModuleBinder {
         prepared.type_bounds.emplace_back(ordinal, std::move(bound));
       }
       const auto resolve_signature = [&](const Type &type, const Location &at) {
+        if (type.kind == Type::named && !type.target && !binder(prepared, type)) {
+          const auto selected = module_names().types.find(type.name);
+          if (selected != module_names().types.end() && selected->second.kind == Type::lexical_record)
+            return bind_view_type(type, selected->second, prepared, at);
+        }
         auto resolved = resolve_type(type, &prepared);
         if (!prepared.type_parameters.empty() || !nominal_application(resolved)) return resolved;
         resolved.name = type.name;
@@ -2302,6 +2387,10 @@ class ModuleBinder {
           (prepared.result.mode != ResultMode::borrowed_ref || !prepared.result.read_only))
         fail(form->at, "text results require a readonly, non-null owner-qualified reference");
       const bool ordinary_value_call = operation.empty() || eager_operation(operation) || indexed_operation;
+      const bool view_result = prepared.result.type && prepared.result.type->kind == Type::lexical_record;
+      if (view_result && (!form->result_kind.empty() || prepared.result.borrowed() || form->result_const ||
+          form->c_linkage || form->symbolic || !operation.empty() || here || constructor))
+        fail(form->at, "return a lexical record by its nominal type in an ordinary callable");
       const bool direct_aggregate = prepared.result.type && inline_aggregate_type(*prepared.result.type) &&
           !form->c_linkage &&
           !form->implicit_scope && ordinary_value_call && !constructor && form->type_parameters.empty();
@@ -2319,13 +2408,13 @@ class ModuleBinder {
       if (form->result_kind == "val" && prepared.result.type && !scalar_type(*prepared.result.type) &&
           !aggregate_value_result && !generic_value_result)
         implementation_gap(form->at, "explicit val result without an admitted value type");
-      if (prepared.result.type && !prepared.result.borrowed() && !prepared.result.owns_region() &&
+      if (prepared.result.type && !view_result && !prepared.result.borrowed() && !prepared.result.owns_region() &&
           !prepared.result.owns_exception() && !aggregate_value_result && !generic_value_result &&
           *prepared.result.type != Type::void_type && *prepared.result.type != Type::never &&
           prepared.result.type->kind != Type::procedure && !scalar_type(*prepared.result.type)) {
         if (!form->result_const) implementation_gap(form->at, "default result mode for non-scalar or generic types");
       }
-      if (prepared.result.type && !handle_result && !prepared.result.owns_region() &&
+      if (prepared.result.type && !view_result && !handle_result && !prepared.result.owns_region() &&
           !prepared.result.owns_exception() && !aggregate_value_result && !aggregate_borrowed_result && !generic_value_result)
         signature_type(prepared, *prepared.result.type, form->at, true, prepared.result.borrowed());
       if (prepared.result.type) require_ordinary_callable_type(*prepared.result.type, form->at);
@@ -2435,6 +2524,12 @@ class ModuleBinder {
         }
         prepared.parameters.push_back(resolve_signature(parameter.type, parameter.at));
         require_ordinary_callable_type(prepared.parameters.back(), parameter.at);
+        if (parameter.declaration_kind == "view" || prepared.parameters.back().kind == Type::lexical_record) {
+          if (parameter.declaration_kind != "view" || prepared.parameters.back().kind != Type::lexical_record ||
+              !parameter.owner.empty() || parameter.variadic || form->c_linkage || form->symbolic || constructor)
+            fail(parameter.at, "a lexical record input requires a view formal and owner arguments in its type");
+          continue;
+        }
         if (constructor) {
           const auto &argument = prepared.parameters.back();
           const bool independent = mode == ArgumentMode::value && scalar_type(argument) && parameter.owner.empty();
@@ -2454,6 +2549,18 @@ class ModuleBinder {
             ((nominal_application(input) && input.kind != Type::array_application && !form->symbolic) ||
              (inline_aggregate_type(input) && program_.bits_payload(input)));
         if (!aggregate_value) signature_type(prepared, input, parameter.at, false, mode != ArgumentMode::value);
+      }
+      if (view_result) {
+        for (const auto role : prepared.result.type->owners) {
+          const auto &name = prepared.input_owners().at(role).name;
+          bool established = false;
+          for (size_t i = 0; i < prepared.parameters.size(); ++i) {
+            const auto &owners = prepared.parameters[i].owners;
+            established |= prepared.input_parameters()[i].owner == name ||
+                (prepared.parameters[i].kind == Type::lexical_record && std::ranges::find(owners, role) != owners.end());
+          }
+          if (!established) fail(form->at, "lexical record result owner '" + name + "' is not established by an input");
+        }
       }
       if ((program.bundled_os_path == module_ || program.bundled_path_components == module_) &&
           !form->c_linkage && !form->symbolic &&
@@ -2554,7 +2661,7 @@ class ModuleBinder {
       }
       check_aggregate_owner_roles(prepared, prepared.parameters);
       if (form->named_receiver) {
-        register_text_member(std::move(prepared));
+        register_named_receiver(std::move(prepared));
         continue;
       }
       const auto nominal = module_names().types.find(form->name);

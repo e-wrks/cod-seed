@@ -404,6 +404,16 @@ struct ProductTemplate {
   std::optional<Type> abstract_parent = {};
 };
 
+struct CheckedView {
+  struct Component {
+    const Parameter *source;
+    Type type;
+    std::optional<size_t> owner;
+  };
+  const Form *source;
+  std::vector<Component> components;
+};
+
 struct CheckedSum {
   struct Alternative {
     const SumAlternative *source;
@@ -894,6 +904,7 @@ struct CheckedProgram {
   }
   std::vector<const Form *> brand_definitions;
   std::vector<ProductTemplate> product_templates;
+  std::vector<CheckedView> views;
   std::vector<SumTemplate> sum_templates;
   std::deque<CheckedSum> sums;
   std::vector<CheckedAbstractType> abstract_types;

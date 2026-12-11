@@ -248,7 +248,7 @@ struct Type {
               exception, never, c_type_marker, native_handle, exception_holder, enumeration, string, c_string, builder_storage,
               sum, product_template, product_application, sum_template, sum_application, numeric_brand, opaque_brand,
               array_template, array_application, int32, raw_extent, abstract_template, abstract_application,
-              selector_field, rune };
+              selector_field, rune, lexical_record };
   Kind kind;
   std::string name;
   size_t identity = 0;
@@ -423,7 +423,7 @@ inline std::string type_name(const Type &type) {
   case Type::product_template: case Type::sum_template: case Type::array_template: case Type::abstract_template:
   case Type::named: case Type::product: case Type::sum: case Type::region_schema: case Type::regional: case Type::array:
   case Type::abstract_type: case Type::c_type_marker: case Type::enumeration: case Type::builder_storage:
-  case Type::numeric_brand: case Type::opaque_brand: return type.name;
+  case Type::numeric_brand: case Type::opaque_brand: case Type::lexical_record: return type.name;
   case Type::region: return std::string(type.owned ? "own " : "") + "region" +
                            (type.target ? " :" + type_name(*type.target) : "");
   case Type::reference: return "stored reference to " + type_name(*type.target);
@@ -460,7 +460,8 @@ struct Expression {
                     block, grouped, conditional, return_test, field, range_value, slice_value, range_for, index, null_ref,
                     try_scope, handler, raise, return_value, deferred, make_region, touch, effect_group, transfer,
                     augmented_transfer, procedure_effect, predicate_assertion,
-                    pointer_group, pointer, bare_ref_slot, init_reserved, rebind, region_binding, callable, alias, capture_owner,
+                    pointer_group, pointer, bare_ref_slot, init_reserved, rebind, region_binding, view_binding, labelled_result,
+                    callable, alias, capture_owner,
                     here_body, named_argument, break_value, continue_value, typed_expression, membership, return_tail,
                     processor_composition, pipeline, here_binding, make_object, native_handle_binding, make_owned_handle, make_borrowed_handle,
                     exception_binding, make_exception, rethrow, case_expression, case_arm, string_literal,
@@ -692,7 +693,8 @@ inline uint8_t compiler_ptr_bits(const Expression &option) {
 }
 
 struct Form {
-  enum class Kind { symbol, symbol_from, function, procedure, data, sum_data, region_definition, array, unit, using_units, global,
+  enum class Kind { symbol, symbol_from, function, procedure, data, sum_data, region_definition, lexical_record,
+                    array, unit, using_units, global,
                     using_resource, import_resource, mixin_resource, export_resource, export_from_resource, default_exports,
                     expression, abstract_type, type_synonym, conformance, enumeration, native_handle_type, syntax_error,
                     numeric_brand, opaque_brand, numeric_defaults, compiler_default };
@@ -745,6 +747,8 @@ struct Form {
   std::vector<TypeParameter> type_parameters;
   std::vector<Type> throws_types;
   std::vector<OwnerParameter> owner_parameters;
+  // The two parameter vectors are separate; these positions preserve their written interleaving.
+  std::vector<size_t> view_owner_positions;
   std::optional<OwnerParameter> placement_owner;
   std::shared_ptr<SymbolOwner> symbol_owner;
   std::optional<SymbolReference> symbol_reference;
@@ -762,6 +766,7 @@ struct Form {
   bool publishes_definition() const {
     return exporting && !named_receiver && (kind == Kind::symbol || kind == Kind::data || kind == Kind::sum_data || kind == Kind::abstract_type || kind == Kind::native_handle_type || kind == Kind::array || kind == Kind::enumeration ||
                          kind == Kind::type_synonym || kind == Kind::numeric_brand || kind == Kind::opaque_brand ||
+                         kind == Kind::lexical_record ||
                          kind == Kind::function || kind == Kind::procedure);
   }
   bool ordinary_procedure() const { return kind == Kind::procedure && !implicit_scope && !supplied_scope && !supplied_group; }
@@ -1155,7 +1160,7 @@ class Parser {
   void skip_member_doclet() {
     if (peek().kind == TokenKind::multiline_string) ++cursor_;
   }
-  std::vector<Parameter> parse_data_fields() {
+  std::vector<Parameter> parse_data_fields(bool lexical = false) {
     std::vector<Parameter> fields;
     expect("{");
     while (!take("}")) {
@@ -1167,17 +1172,25 @@ class Parser {
         fail(peek().at, "region handles cannot be stored in user data fields");
       std::string mode;
       if (is("ref") || is("ptr") || is("val")) mode = tokens_[cursor_++].text;
+      if (lexical && (mode.empty() || raw_target))
+        fail(peek().at, "a lexical record component requires val, ref or ptr");
       auto field = name(TokenKind::identifier);
       type_separator();
       const bool read_only = take("const");
       auto type = parse_type();
       if (type == Type::void_type && !(raw_target && mode == "ptr"))
         fail(field.at, "a product field must have a value type");
+      std::string owner;
+      if (lexical && mode != "val") {
+        expect("in");
+        owner = owner_binder_name().text;
+      }
       fields.push_back({field.text, type, field.at, false, {}});
       fields.back().declaration_kind = mode;
       fields.back().fixed_binding = fixed_binding;
       fields.back().read_only = read_only;
       fields.back().raw_target = raw_target;
+      fields.back().owner = std::move(owner);
       if (!is("}")) expect(",");
     }
     return fields;
@@ -1411,6 +1424,24 @@ class Parser {
         fail(parameter.at, "a required type parameter cannot follow a defaulted parameter");
       }
       form.type_parameters.push_back(std::move(declaration));
+    } while (take(","));
+    expect("]");
+  }
+
+  void read_view_parameters(Form &form) {
+    if (!take("[")) return;
+    std::set<std::string> names;
+    do {
+      const bool owner = take("owner");
+      auto parameter = owner ? owner_binder_name() : ordinary_name();
+      if (!names.insert(parameter.text).second)
+        fail(parameter.at, "duplicate lexical record parameter '" + parameter.text + "'");
+      if (owner) {
+        form.view_owner_positions.push_back(form.type_parameters.size() + form.owner_parameters.size());
+        form.owner_parameters.push_back({std::move(parameter.text), {}, parameter.at});
+      } else {
+        form.type_parameters.push_back({std::move(parameter.text), {}, parameter.at});
+      }
     } while (take(","));
     expect("]");
   }
@@ -1676,7 +1707,8 @@ class Parser {
       expect("ptr");
       mode = "ptr";
     } else if (not_init_ref) mode = "ref";
-    else if (!regional && !exception && (is("ptr") || is("ref") || is("val") || (native_handles && is("handle") && !is(":", 1))))
+    else if (!regional && !exception && (is("ptr") || is("ref") || is("val") ||
+        ((is("view") || (native_handles && is("handle"))) && !is(":", 1))))
       mode = tokens_[cursor_++].text;
     const bool place = !not_init_ref && caller_places && (mode == "val" || mode == "ref") &&
         is("var") && !is(":", 1);
@@ -1891,6 +1923,16 @@ class Parser {
     parameter.default_initializer = Parameter::Default{Context::definition, std::move(initializer)};
   }
 
+  bool short_view_receiver() const {
+    const size_t name = cursor_ + (is("const") ? 1 : 0);
+    if (name >= tokens_.size() || tokens_[name].kind != TokenKind::identifier) return false;
+    const auto next = name + 1 - cursor_;
+    if (is(".", next)) return true;
+    if (!is("[", next)) return false;
+    const auto close = closing_delimiter_[name + 1];
+    return close < tokens_.size() && is(".", close + 1 - cursor_);
+  }
+
   void callable(Form &form, bool inline_effect = false, bool expression_form = false) {
     form.conversion = take("conversion");
     if (form.conversion && !is("function")) fail(peek().at, "conversion requires a pure function");
@@ -1905,15 +1947,20 @@ class Parser {
     }
     form.symbolic = !function && peek().kind == TokenKind::symbol;
     const auto close = closing_delimiter_[cursor_];
-    if (!expression_form && !inline_effect && is("(") && close + 1 < tokens_.size() && tokens_[close + 1].text == ".") {
-      Parameter receiver{"self", Type::void_type, expect("(").at};
+    const bool long_receiver = is("(") && close < tokens_.size() && is(".", close + 1 - cursor_);
+    if (!expression_form && !inline_effect && (long_receiver || short_view_receiver())) {
+      const auto at = peek().at;
+      if (long_receiver) expect("(");
+      Parameter receiver{"self", Type::void_type, at};
       receiver.fixed_binding = true;
       receiver.read_only = take("const");
       receiver.type = parse_type();
-      expect("in");
-      receiver.owner = ordinary_name().text;
-      receiver.declaration_kind = "ref";
-      expect(")");
+      if (long_receiver) {
+        expect("in");
+        receiver.owner = ordinary_name().text;
+        receiver.declaration_kind = "ref";
+        expect(")");
+      } else receiver.declaration_kind = "view";
       expect(".");
       form.name = ordinary_name().text;
       form.named_receiver = true;
@@ -2061,6 +2108,7 @@ class Parser {
     if (is("ref", head) || is("ptr", head)) return is("symbol", head + 1);
     if (is("region", head)) return is("symbol", head + 1) || (next == TokenKind::identifier && is("{", head + 2));
     if (is("data", head)) return next == TokenKind::identifier || next == TokenKind::string;
+    if (is("view", head)) return next == TokenKind::identifier && (is("{", head + 2) || is("[", head + 2));
     if (is("function", head) || is("func", head) || is("procedure", head) || is("proc", head))
       return !callable_binding(head) && (next == TokenKind::identifier || next == TokenKind::symbol ||
              next == TokenKind::string || is("(", head + 1));
@@ -2168,9 +2216,39 @@ class Parser {
     attach_body(*producer, std::move(header));
     return producer;
   }
+  bool labelled_result_head() const {
+    if (!is("{")) return false;
+    const auto close = closing_delimiter_[cursor_];
+    if (close >= tokens_.size()) return false;
+    for (auto at = cursor_ + 1; at < close; ++at) {
+      if (is(";", at - cursor_)) return false;
+      if (is("->", at - cursor_)) {
+        return tokens_[at + 1].kind == TokenKind::identifier &&
+            (is(",", at + 2 - cursor_) || is("}", at + 2 - cursor_));
+      }
+      const auto end = closing_delimiter_[at];
+      if (end < close) at = end;
+    }
+    return false;
+  }
+
+  Expr read_labelled_result() {
+    auto result = make(Expression::Kind::labelled_result, expect("{"));
+    do {
+      auto value = argument_operand(false, true, false);
+      expect("->");
+      auto component = make(Expression::Kind::named_argument, value_name());
+      component->children.push_back(std::move(value));
+      result->children.push_back(finish(std::move(component)));
+    } while (take(",") && !is("}"));
+    expect("}");
+    return finish(std::move(result));
+  }
+
   Expr return_expression(const Token &token, bool guard_arm = false) {
     auto expr = make(Expression::Kind::return_value, token);
-    if (!is(";") && !is("}") && !(guard_arm && is("else")))
+    if (labelled_result_head()) expr->children.push_back(read_labelled_result());
+    else if (!is(";") && !is("}") && !(guard_arm && is("else")))
       expr->children.push_back(expression());
     return finish(std::move(expr));
   }
@@ -2655,6 +2733,14 @@ class Parser {
       expect("here");
       auto binding = make(Expression::Kind::here_binding, value_name());
       expect("=");
+      binding->children.push_back(expression());
+      return binding;
+    }
+    if (is("view") && tokens_[cursor_ + 1].kind == TokenKind::identifier && (is(":=", 2) || is(":", 2))) {
+      expect("view");
+      auto binding = make(Expression::Kind::view_binding, value_name());
+      if (take(":")) binding->annotation = parse_type();
+      expect(":=");
       binding->children.push_back(expression());
       return binding;
     }
@@ -3911,6 +3997,7 @@ public:
         }
         const auto next = peek().kind == TokenKind::end ? TokenKind::end : tokens_[cursor_ + 1].kind;
         const bool named_type = native_handle_head() || (is("data") && (next == TokenKind::identifier || next == TokenKind::string)) ||
+            (is("view") && next == TokenKind::identifier && (is("{", 2) || is("[", 2))) ||
             ((is("type") || is("array") || is("enum")) && next == TokenKind::identifier);
         const bool named_callable = (is("func") || is("function") || is("proc") || is("procedure")) && !callable_binding();
         const bool named_definition = (is("symbol") && next == TokenKind::symbol) || value_symbol_head() ||
@@ -4093,6 +4180,13 @@ public:
           form->native_owner_type = parse_type();
         }
         expect(";");
+      } else if (is("view") && tokens_[cursor_ + 1].kind == TokenKind::identifier && (is("{", 2) || is("[", 2))) {
+        expect("view");
+        form->kind = Form::Kind::lexical_record;
+        form->name = ordinary_name().text;
+        read_view_parameters(*form);
+        form->parameters = parse_data_fields(true);
+        take(";");
       } else if (((is("type") || is("data")) && tokens_[cursor_ + 1].kind == TokenKind::identifier) ||
                  (is("data") && tokens_[cursor_ + 1].kind == TokenKind::string) ||
                  (is("region") && tokens_[cursor_ + 1].kind == TokenKind::identifier && is("{", 2))) {
