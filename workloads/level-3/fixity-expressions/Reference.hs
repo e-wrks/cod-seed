@@ -141,7 +141,7 @@ expression rules = expr
         (nameSpan@(Span first _), name) <- lexeme (spanned identifier)
         call first nameSpan name <|> pure (Name nameSpan name)
     call first nameSpan name = do
-        void (lexeme (hidden (byte '(')))
+        void (lexeme (label "call arguments" (byte '(')))
         arguments <- expr `sepBy` lexeme (byte ',')
         void (label "closing parenthesis" (byte ')'))
         past <- getOffset

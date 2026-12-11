@@ -1,0 +1,128 @@
+using "pcl" {
+    Diagnostic, Expectation, ExpectedItem, ParseOutcome, ParseRun, ParseSession, SourceBytes, UnexpectedKind,
+    attempt, custom_failure, expect_chunk, fresh_run, label, match_chunk, ordered_choice, sequence,
+};
+using "std:text-storage" { utf8_byte, utf8_size };
+using symbol "std:io" @print;
+
+region Input { ref bytes:SourceBytes }
+enum Witness:UInt8 { Union, Relocated, Custom, Hidden, Consumed }
+
+proc labelled_chunk(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    spelling:const String in T, name:const String in L) -> void where {const owner S, owner P, const owner T, const owner L} {
+    label(() => {{ expect_chunk(run, input, issue, spelling):void }}, run, issue, name)
+}
+
+proc right_option(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P)
+    -> void where {const owner S, owner P} {
+    ordered_choice(
+        () => {{ labelled_chunk(input, run, issue, "y", "right") }},
+        () => {{ (run.outcome <- EmptySuccess:ParseOutcome):void }},
+        run, issue
+    )
+}
+
+proc left_branch(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P, test:Witness)
+    -> void where {const owner S, owner P} {
+    if (test == (Custom:Witness)) {
+        custom_failure(issue, run.state.offset, "abandoned");
+        run.outcome <- EmptyFailure:ParseOutcome;
+        return
+    };
+    if (test == (Relocated:Witness)) {
+        attempt(() => {{
+            sequence(
+                () => {{ match_chunk(run, input, "a"):void }},
+                () => {{ labelled_chunk(input, run, issue, "x", "relocated") }},
+                run
+            )
+        }}, run);
+        return
+    };
+    if (test == (Hidden:Witness)) { labelled_chunk(input, run, issue, "x", ""); return };
+    labelled_chunk(input, run, issue, "x", "left")
+}
+
+proc right_branch(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P, test:Witness)
+    -> void where {const owner S, owner P} {
+    if (test == (Custom:Witness)) { (run.outcome <- EmptySuccess:ParseOutcome):void; return };
+    if (test == (Consumed:Witness)) {
+        sequence(
+            () => {{ match_chunk(run, input, "a"):void }},
+            () => {{ right_option(input, run, issue) }},
+            run
+        );
+        return
+    };
+    right_option(input, run, issue)
+}
+
+func spells(ref input:const SourceBytes in S, spelling:const String in T)
+    -> bool where {const owner S, const owner T} {
+    val count <- utf8_size(spelling);
+    if (input.size != count) return false;
+    for (index in 0:UInt64 .. count) {
+        if (input[index] != utf8_byte(spelling, index)) return false
+    };
+    return true
+}
+
+func expected_marks(ref issue:const Diagnostic in P) -> UInt64 where {const owner P} {
+    ptr next:const ExpectedItem in P = issue.expected;
+    # Count the literal, left label and right label in separate decimal places.
+    val marks <- 0:UInt64;
+    for (position in 0:UInt64 .. 4:UInt64) {
+        case next of {
+            null -> { return marks };
+            ref item:const ExpectedItem in P -> {
+                if (item.kind == (Token:Expectation) && spells(item.bytes, "]")) {
+                    (marks <- marks + 1:UInt64):void
+                } else {
+                    if (item.kind != (Label:Expectation)) return 0:UInt64;
+                    if (spells(item.bytes, "left")) { (marks <- marks + 10:UInt64):void }
+                    else {
+                        if (!spells(item.bytes, "right")) return 0:UInt64;
+                        (marks <- marks + 100:UInt64):void
+                    }
+                };
+                (next = item.next):void
+            }
+        }
+    };
+    return 0:UInt64
+}
+
+proc exercise(ref input:const SourceBytes in S, width:UInt64, test:Witness)
+    -> UInt64 where {const owner S} {
+    own region parsing:ParseRun <- fresh_run(width);
+    const ref run = parsing.session;
+    const ref issue = parsing.issue;
+    ordered_choice(
+        () => {{ left_branch(input, run, issue, test) }},
+        () => {{ right_branch(input, run, issue, test) }},
+        run, issue
+    );
+    val consumed <- test == (Consumed:Witness);
+    val offset <- if (consumed) { 1:UInt64 } else { 0:UInt64 };
+    val outcome <- if (consumed) { ConsumedSuccess:ParseOutcome } else { EmptySuccess:ParseOutcome };
+    if (run.outcome != outcome || run.state.offset != offset) return 0:UInt64;
+    if (expect_chunk(run, input, issue, "]")) return 0:UInt64;
+    if (issue.offset != offset || issue.unexpected != (UnexpectedBytes:UnexpectedKind) ||
+        issue.unexpected_past != offset + 1:UInt64 || (case issue.custom of { null -> false; _ -> true })) return 0:UInt64;
+    return expected_marks(issue)
+}
+
+proc check(width:UInt64) -> UInt64 {
+    own region input:Input <- make region(width -> ptr_bits) { bytes = make SourceBytes(2:UInt64, 97:UInt8) };
+    input.bytes[1:UInt64] <- 122:UInt8;
+    val combined <- exercise(input.bytes, width, Union:Witness);
+    val relocated <- exercise(input.bytes, width, Relocated:Witness);
+    val custom <- exercise(input.bytes, width, Custom:Witness);
+    val hidden <- exercise(input.bytes, width, Hidden:Witness);
+    val consumed <- exercise(input.bytes, width, Consumed:Witness);
+    return if (combined == 111:UInt64 && relocated == 101:UInt64 &&
+        custom == 1:UInt64 && hidden == 101:UInt64 && consumed == 101:UInt64) { 1:UInt64 } else { 0:UInt64 }
+}
+
+behave @print(check(32:UInt64));
+behave @print(check(64:UInt64));

@@ -12,7 +12,7 @@ ghc -Wall -Werror -package megaparsec -package parser-combinators -package text 
     -outputdir "$stage/reference-objects" -o "$stage/reference" "$workload/Reference.hs"
 "$stage/reference" "$workload/precedence.cost" "$workload/valid.cost" "$workload/recover.cost" \
     "$workload/names.cost" "$workload/keyword.cost" "$workload/calls.cost" "$workload/call-conflict.cost" \
-    "$workload/trivia.cost" "$workload/comment-only.cost"
+    "$workload/trivia.cost" "$workload/comment-only.cost" "$workload/optional-call.cost"
 "$stage/reference" --flipped "$workload/precedence.cost"
 "$stage/reference" "$workload/quoted.cost" "$workload/quoted-utf8.cost"
 ```
@@ -28,17 +28,17 @@ ghc -Wall -Werror -package megaparsec -package parser-combinators -package text 
 
 In `recover.cost`, these are the original error offsets and structured items. The reference prints token bytes as decimal numbers. Recovery reaches `cost later = a*b+c` at `[55,73)` with tree `+(*(a, b), c)`.
 
-| Offset | Unexpected | Expected tokens | Expected label |
+| Offset | Unexpected | Expected tokens | Expected labels |
 | --- | --- | --- | --- |
-| 16 | `<` | `*`, `+`, `^` | end of declaration |
+| 16 | `<` | `*`, `+`, `^` | call arguments, end of declaration |
 | 36 | `)` | | term |
-| 54 | LF | `*`, `+`, `<`, `^` | closing parenthesis |
+| 54 | LF | `*`, `+`, `<`, `^` | call arguments, closing parenthesis |
 
 The reference parses `min(base, fee) + tax` as a call on the left of `+`, accepts `rate()`, and preserves both the nested call and the grouped product in `min(rate(), (a+b)*c)`. The argument rule applies `sepBy` to the same recursive expression parser. [Haskell term](Reference.hs#L113-L150) · [Call input](calls.cost)
 
 | Input | Offset | Unexpected | Expected |
 | --- | --- | --- | --- |
-| `min(a b)` | 110 | `b` | `*`, `+`, `,`, `<`, `^`, closing parenthesis |
+| `min(a b)` | 110 | `b` | `*`, `+`, `,`, `<`, `^`, call arguments, closing parenthesis |
 | `min(, a)` | 132 | `,` | closing parenthesis, term |
 | `min(a, )` | 158 | `)` | term |
 
@@ -58,7 +58,7 @@ The Haskell keyword composes `string` with `notFollowedBy` and `try`. Both CoD g
 
 The Haskell author supplies a term and the fixity table to `makeExprParser`. The CoD author supplies its term, scanner and binary constructor to `pcl.infix_expression` with the runtime fixity table. The shared parser owns precedence, associativity and the expected operators at each exit. The declaration terminator uses `pcl.expression_end`, and recovery uses `pcl.with_recovery`. [Numeric grammar comparison](../authored-operators/README.md#indexed-cod-formulas)
 
-The Haskell call uses `sepBy` inside its parentheses. The CoD term reads the name and chooses its optional call suffix. After the opener, it supplies its recursive expression, trivia and typed argument receiver to `pcl.expression_arguments`. That operation handles the empty list, comma commitment, closer and expectations from the previous expression. The grammar builds the Call after the closer and keeps the arguments in source order. [CoD call production](Expressions.cod#L106-L138) · [Haskell call production](Reference.hs#L140-L149)
+The Haskell call uses `sepBy` inside its parentheses. The CoD term reads a name and uses `pcl.ordered_choice` for the labelled call opener and the bare-name result. An absent opener leaves the `call arguments` expectation available at the successful bare name's exit. The expression parser includes it alongside the eligible operator tokens. A completed call or a failure after a consumed comma uses its own expectations. After the opener, the grammar supplies its recursive expression, trivia and typed argument receiver to `pcl.expression_arguments`. It builds the Call after the closer and keeps the arguments in source order. [CoD term](Expressions.cod#L157) · [Haskell call production](Reference.hs#L140-L149) · [Optional call input](optional-call.cost)
 
 The quoted production supplies a closer and a text contribution to `pcl.repeat_until`. The shared operation tries the closer first, checks that a successful contribution advances, and combines the two empty failures at a bad boundary. The grammar owns its escape table and UTF-8 validity. It writes validated raw runs and decoded escapes into a private builder, then snapshots an immutable `String` into the result owner after the quote. The span includes both delimiters and ends before following trivia. [CoD text production](QuotedText.cod) · [CoD result constructor](Expressions.cod) · [Megaparsec reference](Reference.hs)
 
@@ -76,7 +76,7 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedCosts.cod "$stage/source-driver.a"
 ```
 
-Expect twelve lines containing `1` for the normal ranks, flipped ranks, recovery file, valid file, name-token file, keyword file, both call files, both trivia files and both quoted files. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
+Expect thirteen lines containing `1` for the normal ranks, flipped ranks, recovery file, valid file, name-token file, keyword file, call and conflict files, both trivia files, both quoted files and the optional call file. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
 
 On Linux, repeat the hosted run with the movement observer. The valid, call and both quoted cases grow the result region after the run owner closes. Expect two lines reading `result region moved` before the fourth, seventh, eleventh and twelfth `1`. The readonly visitor checks the trees, nested lists, decoded text and spans at each new backing address. [Movement observer](observe_move.c)
 
@@ -98,6 +98,8 @@ Standalone checking of [ForeignChild.cod](ForeignChild.cod) and [WrongChild.cod]
 Run `CheckPredicateArguments.cod` with the same hosted booter and linker wrapper. It needs no source-driver archive. The output is `1`, `0`, `0`, `1` on separate lines. It exercises two argument positions through one imported signature, a renamed selection and a runtime-selected function value. [Predicate witness](CheckPredicateArguments.cod)
 
 Run `CheckKeywordState.cod` the same way. It prints `1` at each width and checks the unchanged entry cursor on a rejected prefix, the distinct diagnostic offset, an accepted delimiter, and the empty and consuming successes at EOF. Its failing predicate verifies that the operation skips the predicate on a short match and at EOF. [Keyword state witness](CheckKeywordState.cod)
+
+Run `CheckOptionalHints.cod` the same way. It prints `1` at each width after checking that both expectations survive an empty fallback. A hidden or relocated left failure contributes no expected item, a custom left failure contributes no hint, and a consuming right branch carries its own expectation. [Choice witness](CheckOptionalHints.cod)
 
 Run `CheckLineTrivia.cod` the same way. It prints `1` at each width. It checks a partial comment prefix at a supplied limit, a complete comment ending at the limit or LF, disabled comments and invalid bounds. A predicate departure preserves the cursor and live decimal hint. Advancing trivia discards the hint. [Trivia state witness](CheckLineTrivia.cod)
 
