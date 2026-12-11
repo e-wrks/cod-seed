@@ -255,6 +255,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: expected one matching standard fixity declaration in the monad module\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 226)
         fputs(": error: this infix spelling requires the corresponding standard monad operator family\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 227)
+        fputs(": error: action signature must expand a declared formal parameter pack with '...'\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 224)
         fputs(": error: expected left, right or nonassoc in the infix declaration\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 225)

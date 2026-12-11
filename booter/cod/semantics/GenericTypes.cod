@@ -3,13 +3,14 @@ using "./../syntax/ParserStorage.cod" { no_node, FormalMode, FormalMode { ValueF
 using "./../graph/ModuleExportStorage.cod" {
     BackedLayout, InterfaceRow, ModuleInterfaces, find_interface, generic_recipe_arity, closed_member_term_interface,
     InterfaceCallableKind { CheckedFunction }, RecipeResultMode { ValueRecipe, ReferenceRecipe, PointerRecipe },
-    InterfacePayload { RecipeActionType, RecipeActionException, RecipeActionSymbol, GenericArray, GenericProduct, RecipeApplication, RecipeParameter, RecipeTypeParameter, RecipeBuiltin, RecipeCallableKind, RecipeNominal, RecipeOwner, RecipeFormal, RecipeHereFormal, RecipeHereOffer, RecipeResult, RecipeUpperBound, CallablePromise, RecipeActionEffectParameter, RecipeActionSlot },
+    InterfacePayload { RecipeActionType, RecipeActionException, RecipeActionSymbol, GenericArray, GenericProduct, RecipeApplication, RecipeParameter, RecipeTypeParameter, RecipeBuiltin, RecipeCallableKind, RecipeNominal, RecipeOwner, RecipeFormal, RecipeHereFormal, RecipeHereOffer, RecipeResult, RecipeUpperBound, CallablePromise, RecipeActionEffectParameter, RecipeActionSlot, RecipeActionPack },
 };
 
 # Concrete product IDs index Products. Ordinary nominal IDs retain their defining declaration.
 export enum TypeCategory:UInt8 {
     UnknownType, ScalarType, BitsNominal, ConcreteProductType, ConcreteArrayType, NonBitsNominal, ConcreteAbstractType,
     CheckedExceptionSet, IncomingSymbolSet, ActionEffectMember, ClosedActionType, CallableKindArgument, ConcreteSumType,
+    FormalPackType, FormalPackSlot,
 }
 export data TypeKey { category:TypeCategory, type_kind:UInt8, mode:UInt8, module:UInt64, identity:UInt64, }
 export array TypeKeys[UInt64]:TypeKey;
@@ -182,6 +183,7 @@ export data ConcreteMembers {
     argument_count:UInt64,
     effect_sets:UInt64,
     closed_actions:UInt64,
+    formal_packs:UInt64,
     product_count:UInt64,
     field_count:UInt64,
     initializer_count:UInt64,
@@ -217,6 +219,44 @@ export func retain_type_arguments(members:ConcreteMembers in M, types:const Type
     return first
 }
 
+func find_formal_pack(members:const ConcreteMembers in M, slots:const TypeKeys in T, words:UInt64) -> UInt64
+    where {const owner M, const owner T} {
+    val entry <- members.formal_packs;
+    val same <- false;
+    for (unused in 0:UInt64 .. members.argument_count) {
+        if (entry == no_node()) return no_node();
+        if (members.arguments[entry].identity == words) {
+            same <- true;
+            for (word in 0:UInt64 .. words) {
+                if (!same_type(members.arguments[entry + 1:UInt64 + word], slots[word])) {
+                    (same <- false):void
+                }
+            };
+            if (same) return entry
+        };
+        (entry <- members.arguments[entry].module):void
+    };
+    return no_node()
+}
+
+# Each closed formal contributes its mode, access and owner role, then
+# its type key. The header preserves order and distinguishes an empty pack.
+export func retain_formal_pack(members:ConcreteMembers in M, slots:const TypeKeys in T, words:UInt64) -> UInt64
+    where {owner M, const owner T} {
+    if (words > slots.size || words % 2:UInt64 != 0:UInt64) return no_node();
+    val existing <- find_formal_pack(members, slots, words);
+    if (existing != no_node()) return existing;
+    val entry <- members.argument_count;
+    if (entry >= members.arguments.size || words >= members.arguments.size - entry) return no_node();
+    store_type_key(members.arguments[entry], (FormalPackType:TypeCategory), 0:UInt8, 0:UInt8, members.formal_packs, words);
+    for (word in 0:UInt64 .. words) {
+        (members.arguments[entry + 1:UInt64 + word] <- slots[word]):void
+    };
+    members.argument_count <- entry + 1:UInt64 + words;
+    members.formal_packs <- entry;
+    return entry
+}
+
 export func action_recipe_end(rows:const ModuleInterfaces in I, header:UInt64, limit:UInt64)
     -> UInt64 where {const owner I} {
     if (header >= limit) return no_node();
@@ -230,34 +270,98 @@ export data ActionRecipeShape {
     receiver:UInt64, slots:UInt64, result:UInt64, effects:UInt64, past:UInt64, function_only:bool,
 }
 
-export func read_action_recipe(rows:const ModuleInterfaces in I, header:UInt64, limit:UInt64,
-    shape:ActionRecipeShape in S) -> bool where {const owner I, owner S} {
-    if (header >= limit) return false;
+# Walk one prefix-encoded type term. An action type carries its own
+# checked extent. Application children stay in the same prefix stream.
+func action_type_term_past(rows:const ModuleInterfaces in I, first:UInt64, limit:UInt64)
+    -> UInt64 where {const owner I} {
+    if (first >= limit) return no_node();
+    val next <- first;
+    val pending <- 1:UInt64;
+    for (unused in first .. limit) {
+        if (pending == 0:UInt64) return next;
+        if (next >= limit) return no_node();
+        (pending <- pending - 1:UInt64):void;
+        case rows[next:InterfaceRow].payload of {
+            RecipeApplication { val arguments <-, } -> {
+                (next <- next + 1:UInt64):void;
+                if (pending > limit - next || arguments > limit - next - pending) return no_node();
+                (pending <- pending + arguments):void
+            };
+            RecipeActionType -> {
+                (next <- action_recipe_end(rows, next, limit)):void;
+                if (next == no_node()) return no_node()
+            };
+            RecipeBuiltin -> { (next <- next + 1:UInt64):void };
+            RecipeNominal -> { (next <- next + 1:UInt64):void };
+            RecipeTypeParameter -> { (next <- next + 1:UInt64):void };
+            RecipeCallableKind -> { (next <- next + 1:UInt64):void };
+            _ -> { return no_node() }
+        }
+    };
+    return if (pending == 0:UInt64) { next } else { no_node() }
+}
+
+export func action_slot_past(rows:const ModuleInterfaces in I, slot:UInt64, limit:UInt64)
+    -> UInt64 where {const owner I} {
+    if (slot >= limit || limit > rows.size) return no_node();
+    return case rows[slot:InterfaceRow].payload of {
+        RecipeActionSlot -> action_type_term_past(rows, slot + 1:UInt64, limit);
+        _ -> no_node()
+    }
+}
+
+# Slots counts the fixed input patterns and the result. A trailing pack
+# contributes its binder separately, including when it later expands to zero.
+export func read_action_pattern(rows:const ModuleInterfaces in I, header:UInt64, limit:UInt64,
+    shape:ActionRecipeShape in S, pack:UInt64 in P) -> bool
+    where {const owner I, owner S, owner P} {
+    if (header >= limit || limit > rows.size) return false;
     val past <- no_node();
-    val result <- no_node();
+    val cursor <- header + 1:UInt64;
+    val fixed_inputs <- 0:UInt64;
+    val pack_binder <- no_node();
     val effects <- no_node();
     return case rows[header:InterfaceRow].payload of {
         RecipeActionType { val entries <-, val inputs <-, val receiver_role <-, val function_only <-, } -> {
-            # Admitted inputs are single type terms. A returned action
-            # occupies a nested range before the outer effect terms.
-            if (inputs > 1:UInt64 || entries >= limit - header ||
-                entries < (inputs + 1:UInt64) * 2:UInt64) return false;
+            if (entries >= limit - header || inputs > entries) return false;
             past <- header + 1:UInt64 + entries;
-            result <- header + 2:UInt64 + inputs * 2:UInt64;
-            effects <- if (case rows[result:InterfaceRow].payload of { RecipeActionType -> true; _ -> false }) {
-                action_recipe_end(rows, result, past)
-            } else { result + 1:UInt64 };
+            for (position in 0:UInt64 .. inputs) {
+                if (cursor >= past) return false;
+                case rows[cursor:InterfaceRow].payload of {
+                    RecipeActionPack { val binder <-, } -> {
+                        if (binder == no_node() || position != inputs - 1:UInt64) return false;
+                        (pack_binder <- binder):void;
+                        (cursor <- cursor + 1:UInt64):void
+                    };
+                    _ -> {
+                        cursor <- action_slot_past(rows, cursor, past);
+                        if (cursor == no_node()) return false;
+                        (fixed_inputs <- fixed_inputs + 1:UInt64):void
+                    }
+                }
+            };
+            effects <- action_slot_past(rows, cursor, past);
             if (effects == no_node()) return false;
             shape.receiver <- receiver_role;
-            shape.slots <- inputs + 1:UInt64;
-            shape.result <- result;
+            shape.slots <- fixed_inputs + 1:UInt64;
+            shape.result <- cursor + 1:UInt64;
             shape.effects <- effects;
             shape.past <- past;
             shape.function_only <- function_only;
+            pack <- pack_binder;
             true
         };
         _ -> false
     }
+}
+
+export func read_action_recipe(rows:const ModuleInterfaces in I, header:UInt64, limit:UInt64,
+    shape:ActionRecipeShape in S) -> bool where {const owner I, owner S} {
+    ref pack = make UInt64 { no_node() };
+    if (!read_action_pattern(rows, header, limit, shape, pack) || pack != no_node() ||
+        shape.slots > 2:UInt64 || shape.result != header + shape.slots * 2:UInt64) return false;
+    return shape.effects == shape.result + 1:UInt64 ||
+        case rows[shape.result:InterfaceRow].payload of { RecipeActionType -> true; _ -> false }
 }
 
 export func action_effect_set(kind:TypeCategory) -> bool {
@@ -1020,6 +1124,25 @@ export func append_specialization_term(members:const ConcreteMembers in M, actua
         for (term in action + 1:UInt64 .. action + 4:UInt64) {
             if (!append_specialization_term(members, members.arguments[term], keys, next, depth + 1:UInt64))
                 return false
+        };
+        return true
+    };
+    if (actual.category == (FormalPackType:TypeCategory)) {
+        val pack <- actual.identity;
+        if (pack >= members.argument_count || members.arguments[pack].category != (FormalPackType:TypeCategory)) return false;
+        val words <- members.arguments[pack].identity;
+        if (words % 2:UInt64 != 0:UInt64 || words >= members.argument_count - pack) return false;
+        const ref pack_head = make TypeKey {
+            category <- (FormalPackType:TypeCategory); type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- words / 2:UInt64
+        };
+        if (!append_specialization_word(keys, next, pack_head)) return false;
+        val slot <- pack + 1:UInt64;
+        for (unused in 0:UInt64 .. words / 2:UInt64) {
+            if (members.arguments[slot].category != (FormalPackSlot:TypeCategory) ||
+                !append_specialization_word(keys, next, members.arguments[slot]) ||
+                !append_specialization_term(members, members.arguments[slot + 1:UInt64], keys, next, depth + 1:UInt64))
+                return false;
+            (slot <- slot + 2:UInt64):void
         };
         return true
     };

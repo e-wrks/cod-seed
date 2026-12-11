@@ -19,9 +19,9 @@ using "./NameResolution.cod" { NameWork, builtin_u8, builtin_u32, builtin_u64, b
 using "./../syntax/ParserStorage.cod" { no_node, ArithmeticOperation, ComparisonRelation, ComparisonRelation { Equal, Unequal }, FormalMode, FormalMode { ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal } };
 using "./GenericTypes.cod" {
     Products, Product, ArrayMembers, TypeKeys, TypeKey, MemberFields, MemberField, TypeCategory, store_type_key,
-    ActionRecipeShape, read_action_recipe,
+    ActionRecipeShape, read_action_recipe, read_action_pattern, action_slot_past,
     GenericMethodEntry, canonical_element_mode, same_underlying_type, type_argument_domain_choice,
-    TypeCategory { UnknownType, ScalarType, BitsNominal, NonBitsNominal, ConcreteProductType, ConcreteArrayType, CheckedExceptionSet, IncomingSymbolSet, ActionEffectMember, ClosedActionType },
+    TypeCategory { UnknownType, ScalarType, BitsNominal, NonBitsNominal, ConcreteProductType, ConcreteArrayType, CheckedExceptionSet, IncomingSymbolSet, ActionEffectMember, ClosedActionType, FormalPackType },
     matches_member_application, matches_counted_type_parameter, find_member_field, type_argument_ordinal, array_recipe_past, array_recipe_body, same_type,
 };
 using "./../graph/ModuleExportStorage.cod" {
@@ -34,8 +34,8 @@ using "./../graph/ModuleExportStorage.cod" {
     RecipeResultMode { ValueRecipe, ReferenceRecipe, PointerRecipe, FittedRecipe },
     InterfacePayload { RecipeParameter, RecipeApplication, RecipeTypeParameter, RecipeBuiltin, RecipeNominal,
         RecipeActionType, RecipeActionSlot, RecipeActionException, RecipeActionSymbol, RecipeActionEffectParameter,
-        ReceiverCallMethod, RecipeReceiverInvoke, RecipeReceiverInvokeField,
-        RecipeFormal, RecipeHereFormal, RecipeHereOffer, RecipeOwner, RecipeResult, RecipeBodyOperand, RecipeBodyHereCall, RecipeBodyOfferField, RecipeBodyRawTarget, RecipeBodyPointerLocal, RecipeBodyLayoutMeasure, RecipeBodyCountedLayoutMeasure, RecipeBodyRetain, RecipeBodyManagedArray, RecipeBodyManagedProduct, RecipeBodyMake, RecipeBodyCopyString, RecipeBodyBoolean, RecipeBodyMakeOffer, RecipeBodyNominalField, RecipeBodyNominalStore, RecipeBodyInitialize, RecipeBodyStore,
+        ReceiverCallMethod, RecipeReceiverInvoke, RecipeReceiverInvokeField, RecipeReceiverPackedArguments,
+        RecipeFormal, RecipeFormalPack, RecipeHereFormal, RecipeHereOffer, RecipeOwner, RecipeResult, RecipeBodyOperand, RecipeBodyHereCall, RecipeBodyOfferField, RecipeBodyRawTarget, RecipeBodyPointerLocal, RecipeBodyLayoutMeasure, RecipeBodyCountedLayoutMeasure, RecipeBodyRetain, RecipeBodyManagedArray, RecipeBodyManagedProduct, RecipeBodyMake, RecipeBodyCopyString, RecipeBodyBoolean, RecipeBodyMakeOffer, RecipeBodyNominalField, RecipeBodyNominalStore, RecipeBodyInitialize, RecipeBodyStore,
         RawExtentField, RecordReferenceField, RecordConformance, RecipeBodyLoanCall,
         RecipeBodyCase, RecipeBodyCompare, RecipeBodyPredicate, RecipeBodyRelation, RecipeBodyShortCircuit, RecipeBodyNot, RecipeBodyConditionalWord, RecipeBodyWord, RecipeBodyEnum, RecipeBodyU64Assertion, RecipeBodyWordProjection, RecipeBodyArithmetic, RecipeBodyWordLocal, RecipeBodyWordStore, RecipeBodyBoundsRaise, RecipeBodyRange, RecipeBodyIndexedWrite, RecipeBodyIndexedReturn, RecipeBodyIndex, RecipeBodyFitCase, RecipeBodyExtentReturn, RecipeBodyReturn, RecipeBodyRefArm, RecipeBodyEnd },
 };
@@ -811,6 +811,79 @@ func receiver_short_circuit_rhs(rows:const ModuleInterfaces in I, first:UInt64, 
     return if (niladic_receiver_call_past(rows, right, past) == past) { right } else { no_node() }
 }
 
+data PackedReceiverCall { target:UInt64, capture:UInt64, binder:UInt64, }
+
+func read_packed_receiver_call(rows:const ModuleInterfaces in I, products:const Products in M,
+    fields:const MemberFields in M, member:UInt64, signature:UInt64, first:UInt64, past:UInt64,
+    packed:PackedReceiverCall in P) -> bool where {const owner I, const owner M, owner P} {
+    if (first >= past || past - first < 3:UInt64) return false;
+    val choices <- case rows[first:InterfaceRow].payload of {
+        RecipeReceiverInvoke { val fields <-, val unary <-, val invoke_result <-, } |
+            unary && !invoke_result -> fields;
+        _ -> 0:UInt64
+    };
+    if (choices == 0:UInt64 || choices != past - first - 2:UInt64) return false;
+    val capture <- no_node();
+    val formal <- no_node();
+    val forwarded <- no_node();
+    case rows[(past - 1:UInt64):InterfaceRow].payload of {
+        RecipeReceiverPackedArguments { val captured_field <-, val declaration <- formal, val binder <-, } -> {
+            capture <- captured_field;
+            forwarded <- declaration;
+            (packed.binder <- binder):void
+        };
+        _ -> { return false }
+    };
+    for (row in signature .. first) {
+        case rows[row:InterfaceRow].payload of {
+            RecipeFormal -> { return false };
+            RecipeFormalPack { val binder <-, } -> {
+                if (formal != no_node() || binder != packed.binder) return false;
+                (formal <- row):void
+            };
+            _ -> {}
+        }
+    };
+    if (formal == no_node() || rows[formal:InterfaceRow].declaration != forwarded) return false;
+    val target <- receiver_call_field(rows, first + 1:UInt64, past - 1:UInt64, products[member].specialization);
+    packed.target <- find_member_field(fields, products[member].first_field, target);
+    packed.capture <- find_member_field(fields, products[member].first_field, capture);
+    return packed.target != no_node() && packed.capture != no_node()
+}
+
+func check_empty_pack_receiver(rows:const ModuleInterfaces in I, published:UInt64,
+    members:const ConcreteMembers in M, member:UInt64, method:const BoundBodyAction in B,
+    expected:const TypeKey in E, signature:UInt64, first:UInt64, past:UInt64)
+    -> bool where {const owner I, const owner M, const owner B, const owner E} {
+    ref packed = make PackedReceiverCall { target <- no_node(); capture <- no_node(); binder <- no_node() };
+    if (!read_packed_receiver_call(rows, members.products, members.fields, member, signature, first, past, packed))
+        return false;
+    if (members.fields[packed.target].target.type_kind != action_signature_type() ||
+        members.fields[packed.capture].raw_target || members.fields[packed.capture].mode != ValueFormal) return false;
+    val method_pack <- closed_action_pack(rows, members.arguments, method, packed.binder);
+    if (method_pack == no_node() || members.arguments[method_pack].identity != 0:UInt64) return false;
+    ref field = make BoundBodyAction {
+        first <- 0:UInt64; past <- 0:UInt64; arguments <- no_node(); arity <- 0:UInt64; term <- no_node()
+    };
+    if (!action_field_scope(rows, published, members.products[member], members.fields[packed.target].target.identity, field))
+        return false;
+    ref target = make ActionRecipeShape {
+        receiver <- no_node(); slots <- 0:UInt64; result <- no_node(); effects <- 0:UInt64; past <- 0:UInt64; function_only <- false
+    };
+    ref target_binder = make UInt64 { no_node() };
+    if (!read_action_pattern(rows, field.term, field.past, target, target_binder) || target.slots != 2:UInt64 ||
+        target.receiver == no_node() ||
+        !same_bound_action_pack(rows, members.arguments, members.arguments, field, method, target_binder, packed.binder) ||
+        !value_action_slot(rows, field.term + 1:UInt64) || !value_action_slot(rows, target.result - 1:UInt64))
+        return false;
+    ref given = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
+    if (!close_action_atom(rows, members.arguments, field, field.term + 2:UInt64, given) ||
+        !same_contract_type(members.fields[packed.capture].target, given)) return false;
+    return close_action_atom(rows, members.arguments, field, target.result, given) &&
+        same_contract_type(expected, given) &&
+        receiver_covers_field_effects(rows, members.arguments, method, field, target.effects, target.past)
+}
+
 # A checked nested argument is the preceding call's result when running
 # inside out. Walking the written order lets each enclosing input supply
 # the expected type, owner and access for its nested result.
@@ -843,6 +916,10 @@ export func check_receiver_invocations(rows:const ModuleInterfaces in I, publish
         _ -> { return false }
     };
     if (!close_action_atom(rows, arguments, method, result + 1:UInt64, expected)) return false;
+    if (case rows[(body_past - 1:UInt64):InterfaceRow].payload of { RecipeReceiverPackedArguments -> true; _ -> false }) {
+        return input == no_node() && !reference && !function_body &&
+            check_empty_pack_receiver(rows, published, members, member, method, expected, signature, first, body_past)
+    };
     val short_circuit <- case rows[first:InterfaceRow].payload of { RecipeBodyShortCircuit -> true; _ -> false };
     if (short_circuit && (reference || expected.category != ScalarType || expected.type_kind != builtin_bool() ||
         input != no_node() || receiver_short_circuit_rhs(rows, first, body_past) == no_node())) return false;
@@ -953,6 +1030,34 @@ func action_initializer_matches(rows:const ModuleInterfaces in I, published:UInt
         no_node(), role, 0:UInt64)
 }
 
+func closed_action_pack(rows:const ModuleInterfaces in I, arguments:const TypeKeys in A,
+    scope:const BoundBodyAction in S, binder:UInt64) -> UInt64
+    where {const owner I, const owner A, const owner S} {
+    val parameter <- type_argument_ordinal(rows, scope.first, scope.past, binder);
+    if (parameter >= scope.arity || scope.arguments > arguments.size ||
+        parameter >= arguments.size - scope.arguments) return no_node();
+    val slot <- scope.arguments + parameter;
+    if (arguments[slot].category != FormalPackType) return no_node();
+    val pack <- arguments[slot].identity;
+    return if (pack < arguments.size && arguments[pack].category == FormalPackType) { pack } else { no_node() }
+}
+
+func same_bound_action_pack(rows:const ModuleInterfaces in I, field_arguments:const TypeKeys in A,
+    formal_arguments:const TypeKeys in B, field:const BoundBodyAction in L, formal:const BoundBodyAction in R,
+    left:UInt64, right:UInt64) -> bool where {const owner I, const owner A, const owner B, const owner L, const owner R} {
+    if (left == no_node() || right == no_node()) return left == right;
+    val target <- closed_action_pack(rows, field_arguments, field, left);
+    val supply <- closed_action_pack(rows, formal_arguments, formal, right);
+    if (target == no_node() || supply == no_node()) return false;
+    val words <- field_arguments[target].identity;
+    if (words != formal_arguments[supply].identity ||
+        words >= field_arguments.size - target || words >= formal_arguments.size - supply) return false;
+    for (word in 1:UInt64 .. words + 1:UInt64) {
+        if (!same_type(field_arguments[target + word], formal_arguments[supply + word])) return false
+    };
+    return true
+}
+
 func matches_bound_action_type(rows:const ModuleInterfaces in I, field_arguments:const TypeKeys in A, formal_arguments:const TypeKeys in B,
     field:const BoundBodyAction in L, formal:const BoundBodyAction in R,
     left:UInt64, right:UInt64, field_owner:UInt64, formal_owner:UInt64, depth:UInt64) -> bool
@@ -964,20 +1069,25 @@ func matches_bound_action_type(rows:const ModuleInterfaces in I, field_arguments
     ref supply = make ActionRecipeShape {
         receiver <- no_node(); slots <- 0:UInt64; result <- no_node(); effects <- 0:UInt64; past <- 0:UInt64; function_only <- false
     };
-    if (!read_action_recipe(rows, left, field.past, target) ||
-        !read_action_recipe(rows, right, formal.past, supply) || target.slots != supply.slots ||
+    ref target_pack = make UInt64 { no_node() };
+    ref supply_pack = make UInt64 { no_node() };
+    if (!read_action_pattern(rows, left, field.past, target, target_pack) ||
+        !read_action_pattern(rows, right, formal.past, supply, supply_pack) || target.slots != supply.slots ||
+        !same_bound_action_pack(rows, field_arguments, formal_arguments, field, formal, target_pack, supply_pack) ||
         (target.function_only && !supply.function_only) ||
         target.past - target.effects != supply.past - supply.effects || supply.receiver != formal_owner ||
         (field_owner != no_node() && target.receiver != field_owner)) return false;
     ref wanted = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
     ref given = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
-    val a <- no_node();
-    val b <- no_node();
+    val a <- left + 1:UInt64;
+    val b <- right + 1:UInt64;
     val mode <- ValueFormal;
     val readonly <- false;
     for (slot in 0:UInt64 .. target.slots) {
-        a <- left + 1:UInt64 + slot * 2:UInt64;
-        b <- right + 1:UInt64 + slot * 2:UInt64;
+        if (slot + 1:UInt64 == target.slots) {
+            a <- target.result - 1:UInt64;
+            (b <- supply.result - 1:UInt64):void
+        };
         case rows[a:InterfaceRow].payload of {
             RecipeActionSlot { val written <- mode, val access <- readonly, val owner_role <-, } -> {
                 if (owner_role != (if (written == ReferenceFormal) { (target.receiver) } else { no_node() })) return false;
@@ -1001,7 +1111,10 @@ func matches_bound_action_type(rows:const ModuleInterfaces in I, field_arguments
             if (!close_action_atom(rows, field_arguments, field, a + 1:UInt64, wanted) ||
                 !close_action_atom(rows, formal_arguments, formal, b + 1:UInt64, given) ||
                 !same_contract_type(wanted, given)) return false
-        }
+        };
+        a <- action_slot_past(rows, a, target.past);
+        b <- action_slot_past(rows, b, supply.past);
+        if (a == no_node() || b == no_node()) return false
     };
     for (term_index in 0:UInt64 .. target.past - target.effects) {
         if (!close_action_atom(rows, field_arguments, field, target.effects + term_index, wanted) ||
@@ -5208,6 +5321,18 @@ func finish_action_receiver_plan(plan:GenericBodyPlan in P, operations:GenericBo
     return true
 }
 
+func record_receiver_projection(operations:GenericBodyOperations in O, at:UInt64, output:UInt64,
+    product:const Product in M, field:const MemberField in M) -> bool where {owner O, const owner M} {
+    val bytes <- if (field.mode == ReferenceFormal) { 0:UInt64 } else { (field.backed.size32) };
+    if (at >= operations.size || product.backed.size32 == 0:UInt64 || product.backed.size64 == 0:UInt64 ||
+        (field.mode != ReferenceFormal && (bytes == 0:UInt64 || bytes != field.backed.size64))) return false;
+    operations[at] <- make ProjectGenericActionResult {
+        output <- output; offset32 <- field.backed.offset32; offset64 <- field.backed.offset64;
+        extent32 <- product.backed.size32; extent64 <- product.backed.size64; bytes <- bytes
+    };
+    return true
+}
+
 # A reference projection returns its selected edge as a word under the
 # receiver's owner. Its caller will lend that same selection to the next stage.
 func plan_action_projection(rows:const ModuleInterfaces in I, header:UInt64,
@@ -5222,16 +5347,7 @@ func plan_action_projection(rows:const ModuleInterfaces in I, header:UInt64,
     if (declaration == no_node()) return false;
     val index <- find_member_field(fields, product.first_field, declaration);
     if (index == no_node()) return false;
-    if (plan.emit_operations) {
-        const ref field = fields[index];
-        val bytes <- if (field.mode == ReferenceFormal) { 0:UInt64 } else { (field.backed.size32) };
-        if (start >= operations.size || product.backed.size32 == 0:UInt64 || product.backed.size64 == 0:UInt64 ||
-            (field.mode != ReferenceFormal && (bytes == 0:UInt64 || bytes != field.backed.size64))) return false;
-        operations[start] <- make ProjectGenericActionResult {
-            output <- 2:UInt64; offset32 <- field.backed.offset32; offset64 <- field.backed.offset64;
-            extent32 <- product.backed.size32; extent64 <- product.backed.size64; bytes <- bytes
-        }
-    };
+    if (plan.emit_operations && !record_receiver_projection(operations, start, 2:UInt64, product, fields[index])) return false;
     return finish_action_receiver_plan(plan, operations, start, start + 1:UInt64, 2:UInt64, 2:UInt64, false)
 }
 
@@ -5281,6 +5397,20 @@ export func plan_checked_receiver_body(rows:const ModuleInterfaces in I, publish
     const ref product = members.products[member];
     if (first == past)
         return plan_action_projection(rows, signature - 1:UInt64, members.products[member], members.fields, operations, start, plan);
+    if (case rows[(past - 1:UInt64):InterfaceRow].payload of { RecipeReceiverPackedArguments -> true; _ -> false }) {
+        ref packed = make PackedReceiverCall { target <- no_node(); capture <- no_node(); binder <- no_node() };
+        if (!read_packed_receiver_call(rows, members.products, members.fields, member, signature, first, past, packed)) return false;
+        const ref method = make BoundBodyAction {
+            first <- signature; past <- first; arguments <- product.arguments; arity <- product.arity; term <- no_node()
+        };
+        val pack <- closed_action_pack(rows, members.arguments, method, packed.binder);
+        if (pack == no_node() || members.arguments[pack].identity != 0:UInt64) return false;
+        if (plan.emit_operations &&
+            (!record_receiver_capture(operations, start, 2:UInt64, product, members.fields[packed.target]) ||
+             !record_receiver_projection(operations, start + 1:UInt64, 3:UInt64, product, members.fields[packed.capture]) ||
+             !record_receiver_invocation(operations, start + 2:UInt64, 2:UInt64, 3:UInt64, 4:UInt64, false, false))) return false;
+        return finish_action_receiver_plan(plan, operations, start, start + 3:UInt64, 2:UInt64, 4:UInt64, false)
+    };
     case rows[first:InterfaceRow].payload of {
         RecipeBodyShortCircuit { val conjunction <-, } -> {
             return plan_receiver_short_circuit(rows, members, member, first, past, operations, start, plan, conjunction)
