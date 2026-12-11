@@ -3,7 +3,7 @@ using "./../semantics/OperandChecking.cod" { CallTarget, CallTargets };
 using "./../semantics/OperandChecking.cod" {
     static_function_value, StaticFunctionValue { UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation }
 };
-using "./../semantics/NameResolution.cod" implicit_receiver_binding;
+using "./../semantics/NameResolution.cod" { implicit_receiver_binding, named_text_call_head };
 using "./../semantics/NameResolution.cod" fresh_policy_binding;
 using "./../semantics/NameResolution.cod" {
     prepared_parameter_default, DefaultArgumentBinding { DefaultLiteral, DefaultCallTarget }
@@ -2769,8 +2769,24 @@ func invoke_unary_function(interfaces:const ModuleInterfaces in EC, code:NativeC
 
 func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
                 facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
-                plan:NativePlan in P, state:LoweringState in R, at:UInt64, arguments:UInt64, first:UInt64, symbolic:bool) -> void
+                plan:NativePlan in P, state:LoweringState in R, at:UInt64, arguments:UInt64, first:UInt64,
+                symbolic:bool, callee:UInt64) -> void
     where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
+    val receiver <- text_call_receiver(nodes, names, facts, callee, state.syntax_revision, state.syntax_used);
+    if (receiver != no_node()) {
+        ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+        if (!inspect_field_selection(nodes, state.syntax_revision, state.syntax_used, receiver, field)) {
+            plan.diagnostic <- invalid_native_module();
+            return
+        };
+        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, field.receiver);
+        if (!state.live || plan.diagnostic != 0:UInt8) return;
+        emit(code, plan, copy_word(), slot(receiver), slot(field.receiver));
+        if (facts[receiver].owner_chain != no_node()) {
+            prepare_call_owner(nodes, facts, code, plan, state, receiver)
+        };
+        if (plan.diagnostic != 0:UInt8) return
+    };
     case facts[at].function_value of {
         FunctionValueInvocation { val callee <-, val argument <-, } -> {
             lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, callee);
@@ -2939,6 +2955,9 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
     val fitted_result <- facts[at].kind == fitted_extent();
     val result_words <- if (fitted_result) { fitted_descriptor_words() } else {
         if (facts[at].kind == stored_action_loan()) { 2:UInt64 } else { bits_call_words(state, at) }
+    };
+    if (receiver != no_node()) {
+        pass_prepared_operand(code, plan, slot(receiver), facts[receiver].owner_chain)
     };
     val result_area <- invoke(nodes, links, facts, code, plan, state, at, first_argument, symbolic, allocator, result_words);
     if (symbolic) return;
@@ -10095,6 +10114,10 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
     if (names[at].kind == implicit_receiver_binding()) {
         val receiver <- links[names[at].declaration].receiver_parameter;
         if (receiver < at) {
+            if (immutable_text_kind(facts[receiver].kind)) {
+                emit(code, plan, copy_word(), slot(at), slot(receiver));
+                return
+            };
             case state.aggregates[receiver] of {
                 ReceiveActionReceiver { val size32 <-, val size64 <-, } -> {
                     emit(code, plan, copy_word(), slot(at), slot(receiver));
@@ -10446,6 +10469,15 @@ func lower_identity_locator(names:const NameBindings in B, code:NativeCommands i
     } else {
         emit(code, plan, load_target(), slot(operand), captured)
     }
+}
+
+func text_call_receiver(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+    callee:UInt64, revision:UInt64, used:UInt64) -> UInt64 where {const owner N, const owner B, const owner F} {
+    if (callee >= used) return no_node();
+    val head <- ungrouped(nodes, revision, used, callee);
+    if (head < used && names[head].kind == named_text_call_head() &&
+        (immutable_text_kind(facts[head].kind) || facts[head].kind == never_result())) return head;
+    return no_node()
 }
 
 func lower_reference_identity(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -11109,7 +11141,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
             return
         };
         lower_call(nodes, names, links, interfaces, facts, sites, code, plan, state,
-            at, indexed_call.arguments, syntax_first(nodes, state.syntax_used, at), false);
+            at, indexed_call.arguments, syntax_first(nodes, state.syntax_used, at), false, no_node());
         if (state.live && read_result && facts[at].reception == borrowed_ref() && scalar_kind(facts[at].kind)) {
             read_scalar_place(facts, code, plan, state, at)
         };
@@ -11731,14 +11763,16 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                         };
                         return
                     };
-                    lower_call(nodes, names, links, interfaces, facts, sites, code, plan, state, at, arguments.index, syntax.span.first, false);
+                    lower_call(nodes, names, links, interfaces, facts, sites, code, plan, state,
+                        at, arguments.index, syntax.span.first, false, no_node());
                     return;
                 };
                 (EmptyCall { val callee <- callee, }) -> {
                     if (!published_syntax_id(nodes, state.syntax_revision, state.syntax_used, callee)) {
                         plan.diagnostic <- invalid_native_module(); return;
                     };
-                    lower_call(nodes, names, links, interfaces, facts, sites, code, plan, state, at, no_node(), syntax.span.first, false);
+                    lower_call(nodes, names, links, interfaces, facts, sites, code, plan, state,
+                        at, no_node(), syntax.span.first, false, callee.index);
                     return;
                 };
                 (ReturnValue { val value <- value, }) -> {
@@ -11810,7 +11844,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
     ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node(); };
     if (inspect_invocation(nodes, state.syntax_revision, state.syntax_used, at, call) == EffectfulInvocation) {
         lower_call(nodes, names, links, interfaces, facts, sites, code, plan, state, at, call.arguments,
-                   syntax_first(nodes, state.syntax_used, at), true);
+                   syntax_first(nodes, state.syntax_used, at), true, no_node());
         return;
     };
     ref action = make DeferSites { operand <- no_node(); invocation <- no_node(); clauses <- no_node(); };
@@ -11833,6 +11867,12 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
             !first_sequence_entry(nodes, state.syntax_revision, state.syntax_used, call.arguments, ArgumentSequence, argument)) {
             plan.diagnostic <- invalid_native_module();
             return;
+        };
+        if (call_form == OrdinaryInvocation &&
+            text_call_receiver(nodes, names, facts, call.callee, state.syntax_revision, state.syntax_used) != no_node()) {
+            plan.node <- action.invocation;
+            plan.diagnostic <- native_unsupported();
+            return
         };
         if (call_form == OrdinaryInvocation && facts[call.callee].kind == function_value_result()) {
             lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, call.callee);
@@ -11960,6 +12000,14 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
 func formal_owner_word(facts:const OperandFacts in F, formal:UInt64) -> UInt64 where {const owner F} {
     if (facts[formal].passes_owner == 0:UInt8) return no_node();
     return facts[facts[formal].owner].owner_chain;
+}
+
+func receiver_parameter_count(facts:const OperandFacts in F, receiver:UInt64, definition:UInt64)
+    -> UInt64 where {const owner F} {
+    if (receiver >= definition) return 0:UInt64;
+    return if (immutable_text_kind(facts[receiver].kind) && formal_owner_word(facts, receiver) == no_node()) {
+        1:UInt64
+    } else { 2:UInt64 }
 }
 
 func callable_parameters(nodes:const ExprNodes in N, tree:const ParseResult in T, signature:UInt64,
@@ -13655,8 +13703,12 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
         val receiver <- links[scope].receiver_parameter;
         if (receiver < scope) {
             emit(code, plan, receive_parameter(), slot(receiver), 0:UInt64);
-            emit(code, plan, receive_parameter(), region_controller(state, receiver), 1:UInt64);
-            (first_argument <- 2:UInt64):void
+            first_argument <- receiver_parameter_count(facts, receiver, scope);
+            if (immutable_text_kind(facts[receiver].kind)) {
+                if (first_argument == 2:UInt64) {
+                    emit(code, plan, receive_parameter(), slot(formal_owner_word(facts, receiver)), 1:UInt64)
+                }
+            } else { emit(code, plan, receive_parameter(), region_controller(state, receiver), 1:UInt64) }
         };
         if (is_handler) {
             receive_scoped_frame(code, plan, state, scope);
@@ -14758,9 +14810,10 @@ func write_checked_activations(nodes:const ExprNodes in N, tree:const ParseResul
             };
             command(code, plan, declare_function(), base + at, formal_count(links, facts, first, tree.used) +
                 (if (caller_owned_aggregate_result(facts, at)) { 1:UInt64 } else { 0:UInt64 }) +
-                (if (links[at].receiver_parameter < at) { 2:UInt64 } else { 0:UInt64 }) +
+                receiver_parameter_count(facts, links[at].receiver_parameter, at) +
                 constructor_parameter_count(state, at) + (if (result_destination) { 1:UInt64 } else { 0:UInt64 }),
-                0:UInt64, if (links[at].receiver_parameter < at) { 2:UInt64 } else { 0:UInt64 });
+                0:UInt64, if (links[at].receiver_parameter < at &&
+                    !immutable_text_kind(facts[links[at].receiver_parameter].kind)) { 2:UInt64 } else { 0:UInt64 });
             if (form == CEntry && !write_entry_bridge(links, facts, interfaces, published, local_types, type_prefix,
                 state, at, first, code, plan)) {
                 plan.diagnostic <- native_unsupported();

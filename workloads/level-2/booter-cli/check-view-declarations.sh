@@ -38,6 +38,8 @@ for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/NamedStringIterator.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/ViewDeclarations.cod")
     test "$output" = 42
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/HostedNamedText.cod")
+    test "$output" = 41
 done
 
 check_rejected 'view Cursor[owner O, O] { val position:UInt64 }' 'name binding failed (code 5)'
@@ -208,7 +210,8 @@ func (const String in O).count_bytes() -> UInt64 where {const owner O} {
     return utf8_size(self)
 }'
 check_accepted "$named_text_member"
-check_rejected "$named_text_member" 'named dotted method definition is outside the supported compiler profile' --run
+check_rejected 'export func (const String in O).count_bytes() -> UInt64 where {const owner O} { return 0:UInt64 }' \
+    'named dotted method definition is outside the supported compiler profile' --run
 check_rejected "$named_text_member
 func use_bare(text:const String in T) -> UInt64 where {const owner T} {
     return count_bytes(text)
