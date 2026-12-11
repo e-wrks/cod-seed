@@ -4,7 +4,7 @@ set -euo pipefail
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 booter=$(realpath -- "${1:?usage: check-view-declarations.sh /path/to/cod-booter}")
 stage=$(mktemp -d "${TMPDIR:-/tmp}/cod-view-declarations.XXXXXXXX")
-trap 'rm -f -- "$stage/Accepted.cod" "$stage/Rejected.cod" "$stage/Cursors.cod" "$stage/CursorFacade.cod"; rmdir -- "$stage"' EXIT
+trap 'rm -f -- "$stage/Accepted.cod" "$stage/Rejected.cod" "$stage/Cursors.cod" "$stage/CursorFacade.cod" "$stage/MemberSource.cod"; rmdir -- "$stage"' EXIT
 export TMPDIR="$stage"
 
 check_accepted() {
@@ -39,6 +39,8 @@ for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/AllowedByteIterator.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/AllowedRuneIterator.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/MovingTextRunes.cod"
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/__main__.cod"
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/MovingAlias.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/ViewDeclarations.cod")
     test "$output" = 42
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/HostedNamedText.cod")
@@ -50,6 +52,10 @@ for width in 32 64; do
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/AllowedRuneIterator.cod")
     test "$output" = $'41\n41'
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/MovingTextRunes.cod")
+    test "$output" = $'41\n41'
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/__main__.cod")
+    test "$output" = 41
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/MovingAlias.cod")
     test "$output" = $'41\n41'
 done
 
@@ -89,6 +95,19 @@ check_accepted $'using "./CursorFacade.cod" PublicCursor as Cursor;\nusing "./Cu
 check_rejected 'using "./Cursors.cod" PrivateCursor;' 'module selection failed (code 2)'
 check_rejected $'using "./Cursors.cod" Coordinate;\nregion Scratch { ref cursor:Coordinate }' 'name binding failed (code 17)'
 check_rejected 'export view Broken { val source:String }' 'requires a fixed-size bits type'
+
+cp "$source_dir/public-cursor/Allowed.cod" "$stage/MemberSource.cod"
+check_rejected 'using "./MemberSource.cod" current;' 'module selection failed (code 2)'
+private_member='using "./MemberSource.cod" AllowedRunes;
+region Input {}
+proc inspect() -> UInt64 {
+    own region input:Input <- make region {};
+    const ref allowed = make AllowedRunes(1:UInt64, "a":Rune) in input;
+    view cursor := allowed.iter();
+    return cursor.position()
+}'
+check_rejected "$private_member" 'operand checking failed (code 11)'
+check_rejected "$private_member" 'operand checking failed (code 11)' --run
 
 view='view Cursor[owner L, T, owner R] {
     const ref left:const T in L,
