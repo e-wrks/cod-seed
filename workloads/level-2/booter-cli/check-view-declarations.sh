@@ -34,6 +34,7 @@ check_rejected() {
 
 for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/ViewDeclarations.cod"
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/ViewFormals.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/ViewDeclarations.cod")
     test "$output" = 42
 done
@@ -127,10 +128,66 @@ $factory -> Cursor[A, String, B] $roles {
 }" 'a lexical record result component is missing'
 check_rejected "$view
 $factory -> Cursor[A, String, B] $roles { return $ordered }" 'name binding failed (code 1)'
+check_accepted "$view
+func left(view it:const Cursor[A, String, B]) -> ref const String in A $roles {
+    return it.left
+}
+func right(view it:const Cursor[A, String, B]) -> ref const String in B $roles {
+    return it.right
+}
+func shared(view it:const Cursor[A, String, A]) -> ref const String in A where {const owner A} {
+    return it.right
+}"
+check_rejected "$view
+func left(view it:const Cursor[A, String, B]) -> ref const String in A $roles {
+    return it.right
+}" 'borrowed text result does not retain its declared owner'
 check_rejected "$view
 func inspect(source:const String in A, view it:const Cursor[A, String, A]) -> UInt64 where {const owner A} {
     return 7:UInt64
-}" 'lexical record is outside the supported compiler profile'
+}" 'lexical record is outside the supported compiler profile' --run
+check_rejected "$view
+proc advance(view it:const Cursor[A, String, B]) -> void $roles {
+    it.offset <- it.offset + 1:UInt64;
+    return
+}" 'operand checking failed (code 7)'
+check_rejected "$view
+func byte(view it:const Cursor[A, String, B]) -> UInt64 $roles {
+    return it.missing
+}" 'no such field in the product'
+check_rejected "$view
+func offset(view it:Cursor[A, String, B]) -> ref const UInt64 in A $roles {
+    return it.offset
+}" 'operand checking failed (code 5)'
+check_rejected 'view Counter { const val offset:UInt64 }
+proc advance(view it:Counter) -> void {
+    it.offset <- 1:UInt64;
+    return
+}' 'operand checking failed (code 7)'
+mutable_target='view Slot[owner O] { const ref cell:UInt64 in O }'
+check_accepted "$mutable_target
+proc store(view it:Slot[O]) -> void where {const owner O} {
+    it.cell <- 7:UInt64;
+    return
+}"
+check_rejected "$mutable_target
+proc store(view it:const Slot[O]) -> void where {const owner O} {
+    it.cell <- 7:UInt64;
+    return
+}" 'operand checking failed (code 7)'
+check_rejected "$mutable_target
+proc allocate(view it:Slot[O]) -> void where {owner O} {
+    return
+}" 'allocation through an owner requires a writable-target input or declared result under that owner'
+check_rejected "$mutable_target
+proc inspect(view it:const Slot[O]) -> void where {const owner O, const owner Other} {
+    return
+}" 'an owner requires an input that selects it'
+typed_cell='view Cell[T] { val stored:T }'
+check_accepted "$typed_cell
+func read(view cell:const Cell[UInt8]) -> UInt8 { return cell.stored }"
+check_rejected "$typed_cell
+func inspect(view cell:const Cell[String]) -> UInt64 { return 7:UInt64 }" 'requires a fixed-size bits type'
 check_rejected "$view
 func inspect(source:const String in A, view it:const Cursor[Float64, String, A]) -> UInt64 where {const owner A} {
     return 7:UInt64
@@ -145,4 +202,4 @@ proc read(left:const String in A, right:const String in B) -> void $roles {
 }" 'name binding failed (code 1)'
 check_rejected 'func inspect(view it:const UInt64) -> UInt64 { return 7:UInt64 }' 'this binding requires a lexical record type'
 check_rejected 'func inspect() -> void { view it:UInt64 := 7:UInt64; return }' 'this binding requires a lexical record type'
-printf 'Lexical record declarations, result labels and operands checked\n'
+printf 'Lexical record declarations, factory results and borrowed fields checked\n'

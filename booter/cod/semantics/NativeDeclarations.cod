@@ -66,7 +66,7 @@ using "./../syntax/ParserStorage.cod" DeclarationSyntax {
     GenericProductDeclaration, ProcedureFamilySymbolDeclaration, LexicalRecordDeclaration,
 };
 using "./../syntax/ParserStorage.cod" FormalMode {
-    ValueFormal, ExplicitValueFormal, ReferenceFormal, ReferenceSlotFormal, PointerFormal, HandleFormal, RetainedHandleFormal,
+    ValueFormal, ExplicitValueFormal, ReferenceFormal, ReferenceSlotFormal, PointerFormal, HandleFormal, RetainedHandleFormal, ViewFormal,
 };
 using "./../syntax/ParserStorage.cod" FormalSyntax { InvalidFormal, OrdinaryFormal, HereFormalSyntax };
 using "./../syntax/ParserStorage.cod" BindingSyntax { TypedBinding };
@@ -101,6 +101,7 @@ using "./../syntax/ParserStorage.cod" HandleConstructionSyntax {
 using "./../syntax/ParserStorage.cod" LocalMode { ValueLocal, ReferenceLocal };
 using "./NameResolution.cod" { source_call_scalar, source_place_scalar, declares_fixed_loan,
     source_aggregate_formal, direct_source_using, unsupported_named_region, record_initializer_label,
+    lexical_record_type, lexical_record_type_argument,
     NameBindings, NameWork, here_receiver_binding, raw_array_fill,
     c_handle_type, handle_binding, formal_binding, local_binding, loop_index, enclosing_callable, host_argument_projection,
     record_type, array_type, c_constructor, c_operation, c_entry, callable_binding, owner_binding, native_handle_owner,
@@ -434,7 +435,7 @@ func describe_scalar_symbol_type(nodes:const ExprNodes in N, names:const NameBin
 
 func check_lexical_record_values(nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, work:const NameWork in W, interfaces:const ModuleInterfaces in I,
-    interface_used:UInt64, facts:const AggregateFacts in F, tail:UInt64, used:UInt64, revision:UInt64,
+    interface_used:UInt64, facts:const AggregateFacts in F, tail:UInt64, application:UInt64, used:UInt64, revision:UInt64,
     report:NativeDeclarationResult in R) -> void
     where {const owner N, const owner B, const owner E, const owner W, const owner I, const owner F, owner R} {
     ref first = make UInt64 { no_node() };
@@ -457,20 +458,52 @@ func check_lexical_record_values(nodes:const ExprNodes in N, names:const NameBin
             return
         };
         marker <- field.target_type;
-        if (formal.mode == ExplicitValueFormal && names[marker].kind != type_parameter_binding() &&
-            selected_brand_kind(names, selected, marker) == 0:UInt8) {
-            storage <- array_element_storage(names, selected, interfaces, interface_used, facts, marker);
-            if (storage == NonBitsAggregate || text_type(names[marker].kind)) {
-                reject_declaration(report, marker, lexical_value_requires_bits());
-                return
+        if (formal.mode == ExplicitValueFormal) {
+            if (names[marker].kind == type_parameter_binding()) {
+                if (application != no_node()) {
+                    marker <- lexical_record_type_argument(nodes, application, names[marker].declaration, used, revision);
+                    if (marker >= used) {
+                        reject_declaration(report, application, unproved_lexical_value_layout());
+                        return
+                    }
+                }
             };
-            if (storage == UnprovedAggregate) {
-                reject_declaration(report, marker, unproved_lexical_value_layout());
-                return
+            if (names[marker].kind != type_parameter_binding() && selected_brand_kind(names, selected, marker) == 0:UInt8) {
+                storage <- array_element_storage(names, selected, interfaces, interface_used, facts, marker);
+                if (storage == NonBitsAggregate || text_type(names[marker].kind)) {
+                    reject_declaration(report, marker, lexical_value_requires_bits());
+                    return
+                };
+                if (storage == UnprovedAggregate) {
+                    reject_declaration(report, marker, unproved_lexical_value_layout());
+                    return
+                }
             }
         };
         at <- work[at].next
     }
+}
+
+func check_view_formal_values(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, work:const NameWork in W, interfaces:const ModuleInterfaces in I,
+    interface_used:UInt64, facts:const AggregateFacts in F, binding:UInt64, used:UInt64, revision:UInt64,
+    report:NativeDeclarationResult in R) -> void
+    where {const owner N, const owner B, const owner E, const owner W, const owner I, const owner F, owner R} {
+    ref site = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    ref type = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    if (inspect_binding(nodes, revision, used, binding, site) != TypedBinding ||
+        names[site.target_type].kind != lexical_record_type() ||
+        inspect_declaration(nodes, revision, used, names[site.target_type].declaration, type) != LexicalRecordDeclaration) {
+        reject_declaration(report, binding, unproved_lexical_value_layout());
+        return
+    };
+    check_lexical_record_values(nodes, names, selected, work, interfaces, interface_used,
+        facts, type.entries, site.target_type, used, revision, report)
 }
 
 func check_type_declaration(nodes:const ExprNodes in N, names:const NameBindings in B,
@@ -485,7 +518,7 @@ func check_type_declaration(nodes:const ExprNodes in N, names:const NameBindings
     val shape <- inspect_declaration(nodes, revision, used, form, declaration);
     if (shape == LexicalRecordDeclaration) {
         check_lexical_record_values(nodes, names, selected, work, interfaces, interface_used,
-            facts, declaration.entries, used, revision, report);
+            facts, declaration.entries, no_node(), used, revision, report);
         return shape
     };
     if (shape == NamedRegion) {
@@ -8947,6 +8980,11 @@ export func check_native_declarations(source:const SourceBytes in S, nodes:const
     val kind <- 0:UInt8;
     for (at in 0:UInt64 .. used) {
         formal_shape <- inspect_formal(nodes, revision, used, at, formal);
+        if (formal_shape == OrdinaryFormal && formal.mode == ViewFormal) {
+            check_view_formal_values(nodes, names, selected, work, interfaces, interface_used,
+                facts, formal.binding, used, revision, report);
+            if (report.diagnostic != 0:UInt8) return false
+        };
         if (formal_shape == HereFormalSyntax) {
             here_method_scope <- enclosing_callable(nodes, names, names[at].scope);
             form <- inspect_callable(nodes, revision, used, here_method_scope, callable);
