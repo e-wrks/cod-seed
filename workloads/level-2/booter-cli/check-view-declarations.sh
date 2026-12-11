@@ -42,6 +42,7 @@ for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/__main__.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/MovingAlias.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/CursorPairClient.cod"
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/StringTypeView.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/ViewDeclarations.cod")
     test "$output" = 42
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/HostedNamedText.cod")
@@ -60,6 +61,8 @@ for width in 32 64; do
     test "$output" = $'41\n41'
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/CursorPairClient.cod")
     test "$output" = $'41\n41'
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/StringTypeView.cod" -- a界)
+    test "$output" = 41
 done
 
 check_rejected 'func item() -> Rune { return "":Rune }' 'a Rune literal requires exactly one Unicode scalar'

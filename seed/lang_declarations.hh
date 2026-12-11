@@ -958,8 +958,11 @@ class ModuleBinder {
   }
 
   void publish_module(const SourceModule &source) {
+    using Resource = ModuleNames::Resource;
     for (const auto &form : source.forms()) if (form->kind == Form::Kind::export_resource || form->publishes_definition()) {
-      const auto resource = local_resource(module_names(), form->name, form->symbolic);
+      auto resource = local_resource(module_names(), form->name, form->symbolic);
+      if (!resource && form->kind == Form::Kind::export_resource && !form->symbolic && form->name == "String")
+        resource = Resource{.kind = Resource::Kind::type, .type = Type::string};
       if (!resource) {
         if (form->symbolic) fail(form->at, "unknown exported symbol '" + form->name + "'");
         fail(form->at, "unknown exported resource '" + form->name + "'");
