@@ -4,7 +4,7 @@ set -euo pipefail
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 booter=$(realpath -- "${1:?usage: check-view-declarations.sh /path/to/cod-booter}")
 stage=$(mktemp -d "${TMPDIR:-/tmp}/cod-view-declarations.XXXXXXXX")
-trap 'rm -f -- "$stage/Accepted.cod" "$stage/Rejected.cod"; rmdir -- "$stage"' EXIT
+trap 'rm -f -- "$stage/Accepted.cod" "$stage/Rejected.cod" "$stage/Cursors.cod" "$stage/CursorFacade.cod"; rmdir -- "$stage"' EXIT
 export TMPDIR="$stage"
 
 check_accepted() {
@@ -70,8 +70,25 @@ check_rejected 'view Cursor { val source:String }' 'requires a fixed-size bits t
 check_rejected $'data Text { source:String }\nview Cursor { val source:Text }' 'requires a fixed-size bits type'
 check_rejected $'view Cursor { val position:UInt64 }\nregion Scratch { ref cursor:Cursor }' 'lexical record is outside the supported compiler profile'
 check_rejected $'view Cursor { val position:UInt64 }\ndata Scratch[T] { val item:T }\nregion R { ref cursor:Scratch[Scratch[Cursor]] }' 'lexical record is outside the supported compiler profile'
-check_rejected 'export view Cursor { val position:UInt64 }' 'lexical record is outside the supported compiler profile'
-check_rejected $'view Cursor { val position:UInt64 }\nexport Cursor;' 'lexical record is outside the supported compiler profile'
+check_accepted 'export view Cursor { val position:UInt64 }'
+check_accepted $'view Cursor { val position:UInt64 }\nexport Cursor;'
+
+cat >"$stage/Cursors.cod" <<'EOF'
+export array Runes[UInt64]:Rune
+export view Cursor[owner O] {
+    const ref items:const Runes in O,
+    val index:UInt64,
+}
+export view Coordinate { val offset:UInt64 }
+view PrivateCursor { val index:UInt64 }
+EOF
+cat >"$stage/CursorFacade.cod" <<'EOF'
+export from "./Cursors.cod" Cursor as PublicCursor;
+EOF
+check_accepted $'using "./CursorFacade.cod" PublicCursor as Cursor;\nusing "./Cursors.cod" Runes;'
+check_rejected 'using "./Cursors.cod" PrivateCursor;' 'module selection failed (code 2)'
+check_rejected $'using "./Cursors.cod" Coordinate;\nregion Scratch { ref cursor:Coordinate }' 'name binding failed (code 17)'
+check_rejected 'export view Broken { val source:String }' 'requires a fixed-size bits type'
 
 view='view Cursor[owner L, T, owner R] {
     const ref left:const T in L,

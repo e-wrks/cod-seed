@@ -15,6 +15,10 @@ using "./NameResolution.cod" function_local_binding;
 using "./NameResolution.cod" { lexical_record_type, lexical_record_type_argument, type_parameter_binding };
 using "./../syntax/ParserStorage.cod" { FunctionLocalSites, inspect_function_local, fixed_reference_local };
 using "./../syntax/ParserStorage.cod" forwarding_callable_definition;
+using "./../graph/ModuleExportStorage.cod" {
+    lexical_record_interface, write_payload_row,
+    InterfacePayload { LexicalRecordShape, LexicalRecordParameter, LexicalRecordComponent }
+};
 using "./../syntax/ParserStorage.cod" generator_for_supply;
 using "./../graph/ModuleExportStorage.cod" {
     receiver_call_interface, ordinary_here_interface, InterfacePayload { ReceiverCallMethod, RecipeReceiver, RecipeActionType,
@@ -1633,6 +1637,109 @@ func prepare_lexical_record_layout(nodes:const ExprNodes in N, names:const NameB
         };
         field <- links[field].next
     }
+}
+
+func append_lexical_parameter(nodes:const ExprNodes in N, rows:ModuleInterfaces in I, row:UInt64,
+    module:UInt64, parameter:UInt64, item:UInt64, used:UInt64, revision:UInt64) -> void
+    where {const owner N, owner I} {
+    val owner_role <- lexical_owner_role_name(nodes, revision, used, item) != no_node();
+    write_payload_row(rows, row, module, parameter, 0:UInt8, 0:UInt64,
+        syntax_first(nodes, used, item), syntax_past(nodes, used, item), make LexicalRecordParameter { owner <- owner_role });
+}
+
+func append_lexical_component(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
+    facts:const OperandFacts in F, rows:ModuleInterfaces in I, row:UInt64, module:UInt64,
+    field:UInt64, used:UInt64, revision:UInt64) -> bool
+    where {const owner N, const owner B, const owner E, const owner F, owner I} {
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ExplicitValueFormal };
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    if (inspect_formal(nodes, revision, used, field, formal) != OrdinaryFormal ||
+        inspect_binding(nodes, revision, used, formal.binding, binding) != TypedBinding) return false;
+    val marker <- binding.target_type;
+    val role <- if (binding.owner_name == no_node()) { no_node() } else {
+        type_list_count(nodes, names[binding.owner_name].declaration)
+    };
+    val parameter <- if (names[marker].kind == type_parameter_binding()) {
+        type_list_count(nodes, names[marker].declaration)
+    } else { no_node() };
+    ref type = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
+    if (parameter == no_node() && !describe_type(nodes, names, selected, marker, module, revision, used, type)) {
+        val selection <- names[marker].declaration;
+        if (names[marker].kind != array_type() &&
+            !(names[marker].kind == ordinary_selection() && selected[selection:AstRow].kind == array_export())) return false;
+        type.kind <- array_type();
+        type.defining_module <- type_module(names, selected, marker, module);
+        (type.identity <- type_identity(names, selected, marker)):void
+    };
+    write_payload_row(rows, row, module, field, 0:UInt8, 0:UInt64,
+        syntax_first(nodes, used, binding.name), syntax_past(nodes, used, binding.name), make LexicalRecordComponent {
+            owner_position <- role; type_position <- parameter; fixed <- formal_binding_is_fixed(nodes, revision, used, field)
+        });
+    rows[row:InterfaceRow].field_mode <- formal.mode;
+    rows[row:InterfaceRow].target_readonly <- if (binding.readonly) { 1:UInt8 } else { 0:UInt8 };
+    rows[row:InterfaceRow].value_kind <- type.kind;
+    rows[row:InterfaceRow].type_module <- type.defining_module;
+    rows[row:InterfaceRow].type_identity <- type.identity;
+    rows[row:InterfaceRow].object_offset <- facts[field].word_offset;
+    return true
+}
+
+func finish_lexical_record_shape(rows:ModuleInterfaces in I, start:UInt64, module:UInt64, definition:UInt64,
+    next:UInt64, first:UInt64, past:UInt64, count:UInt64, words:UInt64) -> UInt64 where {owner I} {
+    write_payload_row(rows, start, module, definition, lexical_record_interface(), next - start - 1:UInt64,
+        first, past, make LexicalRecordShape { parameters <- count });
+    rows[start:InterfaceRow].object_words <- words;
+    return next
+}
+
+func append_lexical_record_shape(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    selected:const SelectedExports in E, facts:const OperandFacts in F, rows:ModuleInterfaces in I,
+    start:UInt64, module:UInt64, definition:UInt64, used:UInt64, revision:UInt64) -> UInt64
+    where {const owner N, const owner B, const owner L, const owner E, const owner F, owner I} {
+    ref declaration = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    if (start >= rows.size || inspect_declaration(nodes, revision, used, definition, declaration) != LexicalRecordDeclaration)
+        return no_node();
+    val count <- type_list_count(nodes, declaration.value_type);
+    ref item = make UInt64 { no_node() };
+    if (!first_sequence_entry(nodes, revision, used, declaration.value_type, TypeSequence, item)) return no_node();
+    val next <- start + 1:UInt64;
+    ref parameter = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    for (ordinal in 0:UInt64 .. count) {
+        if (next >= rows.size || inspect_sequence_entry(nodes, revision, used, item, parameter) != TypeSequence) return no_node();
+        append_lexical_parameter(nodes, rows, next, module, item, parameter.item, used, revision);
+        next <- next + 1:UInt64;
+        (item <- links[item].next):void
+    };
+    if (item != no_node() || !first_sequence_entry(nodes, revision, used, declaration.entries, FormalSequence, item)) return no_node();
+    for (unused in 0:UInt64 .. used) {
+        if (item == no_node()) return finish_lexical_record_shape(rows, start, module, definition, next,
+            syntax_first(nodes, used, declaration.name), syntax_past(nodes, used, declaration.name),
+            count, facts[definition].product_words);
+        if (next >= rows.size || !append_lexical_component(nodes, names, selected, facts, rows,
+            next, module, item, used, revision)) return no_node();
+        next <- next + 1:UInt64;
+        (item <- links[item].next):void
+    };
+    return no_node()
+}
+
+export func append_lexical_record_shapes(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    selected:const SelectedExports in E, facts:const OperandFacts in F, rows:ModuleInterfaces in I,
+    start:UInt64, module:UInt64, used:UInt64, revision:UInt64) -> UInt64
+    where {const owner N, const owner B, const owner L, const owner E, const owner F, owner I} {
+    val next <- start;
+    for (at in 0:UInt64 .. used) {
+        if (links[at].lexical_record_public) {
+            next <- append_lexical_record_shape(nodes, names, links, selected, facts, rows, next, module, at, used, revision);
+            if (next == no_node()) return next
+        }
+    };
+    return next
 }
 
 export func completed_lexical_bits_target(facts:const OperandFacts in F, at:UInt64, owner_site:UInt64)
