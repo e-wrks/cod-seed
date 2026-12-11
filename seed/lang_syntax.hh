@@ -1240,7 +1240,8 @@ class Parser {
     return (token.kind == TokenKind::identifier && (intrinsic_name(token.text) || token.text == "not" || identity_operation(token.text))) ||
            (token.kind == TokenKind::punctuation &&
             (binary_precedence(token.text) >= 0 || token.text == "!" || token.text == "=" || token.text == "<-" ||
-             token.text == "·" || token.text == "<$>" ||
+             token.text == "·" || token.text == "<$>" || token.text == "<&>" || token.text == "<|>" ||
+             token.text == ">>=" || token.text == "$" || token.text == "\\" ||
              swap_operation(token.text) || pipeline_operator(token.text)));
   }
   Token lexical_name(bool *operation = nullptr) {
@@ -3806,6 +3807,19 @@ public:
     };
     const auto parse_module_item = [&] {
       if (peek().kind == TokenKind::multiline_string && module_doclet_target(1)) ++cursor_;
+      if (take("infix")) {
+        if (!take("left") && !take("right") && !take("nonassoc"))
+          fail(peek().at, "expected infix associativity");
+        const auto rank = name(TokenKind::integer);
+        if (!std::ranges::all_of(rank.text, [](char digit) { return digit >= '0' && digit <= '9'; }))
+          fail(rank.at, "expected a nonnegative decimal infix rank");
+        expect("(");
+        const auto spelling = name(TokenKind::punctuation);
+        if (!operator_character_width(spelling.text, 0)) fail(spelling.at, "expected a symbolic infix operator");
+        expect(")");
+        take(";");
+        return;
+      }
       auto start = peek();
       auto form = std::make_unique<Form>();
       form->at = start.at;

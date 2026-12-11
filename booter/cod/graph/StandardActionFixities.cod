@@ -1,0 +1,183 @@
+using "ASCII" ASCII { DIGIT_0, DIGIT_9, GREATER_THAN };
+using "./../SourceStorage.cod" SourceBytes;
+using "./../SourceAccess.cod" same_bytes;
+using "./../syntax/ParserInput.cod" action_spelling_rank;
+using "./../syntax/ParserStorage.cod" {
+    AstRow, ExprNodes, SourceSpan, InfixDirection { InfixLeft, InfixRight },
+    AstSlot { Occupied }, ExprPayload { Call, InfixDeclaration },
+    CallableSites, CallableSyntax { ModuleCallable, ModuleCallablePromise },
+    inspect_callable, no_node, published_syntax_id, syntax_first, syntax_past,
+};
+using "./../semantics/NameResolution.cod" { NameBindings, ordinary_selection, signature_name };
+using "./ModuleExports.cod" SelectedExports;
+using "./ModuleExportStorage.cod" { ExportRow, ModuleExports };
+
+export func missing_action_fixity() -> UInt8 { return 224:UInt8 }
+export func incorrect_action_fixity() -> UInt8 { return 225:UInt8 }
+export func unsupported_action_infix() -> UInt8 { return 226:UInt8 }
+
+export data ActionFixityFinding { first:UInt64, past:UInt64, code:UInt8, canonical:UInt64 }
+
+func action_operator_slot(source:const SourceBytes in S, first:UInt64, rank:UInt64) -> UInt64
+    where {const owner S} {
+    if (rank == 500:UInt64) return if (source[first] == GREATER_THAN) { 0:UInt64 } else { 1:UInt64 };
+    if (rank == 1700:UInt64) return 6:UInt64;
+    return rank / 100:UInt64 - 4:UInt64
+}
+
+func exact_rank(source:const SourceBytes in S, span:const SourceSpan in T, expected:UInt64) -> bool
+    where {const owner S, const owner T} {
+    if (span.first >= span.past || span.past > source.size) return false;
+    val value <- 0:UInt64;
+    val byte <- 0:UInt8;
+    for (at in span.first .. span.past) {
+        byte <- source[at];
+        if (byte < DIGIT_0 || byte > DIGIT_9 || value > expected / 10:UInt64) return false;
+        (value <- value * 10:UInt64 + (byte:UInt64 - 48:UInt64)):void
+    };
+    return value == expected
+}
+
+func fixity_problem(problem:ActionFixityFinding in F, first:UInt64, past:UInt64, code:UInt8) -> bool
+    where {owner F} {
+    problem.first <- first;
+    problem.past <- past;
+    problem.code <- code;
+    return false
+}
+
+data StandardFixitySite { declaration:UInt64, family:UInt64 }
+array StandardFixitySites[UInt64]:StandardFixitySite;
+
+export func check_action_declarations(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    revision:UInt64, used:UInt64, problem:ActionFixityFinding in F) -> bool where {const owner S, const owner N, owner F} {
+    ref slots = make StandardFixitySites(7:UInt64, make StandardFixitySite { declaration <- no_node(); family <- no_node() });
+    ref method = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    val expected <- 0:UInt64;
+    val slot <- no_node();
+    val required <- InfixLeft:InfixDirection;
+    val name <- no_node();
+    val first <- no_node();
+    for (at in 0:UInt64 .. used) {
+        case nodes[at:AstRow] of {
+            Occupied { val syntax <- node, } -> {
+                case syntax.payload of {
+                    InfixDeclaration { val operator <-, val rank <-, val direction <-, } -> {
+                        expected <- action_spelling_rank(source, operator.first, operator.past);
+                        if (expected == 0:UInt64)
+                            return fixity_problem(problem, operator.first, operator.past, incorrect_action_fixity());
+                        slot <- action_operator_slot(source, operator.first, expected);
+                        required <- if (expected == 800:UInt64 || expected == 900:UInt64) {
+                            (InfixRight:InfixDirection)
+                        } else { (InfixLeft:InfixDirection) };
+                        if (slots[slot].declaration != no_node() || direction != required || !exact_rank(source, rank, expected))
+                            return fixity_problem(problem, operator.first, operator.past, incorrect_action_fixity());
+                        (slots[slot].declaration <- at):void
+                    };
+                    _ -> {
+                        if (case inspect_callable(nodes, revision, used, at, method) of {
+                            ModuleCallable -> true;
+                            ModuleCallablePromise -> true;
+                            _ -> false
+                        }) {
+                            name <- signature_name(nodes, revision, used, method.signature);
+                            if (name < used) {
+                                first <- syntax_first(nodes, used, name);
+                                expected <- action_spelling_rank(source, first, syntax_past(nodes, used, name));
+                                if (expected != 0:UInt64) {
+                                    slot <- action_operator_slot(source, first, expected);
+                                    if (slots[slot].family == no_node()) { (slots[slot].family <- name):void }
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            _ -> {}
+        }
+    };
+    val family <- no_node();
+    val declaration <- no_node();
+    for (index in 0:UInt64 .. slots.size) {
+        family <- slots[index].family;
+        declaration <- slots[index].declaration;
+        if (family != no_node() && declaration == no_node())
+            return fixity_problem(problem, syntax_first(nodes, used, family), syntax_past(nodes, used, family), missing_action_fixity());
+        if (declaration != no_node() && family == no_node())
+            return fixity_problem(problem, syntax_first(nodes, used, declaration), syntax_past(nodes, used, declaration), incorrect_action_fixity())
+    };
+    return true
+}
+
+func ordinary_infix_callee(nodes:const ExprNodes in N, revision:UInt64, used:UInt64, at:UInt64)
+    -> UInt64 where {const owner N} {
+    return case nodes[at:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            Call { val callee <-, val opening <-, } | published_syntax_id(nodes, revision, at, callee) &&
+                opening == syntax_first(nodes, used, callee.index) -> callee.index;
+            _ -> no_node()
+        };
+        _ -> no_node()
+    }
+}
+
+func owning_family_row(exports:const ModuleExports in E, first:UInt64, past:UInt64,
+    selection:const SelectedExports in X, binder:UInt64, monad_module:UInt64) -> UInt64
+    where {const owner E, const owner X} {
+    if (binder >= selection.size || monad_module == no_node() || past > exports.size) return no_node();
+    val receipt <- selection[binder:AstRow].selection_row;
+    if ((receipt:UInt64) >= exports.size) return no_node();
+    if (exports[receipt].publishing_module == monad_module) return receipt:UInt64;
+    val owner <- exports[receipt].owner_module;
+    val origin <- exports[receipt].origin_module;
+    if (owner != monad_module && origin != monad_module) return no_node();
+    val identity <- exports[receipt].identity;
+    val kind <- exports[receipt].kind;
+    val owner_identity <- exports[receipt].owner_identity;
+    val row <- 0:ExportRow;
+    for (at in first .. past) {
+        row <- at:ExportRow;
+        if (exports[row].publishing_module == monad_module &&
+            (if (origin == monad_module) {
+                exports[row].origin_module == origin && exports[row].identity == identity && exports[row].kind == kind
+            } else { owner_identity != no_node() && exports[row].owner_module == owner &&
+                exports[row].owner_identity == owner_identity })) return at
+    };
+    return no_node()
+}
+
+export func check_action_infix_uses(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:const NameBindings in Y, selection:const SelectedExports in X, revision:UInt64, used:UInt64,
+    module:UInt64, monad_module:UInt64, exports:const ModuleExports in E, spellings:const SourceBytes in E,
+    first_export:UInt64, past_export:UInt64, problem:ActionFixityFinding in F)
+    -> bool where {const owner S, const owner N, const owner Y, const owner X, const owner E, owner F} {
+    val callee <- no_node();
+    val start <- no_node();
+    val end <- no_node();
+    val canonical <- no_node();
+    val first <- no_node();
+    val past <- no_node();
+    for (at in 0:UInt64 .. used) {
+        callee <- ordinary_infix_callee(nodes, revision, used, at);
+        if (callee != no_node()) {
+            start <- syntax_first(nodes, used, callee);
+            end <- syntax_past(nodes, used, callee);
+            if (action_spelling_rank(source, start, end) != 0:UInt64) {
+                if (names[callee].kind != ordinary_selection()) {
+                    if (module != monad_module) return fixity_problem(problem, start, end, unsupported_action_infix());
+                } else {
+                    canonical <- owning_family_row(exports, first_export, past_export,
+                        selection, names[callee].declaration, monad_module);
+                    if (canonical == no_node()) return fixity_problem(problem, start, end, unsupported_action_infix());
+                    first <- exports[canonical:ExportRow].name_first;
+                    past <- exports[canonical:ExportRow].name_past;
+                    if (first >= past || past > spellings.size || !same_bytes(source, start, end, spellings, first, past)) {
+                        problem.canonical <- canonical;
+                        return fixity_problem(problem, start, end, unsupported_action_infix())
+                    }
+                }
+            }
+        }
+    };
+    return true
+}

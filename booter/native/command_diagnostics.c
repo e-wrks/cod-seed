@@ -249,6 +249,18 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: region custody is unproved at this use after consuming call entry\n", stderr);
     else if ((diagnostic->stage == 3 || diagnostic->stage == 5) && diagnostic->code == 219)
         fputs(": error: this procedure use needs a checked handler in its own invocation context\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 224)
+        fputs(": error: missing fixity declaration for this standard monad operator\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 225)
+        fputs(": error: expected one matching standard fixity declaration in the monad module\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 226)
+        fputs(": error: this infix spelling requires the corresponding standard monad operator family\n", stderr);
+    else if (diagnostic->stage == 1 && diagnostic->code == 224)
+        fputs(": error: expected left, right or nonassoc in the infix declaration\n", stderr);
+    else if (diagnostic->stage == 1 && diagnostic->code == 225)
+        fputs(": error: expected a nonnegative decimal infix rank\n", stderr);
+    else if (diagnostic->stage == 1 && diagnostic->code == 226)
+        fputs(": error: expected a symbolic operator in the infix declaration\n", stderr);
     else if ((diagnostic->stage == 3 || diagnostic->stage == 4) && diagnostic->code == 230)
         fputs(": error: structural owner binding is outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 50)
@@ -726,6 +738,7 @@ static void report_symbol(const cod_booter_symbol_diagnostic *diagnostic) {
     const bool missing_claim = diagnostic->location.code == 152;
     const bool missing_startup_procedure = diagnostic->location.code == 220;
     const bool missing_call_startup_procedure = diagnostic->location.code == 222;
+    const bool unsupported_infix_alias = diagnostic->location.code == 226;
     write_path_bytes(importer, diagnostic->importer_size);
     fprintf(stderr, ":%" PRIu64 ":%" PRIu64 ": error: ",
             diagnostic->location.first.line, diagnostic->location.first.column);
@@ -735,15 +748,18 @@ static void report_symbol(const cod_booter_symbol_diagnostic *diagnostic) {
         fputs("call '", stderr);
     else if (diagnostic->location.code == 221)
         fputs("cross-module invocation of an installed local body is outside the supported profile for '", stderr);
+    else if (unsupported_infix_alias)
+        fputs("this infix spelling requires the corresponding standard monad operator family, but '", stderr);
     else
         fputs(missing_claim ? "no linked managed acquisition for manager '" :
                              "declaration conflicts with a protected symbol name '", stderr);
     write_path_bytes(spelling, diagnostic->spelling_size);
-    fputs(missing_call_startup_procedure ? "' needs the startup procedure '" : "' (canonical '", stderr);
+    fputs(missing_call_startup_procedure ? "' needs the startup procedure '" :
+        unsupported_infix_alias ? "' selects '" : "' (canonical '", stderr);
     write_path_bytes(module, diagnostic->module_size);
-    fputs(missing_claim ? "::" : "::@", stderr);
+    fputs(unsupported_infix_alias ? "::(" : missing_claim ? "::" : "::@", stderr);
     write_path_bytes(definition, diagnostic->definition_size);
-    fputs(missing_call_startup_procedure ? "'\n" : "')\n", stderr);
+    fputs(missing_call_startup_procedure ? "'\n" : unsupported_infix_alias ? ")'\n" : "')\n", stderr);
 }
 
 typedef cod_enum_CompilerStatusx2ecod_14_CompilerStatus compiler_status;
