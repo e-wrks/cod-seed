@@ -43,12 +43,19 @@ if [[ "$tail_output" != 1 ]]; then
 fi
 
 generator="$source_dir/generator/__main__.cod"
+generic_generator="$source_dir/generator/GenericPairClient.cod"
 generator_trace=$'101\n102\n104\n105\n41\n101\n102\n104\n41\n101\n102\n103\n104\n105\n41\n202\n203\n205\n206\n203\n208\n301\n302\n41\n41'
 for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$generator"
     output=$("$booter" --ptr-bits "$width" --run "$generator")
     if [[ "$output" != "$generator_trace" ]]; then
         printf 'Unexpected labelled generator trace at %s bits\n%s\n' "$width" "$output" >&2
+        exit 1
+    fi
+    "$booter" --ptr-bits "$width" --check-declarations "$generic_generator"
+    output=$("$booter" --ptr-bits "$width" --run "$generic_generator" -- a)
+    if [[ "$output" != $'41\n41' ]]; then
+        printf 'Unexpected generic generator result at %s bits\n%s\n' "$width" "$output" >&2
         exit 1
     fi
 done
