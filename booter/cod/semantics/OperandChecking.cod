@@ -5,7 +5,8 @@ using "./GenericTypes.cod" MemberInitializerWrite;
 using "./GenericBodyChecking.cod" { BoundBodyAction, ConstructorFieldWrite, ConstructorFieldWrites, prepare_argument_constructor_writes };
 using "./GenericTypes.cod" type_argument_domain_choice;
 using "./NameResolution.cod" {
-    action_signature_type, nominal_receiver_method_binding, named_text_receiver_binding, implicit_receiver_binding
+    action_signature_type, nominal_receiver_method_binding, named_text_receiver_binding, named_text_call_head, implicit_receiver_binding,
+    same_name
 };
 using "./GenericInterfaces.cod" action_member_recipe;
 using "./../syntax/ParserStorage.cod" { ReceiverLocalSites, ReceiverSignatureSites, inspect_receiver_local, inspect_receiver_signature };
@@ -63,7 +64,9 @@ using "./NameResolution.cod" {
     bounded_range_member, bounded_slice_member
 };
 using "./../syntax/ParserStorage.cod" { argument_expansion_at, formal_variadic_at };
-using "./../syntax/ParserStorage.cod" { TypeApplicationSites, inspect_type_application, SequenceSyntax { TypeSequence } };
+using "./../syntax/ParserStorage.cod" {
+    TypeApplicationSites, inspect_type_application, lexical_owner_role_name, type_list_count, SequenceSyntax { TypeSequence }
+};
 using "./../syntax/ParserStorage.cod" CaseFieldMode { CaseFieldValue, CaseFieldConstRef };
 using "./../syntax/ParserStorage.cod" HandleBindingSyntax { OwnHandleBinding, BorrowHandleBinding };
 using "./GenericBodyChecking.cod" {
@@ -143,7 +146,7 @@ using "./../syntax/ParserStorage.cod" ExprPayload {
     IntegerLiteral, TypedIntegerLiteral, DecimalLiteral, CheckedTypeAssertion, NameReference, Call, EmptyCall, ReturnValue, ReturnVoid, RangeHeader, SelectorRangeHeader, RangeLoop, BoundedRangeExpression, SliceExpression, Parenthesized,
     BooleanLiteral, TextLiteral, NullLiteral, DiscardedExpression, BreakValue, BreakVoid, CaseFallthrough,
     CaseFailure, RaiseValue, RaisePending, NamedThrow, PredicateAssertion, ReturningCondition,
-    ScopedProcedureDefinition, BindSymbolEffect, BlockItem, LabelledResult,
+    ScopedProcedureDefinition, BindSymbolEffect, BlockItem, LabelledResult, LexicalRecordBinding,
 };
 using "./../syntax/ParserStorage.cod" NodeLink { NoLink, LinkTo };
 using "./../syntax/ParserStorage.cod" CallableSyntax { InvalidCallable };
@@ -7913,6 +7916,90 @@ func check_imported_ordinary_here_call(nodes:const ExprNodes in N, links:const N
     return invalid_operand_tree()
 }
 
+func select_niladic_text_member(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, facts:const OperandFacts in F, callee:UInt64, spelling:UInt64,
+    used:UInt64, revision:UInt64, method:UInt64 in M)
+    -> UInt8 where {const owner S, const owner N, const owner B, const owner L, const owner F, owner M} {
+    val candidate <- links[names[callee].declaration].first_receiver_method;
+    val exact <- false;
+    val ambiguous <- false;
+    val receiver <- no_node();
+    val candidate_exact <- false;
+    val name <- no_node();
+    ref first = make UInt64 { no_node() };
+    for (unused in 0:UInt64 .. used) {
+        if (candidate == no_node()) return if (ambiguous) { ambiguous_value_call() } else { 0:UInt8 };
+        if (candidate >= used || names[candidate].kind != named_text_receiver_binding())
+            return invalid_operand_tree();
+        receiver <- links[candidate].receiver_parameter;
+        name <- definition_name(nodes, revision, used, candidate);
+        if (receiver >= used || name >= used || !callable_formals(nodes, revision, used, candidate, first))
+            return invalid_operand_tree();
+        if (first == no_node() && same_name(source, nodes, spelling, name) &&
+            text_conforms(facts[callee].kind, facts[receiver].kind)) {
+            candidate_exact <- facts[callee].kind == facts[receiver].kind;
+            if (method == no_node() || (candidate_exact && !exact)) {
+                method <- candidate;
+                exact <- candidate_exact;
+                (ambiguous <- false):void
+            } else {
+                if (candidate_exact == exact) { (ambiguous <- true):void }
+            }
+        };
+        candidate <- links[candidate].next_method
+    };
+    return invalid_operand_tree()
+}
+
+func check_named_text_call(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, facts:OperandFacts in F, owners:CallOwners in O,
+    at:UInt64, callee:UInt64, spelling:UInt64, used:UInt64, revision:UInt64)
+    -> UInt8 where {const owner S, const owner N, const owner B, const owner L, owner F, owner O} {
+    if (facts[callee].kind == never_result()) {
+        set_result(facts, at, never_result());
+        return 0:UInt8
+    };
+    ref method = make UInt64 { no_node() };
+    val selection_issue <- select_niladic_text_member(source, nodes, names, links, facts, callee, spelling, used, revision, method);
+    if (selection_issue != 0:UInt8) return selection_issue;
+    val formal <- no_node();
+    if (method == no_node()) {
+        method <- names[spelling].declaration;
+        if (method >= used || names[method].kind != callable_binding() || links[method].next_method != no_node() ||
+            !callable_formals(nodes, revision, used, method, formal) || formal >= used || links[formal].next != no_node())
+            return unproved_call_target();
+        if (!immutable_text_kind(facts[formal].kind) || !text_conforms(facts[callee].kind, facts[formal].kind))
+            return wrong_operand_type()
+    } else { (formal <- links[method].receiver_parameter):void };
+    if (!is_function(nodes, method) && is_function(nodes, enclosing_callable(nodes, names, names[at].scope)))
+        return procedure_call_in_function();
+    if (facts[formal].reception != borrowed_ref() || facts[callee].reception != borrowed_ref() ||
+        facts[callee].target_presence != present_target()) return unproved_nonnull_borrow();
+    if (facts[callee].target_readonly != 0:UInt8 && facts[formal].target_readonly == 0:UInt8)
+        return expected_writable_place();
+    if (operand_has_omitted_result(facts, method) ||
+        (facts[method].kind != lexical_record_result() && !scalar_kind(facts[method].kind) &&
+         !immutable_text_kind(facts[method].kind) && facts[method].kind != void_result() &&
+         facts[method].kind != never_result())) return unproved_result_contract();
+    val actual_owner <- facts[callee].owner;
+    if (actual_owner == no_node() || !owner_parameter(nodes, facts[formal].owner)) return unproved_owner();
+    val diagnostic <- record_owner_argument(nodes, facts, owners, formal, actual_owner, callee, at);
+    if (diagnostic != 0:UInt8) return diagnostic;
+    facts[callee].kind <- facts[formal].kind;
+    facts[callee].target_readonly <- facts[formal].target_readonly;
+    copy_fact(facts, at, method);
+    if (facts[at].kind == lexical_record_result()) {
+        (facts[at].owner <- actual_owner):void
+    } else {
+        if (facts[at].owner != no_node() && facts[at].owner != static_text_owner()) {
+            if (facts[at].owner != facts[formal].owner) return unproved_owner();
+            (facts[at].owner <- actual_owner):void
+        }
+    };
+    facts[at].call_definition <- method;
+    return 0:UInt8
+}
+
 func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
                        selected:const SelectedExports in E, facts:OperandFacts in F, members:ConcreteMembers in M,
                        owners:CallOwners in O, views:const SuppliedViews in H, cases:const ConstructorCaseFacts in C,
@@ -7951,6 +8038,14 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
         if (!inspect_field_selection(nodes, revision, used, member_head, field)) return invalid_operand_tree();
         return check_shallow_spare(nodes, names, links, facts, views, interfaces, report,
             facts[member_head].shallow_spare, at, field.receiver, arguments, used, revision, source_only)
+    };
+    if (member_head < at && names[member_head].kind == named_text_call_head() &&
+        (immutable_text_kind(facts[member_head].kind) || facts[member_head].kind == never_result())) {
+        if (!source_only || arguments != no_node() || links[at].expects_here != 0:UInt8) return unproved_call_target();
+        ref projection = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+        if (!inspect_field_selection(nodes, revision, used, member_head, projection)) return invalid_operand_tree();
+        return check_named_text_call(source, nodes, names, links, facts, owners, at, member_head,
+            projection.field, used, revision)
     };
     if (names[at].kind == raised_call_operand()) {
         val head <- ungrouped(nodes, revision, used, callee);
@@ -15044,6 +15139,84 @@ func check_selected_return(nodes:const ExprNodes in N, facts:const OperandFacts 
     return 0:UInt8
 }
 
+func text_call_view_owner(names:const NameBindings in B, facts:const OperandFacts in F,
+    result:UInt64, argument:UInt64) -> UInt64 where {const owner B, const owner F} {
+    return if (result != no_node() && names[argument].kind == owner_binding()) {
+        (facts[result].owner)
+    } else { (names[argument].declaration) }
+}
+
+func check_lexical_reception_type(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
+    facts:const OperandFacts in F, expected:UInt64, result:UInt64, used:UInt64, revision:UInt64)
+    -> UInt8 where {const owner N, const owner B, const owner E, const owner F} {
+    if (names[expected].declaration != facts[result].identity) return wrong_operand_type();
+    ref type = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    if (inspect_declaration(nodes, revision, used, facts[result].identity, type) != LexicalRecordDeclaration)
+        return invalid_operand_tree();
+    val count <- type_list_count(nodes, type.value_type);
+    if (count == 0:UInt64) return 0:UInt8;
+    ref annotated = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+    ref produced = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+    if (!inspect_type_application(nodes, revision, used, expected, annotated) ||
+        !inspect_type_application(nodes, revision, used, facts[result].selection, produced)) return invalid_operand_tree();
+    ref parameter = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref required = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref supplied = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref nested = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+    val binder <- type.value_type;
+    val left <- annotated.arguments;
+    val right <- produced.arguments;
+    val actual_owner <- no_node();
+    val expected_owner <- no_node();
+    for (unused in 0:UInt64 .. count) {
+        if (inspect_sequence_entry(nodes, revision, used, binder, parameter) != TypeSequence ||
+            inspect_sequence_entry(nodes, revision, used, left, required) != TypeSequence ||
+            inspect_sequence_entry(nodes, revision, used, right, supplied) != TypeSequence) return invalid_operand_tree();
+        if (lexical_owner_role_name(nodes, revision, used, parameter.item) != no_node()) {
+            actual_owner <- text_call_view_owner(names, facts, result, supplied.item);
+            expected_owner <- names[required.item].declaration;
+            if (actual_owner != expected_owner) return owner_conflict(nodes, actual_owner, expected_owner)
+        } else {
+            if (inspect_type_application(nodes, revision, used, required.item, nested) ||
+                inspect_type_application(nodes, revision, used, supplied.item, nested)) return unsupported_lexical_record();
+            if (names[required.item].kind != names[supplied.item].kind ||
+                type_module(names, selected, required.item, 0:UInt64) != type_module(names, selected, supplied.item, 0:UInt64) ||
+                type_identity(names, selected, required.item) != type_identity(names, selected, supplied.item))
+                return wrong_operand_type()
+        };
+        binder <- parameter.previous;
+        left <- required.previous;
+        right <- supplied.previous
+    };
+    return 0:UInt8
+}
+
+func check_lexical_record_reception(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, facts:OperandFacts in F, at:UInt64, binding:UInt64, initializer:UInt64,
+    used:UInt64, revision:UInt64) -> UInt8 where {const owner N, const owner B, const owner E, owner F} {
+    if (facts[initializer].kind == never_result()) {
+        set_result(facts, at, never_result());
+        return 0:UInt8
+    };
+    if (facts[initializer].kind != lexical_record_result() || facts[initializer].owner == no_node())
+        return wrong_operand_type();
+    ref local = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    val shape <- inspect_binding(nodes, revision, used, binding, local);
+    if (shape == TypedBinding) {
+        val issue <- check_lexical_reception_type(nodes, names, selected, facts, local.target_type, initializer, used, revision);
+        if (issue != 0:UInt8) return issue
+    } else { if (shape != BareBinding) return invalid_operand_tree() };
+    set_fact(facts, at, lexical_record_place(), 0:UInt8, names[at].scope, facts[initializer].identity, 0:UInt8);
+    facts[at].selection <- initializer;
+    facts[at].target_readonly <- if (local.readonly) { 1:UInt8 } else { 0:UInt8 };
+    return 0:UInt8
+}
+
 func check_lexical_record_field(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
     links:const NameWork in L, selected:const SelectedExports in E, facts:OperandFacts in F,
     at:UInt64, receiver:UInt64, name:UInt64, used:UInt64, revision:UInt64)
@@ -15062,7 +15235,9 @@ func check_lexical_record_field(source:const SourceBytes in S, nodes:const ExprN
     };
     if (inspect_formal(nodes, revision, used, component, formal) != OrdinaryFormal ||
         inspect_binding(nodes, revision, used, formal.binding, field) != TypedBinding) return invalid_operand_tree();
-    val annotation <- facts[receiver].selection;
+    val selected_type <- facts[receiver].selection;
+    val result <- if (facts[selected_type].kind == lexical_record_result()) { selected_type } else { no_node() };
+    val annotation <- if (result == no_node()) { selected_type } else { (facts[result].selection) };
     val marker <- field.target_type;
     if (names[marker].kind == type_parameter_binding()) {
         (marker <- lexical_record_type_argument(nodes, annotation, names[marker].declaration, used, revision)):void
@@ -15077,7 +15252,7 @@ func check_lexical_record_field(source:const SourceBytes in S, nodes:const ExprN
         if (field.owner_name >= used) return invalid_operand_tree();
         val role <- lexical_record_type_argument(nodes, annotation, names[field.owner_name].declaration, used, revision);
         if (role >= used) return invalid_operand_tree();
-        owner_site <- names[role].declaration;
+        owner_site <- text_call_view_owner(names, facts, result, role);
         if (type.kind == builtin_string()) { (kind <- string_kind()):void };
         if (type.kind == builtin_c_string()) { (kind <- c_string_kind()):void }
     };
@@ -27810,6 +27985,12 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                     return check_view_result_argument(nodes, names, selected, facts, schemas, interfaces,
                         published, at, used, revision)
                 };
+                LexicalRecordBinding { val binding <-, val initializer <-, } -> {
+                    if (!published_syntax_id(nodes, revision, at, binding) ||
+                        !published_syntax_id(nodes, revision, at, initializer)) return invalid_operand_tree();
+                    return check_lexical_record_reception(nodes, names, selected, facts, at, binding.index,
+                        initializer.index, used, revision)
+                };
                 LabelledResult { val components <-, } -> {
                     if (!published_syntax_id(nodes, revision, at, components)) return invalid_operand_tree();
                     return check_view_result(nodes, names, facts, at, components.index, used)
@@ -28204,6 +28385,11 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
     ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node(); };
     if (inspect_field_selection(nodes, revision, used, at, field)) {
         val receiver <- field.receiver;
+        if (names[at].kind == named_text_call_head() &&
+            (immutable_text_kind(facts[receiver].kind) || facts[receiver].kind == never_result())) {
+            copy_fact(facts, at, receiver);
+            return 0:UInt8
+        };
         if (facts[receiver].kind == lexical_record_place())
             return check_lexical_record_field(source, nodes, names, links, selected, facts,
                 at, receiver, field.field, used, revision);

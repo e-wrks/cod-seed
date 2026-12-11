@@ -230,4 +230,34 @@ check_rejected 'view Cursor[owner O] { const ref source:const String in O }
 func (const String in O).iter(text:const String in T) -> Cursor[T] where {const owner O, const owner T} {
     return { self -> source }
 }' 'operand checking failed (code 5)'
-printf 'Lexical record declarations, borrowed fields and named text receivers checked\n'
+
+iterator='view Cursor[owner O] { const ref source:const String in O }
+func (const String in O).iter() -> Cursor[O] where {const owner O} {
+    return { self -> source }
+}'
+check_rejected "$iterator
+proc use(left:const CString in L, right:const String in R) -> void where {const owner L, const owner R} {
+    view selected:Cursor[R] := left.iter();
+    return
+}" 'operand checking failed (code 5)'
+check_rejected "$iterator
+func use(left:const CString in L, right:const String in R) -> ref const String in R
+    where {const owner L, const owner R} {
+    view selected := left.iter();
+    return selected.source
+}" 'borrowed text result does not retain its declared owner'
+
+c_string_member='func (const CString in O).count_bytes() -> bool where {const owner O} { return true }'
+free_text_family='func count_bytes(text:const String in O) -> bool where {const owner O} { return false }'
+check_accepted "$named_text_member
+$c_string_member
+func use(text:const CString in O) -> bool where {const owner O} { return text.count_bytes() }"
+check_accepted "$c_string_member
+$free_text_family
+func use(text:const String in O) -> bool where {const owner O} { return text.count_bytes() }"
+check_rejected "$named_text_member
+func (const String in O).count_bytes() -> UInt64 where {const owner O} { return 7:UInt64 }
+$free_text_family
+func use(text:const String in O) -> bool where {const owner O} { return text.count_bytes() }" \
+    'ambiguous ordinary method selection'
+printf 'Lexical records and named text receiver calls checked\n'
