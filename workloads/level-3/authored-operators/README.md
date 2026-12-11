@@ -55,7 +55,7 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedVocabulary.cod "$stage/source-driver.a"
 ```
 
-Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` and `*` spans, and the complete unavailable `<+>>`, `//+`, `::+` and `::` spans at both owner widths.
+Expect six lines containing `1`. The four valid vocabularies check recognized operators, complete unavailable spellings and out-of-range spans at both owner widths. The last two checks reject a second declaration of the same spelling before publishing the vocabulary. [Duplicate vocabulary](duplicate.operators)
 
 ## Indexed CoD formulas
 
