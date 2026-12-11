@@ -1,0 +1,128 @@
+using "pcl" {
+    Associativity, Diagnostic, Expectation, ExpectedItem, Fixity, Fixities, InfixTable, OperatorSpan, ParseRun, ParseOutcome,
+    ParseSession, ResultSlot, SourceBytes, UnexpectedKind, expression_end, expression_exit, fresh_run, infix_expression, infix_table,
+};
+using "./NumericTerms.cod" { Formula, FormulaFile, binary, evaluate, scan_formula_operator, term };
+using "./Vocabulary.cod" { Meaning, Operation, Operations };
+using "std:text-storage" utf8_byte;
+using symbol "std:io" @print;
+
+region Input { ref bytes:SourceBytes }
+region Result { ref file:FormulaFile }
+region Grammar { ref spellings:SourceBytes, ref rows:Fixities, ref meanings:Operations }
+
+data ExitObservation {
+    calls:UInt64,
+    inner_empty:bool,
+    ptr saved:const ExpectedItem,
+}
+
+proc observe_exit(ref exit:const Diagnostic in P, ref trace:ExitObservation in P,
+    ref selected:const OperatorSpan in P) -> void where {const owner P} {
+    trace.calls <- trace.calls + 1:UInt64;
+    if (exit.offset != 11:UInt64 || exit.unexpected_past != 11:UInt64 ||
+        exit.unexpected != (NoUnexpected:UnexpectedKind)) return;
+    if (trace.calls == 1:UInt64 && selected.first == 8:UInt64) {
+        (trace.inner_empty <- case exit.expected of { null -> true; _ -> false }):void
+    };
+    if (trace.calls == 2:UInt64 && selected.first == 2:UInt64) {
+        (trace.saved = exit.expected):void
+    }
+}
+
+proc parse_public(ref input:const SourceBytes in S, ref table:const InfixTable in G, ref meanings:const Operations in G,
+    ref run:ParseSession in P, ref issue:Diagnostic in P,
+    ref token:OperatorSpan in P, ref exit:Diagnostic in P, ref trace:ExitObservation in P,
+    ref output:ResultSlot[Formula] in N) -> bool where {const owner S, const owner G, owner P, owner N} {
+    infix_expression(
+        (draft) => {{ term(input, table, meanings, run, issue, token, draft) }},
+        (selected, operators) => {{ scan_formula_operator(input, selected, operators) }},
+        (left, right, operator, draft) => {{
+            observe_exit(exit, trace, operator);
+            binary(draft, left, right, operator, meanings[operator.row].operation)
+        }},
+        output, run, issue, token, exit, table);
+    return expression_end(input, run, issue, exit, "\n", "end of formula", true)
+}
+
+proc parse(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    ref token:OperatorSpan in P, ref exit:Diagnostic in P, ref trace:ExitObservation in P,
+    ref output:ResultSlot[Formula] in N, width:UInt64) -> bool where {const owner S, owner P, owner N} {
+    own region grammar:Grammar <- make region(width -> ptr_bits) {
+        spellings = make SourceBytes(4:UInt64, 0:UInt8);
+        rows = make Fixities(2:UInt64, make Fixity {
+            first <- 0:UInt64; past <- 3:UInt64; rank <- 10:UInt64; associativity <- Leftward:Associativity
+        });
+        meanings = make Operations(2:UInt64, make Meaning { operation <- Decimal:Operation })
+    };
+    for (byte in 0:UInt64 .. 4:UInt64) {
+        grammar.spellings[byte] <- utf8_byte("<+>*", byte)
+    };
+    grammar.rows[1:UInt64].first <- 3:UInt64;
+    grammar.rows[1:UInt64].past <- 4:UInt64;
+    grammar.rows[1:UInt64].rank <- 20:UInt64;
+    grammar.meanings[1:UInt64].operation <- Multiply:Operation;
+    const ref table = infix_table(grammar.spellings, grammar.rows, 2:UInt64);
+    return parse_public(input, table, grammar.meanings, run, issue, token, exit, trace, output)
+}
+
+func is_star(ref bytes:const SourceBytes in S) -> bool where {const owner S} {
+    return bytes.size == 1:UInt64 && bytes[0:UInt64] == 42:UInt8
+}
+
+func matches_exit(ref exit:const Diagnostic in P, ref trace:const ExitObservation in P)
+    -> bool where {const owner P} {
+    if (exit.offset != 11:UInt64 || exit.unexpected_past != 11:UInt64 || trace.calls != 2:UInt64 || !trace.inner_empty)
+        return false;
+    case trace.saved of {
+        null -> { return false };
+        ref saved:const ExpectedItem in P -> {
+            if (saved.kind != (Token:Expectation) || !is_star(saved.bytes) ||
+                (case saved.next of { null -> false; _ -> true })) return false
+        }
+    };
+    case exit.expected of {
+        null -> { return false };
+        ref head:const ExpectedItem in P -> {
+            if (head.kind != (Token:Expectation) || head.bytes.size != 3:UInt64) return false;
+            for (byte in 0:UInt64 .. 3:UInt64) {
+                if (head.bytes[byte] != utf8_byte("<+>", byte)) return false
+            };
+            return case head.next of {
+                null -> false;
+                ref tail:const ExpectedItem in P -> tail.kind == (Token:Expectation) && is_star(tail.bytes) &&
+                    (case tail.next of { null -> true; _ -> false })
+            }
+        }
+    }
+}
+
+func matches_result(ref output:const ResultSlot[Formula] in N) -> bool where {const owner N} {
+    return case output.node of {
+        null -> false;
+        ref value:const Formula in N -> value.first == 0:UInt64 && value.past == 11:UInt64 && evaluate(value) == 16:UInt64
+    }
+}
+
+proc check(width:UInt64) -> UInt64 {
+    own region source:Input <- make region(width -> ptr_bits) { bytes = make SourceBytes(12:UInt64, 0:UInt8) };
+    for (byte in 0:UInt64 .. 12:UInt64) { source.bytes[byte] <- utf8_byte("1 <+> 2 * 3\n", byte) };
+    own region result:Result <- make region(width -> ptr_bits) { file = make FormulaFile { last = null } };
+    const ref output = make ResultSlot[Formula] in result { node = null };
+    own region run:ParseRun <- fresh_run(width);
+    const ref token = make OperatorSpan in run {
+        first <- 0:UInt64; past <- 0:UInt64; next <- 0:UInt64; row <- 0:UInt64;
+        available <- false; rank <- 0:UInt64; associativity <- Leftward:Associativity; limit <- 12:UInt64
+    };
+    const ref exit = expression_exit(run.issue);
+    const ref trace = make ExitObservation in run { calls <- 0:UInt64; inner_empty <- false; saved = null };
+    if (!parse(source.bytes, run.session, run.issue, token, exit, trace, output, width)) return 2:UInt64;
+    if (run.session.outcome != (ConsumedSuccess:ParseOutcome) || run.session.state.offset != 12:UInt64) return 3:UInt64;
+    # The grammar region has closed. Both observed heads still belong to P.
+    if (!matches_exit(exit, trace)) return 4:UInt64;
+    if (!matches_result(output)) return 5:UInt64;
+    return 1:UInt64
+}
+
+behave @print(check(32:UInt64));
+behave @print(check(64:UInt64));

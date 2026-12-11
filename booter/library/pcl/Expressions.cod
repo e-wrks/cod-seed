@@ -145,6 +145,20 @@ proc stopped_at_conflict(ref exit:Diagnostic in P) -> bool where {owner P} {
     return exit.unexpected == (UnexpectedBytes:UnexpectedKind)
 }
 
+proc finish_stop(ref session:const ParseSession in P, ref token:const OperatorSpan in P, ref exit:Diagnostic in P,
+    ref table:const InfixTable in G, minimum:UInt64, mode:UInt64, last_rank:UInt64, last_mode:UInt64,
+    line_stop:UInt64) -> void where {owner P, const owner G} {
+    # The private line entry never offers this exit to its suppliers.
+    # An available operator can still belong to a parent invocation.
+    val offset <- session.state.offset;
+    if (line_stop != 0:UInt64 && offset == line_stop - 1:UInt64 && !token.available &&
+        token.first == offset && token.past == offset && !stopped_at_conflict(exit)) {
+        reset_exit(exit, offset);
+        return
+    };
+    finish_exit(session, token, exit, table, minimum, mode, last_rank, last_mode)
+}
+
 proc report_conflict(ref session:ParseSession in P,
     ref issue:Diagnostic in P, ref token:const OperatorSpan in P, ref exit:Diagnostic in P) -> void where {owner P} {
     exit.unexpected <- UnexpectedBytes:UnexpectedKind;
@@ -339,7 +353,10 @@ proc climb(
         ref output:ResultSlot[T] in N) -> void,
     ref output:ResultSlot[T] in N, ref session:ParseSession in P, ref issue:Diagnostic in P,
     ref token:OperatorSpan in P, ref exit:Diagnostic in P, ref table:const InfixTable in G,
-    minimum:UInt64, mode:UInt64) -> void where {T, owner N, owner P, const owner G} {
+    mode:UInt64, line_stop:UInt64) -> void where {T, owner N, owner P, const owner G} {
+    # On an RHS, token still describes the consumed operator. Save its rank
+    # before the term or scanner reuses it. Mode zero admits every rank.
+    val minimum <- operator_rank(token);
     start_operand(session, exit);
     (output.node = null in N):void;
     term(output);
@@ -360,7 +377,7 @@ proc climb(
         start_scan(session, token);
         scan(token, table);
         if (!admits(token, minimum, mode)) {
-            finish_exit(session, token, exit, table, minimum, mode, last_rank, last_mode);
+            finish_stop(session, token, exit, table, minimum, mode, last_rank, last_mode, line_stop);
             return
         };
         if (conflicts(token, minimum, mode, last_rank, last_mode)) {
@@ -377,7 +394,7 @@ proc climb(
         last_mode <- operator_mode(token);
         saved = output.node;
         consume_operator(session, token);
-        climb(term, scan, binary, output, session, issue, token, exit, table, last_rank, last_mode);
+        climb(term, scan, binary, output, session, issue, token, exit, table, last_mode, line_stop);
         if (expression_rejected(session)) {
             if (stopped_at_conflict(exit)) { finish_exit(session, token, exit, table, minimum, mode, last_rank, last_mode) };
             commit(session);
@@ -416,7 +433,42 @@ export proc infix_expression(
     ref output:ResultSlot[T] in N, ref session:ParseSession in P, ref issue:Diagnostic in P,
     ref token:OperatorSpan in P, ref exit:Diagnostic in P, ref table:const InfixTable in G)
     -> void where {T, owner N, owner P, const owner G} {
-    val minimum <- 0:UInt64;
     val mode <- 0:UInt64;
-    climb(term, scan, binary, output, session, issue, token, exit, table, minimum, mode)
+    val eager <- 0:UInt64;
+    climb(term, scan, binary, output, session, issue, token, exit, table, mode, eager)
+}
+
+func indexed_line_stop(ref source:const SourceBytes in S, ref session:const ParseSession in P, past:UInt64)
+    -> UInt64 where {const owner S, const owner P} {
+    # Zero keeps the eager path. Encode a confirmed stop as its offset plus one.
+    if (past == 18446744073709551615:UInt64 || past < session.state.offset || past > source.size) return 0:UInt64;
+    if (past == source.size || source[past] == 10:UInt8) return past + 1:UInt64;
+    return 0:UInt64
+}
+
+proc close_line(ref source:const SourceBytes in S, ref session:ParseSession in P,
+    ref issue:Diagnostic in P, ref exit:Diagnostic in P, label:const String in L)
+    -> bool where {const owner S, owner P, const owner L} {
+    return expression_end(source, session, issue, exit, "\n", label, true)
+}
+
+# Parse one expression and consume LF or accept EOF. Use the current row's
+# past from the same revision as source. The scanner reserves LF as a
+# delimiter. The exit is private, and a failed parse clears the draft.
+export proc infix_expression_line(
+    here term(ref output:ResultSlot[T] in N) -> void,
+    here scan(ref token:OperatorSpan in P, ref table:const InfixTable in G) -> void,
+    here binary(ref left:const T in N, ref right:const T in N, ref operator:const OperatorSpan in P,
+        ref output:ResultSlot[T] in N) -> void,
+    ref output:ResultSlot[T] in N, ref session:ParseSession in P, ref issue:Diagnostic in P,
+    ref token:OperatorSpan in P, ref table:const InfixTable in G, ref source:const SourceBytes in S,
+    line_past:UInt64, label:const String in L)
+    -> bool where {T, owner N, owner P, const owner G, const owner S, const owner L} {
+    const ref exit = expression_exit(issue);
+    val confirmed <- indexed_line_stop(source, session, line_past);
+    val mode <- 0:UInt64;
+    climb(term, scan, binary, output, session, issue, token, exit, table, mode, confirmed);
+    if (close_line(source, session, issue, exit, label)) return true;
+    (output.node = null in N):void;
+    return false
 }

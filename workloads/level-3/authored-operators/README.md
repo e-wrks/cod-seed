@@ -15,7 +15,7 @@ ghc -Wall -Werror -package megaparsec -package parser-combinators \
 for rules in left right nonassociative tight; do
     "$stage/vocabulary" "$workload/$rules.operators" "$workload/formulas.txt"
 done
-for input in decimal-limit decimal-overflow-tail; do
+for input in decimal-limit decimal-overflow-tail missing-close; do
     "$stage/vocabulary" "$workload/left.operators" "$workload/$input.txt"
 done
 ```
@@ -39,6 +39,8 @@ With `left.operators`, `nested-spans.txt` parses `((2)) * 3`. The outer and inne
 
 `decimal-limit.txt` reports `decimal literal exceeds 18446744073709551615` at byte 20, then accepts `7` at `[21,22)`, the exact maximum, zero, and `0007`. `decimal-overflow-tail.txt` reports the same error at byte 22 after the entire digit run. Recovery starts at that LF and reaches `7` at `[23,24)`. [Limit fixture](decimal-limit.txt) · [Overflow-tail fixture](decimal-overflow-tail.txt)
 
+`missing-close.txt` reports the LF at byte 8 and EOF at byte 13. Both errors expect `closing parenthesis`, `*` and `<+>`. The middle formula survives at `[9,10)` and evaluates to `3`. [Missing close fixture](missing-close.txt)
+
 ## Indexed CoD vocabulary
 
 The independent CoD client loads each vocabulary, copies its spellings into the grammar region and validates its complete entry set before publishing the entry count. The client lexer supplies complete symbolic spans to `pcl.infix_at`, which finds exact matches in the immutable table. [IndexedVocabulary.cod](IndexedVocabulary.cod) checks that the table works after the vocabulary file owner closes. It also checks that one available row for two declarations fails before publishing. The configured buffer sizes belong to the workload driver.
@@ -57,7 +59,7 @@ Expect four lines containing `1`. Each vocabulary checks the recognized `<+>` an
 
 ## Indexed CoD formulas
 
-[NumericTerms.cod](NumericTerms.cod) supplies its term, symbolic scanner, and binary constructor to `pcl.infix_expression`. The parser owns recursive precedence, associativity, and committed operand failure. The grammar author supplies the vocabulary and its meanings. Each binary constructor receives the selected operator and its original occurrence span together with the two readonly child loans. It allocates the completed node in the caller's result region. The term uses `pcl.parenthesized_expression` for the group alternative and supplies trivia, the recursive production and the typed Group constructor. The constructor receives the readonly child and exact delimiter span. The line boundary uses `pcl.expression_end` to combine its label with the operators still eligible at the exit. [Reference.hs](Reference.hs) supplies the same term categories and vocabulary to `makeExprParser`.
+[NumericTerms.cod](NumericTerms.cod) supplies its term, symbolic scanner, and binary constructor to `pcl.infix_expression_line`. The parser owns recursive precedence, associativity, and committed operand failure. The grammar author supplies the vocabulary and its meanings. Each binary constructor receives the selected operator and its original occurrence span together with the two readonly child loans. It allocates the completed node in the caller's result region. The line entry takes the indexed row boundary and the grammar's label. It builds operator expectations when needed for a diagnostic and skips that work when the expression stops normally at the confirmed LF or EOF. The group alternative uses `pcl.parenthesized_expression` and supplies trivia, a recursive `pcl.infix_expression` and the typed Group constructor. The constructor receives the readonly child and exact delimiter span. [Reference.hs](Reference.hs) supplies the same term categories and vocabulary to `makeExprParser`.
 
 The numeric grammar supplies space and tab as trivia and disables line comments. Its vocabulary bounds every trivia scan by the current row. The expression lexer computes the operator's token span and trailing trivia boundary before selecting it. The parser commits the saved boundary and discards the preceding token's hint when it consumes the operator. [Vocabulary rows](Vocabulary.cod) · [Numeric expression](NumericTerms.cod)
 
@@ -68,11 +70,13 @@ The driver supplies a declaration grammar and diagnostic observer to `pcl.run_in
 With the source driver prepared as above, run the following from `workloads/level-3/authored-operators`.
 
 ```sh
-CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
+CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedFormulas.cod "$stage/source-driver.a"
 ```
 
-Expect thirty lines containing `1`. The full numeric client also passes `--check-declarations`. The cost grammar uses the same expression and grouping operations to build its own expression type. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
+Expect 32 lines containing `1`. The full numeric client also passes `--check-declarations`. The cost grammar uses the shared expression and grouping operations to build its own expression type. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
+
+Run `--check-declarations CheckPublicExit.cod` and `--run CheckPublicExit.cod` with the same booter. The public `pcl.infix_expression` exposes the caller's exit during its suppliers. On `1 <+> 2 * 3`, the inner binary supplier sees an empty expected set and the outer supplier saves a head containing only `*`. The final exit contains both `<+>` and `*`. Both heads remain readable after consuming LF and releasing the vocabulary. The check prints `1` at each owner width and needs no source-driver archive. [Public exit check](CheckPublicExit.cod)
 
 Run [CheckRecoveryHints.cod](CheckRecoveryHints.cod) with the same booter. It prints `1` at each owner width and needs no source-driver archive. The checks cover successful recovery's consumption class, eligible original hints, discarded supplier hints, and restoration of diagnostic and publication state after a failed recovery.
 
