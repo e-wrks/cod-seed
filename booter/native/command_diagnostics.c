@@ -154,6 +154,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: the 'static' literal owner cannot allocate\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 240)
         fputs(": error: 'handle' cannot supply the nominal parent of a dependent handle\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 241)
+        fputs(": error: a Rune literal requires exactly one Unicode scalar\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 241)
         fputs(": error: 'in handle' requires a live native loan\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 242)

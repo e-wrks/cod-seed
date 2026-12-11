@@ -395,11 +395,12 @@ class LLVMEmission {
     const auto text_base = sum_base + program_->sums.size();
     if (type.kind == Type::string) return text_base;
     if (type.kind == Type::c_string) return text_base + 1;
+    if (type.kind == Type::rune) return text_base + 2;
     if (type.kind == Type::procedure) {
       const auto found = std::find(callable_types_.begin(), callable_types_.end(), type);
       const auto id = std::distance(callable_types_.begin(), found);
       if (found == callable_types_.end()) callable_types_.push_back(type);
-      return text_base + 2 + id;
+      return text_base + 3 + id;
     }
     switch (type.kind) {
     case Type::integer: return 1; case Type::uint8: return 2; case Type::uint32: return 3;
@@ -415,7 +416,7 @@ class LLVMEmission {
     switch (type.kind) {
     case Type::integer: case Type::uint64: case Type::procedure: return b_.getInt64Ty();
     case Type::uint8: return b_.getInt8Ty();
-    case Type::uint32: case Type::int32: return b_.getInt32Ty();
+    case Type::uint32: case Type::int32: case Type::rune: return b_.getInt32Ty();
     case Type::boolean: return b_.getInt1Ty(); case Type::float32: return b_.getFloatTy();
     case Type::float64: return b_.getDoubleTy();
     case Type::exception: return exception_;

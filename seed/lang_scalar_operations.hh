@@ -72,7 +72,7 @@ inline EagerTypes eager_types(std::string_view name, const std::vector<Type> &ar
       brand = value;
       value = brand_backing(value);
     }
-    if (equality && (values.front() == Type::boolean || values.front() == Type::int32 ||
+    if (equality && (values.front() == Type::boolean || values.front() == Type::int32 || values.front() == Type::rune ||
                      values.front().kind == Type::enumeration) &&
         std::ranges::all_of(values, [&](const auto &type) { return type == values.front(); })) types.operand = values.front();
     else if (!brand && comparison && values.size() == 2 && supplies_enum_code(values[0], values[1])) types.operand = values[1];

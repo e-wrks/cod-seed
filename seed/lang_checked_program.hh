@@ -34,7 +34,8 @@ inline bool erased_raw_extent(const Type &type) {
 }
 
 inline bool scalar_type(const Type &type) {
-  return numeric_literal_type(type) || type == Type::boolean || type.kind == Type::enumeration || type.kind == Type::opaque_brand;
+  return numeric_literal_type(type) || type == Type::boolean || type == Type::rune ||
+      type.kind == Type::enumeration || type.kind == Type::opaque_brand;
 }
 inline bool nominal_exception(const Type &type) {
   return type.kind == Type::exception && nominal_failure(type.identity);

@@ -9959,6 +9959,19 @@ class BodyExtraction {
         return result;
       }
       if (type.kind == Type::enumeration) return assert_enum(expr, type);
+      if (type == Type::rune) {
+        const auto &input = ungrouped_expression(*expr.children.front());
+        uint32_t codepoint = 0;
+        const auto width = input.kind == Kind::string_literal
+            ? cod_utf8_decode(reinterpret_cast<const uint8_t *>(input.text.data()), input.text.size(), &codepoint)
+            : 0;
+        expect(width && width == input.text.size(), input.at, "a Rune literal requires exactly one Unicode scalar");
+        CheckedOperation result;
+        result.type = Type::rune;
+        result.integer = codepoint;
+        result.scalar_literal = true;
+        return result;
+      }
       if (numeric_literal_type(type) || branded(type)) {
         const auto &input = ungrouped_expression(*expr.children.front());
         if (numeric_literal_type(type) && (input.kind == Kind::integer || input.kind == Kind::real))

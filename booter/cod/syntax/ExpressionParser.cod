@@ -1979,9 +1979,11 @@ func parse_case(source:const SourceBytes in S, tokens:const Tokens in T, nodes:E
     (result.case_control <- enclosing_case_control):void;
 }
 
-func utf8_width(source:const SourceBytes in S, at:UInt64, past:UInt64) -> UInt64 where {const owner S} {
+func text_scalar_width(source:const SourceBytes in S, at:UInt64, past:UInt64, codepoint:UInt64 in V)
+    -> UInt64 where {const owner S, owner V} {
     val lead <- source[at];
-    if (lead < 128:UInt8) return 1:UInt64;
+    val head:UInt64 <- lead;
+    if (lead < 128:UInt8) { codepoint <- head; return 1:UInt64 };
     if (lead < 194:UInt8 || lead > 244:UInt8) return 0:UInt64;
     val width <- if (lead <= 223:UInt8) { 2:UInt64 } else { if (lead <= 239:UInt8) { 3:UInt64 } else { 4:UInt64 } };
     if (past - at < width) return 0:UInt64;
@@ -1989,9 +1991,14 @@ func utf8_width(source:const SourceBytes in S, at:UInt64, past:UInt64) -> UInt64
     if (second < 128:UInt8 || second > 191:UInt8 ||
         (lead == 224:UInt8 && second < 160:UInt8) || (lead == 237:UInt8 && second > 159:UInt8) ||
         (lead == 240:UInt8 && second < 144:UInt8) || (lead == 244:UInt8 && second > 143:UInt8)) return 0:UInt64;
+    val head_modulus <- if (width == 2:UInt64) { 32:UInt64 } else { if (width == 3:UInt64) { 16:UInt64 } else { 8:UInt64 } };
+    val continuation:UInt64 <- second;
+    val code <- (head % head_modulus) * 64:UInt64 + continuation - 128:UInt64;
     for (tail in at + 2:UInt64 .. at + width) {
         if (source[tail] < 128:UInt8 || source[tail] > 191:UInt8) return 0:UInt64;
+        (code <- code * 64:UInt64 + (source[tail]:UInt64) - 128:UInt64):void
     };
+    codepoint <- code;
     return width;
 }
 
@@ -2004,7 +2011,7 @@ func hex_digit(byte:UInt8) -> UInt64 {
     return 16:UInt64;
 }
 
-func unicode_escape(source:const SourceBytes in S, brace:UInt64, past:UInt64, contains_zero:bool in N) -> UInt64
+func unicode_escape(source:const SourceBytes in S, brace:UInt64, past:UInt64, decoded:UInt64 in N) -> UInt64
     where {const owner S, owner N} {
     if (brace + 1:UInt64 >= past || source[brace] != LEFT_BRACE) return no_node();
     val codepoint <- 0:UInt64;
@@ -2012,7 +2019,7 @@ func unicode_escape(source:const SourceBytes in S, brace:UInt64, past:UInt64, co
     for (at in brace + 1:UInt64 .. past) {
         if (source[at] == RIGHT_BRACE) {
             if (at == brace + 1:UInt64 || (codepoint >= 55296:UInt64 && codepoint <= 57343:UInt64)) return no_node();
-            if (codepoint == 0:UInt64) { (contains_zero <- true):void; } else {};
+            decoded <- codepoint;
             return at + 1:UInt64;
         } else {};
         digit <- hex_digit(source[at]);
@@ -2024,8 +2031,19 @@ func unicode_escape(source:const SourceBytes in S, brace:UInt64, past:UInt64, co
 }
 
 func append_text_literal(nodes:ExprNodes in A, result:ParseResult in R, first:UInt64, past:UInt64,
-                          contains_zero:bool) -> void where {owner A, owner R} {
-    append_syntax_node(nodes, result, first, past, make TextLiteral { interior_zero <- contains_zero; });
+                          contains_zero:bool, single_scalar:UInt64) -> void where {owner A, owner R} {
+    append_syntax_node(nodes, result, first, past, make TextLiteral {
+        interior_zero <- contains_zero; single_scalar <- single_scalar
+    });
+}
+
+func simple_text_escape(byte:UInt8) -> UInt64 {
+    if (byte == DIGIT_0) return 0:UInt64;
+    if (byte == LOWER_N) return 10:UInt64;
+    if (byte == LOWER_R) return 13:UInt64;
+    if (byte == LOWER_T) return 9:UInt64;
+    if (byte == BACKSLASH || byte == DOUBLE_QUOTE) return byte;
+    return no_node()
 }
 
 func parse_text_literal(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
@@ -2041,15 +2059,19 @@ func parse_text_literal(source:const SourceBytes in S, tokens:const Tokens in T,
     };
     val at <- first + delimiter;
     val past <- end - delimiter;
+    val item <- at;
     val byte <- 0:UInt8;
     val width <- 0:UInt64;
     val contains_zero <- false;
+    val single_scalar <- no_node();
+    ref codepoint = make UInt64 { no_node() };
     for (unused in first .. end) {
         if (at == past) {
-            append_text_literal(nodes, result, first, end, contains_zero);
+            append_text_literal(nodes, result, first, end, contains_zero, single_scalar);
             if (result.diagnostic == 0:UInt8) { (result.next <- result.next + 1:UInt64):void; } else {};
             return;
         } else {};
+        item <- at;
         byte <- source[at];
         if (!multiline && (byte == CR || byte == LF)) {
             result.diagnostic <- invalid_text_literal();
@@ -2060,23 +2082,23 @@ func parse_text_literal(source:const SourceBytes in S, tokens:const Tokens in T,
             if (at >= past) { result.diagnostic <- invalid_text_literal(); return; } else {};
             byte <- source[at];
             if (byte == LOWER_U) {
-                at <- unicode_escape(source, at + 1:UInt64, past, contains_zero);
+                at <- unicode_escape(source, at + 1:UInt64, past, codepoint);
                 if (at == no_node()) { result.diagnostic <- invalid_text_literal(); return; } else {};
             } else {
-                if (byte == DIGIT_0) { (contains_zero <- true):void; } else {
-                    if (byte != DOUBLE_QUOTE && byte != BACKSLASH && byte != LOWER_N && byte != LOWER_R && byte != LOWER_T) {
-                        result.diagnostic <- invalid_text_literal();
-                        return;
-                    } else {};
+                codepoint <- simple_text_escape(byte);
+                if (codepoint == no_node()) {
+                    result.diagnostic <- invalid_text_literal();
+                    return
                 };
                 (at <- at + 1:UInt64):void;
             };
         } else {
-            if (byte == (NUL:ASCII)) { (contains_zero <- true):void; } else {};
-            width <- utf8_width(source, at, past);
+            width <- text_scalar_width(source, at, past, codepoint);
             if (width == 0:UInt64) { result.diagnostic <- invalid_text_literal(); return; } else {};
             (at <- at + width):void;
         };
+        if (codepoint == 0:UInt64) { (contains_zero <- true):void };
+        if (item == first + delimiter && at == past) { (single_scalar <- codepoint):void };
     };
 }
 

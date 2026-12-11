@@ -37,6 +37,7 @@ for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/ViewFormals.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/NamedStringIterator.cod"
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/AllowedByteIterator.cod"
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/AllowedRuneIterator.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/ViewDeclarations.cod")
     test "$output" = 42
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/HostedNamedText.cod")
@@ -45,7 +46,16 @@ for width in 32 64; do
     test "$output" = $'41\n41'
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/AllowedByteIterator.cod")
     test "$output" = $'41\n41\n41'
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/AllowedRuneIterator.cod")
+    test "$output" = $'41\n41'
 done
+
+check_rejected 'func item() -> Rune { return "":Rune }' 'a Rune literal requires exactly one Unicode scalar'
+check_rejected 'func item() -> Rune { return "ab":Rune }' 'a Rune literal requires exactly one Unicode scalar'
+check_rejected 'func item() -> Rune { return "e\u{301}":Rune }' 'a Rune literal requires exactly one Unicode scalar'
+check_rejected 'func item() -> Rune { return 97:Rune }' 'a Rune literal requires exactly one Unicode scalar'
+check_rejected 'func equal() -> bool { return ("1":Rune) == 49:UInt32 }' 'operand checking failed (code 2)'
+check_rejected 'func item() -> Rune { return ("1":Rune) + ("2":Rune) }' 'operand checking failed (code 2)'
 
 check_rejected 'view Cursor[owner O, O] { val position:UInt64 }' 'name binding failed (code 5)'
 check_rejected 'view Cursor[owner O] { val position:UInt64, val position:UInt64 }' 'name binding failed (code 5)'
