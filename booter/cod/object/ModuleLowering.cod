@@ -176,7 +176,7 @@ using "./../syntax/ParserStorage.cod" SequenceSyntax {
 using "./../syntax/ParserStorage.cod" CallableSyntax { ModuleCallable, LexicalCallable, CEntry, OtherCallableSyntax };
 using "./../syntax/ParserStorage.cod" FormalSyntax { OrdinaryFormal, HereFormalSyntax, MirroredSliceFormalSyntax };
 using "./../syntax/ParserStorage.cod" is_here_formal;
-using "./../syntax/ParserStorage.cod" FormalMode { ValueFormal, InitializingPlaceFormal };
+using "./../syntax/ParserStorage.cod" FormalMode { ValueFormal, InitializingPlaceFormal, ViewFormal };
 using "./../syntax/ParserStorage.cod" AssignmentSyntax {
     PlaceTransfer, PlaceRebind, FieldTransfer, InvalidAssignment, AugmentedPlaceTransfer,
 };
@@ -1097,7 +1097,8 @@ func prepare_owner_address(nodes:const ExprNodes in N, facts:const OperandFacts 
 
 func incoming_storage_view(facts:const OperandFacts in F, owner_site:UInt64)
     -> UInt64 where {const owner F} {
-    if (owner_site >= facts.size || facts[owner_site].passes_owner == 0:UInt8 ||
+    if (owner_site >= facts.size ||
+        (facts[owner_site].passes_owner == 0:UInt8 && !facts[owner_site].borrowed_view_owner) ||
         facts[owner_site].owner_chain == no_node() || facts[owner_site].owner_requirement == LexicalAllocator)
         return no_node();
     return slot(facts[owner_site].owner_chain)
@@ -12156,7 +12157,7 @@ func formal_count(links:const NameWork in L, facts:const OperandFacts in F, firs
 
 func receive_formals(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
                      code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R,
-                     first:UInt64, first_argument:UInt64, caller_owner:UInt64, result_destination:UInt64) -> void
+                     signature:UInt64, first:UInt64, first_argument:UInt64, caller_owner:UInt64, result_destination:UInt64) -> void
     where {const owner N, const owner L, const owner F, owner C, owner P, const owner R} {
     val formal <- first;
     val index <- first_argument;
@@ -12168,6 +12169,7 @@ func receive_formals(nodes:const ExprNodes in N, links:const NameWork in L, fact
         start <- no_node(); stop <- no_node(); step <- no_node(); supplied <- 0:UInt8; stop_inclusive <- false
     };
     val form <- OrdinaryFormal;
+    val has_view <- false;
     for (unused in 0:UInt64 .. state.syntax_used) {
         if (formal == no_node()) {
             if (caller_owner != no_node()) {
@@ -12182,6 +12184,7 @@ func receive_formals(nodes:const ExprNodes in N, links:const NameWork in L, fact
             if (result_destination != no_node()) {
                 emit(code, plan, receive_parameter(), result_destination, index)
             };
+            if (has_view) { receive_borrowed_view_owners(nodes, facts, code, plan, state, signature) };
             return
         };
         form <- inspect_formal(nodes, state.syntax_revision, state.syntax_used, formal, sites);
@@ -12190,6 +12193,7 @@ func receive_formals(nodes:const ExprNodes in N, links:const NameWork in L, fact
             plan.diagnostic <- invalid_native_module();
             return;
         };
+        if (sites.mode == ViewFormal) { (has_view <- true):void };
         if (formal < state.here.size && state.here[formal].captured_slot && facts[formal].kind == generic_member_loan() &&
             incoming_storage_view(facts, facts[formal].owner) != no_node()) {
             plan.node <- formal;
@@ -12221,6 +12225,32 @@ func receive_formals(nodes:const ExprNodes in N, links:const NameWork in L, fact
         };
         formal <- links[formal].next;
     };
+}
+
+# A view formal already supplies the selected backing controller. Reuse the
+# ordinary readonly owner descriptor without adding an incoming ABI argument.
+func receive_borrowed_view_owners(nodes:const ExprNodes in N, facts:const OperandFacts in F,
+    code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R, signature:UInt64) -> void
+    where {const owner N, const owner F, owner C, owner P, const owner R} {
+    ref clause = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    val current <- signature;
+    val controller <- no_node();
+    val no_allocator <- no_node();
+    for (unused in 0:UInt64 .. state.syntax_used) {
+        if (current == no_node()) return;
+        if (inspect_signature(nodes, state.syntax_revision, state.syntax_used, current, clause) == OwnerSignatureClause &&
+            facts[current].borrowed_view_owner && facts[current].passes_owner == 0:UInt8 &&
+            facts[current].owner_chain != no_node()) {
+            controller <- descriptor_load(code, plan, slot(facts[current].selection), facts[current].word_offset);
+            no_allocator <- new_slot(plan);
+            emit(code, plan, word_constant(), no_allocator, 0:UInt64);
+            write_storage_owner_view(code, plan, slot(facts[current].owner_chain), controller, no_allocator, no_node())
+        };
+        current <- clause.previous
+    };
+    (plan.diagnostic <- invalid_native_module()):void
 }
 
 func initialize_defer_scope(names:const NameBindings in B, sites:const CompletionSites in S, code:NativeCommands in C,
@@ -13850,7 +13880,8 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
             if (lexical) { (first_argument <- receive_lexical_handles(code, plan, state, scope)):void }
         };
         val caller_owner <- if (caller_owned_aggregate_result(facts, scope)) { (facts[scope].owner) } else { no_node() };
-        receive_formals(nodes, links, facts, code, plan, state, first, first_argument, caller_owner, result_destination);
+        receive_formals(nodes, links, facts, code, plan, state, callable.signature,
+            first, first_argument, caller_owner, result_destination);
         lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, body);
     };
     if (plan.diagnostic != 0:UInt8) return;

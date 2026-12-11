@@ -12,7 +12,7 @@ using "./GenericInterfaces.cod" action_member_recipe;
 using "./../syntax/ParserStorage.cod" { ReceiverLocalSites, ReceiverSignatureSites, inspect_receiver_local, inspect_receiver_signature };
 using "./NameResolution.cod" action_local_binding;
 using "./NameResolution.cod" function_local_binding;
-using "./NameResolution.cod" { lexical_record_type, lexical_record_type_argument, type_parameter_binding, unsupported_lexical_record };
+using "./NameResolution.cod" { lexical_record_type, lexical_record_type_argument, type_parameter_binding };
 using "./../syntax/ParserStorage.cod" { FunctionLocalSites, inspect_function_local, fixed_reference_local };
 using "./../syntax/ParserStorage.cod" forwarding_callable_definition;
 using "./../graph/ModuleExportStorage.cod" {
@@ -395,6 +395,7 @@ export data OperandFact {
     # A readonly self-linked record can use the span in its actual owner view.
     lexical_record_view:bool,
     lexical_record_argument:bool,
+    borrowed_view_owner:bool,
     arithmetic_left_kind:UInt8,
     arithmetic_right_kind:UInt8,
     arithmetic_argument_kind:UInt8,
@@ -1232,6 +1233,7 @@ func unresolved_slice_iteration() -> UInt8 { return 250:UInt8 }
 func unrepresented_selector_field() -> UInt8 { return 252:UInt8 }
 func missing_scoped_claim() -> UInt8 { return 253:UInt8 }
 func forwarding_opt_in_required() -> UInt8 { return 254:UInt8 }
+func unsupported_lexical_record_layout() -> UInt8 { return 255:UInt8 }
 export func expected_writable_place() -> UInt8 { return 7:UInt8; }
 export func unproved_nonnull_borrow() -> UInt8 { return 8:UInt8; }
 export func wrong_argument_count() -> UInt8 { return 9:UInt8; }
@@ -1620,6 +1622,7 @@ func prepare_lexical_record_layout(nodes:const ExprNodes in N, names:const NameB
             (words <- words + 1:UInt64):void
         } else {
             if (formal.mode != ReferenceFormal || !binding.readonly ||
+                !formal_binding_is_fixed(nodes, revision, used, field) ||
                 (kind != builtin_string() && kind != builtin_c_string())) return;
             (words <- words + 2:UInt64):void
         };
@@ -1688,6 +1691,55 @@ func check_named_array_formal(facts:OperandFacts in F, views:const SuppliedViews
     }
 }
 
+func bind_view_formal_owners(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    facts:OperandFacts in F, formal:UInt64, annotation:UInt64, used:UInt64, revision:UInt64)
+    -> UInt8 where {const owner N, const owner B, const owner L, owner F} {
+    val definition <- names[annotation].declaration;
+    if (facts[definition].product_words == 0:UInt64) return unsupported_lexical_record_layout();
+    ref application = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+    if (!inspect_type_application(nodes, revision, used, annotation, application)) return 0:UInt8;
+    ref argument = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    val actual <- application.arguments;
+    for (unused in 0:UInt64 .. type_list_count(nodes, actual)) {
+        if (inspect_sequence_entry(nodes, revision, used, actual, argument) != TypeSequence) return invalid_operand_tree();
+        if (names[argument.item].kind == owner_binding()) {
+            (facts[names[argument.item].declaration].borrowed_view_owner <- true):void
+        };
+        actual <- argument.previous
+    };
+    ref type = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    ref field = make UInt64 { no_node() };
+    if (inspect_declaration(nodes, revision, used, definition, type) != LexicalRecordDeclaration ||
+        !first_sequence_entry(nodes, revision, used, type.entries, FormalSequence, field)) return invalid_operand_tree();
+    ref component = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ExplicitValueFormal };
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    val role <- no_node();
+    val owner_site <- no_node();
+    for (unused in 0:UInt64 .. used) {
+        if (field == no_node()) return 0:UInt8;
+        if (inspect_formal(nodes, revision, used, field, component) != OrdinaryFormal ||
+            inspect_binding(nodes, revision, used, component.binding, binding) != TypedBinding) return invalid_operand_tree();
+        if (binding.owner_name < used) {
+            role <- lexical_record_type_argument(nodes, annotation, names[binding.owner_name].declaration, used, revision);
+            if (role >= used) return invalid_operand_tree();
+            if (names[role].kind == owner_binding()) {
+                owner_site <- names[role].declaration;
+                if (facts[owner_site].selection == no_node()) {
+                    facts[owner_site].selection <- formal;
+                    (facts[owner_site].word_offset <- facts[field].word_offset + 1:UInt64):void
+                }
+            }
+        };
+        field <- links[field].next
+    };
+    return invalid_operand_tree()
+}
+
 func check_formal(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, facts:OperandFacts in F,
                   views:const SuppliedViews in H, selected:const SelectedExports in E,
                   cases:const ConstructorCaseFacts in C, source_only:bool,
@@ -1713,7 +1765,11 @@ func check_formal(nodes:const ExprNodes in N, names:const NameBindings in B, lin
         inspect_binding(nodes, revision, used, parameter.binding, binding) != TypedBinding) return unproved_operand();
     if (parameter.mode == ViewFormal) {
         val view_type <- binding.target_type;
-        if (!source_only || names[view_type].kind != lexical_record_type()) return unsupported_lexical_record();
+        if (names[view_type].kind != lexical_record_type()) return unsupported_lexical_record_layout();
+        if (!source_only) {
+            val diagnostic <- bind_view_formal_owners(nodes, names, links, facts, formal, view_type, used, revision);
+            if (diagnostic != 0:UInt8) return diagnostic
+        };
         set_fact(facts, formal, lexical_view_place(), 0:UInt8, formal, names[view_type].declaration, 0:UInt8);
         facts[formal].selection <- view_type;
         facts[formal].target_readonly <- if (binding.readonly) { 1:UInt8 } else { 0:UInt8 };
@@ -2275,7 +2331,7 @@ func check_signature_clauses(nodes:const ExprNodes in N, names:const NameBinding
         if (stores_view) {
             if (!source_only && facts[names[annotation].declaration].product_words == 0:UInt64) {
                 report.node <- annotation;
-                report.diagnostic <- unsupported_lexical_record();
+                report.diagnostic <- unsupported_lexical_record_layout();
                 return
             };
             set_fact(facts, definition, lexical_record_result(), 0:UInt8, no_node(),
@@ -15247,7 +15303,7 @@ func match_lexical_record_type(nodes:const ExprNodes in N, names:const NameBindi
             }
         } else {
             if (inspect_type_application(nodes, revision, used, required.item, nested) ||
-                inspect_type_application(nodes, revision, used, supplied.item, nested)) return unsupported_lexical_record();
+                inspect_type_application(nodes, revision, used, supplied.item, nested)) return unsupported_lexical_record_layout();
             if (names[required.item].kind != names[supplied.item].kind ||
                 type_module(names, selected, required.item, 0:UInt64) != type_module(names, selected, supplied.item, 0:UInt64) ||
                 type_identity(names, selected, required.item) != type_identity(names, selected, supplied.item))
@@ -15287,7 +15343,7 @@ func check_lexical_record_reception(nodes:const ExprNodes in N, names:const Name
         val result <- ungrouped(nodes, revision, used, initializer);
         ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
         if (inspect_invocation(nodes, revision, used, result, call) != OrdinaryInvocation ||
-            facts[result].call_definition >= used) return unsupported_lexical_record()
+            facts[result].call_definition >= used) return unsupported_lexical_record_layout()
     };
     ref local = make BindingSites {
         name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
@@ -30245,6 +30301,7 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
         facts[at].owner_requirement <- (NoOwnerRequirement:OwnerRequirement);
         facts[at].owner_use_next <- no_node();
         facts[at].passes_owner <- 0:UInt8;
+        facts[at].borrowed_view_owner <- false;
         set_text_assertion_check(facts, at, false);
         facts[at].operation_checks <- if (fixed_signature) { 8388608:UInt64 } else { 0:UInt64 };
         if (fixed_locator) { mark_storage_locator_operand(facts, at) };
@@ -30606,6 +30663,11 @@ export func complete_operand_owner_views(nodes:const ExprNodes in N, tree:const 
             }
         };
         if (facts[site].owner_requirement != (NoOwnerRequirement:OwnerRequirement)) {
+            if (facts[site].borrowed_view_owner && facts[site].passes_owner == 0:UInt8 &&
+                (facts[site].owner_requirement != (OwnerPlacement:OwnerRequirement) ||
+                 facts[site].selection >= tree.used || requires_regional_owner(facts, site))) {
+                return operand_problem(report, site, unproved_owner())
+            };
             facts[site].owner_chain <- next;
             next <- next + 1:UInt64;
         };

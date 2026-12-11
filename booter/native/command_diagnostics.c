@@ -117,6 +117,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fprintf(stderr, ": error: %s\n", provider_error(diagnostic->code));
     else if (unsupported)
         fprintf(stderr, ": error: %s is outside the supported compiler profile\n", unsupported);
+    else if (diagnostic->stage == 4 && diagnostic->code == 255)
+        fputs(": error: lexical record is outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 245)
         fputs(": error: a lexical record value component requires a fixed-size bits type\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 247)

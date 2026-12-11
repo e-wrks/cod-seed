@@ -275,6 +275,16 @@ func use(left:const String in L, right:const String in R) -> ref const String in
     return read(right, selected)
 }" 'operand checking failed (code 5)'
 
+check_rejected "$iterator
+proc advance(view it:Cursor[O]) -> void where {const owner O} { return }
+proc read(view it:const Cursor[O]) -> void where {const owner O} {
+    advance(it);
+    return
+}" 'operand checking failed (code 7)' --run
+check_rejected "$iterator
+proc allocate(view it:Cursor[O]) -> void where {owner O} { return }" \
+    'allocation through an owner requires a writable-target input or declared result under that owner' --run
+
 cursor_result='using "std:text-storage" utf8_size;
 using symbol "std:io" @print;
 view Cursor[owner O] { const ref source:const String in O, val offset:UInt64 }'
