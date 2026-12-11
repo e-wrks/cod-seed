@@ -27,7 +27,7 @@ using "./NativeDeclarations.cod" attached_here_call;
 using "./GenericInterfaces.cod" { ManagedClaimLocation, find_managed_claim_location };
 using "./NameResolution.cod" fresh_policy_binding;
 using "./../graph/ModuleExportStorage.cod" {
-    interface_u64_word as scalar_u64, interface_bool_word as scalar_bool, interface_enum_word,
+    interface_u64_word as scalar_u64, interface_bool_word as scalar_bool, interface_enum_word, interface_owning_region_result,
     interface_string_loan as string_kind, interface_independent_value as independent_value,
     interface_reference_mode as borrowed_ref, interface_pointer_mode as nullable_ptr,
 };
@@ -1069,7 +1069,7 @@ export func source_builder_loan() -> UInt8 { return 19:UInt8 }
 export func independent_sum_bits() -> UInt8 { return 20:UInt8 }
 export func independent_product_bits() -> UInt8 { return 21:UInt8 }
 export func generic_member_loan() -> UInt8 { return 22:UInt8 }
-export func owned_region_value() -> UInt8 { return 23:UInt8 }
+export func owned_region_value() -> UInt8 { return interface_owning_region_result() }
 export func unresolved_integer() -> UInt8 { return 24:UInt8 }
 # A located failure marker. This state never supplies a prepared result.
 export func rejected_return_result() -> UInt8 { return 25:UInt8 }
@@ -8610,10 +8610,11 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
                     (diagnostic <- remember_native_result(facts, at, enum_type(), links[at].imported_type_module,
                         links[at].imported_type_identity)):void
                 } else {
-                    if (returned_kind == independent_sum_bits() || returned_kind == independent_product_bits() ||
-                        brand_type(returned_kind)) {
-                        set_fact(facts, at, returned_kind, independent_value(), no_node(),
-                            links[at].imported_type_identity, 0:UInt8);
+                    if (returned_kind == owned_region_value() || returned_kind == independent_sum_bits() ||
+                        returned_kind == independent_product_bits() || brand_type(returned_kind)) {
+                        set_fact(facts, at, returned_kind,
+                            if (returned_kind == owned_region_value()) { 0:UInt8 } else { independent_value() },
+                            no_node(), links[at].imported_type_identity, 0:UInt8);
                         (facts[at].identity_module <- links[at].imported_type_module):void
                     } else { set_result(facts, at, returned_kind) }
                 };
@@ -9032,7 +9033,7 @@ func remember_imported_call(links:NameWork in L, contracts:const ModuleInterface
         source_product_loan()
     } else { if (declared_result) { declared_result_kind(result) } else { result } } };
     if (result == sum_type() || result == independent_product_bits() || result == record_type() ||
-        brand_type(result) || (!declared_result && result == scalar_enum())) {
+        result == owned_region_value() || brand_type(result) || (!declared_result && result == scalar_enum())) {
         links[at].imported_type_module <- contracts[header].type_module;
         (links[at].imported_type_identity <- contracts[header].type_identity):void
     };
@@ -9288,6 +9289,7 @@ func checked_source_call(contracts:const ModuleInterfaces in I, published:UInt64
         contracts[header:InterfaceRow].native_function != no_node() || arity >= published - header ||
         (!native_scalar(result) && result != void_result() && result != never_result() &&
          !checked_static_result(contracts, header:InterfaceRow) && !checked_array_result_shape(contracts, header:InterfaceRow) &&
+         (result != owned_region_value() || !has_nominal_identity(contracts[header:InterfaceRow])) &&
          ((result != sum_type() || contracts[header:InterfaceRow].native_reception != borrowed_ref()) &&
           (result != record_type() || !borrowed_reception(contracts[header:InterfaceRow].native_reception))) &&
          (result != sum_type() || contracts[header:InterfaceRow].native_reception != 0:UInt8 ||
@@ -11397,7 +11399,11 @@ func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings 
         borrowed_reception(contracts[header].native_reception);
     if (borrowed_result && !checked_fixed_loan_result(contracts, interface_count, header_index))
         return operand_problem(report, at, unsupported_imported_call());
-    if (source_only && (bottom || borrowed_result || aggregate_values)) {
+    val owning_result <- header_index < interface_count && contracts[header].result_kind == owned_region_value();
+    if (owning_result &&
+        (callee >= cases.size || !(case cases[callee] of { RegionFactoryCallee -> true; _ -> false })))
+        return operand_problem(report, at, unsupported_named_region());
+    if (source_only && (bottom || borrowed_result || aggregate_values || owning_result)) {
         if (!defining_view || !direct_source_using(nodes, selection, used, revision) ||
             !checked_source_call(contracts, interface_count, header_index, false, false) ||
             contracts[header].membership != FixedMethods ||
@@ -11408,7 +11414,7 @@ func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings 
     };
     val needs_symbol_supply <- header != (no_node()):InterfaceRow && contracts[header].symbol_needs_count != 0:UInt64;
     if (source_only && !obligation && !handles && !array_read && !source_here && !bottom && !borrowed_result &&
-        !aggregate_values && !needs_symbol_supply) return true;
+        !aggregate_values && !needs_symbol_supply && !owning_result) return true;
     if (header == (no_node()):InterfaceRow || contracts[header].interface_kind != callable_binding()) {
         if (obligation || !source_only) return operand_problem(report, at, unsupported_imported_call());
         return true
@@ -11470,7 +11476,7 @@ func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings 
         links[at].imported_type_identity <- contracts[header].type_identity;
         if (scalar_reader) { (supplied[at] <- make CheckedArrayReaderCall {}):void }
     };
-    if ((obligation || source_here || bottom || (source_only && (borrowed_result || aggregate_values)) ||
+    if ((obligation || source_here || bottom || (source_only && (borrowed_result || aggregate_values || owning_result)) ||
         (array_read && !scalar_reader)) &&
         required == no_node()) { (required <- at):void };
     return true
@@ -11791,7 +11797,8 @@ func callable_interface_arity(nodes:const ExprNodes in N, links:const NameWork i
         val nominal_value <- facts[definition].reception == independent_value() &&
             (kind == scalar_enum() || checked_unsigned_brand(facts, definition) ||
              kind == independent_product_bits() || kind == independent_sum_bits());
-        if (!native_scalar(kind) && kind != void_result() && kind != never_result() && !nominal_value) return no_node()
+        if (!native_scalar(kind) && kind != void_result() && kind != never_result() &&
+            kind != owned_region_value() && !nominal_value) return no_node()
     };
     return interface_parameter_count(nodes, links, facts, first, used, revision, source_only,
         allow_closed_member || sum_loan_result(facts, definition) ||
@@ -12900,9 +12907,9 @@ export func append_callable_interfaces(source:const SourceBytes in S, lines:cons
         };
         if (ordinary && checked_loan == checked_loans_only &&
             (checked_loan || selector_projection || !source_only || links[at].published_extent_function ||
-             ((!product_only || links[at].value_product_signature) &&
+             ((!product_only || links[at].value_product_signature || facts[at].kind == owned_region_value()) &&
                 publishes_ordinary_call(exports, export_count, module_id, at,
-                    facts[at].kind != never_result() && !scalar_loan_result(facts, at) &&
+                    facts[at].kind != never_result() && facts[at].kind != owned_region_value() && !scalar_loan_result(facts, at) &&
                     !static_loan_result(facts, at) && !placed_loan_result(facts, at) && !links[at].value_product_signature)))) {
             loan_result <- scalar_loan_result(facts, at) || static_loan_result(facts, at) ||
                 placed_loan_result(facts, at) || facts[at].kind == stored_action_loan();
@@ -12911,7 +12918,7 @@ export func append_callable_interfaces(source:const SourceBytes in S, lines:cons
                 operand_problem(report, at, invalid_operand_tree());
                 return no_node()
             };
-            if (source_only && failure == no_node() && facts[at].kind != never_result() && !loan_result &&
+            if (source_only && failure == no_node() && facts[at].kind != never_result() && facts[at].kind != owned_region_value() && !loan_result &&
                 !links[at].value_product_signature && !links[at].published_extent_function && !checked_loan && !selector_projection) {
                 operand_problem(report, at, unsupported_imported_call());
                 return no_node()
@@ -12955,7 +12962,7 @@ export func append_callable_interfaces(source:const SourceBytes in S, lines:cons
                 contracts[count:InterfaceRow].forwarding <- forwarding_callable_definition(nodes, at);
                 contracts[count:InterfaceRow].membership <- (FixedMethods:FamilyMembership);
                 if (result == scalar_enum() || result == sum_type() || result == record_type() ||
-                    result == independent_product_bits() || brand_type(result)) {
+                    result == independent_product_bits() || result == owned_region_value() || brand_type(result)) {
                     publish_nominal_identity(facts, at, module_id, contracts[count:InterfaceRow])
                 };
                 if (result == stored_action_loan()) {
