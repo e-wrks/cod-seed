@@ -21,6 +21,8 @@ using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyYieldArg
 using "./../graph/ModuleExportStorage.cod" { interned_named_member, lexical_record_interface, named_member_interface, named_requirement_interface, interface_product_loan,
     InterfacePayload { NamedMember, RecipeBodyMember } };
 using "./NameResolution.cod" abstract_type_binding;
+using "./../graph/BuiltinMemberViews.cod" builtin_receiver_operand;
+using "./GenericTypes.cod" { builtin_bound_argument, bound_builtin_view };
 using "./NameResolution.cod" lexical_record_type;
 using "./NameResolution.cod" { NameWork, builtin_u8, builtin_u32, builtin_u64, builtin_bool, builtin_rune, builtin_string, builtin_c_string, numeric_brand_type, builtin_void, builtin_f32, builtin_f64, record_type, array_type, source_call_scalar, native_scalar, callable_binding };
 using "./../syntax/ParserStorage.cod" { no_node, ArithmeticOperation, ComparisonRelation, ComparisonRelation { Equal, Unequal }, FormalMode, FormalMode { ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal } };
@@ -229,8 +231,8 @@ data RecursiveArgument {
 array RecursiveArguments[UInt64]:RecursiveArgument;
 
 data BodyCursor {
-    record_bound:InterfaceRow,
-    record_formal:UInt64,
+    nominal_bound:InterfaceRow,
+    bounded_formal:UInt64,
     missing_member:InterfaceRow,
     implementation:InterfaceRow,
     published:UInt64,
@@ -4379,21 +4381,22 @@ func read_body_not(rows:const ModuleInterfaces in I, type_interfaces:const Modul
 }
 
 # The bound establishes which operation is required. Its declaration
-# supplies no executable default. Look for one concrete OO implementation
-# in the receiving interpretation, using the graph's interned names.
-func required_record_method(rows:const ModuleInterfaces in I, members:const ConcreteMembers in M,
-    cursor:BodyCursor in C, module:UInt64, identity:UInt64, first:UInt64, past:UInt64)
+# supplies no executable default. Records have the receiving world's
+# extensions. Builtin evidence comes from the bound's own publication.
+func required_method(rows:const ModuleInterfaces in I, members:const ConcreteMembers in M,
+    cursor:BodyCursor in C, kind:UInt8, module:UInt64, identity:UInt64, first:UInt64, past:UInt64)
     -> InterfaceRow where {const owner I, const owner M, owner C} {
     val absent <- no_node():InterfaceRow;
     val limit <- cursor.type_interfaces_count;
-    val bound <- cursor.record_bound;
+    val bound <- cursor.nominal_bound;
     if (bound:UInt64 >= limit) return absent;
     val required <- interned_named_member(rows, limit, rows[bound].defining_module, rows[bound].declaration,
         first, past, named_requirement_interface());
     if (required:UInt64 >= limit) return absent;
     val method <- interned_named_member(rows, limit, module, identity, first, past, named_member_interface());
     val candidate <- absent;
-    for (index in 0:UInt64 .. members.record_method_count) {
+    val extensions <- if (kind == interface_product_loan()) { (members.record_method_count) } else { 0:UInt64 };
+    for (index in 0:UInt64 .. extensions) {
         candidate <- members.record_methods[index];
         if (candidate:UInt64 >= limit) return absent;
         if (rows[candidate].name_first == first && rows[candidate].name_past == past &&
@@ -4416,8 +4419,8 @@ func required_record_method(rows:const ModuleInterfaces in I, members:const Conc
         rows[method].target_readonly != rows[required].target_readonly ||
         rows[method].owner_readonly != rows[required].owner_readonly) return absent;
     return case rows[method].payload of {
-        NamedMember { val kind <- receiver_kind, val home <- receiver_module, val type <- receiver_identity, }
-            | kind == interface_product_loan() && home == module && type == identity -> method;
+        NamedMember { val actual <- receiver_kind, val home <- receiver_module, val type <- receiver_identity, }
+            | actual == kind && home == module && type == identity -> method;
         _ -> absent
     }
 }
@@ -4445,7 +4448,10 @@ func read_body_member(rows:const ModuleInterfaces in I, imported:const ModuleInt
     val module <- values[receiver].module;
     val identity <- values[receiver].identity;
     val record <- values[receiver].category == NonBitsNominal && values[receiver].type_kind == record_type();
-    if (!lexical && !text && !record) {
+    val integer <- receiver == cursor.bounded_formal && values[receiver].category == ScalarType &&
+        (values[receiver].type_kind == builtin_u32() || values[receiver].type_kind == builtin_u64());
+    val constrained <- integer || (text && receiver == cursor.bounded_formal);
+    if (!lexical && !text && !record && !integer) {
         if (values[receiver].category == ConcreteArrayType && identity < arrays.size && arrays[identity].complete) {
             module <- arrays[identity].module;
             (identity <- arrays[identity].declaration):void
@@ -4454,7 +4460,20 @@ func read_body_member(rows:const ModuleInterfaces in I, imported:const ModuleInt
         }
     };
     val method <- no_node():InterfaceRow;
-    if (text) {
+    if (constrained || record) {
+        if (receiver != cursor.bounded_formal || !values[receiver].readonly) return false;
+        val kind <- interface_product_loan();
+        if (constrained) {
+            val header <- bound_builtin_view(imported, cursor.type_interfaces_count, cursor.nominal_bound,
+                values[receiver].type_kind);
+            if (header:UInt64 >= cursor.type_interfaces_count) return false;
+            module <- imported[header].defining_module;
+            identity <- imported[header].declaration;
+            (kind <- builtin_receiver_operand(values[receiver].type_kind)):void
+        };
+        (method <- required_method(imported, members, cursor, kind, module, identity,
+            rows[site:InterfaceRow].name_first, rows[site:InterfaceRow].name_past)):void
+    } else { if (text) {
         if (!values[receiver].readonly) return false;
         val candidate <- no_node():InterfaceRow;
         for (index in 0:UInt64 .. members.builtin_member_count) {
@@ -4467,15 +4486,9 @@ func read_body_member(rows:const ModuleInterfaces in I, imported:const ModuleInt
             }
         }
     } else {
-        if (record) {
-            if (receiver != cursor.record_formal || !values[receiver].readonly) return false;
-            (method <- required_record_method(imported, members, cursor, module, identity,
-                rows[site:InterfaceRow].name_first, rows[site:InterfaceRow].name_past)):void
-        } else {
-            (method <- interned_named_member(imported, cursor.type_interfaces_count, module, identity,
-                rows[site:InterfaceRow].name_first, rows[site:InterfaceRow].name_past, named_member_interface())):void
-        }
-    };
+        (method <- interned_named_member(imported, cursor.type_interfaces_count, module, identity,
+            rows[site:InterfaceRow].name_first, rows[site:InterfaceRow].name_past, named_member_interface())):void
+    } };
     if (method:UInt64 >= cursor.type_interfaces_count ||
         imported[method].callable_kind != CheckedFunction || imported[method].failure_identity != no_node() ||
         imported[method].symbol_needs_count != 0:UInt64 ||
@@ -4486,14 +4499,14 @@ func read_body_member(rows:const ModuleInterfaces in I, imported:const ModuleInt
         _ -> 0:UInt8
     };
     val owner_formal <- if (lexical) { no_node() } else { (values[receiver].owner_formal) };
-    if (!lexical && (owner_formal == no_node() || (!text && !imported[method].storage_locator) ||
+    if (!lexical && (owner_formal == no_node() || (!text && !integer && !imported[method].storage_locator) ||
         imported[method].owner_readonly == 0:UInt8)) return false;
     call.receiver <- receiver;
     call.owner_formal <- owner_formal;
     call.entry <- imported[method].native_function;
     call.result_words <- 0:UInt64;
     call.text <- text;
-    call.passes_owner <- owner_formal != no_node() && (!text || imported[method].native_passes_owner != 0:UInt8);
+    call.passes_owner <- owner_formal != no_node() && !integer && (!text || imported[method].native_passes_owner != 0:UInt8);
     if (binding == no_node()) {
         if (builtin == 0:UInt8 || builtin != expected) return false
     } else {
@@ -4515,7 +4528,7 @@ func read_body_member(rows:const ModuleInterfaces in I, imported:const ModuleInt
         cursor.values <- destination + 1:UInt64;
         if (cursor.values > cursor.slots) { (cursor.slots <- cursor.values):void }
     };
-    if (owner_formal != no_node()) { (values[owner_formal].placement_owner <- true):void };
+    if (!integer && owner_formal != no_node()) { (values[owner_formal].placement_owner <- true):void };
     cursor.next <- site + 1:UInt64;
     return true
 }
@@ -6146,7 +6159,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         callee_formal <- no_node(); caller_owner <- no_node(); caller_role <- no_node(); const_owner <- false; operation <- no_node()
     });
     const ref cursor = make BodyCursor {
-        record_bound <- no_node():InterfaceRow; record_formal <- no_node(); missing_member <- no_node():InterfaceRow;
+        nominal_bound <- no_node():InterfaceRow; bounded_formal <- no_node(); missing_member <- no_node():InterfaceRow;
         implementation <- implementation;
         published <- published; type_interfaces_count <- type_count; local_module <- local_module; first <- first; next <- body; past <- past; argument_first <- argument_first; arity <- arity; local_recipe <- local_recipe; published_names <- published_names; values <- 0:UInt64; formals <- 0:UInt64; allocation <- no_node();
         may_use_incoming_policy <- false; array_read_closed <- true; array_read_bounds <- false;
@@ -6164,7 +6177,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         slot <- no_node(); field <- no_node(); origin <- no_node(); managed_formal <- no_node(); lexical_fields <- false; raw_target <- (NotRaw:RawBodyTarget); layout_owner <- false; placement_owner <- false
     };
     val slot <- 0:UInt64;
-    val record_parameter <- no_node();
+    val bounded_parameter <- no_node();
     val product_result <- no_node();
     val domain <- no_node():InterfaceRow;
     val action <- false;
@@ -6173,16 +6186,17 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
     for (row in first .. body) {
         case rows[row:InterfaceRow].payload of {
             RecipeUpperBound { val terms <-, } | terms == 1:UInt64 && arity == 1:UInt64 &&
-                arguments[argument_first].category == NonBitsNominal && arguments[argument_first].type_kind == record_type() -> {
-                if (row + 1:UInt64 >= body || cursor.record_bound != no_node():InterfaceRow) return false;
-                record_parameter <- rows[row:InterfaceRow].declaration;
-                cursor.record_bound <- case rows[(row + 1:UInt64):InterfaceRow].payload of {
+                ((arguments[argument_first].category == NonBitsNominal && arguments[argument_first].type_kind == record_type()) ||
+                 builtin_bound_argument(arguments[argument_first])) -> {
+                if (row + 1:UInt64 >= body || cursor.nominal_bound != no_node():InterfaceRow) return false;
+                bounded_parameter <- rows[row:InterfaceRow].declaration;
+                cursor.nominal_bound <- case rows[(row + 1:UInt64):InterfaceRow].payload of {
                     RecipeNominal { val defining_module <-, val declaration <-, } ->
                         find_interface(type_interfaces, type_count, defining_module, declaration);
                     _ -> no_node():InterfaceRow
                 };
-                if (cursor.record_bound:UInt64 >= type_count ||
-                    type_interfaces[cursor.record_bound].interface_kind != abstract_type_binding()) return false
+                if (cursor.nominal_bound:UInt64 >= type_count ||
+                    type_interfaces[cursor.nominal_bound].interface_kind != abstract_type_binding()) return false
             };
             RecipeHereFormal -> {
                 cursor.suppliers[cursor.supplier_count].formal <- rows[row:InterfaceRow].declaration;
@@ -6231,10 +6245,10 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
             };
             RecipeFormal { val mode <-, val owner_role <-, val readonly <-, val raw_target <-, } -> {
                 if (row + 1:UInt64 >= body) return false;
-                if (record_parameter != no_node() && (case rows[(row + 1:UInt64):InterfaceRow].payload of {
-                    RecipeTypeParameter { val binder <-, } -> binder == record_parameter;
+                if (bounded_parameter != no_node() && (case rows[(row + 1:UInt64):InterfaceRow].payload of {
+                    RecipeTypeParameter { val binder <-, } -> binder == bounded_parameter;
                     _ -> false
-                })) { (cursor.record_formal <- slot):void };
+                })) { (cursor.bounded_formal <- slot):void };
                 if (!((mode == ReferenceFormal || mode == ValueFormal) && owner_role != no_node() &&
                     read_body_nominal_type(rows, type_interfaces, cursor, row + 1:UInt64, abstract_type_binding(), values[slot])) &&
                     read_body_type(rows, products, arrays, arguments, cursor, body, row + 1:UInt64, values[slot]) == no_node()) return false;

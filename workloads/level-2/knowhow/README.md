@@ -301,3 +301,30 @@ must reject two different UInt32 methods at composition, with both
 origins, even without a call. Check declarations and hosted execution.
 
 See [named dotted calls](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/Calls.md#named-dotted-calls).
+
+### A helper selects its bound
+
+[HashOf](capabilities/HashOf.cod) selects `Hashable` as `Key`.
+[OnlyHelper](capabilities/OnlyHelper.cod) selects just `hash_of`. With
+each input owner width the four results are 8696, 1132807, 4294967295
+and 9223372036854775809. The second input lives in the trial region.
+[Mixed](capabilities/Mixed.cod) adds the unrelated Numbers view of
+UInt64. For the same 7, the helper gives 7 and the dotted call gives 64.
+
+[Incomplete](capabilities/Incomplete.cod) distinguishes declaring a
+relation from implementing a required member. Run the following checks
+with both pointer widths in declaration and hosted modes.
+
+- [Admit](capabilities/Admit.cod) returns 42. UInt64 satisfies Digest and
+  the generic body uses no method.
+- [MissingMember](capabilities/MissingMember.cod) needs the missing
+  `.hash()` on UInt64. The caller's separate Numbers view cannot supply
+  that operation to this bound.
+- [MissingRelation](capabilities/MissingRelation.cod) has a UInt32 method
+  but lacks the relation. Even the constant body rejects. The diagnostic
+  names the alias Capability and its origin in Incomplete.cod.
+
+This compiler profile reads builtin relations and public receiver views
+from the module defining the abstraction. The trial implements the
+[Hashable selection rule](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#selecting-key-operations)
+in independent modules.

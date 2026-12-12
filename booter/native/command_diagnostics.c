@@ -122,6 +122,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: lexical record is outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 233)
         fputs(": error: public String method requires a published String type view\n", stderr);
+    else if (diagnostic->stage == 4 && diagnostic->code == 235)
+        fputs(": error: this compiler requires the builtin conformance and public receiver view in the module defining the bound\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 236)
         fputs(": error: public integer method requires a published view of its receiver type\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 228)
