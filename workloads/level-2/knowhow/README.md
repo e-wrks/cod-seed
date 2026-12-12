@@ -215,3 +215,16 @@ apply to the concrete type in the caller's selected interpretation.
 
 These examples check one direct bound on an imported record passed by
 readonly loan. They exercise selection independently of a hash table.
+
+## Comparing parcel weight with a bounded rule
+
+In [Rank](Rank.cod), the rule is the second formal and its
+type is the only type parameter. The ordinary function reads the rule's
+capacity once and compares the parcel weight with it. The result is the
+vocabulary's [Ordering](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/libraries/Ordering.md#natural-and-cross-type-order).
+
+- RankUse prints 41 twice. Both loans come from the same region.
+- RankOwners compares 2, 3 and 4 grams against a 3-gram limit. It prints
+  41, 42 and 43 for LT, EQ and GT with a 32-bit shipping region and a
+  64-bit warehouse, then repeats with the widths exchanged. Two regional
+  links precede the parcel's weight so its offset depends on the owner.

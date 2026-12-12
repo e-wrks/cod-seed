@@ -230,6 +230,7 @@ array RecursiveArguments[UInt64]:RecursiveArgument;
 
 data BodyCursor {
     record_bound:InterfaceRow,
+    record_formal:UInt64,
     missing_member:InterfaceRow,
     implementation:InterfaceRow,
     published:UInt64,
@@ -3838,6 +3839,42 @@ func read_body_conditional_word(rows:const ModuleInterfaces in I, type_interface
     return true
 }
 
+# A field selected on a fixed imported record is identified in the
+# defining recipe. Its address still uses this invocation's owner.
+func read_record_word(types:const ModuleInterfaces in I, values:BodyValues in V, cursor:BodyCursor in C,
+    operations:GenericBodyOperations in P, output:GenericWord in R, binding:UInt64,
+    module:UInt64, record:UInt64, ordinal:UInt64) -> bool
+    where {const owner I, owner V, owner C, owner P, owner R} {
+    val receiver <- body_binding(values, cursor.values, binding);
+    if (receiver >= cursor.formals || values[receiver].category != NonBitsNominal ||
+        values[receiver].type_kind != record_type() || values[receiver].mode != ReferenceFormal ||
+        values[receiver].module != module || values[receiver].identity != record) return false;
+    val controller <- values[receiver].owner_formal;
+    val header <- find_interface(types, cursor.type_interfaces_count, module, record);
+    if (controller >= cursor.formals || header:UInt64 >= cursor.type_interfaces_count ||
+        types[header].interface_kind != record_type() || types[header].declared_c ||
+        ordinal >= types[header].entry_count || ordinal >= cursor.type_interfaces_count - header:UInt64 - 1:UInt64) return false;
+    const ref field = types[(header:UInt64 + 1:UInt64 + ordinal):InterfaceRow];
+    if ((field.field_mode != ValueFormal && field.field_mode != ExplicitValueFormal) ||
+        field.value_kind != builtin_u64() || !reserve_predicate_word(values, cursor, output)) return false;
+    values[controller].placement_owner <- true;
+    cursor.next <- cursor.next + 1:UInt64;
+    if (cursor.emit_operations) {
+        if (cursor.operations >= operations.size) return false;
+        operations[cursor.operations] <- make ReadGenericControlWord {
+            slot <- output.input; array_count <- false;
+            input <- make GenericPlace {
+                slot <- receiver; offset <- field.object_offset;
+                offset32 <- field.backed.offset32; offset64 <- field.backed.offset64;
+                scalar_bytes <- 8:UInt64; owner_formal <- controller; indirect <- false; address <- true;
+                nullable <- false; required_reference_extent <- 0:UInt64
+            }
+        };
+        (cursor.operations <- cursor.operations + 1:UInt64):void
+    };
+    return true
+}
+
 func read_body_control_word(rows:const ModuleInterfaces in I, type_interfaces:const ModuleInterfaces in J, type_work:const NameWork in H, members:const ConcreteMembers in M,
     values:BodyValues in V, cursor:BodyCursor in C, managed:const GenericRecipeSites in D, operations:GenericBodyOperations in P,
     input:BodyValue in T, output:GenericWord in R) -> bool
@@ -3851,6 +3888,9 @@ func read_body_control_word(rows:const ModuleInterfaces in I, type_interfaces:co
     };
     val operand <- no_node();
     case rows[term:InterfaceRow].payload of {
+        RecipeBodyNominalField { val binding <-, val projection <-, val record_module <-, val record <-, val ordinal <-, }
+            | projection == no_node() ->
+            read_record_word(type_interfaces, values, cursor, operations, output, binding, record_module, record, ordinal);
         RecipeBodyMember -> read_member_word(builtin_u64(), rows, type_interfaces, members, values, cursor, operations, output);
         RecipeBodyArithmetic { val operation <-, val source_offset <-, } ->
             read_body_arithmetic(rows, type_interfaces, type_work, members, values, cursor, managed, operations,
@@ -4421,7 +4461,7 @@ func read_body_member(rows:const ModuleInterfaces in I, imported:const ModuleInt
         }
     } else {
         if (record) {
-            if (receiver != 0:UInt64 || cursor.formals != 1:UInt64 || !values[receiver].readonly) return false;
+            if (receiver != cursor.record_formal || !values[receiver].readonly) return false;
             (method <- required_record_method(imported, members, cursor, module, identity,
                 rows[site:InterfaceRow].name_first, rows[site:InterfaceRow].name_past)):void
         } else {
@@ -5048,12 +5088,15 @@ func finish_body_loan_call(interfaces:const ModuleInterfaces in I, fields:const 
 
 func finish_body_word_return(rows:const ModuleInterfaces in I, type_interfaces:const ModuleInterfaces in J,
     type_work:const NameWork in H, members:const ConcreteMembers in M, values:BodyValues in V, cursor:BodyCursor in C,
-    managed:const GenericRecipeSites in D, operations:GenericBodyOperations in P, input:BodyValue in T) -> bool
-    where {const owner I, const owner J, const owner H, const owner M, owner V, owner C, const owner D, owner P, owner T} {
+    managed:const GenericRecipeSites in D, operations:GenericBodyOperations in P, input:BodyValue in T, result:const BodyValue in R) -> bool
+    where {const owner I, const owner J, const owner H, const owner M, owner V, owner C, const owner D, owner P, owner T, const owner R} {
     ref word = make GenericWord {
         input <- no_node(); extent_part <- (NoExtentPart:RecipeExtentPart); literal <- 0:UInt64
     };
-    if (!read_body_control_word(rows, type_interfaces, type_work, members, values, cursor, managed, operations, input, word)) return false;
+    ref type = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- 0:UInt64 };
+    if (!read_body_value_word(rows, type_interfaces, type_work, members, values, cursor, managed, operations, input, word, type) ||
+        type.category != result.category || type.type_kind != result.type_kind ||
+        (independent_enum(result) && (type.module != result.module || type.identity != result.identity))) return false;
     if (cursor.emit_operations) {
         if (cursor.operations >= operations.size) return false;
         operations[cursor.operations] <- make ReturnGenericWord { input <- word };
@@ -5667,6 +5710,7 @@ func finish_body_block(rows:const ModuleInterfaces in I, type_interfaces:const M
                     if (!finish_body_boolean_return(rows, cursor, operations, result)) return false
                 } else { if (case rows[cursor.next:InterfaceRow].payload of {
                     RecipeBodyMember -> true;
+                    RecipeBodyEnum -> true;
                     RecipeBodyWord -> true;
                     RecipeBodyArithmetic -> true;
                     RecipeBodyConditionalWord -> true;
@@ -5674,8 +5718,8 @@ func finish_body_block(rows:const ModuleInterfaces in I, type_interfaces:const M
                     RecipeBodyU64Assertion -> true;
                     _ -> false
                 }) {
-                    if (!independent_u64(result) ||
-                        !finish_body_word_return(rows, type_interfaces, type_work, members, values, cursor, managed, operations, input)) return false;
+                    if ((!independent_u64(result) && !independent_enum(result)) ||
+                        !finish_body_word_return(rows, type_interfaces, type_work, members, values, cursor, managed, operations, input, result)) return false;
                     (cursor.normal <- false):void
                 } else {
                     if (!read_body_operand(rows, products, fields, values, cursor, product_loan, false, input)) return false;
@@ -6091,7 +6135,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         callee_formal <- no_node(); caller_owner <- no_node(); caller_role <- no_node(); const_owner <- false; operation <- no_node()
     });
     const ref cursor = make BodyCursor {
-        record_bound <- no_node():InterfaceRow; missing_member <- no_node():InterfaceRow;
+        record_bound <- no_node():InterfaceRow; record_formal <- no_node(); missing_member <- no_node():InterfaceRow;
         implementation <- implementation;
         published <- published; type_interfaces_count <- type_count; local_module <- local_module; first <- first; next <- body; past <- past; argument_first <- argument_first; arity <- arity; local_recipe <- local_recipe; published_names <- published_names; values <- 0:UInt64; formals <- 0:UInt64; allocation <- no_node();
         may_use_incoming_policy <- false; array_read_closed <- true; array_read_bounds <- false;
@@ -6109,6 +6153,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         slot <- no_node(); field <- no_node(); origin <- no_node(); managed_formal <- no_node(); lexical_fields <- false; raw_target <- (NotRaw:RawBodyTarget); layout_owner <- false; placement_owner <- false
     };
     val slot <- 0:UInt64;
+    val record_parameter <- no_node();
     val product_result <- no_node();
     val domain <- no_node():InterfaceRow;
     val action <- false;
@@ -6119,6 +6164,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
             RecipeUpperBound { val terms <-, } | terms == 1:UInt64 && arity == 1:UInt64 &&
                 arguments[argument_first].category == NonBitsNominal && arguments[argument_first].type_kind == record_type() -> {
                 if (row + 1:UInt64 >= body || cursor.record_bound != no_node():InterfaceRow) return false;
+                record_parameter <- rows[row:InterfaceRow].declaration;
                 cursor.record_bound <- case rows[(row + 1:UInt64):InterfaceRow].payload of {
                     RecipeNominal { val defining_module <-, val declaration <-, } ->
                         find_interface(type_interfaces, type_count, defining_module, declaration);
@@ -6174,6 +6220,10 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
             };
             RecipeFormal { val mode <-, val owner_role <-, val readonly <-, val raw_target <-, } -> {
                 if (row + 1:UInt64 >= body) return false;
+                if (record_parameter != no_node() && (case rows[(row + 1:UInt64):InterfaceRow].payload of {
+                    RecipeTypeParameter { val binder <-, } -> binder == record_parameter;
+                    _ -> false
+                })) { (cursor.record_formal <- slot):void };
                 if (!((mode == ReferenceFormal || mode == ValueFormal) && owner_role != no_node() &&
                     read_body_nominal_type(rows, type_interfaces, cursor, row + 1:UInt64, abstract_type_binding(), values[slot])) &&
                     read_body_type(rows, products, arrays, arguments, cursor, body, row + 1:UInt64, values[slot]) == no_node()) return false;
