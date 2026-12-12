@@ -81,7 +81,9 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedCosts.cod "$stage/source-driver.a"
 ```
 
-Expect twenty lines containing `1`. The first fifteen cover the ranks, recovery, valid, name-token, keyword, call, conflict, trivia, quoted, optional-call, declaration-head and missing-close cases. Four entries cover tooling and one strict parse of the same input. The last entry checks the tabbed token spans. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
+Expect twenty-one lines containing `1`. The first fifteen cover the ranks, recovery, valid, name-token, keyword, call, conflict, trivia, quoted, optional-call, declaration-head and missing-close cases. Four entries cover tooling and one strict parse of the same input. The twentieth entry checks the tabbed token spans. The last entry runs two independent files with one grammar. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
+
+The [grammar factory](CostGrammar.cod) fills the spelling and rank tables before it returns the owning region. The driver's [two-file check](IndexedCosts.cod) constructs it once before opening either source and lends the same readonly entry into both calls. The first run on `recover.cost` checks diagnostics at 16, 36 and 54 and retains `(a*b)+c` in declaration `[55,73)`. The fresh run on `valid.cost` checks four clean declarations, including `(a+b)*c` and `((x))`. The check traverses the clean trees again after closing both parse regions and releasing the recovered result. Their spans resolve against the live clean revision. The Megaparsec reference above parses the same two files with one vocabulary.
 
 On Linux, repeat the hosted run with the movement observer. The valid, call, quoted and missing-initializer cases grow the result region after the run owner closes. Expect two lines reading `result region moved` before the fourth, seventh, eleventh, twelfth and sixteenth `1`. The readonly observers then check the trees, nested lists, decoded text and spans at the new backing addresses. [Movement observer](observe_move.c)
 
@@ -95,6 +97,8 @@ chmod +x "$stage/link-observe-move"
 CC="$stage/link-observe-move" PCL_MOVE_OBJECT="$stage/observe_move.o" TMPDIR="$stage" \
     "$repo/build/checked/bin/cod-booter" --run IndexedCosts.cod "$stage/source-driver.a"
 ```
+
+Run [CheckRetainedLeaf.cod](reusable-rule/CheckRetainedLeaf.cod) with the movement wrapper and without the source-driver archive. A readonly formal projects the imported rule's required leaf. The callback grows the same backing after the local binds the leaf. Expect `result region moved` before `41` and again before `59`. Both declaration and hosted checking reject an [edge from a different owner](reusable-rule/WrongOwner.cod) and [passing the readonly leaf to a writable formal](reusable-rule/Writable.cod).
 
 After `./build.sh`, run `build/bin/cod-booter --check-declarations workloads/level-3/fixity-expressions/IndexedCosts.cod` from the repository root. This checks the readonly diagnostic and result loans used by the imported observers.
 

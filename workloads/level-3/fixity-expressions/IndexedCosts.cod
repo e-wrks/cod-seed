@@ -1,5 +1,5 @@
 using "pcl" { Diagnostic, ParseOutcome, ParseRun, ParseSession, SourceBytes, SourceLines, ResultSlot, OperatorSpan,
-    Associativity, Fixity, Fixities, InfixTable, infix_table, fresh_run, repeat_to_end, run_in };
+    Associativity, fresh_run, repeat_to_end, run_in };
 using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
 using "./../../../booter/cod/NativeSource.cod" {
     Path, PathOwner, PathNotReadyException, PathStorageException, SourceOpenException, SourceRevision,
@@ -8,15 +8,15 @@ using "./../../../booter/cod/NativeSource.cod" {
 using "./../../../booter/cod/NativeSourceUse.cod" { prepare_source_revision, with_source };
 using "./Expressions.cod" { CostFile, Expr };
 using "./CostFile.cod" parse_line;
+using "./CostGrammar.cod" { CostGrammar, CostRule, fresh_cost_grammar };
 using "./Observations.cod" { Exercise, accepted_result, recovered_error };
 using "./ToolingObservations.cod" { ToolingCase, observe_tooling };
 using symbol "std:io" @print;
 
-region Grammar { ref spellings:SourceBytes, ref rows:Fixities }
 region Result { ref file:CostFile }
 array GrowthBytes[UInt64]:UInt8;
 
-proc parse_lines(ref rule:const InfixTable in G, ref source:const SourceBytes in S,
+proc parse_lines(ref rule:const CostRule in G, ref source:const SourceBytes in S,
     ref lines:const SourceLines in S, ref run:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
     ref tentative:ResultSlot[Expr] in N, ref file:CostFile in N, exercise:Exercise)
     -> bool where {const owner G, const owner S, owner P, owner N} {
@@ -47,40 +47,10 @@ proc parse_lines(ref rule:const InfixTable in G, ref source:const SourceBytes in
     return run.state.published == expected && run.state.registered == 0:UInt64
 }
 
-func fresh_grammar(width:UInt64) -> own region :Grammar {
-    return make region(width -> ptr_bits) {
-        spellings = make SourceBytes(4:UInt64, 0:UInt8);
-        rows = make Fixities(4:UInt64, make Fixity {
-            first <- 0:UInt64; past <- 0:UInt64; rank <- 0:UInt64; associativity <- Leftward:Associativity
-        })
-    }
-}
-
-func configure_grammar(ref spellings:SourceBytes in G, ref rows:Fixities in G, flipped:bool)
-    -> ref const InfixTable in G where {owner G} {
-    for (row in 0:UInt64 .. 4:UInt64) {
-        rows[row].first <- row;
-        (rows[row].past <- row + 1:UInt64):void
-    };
-    spellings[0:UInt64] <- 60:UInt8;
-    rows[0:UInt64].rank <- 1:UInt64;
-    rows[0:UInt64].associativity <- Nonassociative:Associativity;
-    spellings[1:UInt64] <- 43:UInt8;
-    rows[1:UInt64].rank <- if (flipped) { 3:UInt64 } else { 2:UInt64 };
-    spellings[2:UInt64] <- 42:UInt8;
-    rows[2:UInt64].rank <- if (flipped) { 2:UInt64 } else { 3:UInt64 };
-    spellings[3:UInt64] <- 94:UInt8;
-    rows[3:UInt64].rank <- 4:UInt64;
-    rows[3:UInt64].associativity <- Rightward:Associativity;
-    return infix_table(spellings, rows, 4:UInt64)
-}
-
-proc parse_source(ref source:const SourceBytes in S, ref lines:const SourceLines in S, width:UInt64, exercise:Exercise,
+proc parse_source(ref rule:const CostRule in G, ref source:const SourceBytes in S, ref lines:const SourceLines in S,
+    width:UInt64, exercise:Exercise,
     ref file:CostFile in N)
-    -> bool where {const owner S, owner N} {
-    own region grammar:Grammar <- fresh_grammar(width);
-    const ref rule = configure_grammar(grammar.spellings, grammar.rows, exercise == (Flipped:Exercise));
-
+    -> bool where {const owner G, const owner S, owner N} {
     own region parsing:ParseRun <- fresh_run(width);
     const ref token = make OperatorSpan in parsing {
         first <- 0:UInt64; past <- 0:UInt64; next <- 0:UInt64; row <- 0:UInt64;
@@ -102,20 +72,20 @@ proc parse_source(ref source:const SourceBytes in S, ref lines:const SourceLines
 
 proc inspect(ref source:const SourceBytes in S, ref lines:const SourceLines in S, width:UInt64, exercise:Exercise)
     -> bool where {const owner S} {
+    own region grammar:CostGrammar <- fresh_cost_grammar(width, exercise == (Flipped:Exercise));
     if (exercise == (ToolingMissing:Exercise) || exercise == (ToolingStarted:Exercise) || exercise == (ToolingEof:Exercise)) {
-        own region grammar:Grammar <- fresh_grammar(width);
-        const ref rule = configure_grammar(grammar.spellings, grammar.rows, false);
         val mode <- case exercise of {
             ToolingMissing -> MissingLines:ToolingCase;
             ToolingStarted -> Started:ToolingCase;
             _ -> MissingAtEof:ToolingCase
         };
-        return observe_tooling(rule, source, lines, width, mode)
+        const ref operators = grammar.entry.operators;
+        return observe_tooling(operators, source, lines, width, mode)
     };
     own region result:Result <- make region(128:UInt64 -> capacity_hint, width -> ptr_bits) {
         file = make CostFile { last = null }
     };
-    if (!parse_source(source, lines, width, exercise, result.file)) return false;
+    if (!parse_source(grammar.entry, source, lines, width, exercise, result.file)) return false;
     if (exercise == (Valid:Exercise) || exercise == (Calls:Exercise) ||
         exercise == (QuotedArguments:Exercise) || exercise == (QuotedUtf8:Exercise)) {
         # P has closed. Grow N before following any returned tree edges.
@@ -146,6 +116,59 @@ proc check_index(path:const CString in I, exercise:Exercise) -> UInt64 where {co
       catch (failure:const PathNotReadyException) { return 5:UInt64 }
 }
 
+proc parse_recovered_file(ref rule:const CostRule in G, width:UInt64, ref file:CostFile in N)
+    -> bool where {const owner G, owner N} {
+    try {
+        own handle path_owner:PathOwner <- make own handle PathOwner();
+        if (!prepare_written_path(path_owner, "recover.cost":CString)) return false;
+        handle input:Path = make handle Path() in path_owner;
+        own handle revision:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(revision, input);
+        val passed <- false;
+        val status <- with_source(revision) (source, lines) => {
+            (passed <- parse_source(rule, source, lines, width, Recover:Exercise, file) &&
+                accepted_result(file, source, Recover:Exercise)):void;
+            continue Complete
+        };
+        return status == Complete && passed
+    } catch (failure:const SourceOpenException) { return false }
+      catch (failure:const PathStorageException) { return false }
+      catch (failure:const PathNotReadyException) { return false }
+}
+
+proc reuse_rule(ref rule:const CostRule in G, ref source:const SourceBytes in S, ref lines:const SourceLines in S,
+    width:UInt64) -> bool where {const owner G, const owner S} {
+    own region retained:Result <- make region(width -> ptr_bits) { file = make CostFile { last = null } };
+    val passed <- false;
+    {{
+        own region recovered:Result <- make region(width -> ptr_bits) { file = make CostFile { last = null } };
+        (passed <- parse_recovered_file(rule, width, recovered.file) &&
+            parse_source(rule, source, lines, width, Valid:Exercise, retained.file) &&
+            accepted_result(retained.file, source, Valid:Exercise)):void
+    }};
+    return passed && accepted_result(retained.file, source, Valid:Exercise)
+}
+
+proc check_reuse(width:UInt64) -> bool {
+    try {
+        own region grammar:CostGrammar <- fresh_cost_grammar(width, false);
+        const ref rule = grammar.entry;
+        own handle path_owner:PathOwner <- make own handle PathOwner();
+        if (!prepare_written_path(path_owner, "valid.cost":CString)) return false;
+        handle input:Path = make handle Path() in path_owner;
+        own handle revision:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(revision, input);
+        val passed <- false;
+        val status <- with_source(revision) (source, lines) => {
+            (passed <- reuse_rule(rule, source, lines, width)):void;
+            continue Complete
+        };
+        return status == Complete && passed
+    } catch (failure:const SourceOpenException) { return false }
+      catch (failure:const PathStorageException) { return false }
+      catch (failure:const PathNotReadyException) { return false }
+}
+
 behave @print(check_index("precedence.cost":CString, Normal:Exercise));
 behave @print(check_index("precedence.cost":CString, Flipped:Exercise));
 behave @print(check_index("recover.cost":CString, Recover:Exercise));
@@ -166,3 +189,4 @@ behave @print(check_index("tooling-started.cost":CString, ToolingStarted:Exercis
 behave @print(check_index("tooling-eof.cost":CString, ToolingEof:Exercise));
 behave @print(check_index("tooling-missing.cost":CString, StrictTooling:Exercise));
 behave @print(check_index("token-spans.cost":CString, TokenSpans:Exercise));
+behave @print(if (check_reuse(32:UInt64) && check_reuse(64:UInt64)) { 1:UInt64 } else { 0:UInt64 });
