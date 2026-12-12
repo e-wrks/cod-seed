@@ -47,7 +47,7 @@ using "./NativeDeclarations.cod" { attached_here_call, here_product_member };
 using "./GenericInterfaces.cod" { ManagedClaimLocation, find_managed_claim_location };
 using "./NameResolution.cod" fresh_policy_binding;
 using "./../graph/ModuleExportStorage.cod" {
-    interface_u64_word as scalar_u64, interface_bool_word as scalar_bool, interface_enum_word,
+    interface_u64_word as scalar_u64, interface_bool_word as scalar_bool, interface_rune_word as scalar_rune, interface_enum_word,
     interface_owning_region_result as owned_region_value,
     interface_string_loan as string_kind, interface_independent_value as independent_value,
     interface_reference_mode as borrowed_ref, interface_pointer_mode as nullable_ptr,
@@ -250,7 +250,7 @@ using "./NameResolution.cod" {
 using "./../graph/ModuleExports.cod" {
     SelectedExports, symbol_export, niladic_procedure_symbol_shape, niladic_u64_procedure_symbol_shape, print_export_identity,
     exception_root_identity, exception_type_export, index_out_of_bounds_identity, text_size_export, text_byte_export,
-    text_slice_export, text_rune_export, text_rune_width_export, builder_append_export, builder_append_utf8_span_export, decode_utf8_span_export, lexical_result_export,
+    text_slice_export, text_rune_export, text_rune_width_export, builder_append_export, builder_append_utf8_span_export, decode_utf8_span_export, rune_precedes_export, lexical_result_export,
     workspace_limit_export, lookup_failure_export, raise_lookup_io_export, io_exception_identity, out_of_memory_identity,
         callable_export, ordinary_callable_shape, array_slot_callable_shape, source_text_family_shape,
         enum_export, array_export, nominal_exception_export,
@@ -1057,6 +1057,7 @@ export data OperandCheckResult {
     actor_use:bool,
     managed_scopes:bool,
     regional_roles:bool,
+    rune_loans:bool,
     array_placement:bool,
     diagnostic:UInt8,
     node:UInt64,
@@ -1093,6 +1094,7 @@ export func exception_type() -> UInt8 { return 3:UInt8; }
 export func null_literal() -> UInt8 { return 4:UInt8; }
 export func never_result() -> UInt8 { return 5:UInt8; }
 export scalar_bool;
+export scalar_rune;
 func scalar_enum() -> UInt8 { return interface_enum_word(); }
 export func product_kind() -> UInt8 { return 8:UInt8; }
 export string_kind;
@@ -1139,7 +1141,6 @@ export func static_function_value() -> UInt8 { return 90:UInt8 }
 # Operand facts also carry the name checker's nominal brand kinds.
 export func lexical_record_result() -> UInt8 { return 97:UInt8 }
 export func lexical_view_place() -> UInt8 { return 98:UInt8 }
-export func scalar_rune() -> UInt8 { return 99:UInt8 }
 export func scalar_i8() -> UInt8 { return 100:UInt8 }
 
 export func selector_value(kind:UInt8) -> bool {
@@ -2422,6 +2423,11 @@ func check_formal(nodes:const ExprNodes in N, names:const NameBindings in B, lin
     return 0:UInt8;
 }
 
+func readonly_rune_loan(facts:const OperandFacts in F, formal:UInt64) -> bool where {const owner F} {
+    return facts[formal].kind == scalar_rune() && facts[formal].reception == borrowed_ref() &&
+        facts[formal].target_readonly == 1:UInt8
+}
+
 func check_formals(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
                    facts:OperandFacts in F, views:const SuppliedViews in H,
                    selected:const SelectedExports in E, cases:const ConstructorCaseFacts in C,
@@ -2442,6 +2448,8 @@ func check_formals(nodes:const ExprNodes in N, names:const NameBindings in B, li
             definition, module, revision, used);
         if (report.diagnostic != 0:UInt8) { report.node <- formal; return; } else {};
         owner_site <- facts[formal].owner;
+        # Publish the owner role for a scalar loan without requiring a regional placement.
+        if (readonly_rune_loan(facts, formal)) { (report.rune_loans <- true):void };
         if (facts[formal].kind == stored_action_loan()) { (report.regional_roles <- true):void };
         if (array_placement && facts[formal].kind == source_array_loan()) {
             mark_storage_locator_operand(facts, formal);
@@ -6327,7 +6335,8 @@ func check_text_intrinsic(nodes:const ExprNodes in N, names:const NameBindings i
     val slice <- intrinsic_kind == text_slice_export();
     val rune_access <- intrinsic_kind == text_rune_export() || intrinsic_kind == text_rune_width_export();
     val result_marker <- source_only && intrinsic_kind == lexical_result_export();
-    if (!append && !span && !slice && !rune_access && !result_marker && intrinsic_kind != text_size_export() && intrinsic_kind != text_byte_export())
+    val precedes <- intrinsic_kind == rune_precedes_export();
+    if (!precedes && !append && !span && !slice && !rune_access && !result_marker && intrinsic_kind != text_size_export() && intrinsic_kind != text_byte_export())
         return unproved_call_target();
     ref first = make UInt64 { no_node() };
     if (!first_sequence_entry(nodes, revision, used, arguments, ArgumentSequence, first)) return invalid_operand_tree();
@@ -6336,9 +6345,30 @@ func check_text_intrinsic(nodes:const ExprNodes in N, names:const NameBindings i
     if (slice) return check_text_slice(nodes, names, links, facts, at, first, used, revision);
     val next <- links[first].next;
     val byte <- intrinsic_kind == text_byte_export();
-    val pair <- byte || append || rune_access;
+    val pair <- byte || append || rune_access || precedes;
     if ((!pair && next != no_node()) || (pair && (next == no_node() || links[next].next != no_node())))
         return wrong_argument_count();
+    if (precedes) {
+        val argument <- first;
+        val value <- no_node();
+        val rune_problem <- 0:UInt8;
+        while (argument != no_node()) {
+            value <- positional_function_operand(nodes, argument, used, revision);
+            if (value == no_node()) return unproved_operand();
+            if (facts[value].kind == never_result()) {
+                set_result(facts, at, never_result());
+                return 0:UInt8
+            };
+            if (facts[value].kind != scalar_rune()) return wrong_operand_type();
+            rune_problem <- require_value_bits(nodes, facts, value, scalar_rune());
+            if (rune_problem != 0:UInt8) return rune_problem;
+            set_result(facts, argument, scalar_rune());
+            argument <- links[argument].next
+        };
+        set_result(facts, at, scalar_bool());
+        set_operand_text_intrinsic(facts, at, intrinsic_kind);
+        return 0:UInt8
+    };
     val text <- ordinary_argument_value(nodes, used, revision, first);
     if (text == no_node()) return invalid_operand_tree();
     if (result_marker) {
@@ -8834,12 +8864,14 @@ func knowhow_parameter(rows:const ModuleInterfaces in I, first:UInt64, count:UIn
     return no_node()
 }
 
-func nominal_input(rows:const ModuleInterfaces in I, term:InterfaceRow,
+func matches_knowhow_input(rows:const ModuleInterfaces in I, term:InterfaceRow,
     facts:const OperandFacts in F, value:UInt64, module:UInt64) -> bool where {const owner I, const owner F} {
     val home <- if (facts[value].identity_module == 0:UInt64) { module } else { (facts[value].identity_module) };
     return case rows[term].payload of {
         RecipeNominal { val defining_module <-, val declaration <-, } ->
-            home == defining_module && facts[value].identity == declaration;
+            home == defining_module && facts[value].identity == declaration && !scalar_kind(facts[value].kind);
+        RecipeBuiltin { val kind <-, val mode <-, } ->
+            mode == 0:UInt8 && kind == builtin_rune() && facts[value].kind == scalar_rune();
         _ -> false
     }
 }
@@ -8882,8 +8914,8 @@ func bind_knowhow_call(nodes:const ExprNodes in N, links:NameWork in L, facts:co
         candidate <- members.knowhow[index].implementation;
         if ((members.knowhow[index].operation == no_node() || members.knowhow[index].operation == operation) &&
             candidate != chosen && implements_head(rows, candidate, origin, identity) &&
-            nominal_input(rows, candidate + 1:UInt64 + a, facts, x, module) &&
-            nominal_input(rows, candidate + 1:UInt64 + b, facts, y, module)) {
+            matches_knowhow_input(rows, candidate + 1:UInt64 + a, facts, x, module) &&
+            matches_knowhow_input(rows, candidate + 1:UInt64 + b, facts, y, module)) {
             if (chosen < published) return 229:UInt8;
             chosen <- candidate
         }
@@ -9933,7 +9965,22 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
                     integer_syntax_negative(nodes, ungrouped(nodes, revision, used, value)));
                 if (diagnostic != 0:UInt8) return diagnostic
             };
-            if (expected == prepared_product_argument()) {
+            # Each independent Rune has a distinct caller word. A synchronous
+            # readonly borrow lasts through the call, including its cleanup.
+            if (expected == scalar_rune() && facts[value].reception == independent_value() &&
+                links[argument].imported_reception == borrowed_ref() &&
+                links[argument].imported_target_readonly == 1:UInt8 && links[argument].imported_owner_readonly == 1:UInt8 &&
+                links[argument].imported_passes_owner == 0:UInt8 && !links[argument].imported_regional_owner &&
+                !links[argument].imported_storage_locator && result_owner == no_node() &&
+                !borrowed_reception(links[at].imported_reception) && scalar_kind(returned_kind)) {
+                if (checked_ref_argument(nodes, argument) || facts[value].kind != expected) return wrong_operand_type();
+                diagnostic <- require_value_bits(nodes, facts, value, expected);
+                if (diagnostic != 0:UInt8) return diagnostic;
+                set_fact(facts, argument, expected, borrowed_ref(), names[at].scope, 0:UInt64, 0:UInt8);
+                facts[argument].target_readonly <- 1:UInt8;
+                facts[argument].generic_operand <- (GenericTemporary:GenericOperand);
+                diagnostic <- 0:UInt8
+            } else { if (expected == prepared_product_argument()) {
                 product.defining_module <- links[argument].imported_type_module;
                 product.identity <- links[argument].imported_type_identity;
                 diagnostic <- prepare_value_product_argument(nodes, facts, argument, value, product)
@@ -9944,7 +9991,7 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
                     if (nominal) { (links[argument].imported_type_identity) } else { 0:UInt64 },
                     if (nominal) { (links[argument].imported_type_module) } else { 0:UInt64 },
                     links[argument].imported_target_readonly, stable_text_loan, used, revision)
-            };
+            } };
             if (diagnostic != 0:UInt8) return diagnostic
         } } } };
         witness <- links[argument].imported_owner_argument;
@@ -11458,6 +11505,7 @@ func checked_placement_parameters(contracts:const ModuleInterfaces in I, header:
                 contracts[anchor:InterfaceRow].native_passes_owner < owner_requirement_code(OwnerPlacement:OwnerRequirement))
                 return false;
             has_loan <- has_loan || contracts[parameter].regional_owner_required || contracts[parameter].storage_locator ||
+                (kind == scalar_rune() && contracts[parameter].target_readonly == 1:UInt8) ||
                 (source_only && (kind == source_product_loan() || kind == source_array_loan()))
         } else {
             if (!(scalar_kind(kind) || (kind == function_value_result() && checked_function_parameter(contracts[parameter]))) ||
@@ -13592,6 +13640,8 @@ func callable_has_placement_signature(nodes:const ExprNodes in N, links:const Na
     val reception <- 0:UInt8;
     val has_record <- false;
     val has_array <- false;
+    val rune_loan <- false;
+    val has_rune <- false;
     val has_handle <- false;
     val value_input <- false;
     ref failure = make UInt64 { no_node() };
@@ -13604,7 +13654,7 @@ func callable_has_placement_signature(nodes:const ExprNodes in N, links:const Na
     # reference slot or a checked array-read body uses its own contract.
     for (unused in 0:UInt64 .. used) {
         if (formal == no_node()) {
-            return (has_record && record_signature && (failure == no_node() || has_handle)) ||
+            return ((has_record || has_rune) && record_signature && (failure == no_node() || has_handle)) ||
                 (has_array && array_signature)
         };
         if (formal >= used) return false;
@@ -13619,8 +13669,10 @@ func callable_has_placement_signature(nodes:const ExprNodes in N, links:const Na
              (kind == source_product_loan() || kind == product_kind() || kind == source_array_loan()));
         has_array <- has_array || (kind == source_array_loan() && storage_locator_operand(facts, formal));
         has_handle <- has_handle || kind == source_handle_loan();
+        rune_loan <- readonly_rune_loan(facts, formal);
+        has_rune <- has_rune || rune_loan;
         value_input <- reception == local_place() && (scalar_kind(kind) || kind == function_value_result());
-        record_signature <- record_signature && (value_input ||
+        record_signature <- record_signature && (value_input || rune_loan ||
             (reception == borrowed_ref() && (kind == product_kind() || kind == source_product_loan() ||
                 kind == generic_member_loan() ||
                 (kind == source_array_loan() && plain_array_signature && !array_slot_alias(facts, formal)) ||
@@ -24479,12 +24531,15 @@ func matches_knowhow_requirement(rows:const ModuleInterfaces in I, first:UInt64,
         };
         if (ordinal >= arity) return false;
         slot <- begin + ordinal;
-        if (arguments[slot].category != NonBitsNominal || arguments[slot].type_kind != record_type() ||
-            !(case contracts[candidate + 1:UInt64 + i].payload of {
-                RecipeNominal { val defining_module <-, val declaration <-, } ->
-                    arguments[slot].module == defining_module && arguments[slot].identity == declaration;
-                _ -> false
-            })) return false
+        if (!(case contracts[candidate + 1:UInt64 + i].payload of {
+            RecipeNominal { val defining_module <-, val declaration <-, } ->
+                arguments[slot].category == NonBitsNominal && arguments[slot].type_kind == record_type() &&
+                arguments[slot].module == defining_module && arguments[slot].identity == declaration;
+            RecipeBuiltin { val kind <-, val mode <-, } ->
+                mode == 0:UInt8 && kind == builtin_rune() &&
+                arguments[slot].category == ScalarType && arguments[slot].type_kind == kind;
+            _ -> false
+        })) return false
     };
     return true
 }
@@ -31595,6 +31650,7 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     };
     report.diagnostic <- 0:UInt8;
     report.regional_roles <- false;
+    report.rune_loans <- false;
     report.array_placement <- false;
     val action_annotation <- no_node();
     for (row in 0:UInt64 .. local_count) {

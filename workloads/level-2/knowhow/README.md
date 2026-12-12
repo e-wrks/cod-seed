@@ -153,3 +153,25 @@ it received through its constraint.
 
 The checked path covers one requirement and two nominal loans forwarded
 between published generic definitions with the same ordered substitution.
+
+## Rune ordering
+
+Use the same declaration and hosted commands at both widths. The local
+[implementation](RuneOrder.cod) supplies the functional [Unicode scalar
+order](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/libraries/Ordering.md#natural-and-cross-type-order)
+under the procedure ceiling. Only this module uses the text storage
+primitive. The clients select the ordinary free family or the enriched
+head.
+
+- PairOrder reads two String cursors with 32/64 and 64/32 owners. Each
+  trial prints `41 43 41 43 41 43 42 42` on separate lines. The first six
+  results check adjacent pairs in both directions for U+0000, ·, 界 and 🚀.
+  The two equalities use one cursor twice and two annotated literals.
+- RuneEffects prints `1 2 43`, then `1 44`, then `1 2 44`. Each reached
+  cursor read prints its own marker. The empty input raises a bounds
+  error. A failing first read skips the second.
+- GenericRunes selects Comparable and prints `41 42 43` through the
+  generic function in CompareRune. RuneOperationOnly can call cmp
+  directly but fails at compare_items for lack of the head.
+- WrongOrder rejects UInt32 in the second position even when its code
+  equals the first Rune's scalar value.

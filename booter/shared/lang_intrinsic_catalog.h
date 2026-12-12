@@ -27,7 +27,8 @@
   ENTRY(builder_append_utf8_span, try_append_utf8_span, BUILDER_APPEND_UTF8_SPAN, 22) \
   ENTRY(text_rune, utf8_rune_at, TEXT_RUNE, 23) \
   ENTRY(text_rune_width, utf8_width_at, TEXT_RUNE_WIDTH, 24) \
-  ENTRY(decode_utf8_span, try_decode_utf8, DECODE_UTF8_SPAN, 25)
+  ENTRY(decode_utf8_span, try_decode_utf8, DECODE_UTF8_SPAN, 25) \
+  ENTRY(rune_precedes, rune_precedes, RUNE_PRECEDES, 26)
 
 /* Keep runtime categories and their public type facts in one definition. */
 #define COD_LANG_INTRINSIC_EXCEPTIONS(ENTRY) \

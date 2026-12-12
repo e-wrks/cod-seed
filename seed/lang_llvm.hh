@@ -7225,6 +7225,13 @@ class LLVMEmission {
           fact.builtin == BuiltinOperation::text_slice || fact.builtin == BuiltinOperation::text_rune ||
           fact.builtin == BuiltinOperation::text_rune_width)
         return emit_text_access(expr, fact.builtin, discard);
+      if (fact.builtin == BuiltinOperation::rune_precedes) {
+        auto *left = emit_expression(*expr.children[0]);
+        if (!reachable()) return nullptr;
+        auto *right = emit_expression(*expr.children[1]);
+        if (!reachable() || discard) return nullptr;
+        return pack(b_.CreateICmpULT(unpack(left, Type::rune), unpack(right, Type::rune)), Type::boolean);
+      }
       if (fact.builtin == BuiltinOperation::decode_utf8_span) {
         auto *target = emit_expression(*expr.children[0], Projection::target);
         if (!reachable()) return nullptr;
