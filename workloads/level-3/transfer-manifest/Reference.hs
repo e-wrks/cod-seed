@@ -254,6 +254,11 @@ main :: IO ()
 main = do
     arguments <- getArgs
     case arguments of
+        ["--line-end", path] -> do
+            input <- Bytes.readFile path
+            case runParser (observing (declaration <* byte '!')) path input of
+                Left problem -> die (errorBundlePretty problem)
+                Right result -> putStrLn (describeEntry (either Recovered id result))
         ["--indentation", path] -> do
             input <- Bytes.readFile path
             case runParser probeIndentation path input of
