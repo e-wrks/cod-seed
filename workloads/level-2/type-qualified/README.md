@@ -72,3 +72,14 @@ widening the second argument. A small UInt64 stays wide and gives 362.
 When both unary signatures need widening, UInt32 wins for a UInt8 input
 (385). A UInt64 input selects UInt64 (102). Incomparable rejects the pair
 because each mixed signature is more specific on only one argument.
+
+ByZone prints 1, 202, 132, 202, 132. Evaluating the zone count prints 1
+once. The later exact UInt8 signature wins over a widening to UInt64.
+ChargePairs prints 100, 130, 200, 260 for the four argument-type pairs.
+AmbiguousCharge leaves out the joint UInt8 winner. Each mixed signature
+is narrower in just one position, so the call must diagnose ambiguity.
+
+PeerCharges prints 132, 102, 202, 102. Within the family introduced by
+BaseRate, both siblings add a UInt8 method. Handling supplies a procedure
+and Peak a function. The first parent wins for that signature, independent
+of declaration order. The UInt64 method remains available in both orders.

@@ -1,5 +1,5 @@
 using "./../graph/ModuleExportStorage.cod" RecordViews;
-using "./NameResolution.cod" { named_member_call_head, find_named_field, local_qualified_method, inherited_method_use, cooperative_method_use, ancestor_method_use, qualified_header };
+using "./NameResolution.cod" { named_member_call_head, find_named_field, local_qualified_method, unsupported_qualified_method, inherited_method_use, cooperative_method_use, ancestor_method_use, qualified_header };
 using "./../syntax/ParserStorage.cod" { inspect_region_binding, RegionBindingSites, type_list_count, SequenceSyntax { TypeSequence } };
 using "./../graph/ModuleExportStorage.cod" { published_region_schema, interface_product_loan };
 using "./DeclarationTypes.cod" { lookup_imported_member, MemberLookup { MemberLookupReady } };
@@ -586,12 +586,20 @@ func check_abstract_orders(nodes:const ExprNodes in N, names:const NameBindings 
     }
 }
 
+# Four possible parameter signatures per spelling in this profile.
+# Each head inherits only along direct edges. A zero slot has no
+# contract, 1 permits proc or func, 2 requires a func.
+array QualifiedObligations[UInt64]:UInt8
+
 # Walk the completed order backwards. Parents already have their origin
 # for this spelling when a child combines its actual direct edges.
 func qualified_origin(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
     heads:const AbstractHeads in H, index:UInt64, revision:UInt64, used:UInt64, target:UInt64,
-    report:NativeDeclarationResult in R) -> UInt64
-    where {const owner N, const owner B, const owner W, const owner H, owner R} {
+    obligations:QualifiedObligations in A, report:NativeDeclarationResult in R) -> UInt64
+    where {const owner N, const owner B, const owner W, const owner H, owner A, owner R} {
+    val base <- index * 4:UInt64;
+    val inherited <- 0:UInt64;
+    for (slot in 0:UInt64 .. 4:UInt64) { obligations[base + slot] <- 0:UInt8 };
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
     val origin <- no_node();
     val edge <- heads[index].first_parent;
@@ -607,7 +615,13 @@ func qualified_origin(nodes:const ExprNodes in N, names:const NameBindings in B,
             parent <- entry.item;
             (edge <- work[edge].next):void
         };
-        prior <- heads[work[names[parent].declaration].active].origin;
+        inherited <- work[names[parent].declaration].active;
+        for (slot in 0:UInt64 .. 4:UInt64) {
+            if (obligations[inherited * 4:UInt64 + slot] > obligations[base + slot]) {
+                obligations[base + slot] <- obligations[inherited * 4:UInt64 + slot]
+            }
+        };
+        prior <- heads[inherited].origin;
         if (prior != no_node()) {
             if (origin != no_node() && origin != prior) {
                 report.first_origin <- definition_name(nodes, revision, used, origin);
@@ -631,6 +645,62 @@ func qualified_result(nodes:const ExprNodes in N, names:const NameBindings in B,
         inspect_signature(nodes, revision, used, callable.signature, result) != ValueResultClause) return 0:UInt8;
     val kind <- names[result.annotation].kind;
     return if (kind == builtin_u64() || kind == builtin_void() || kind == builtin_bool()) { kind } else { 0:UInt8 }
+}
+
+# This slice admits one or two independent UInt8/UInt64 value formals.
+# Save their resolved kinds on the header. There are at most four
+# signatures of one arity. No source names or argument values are keys.
+func prepare_qualified_parameters(nodes:const ExprNodes in N, names:const NameBindings in B,
+    work:const NameWork in W, views:SuppliedViews in V, header:UInt64, method:UInt64, tail:UInt64,
+    revision:UInt64, used:UInt64) -> bool
+    where {const owner N, const owner B, const owner W, owner V} {
+    ref formal = make UInt64 { no_node() };
+    if (method >= used || qualified_result(nodes, names, method, revision, used) != builtin_u64() ||
+        !first_sequence_entry(nodes, revision, used, tail, FormalSequence, formal) || formal >= used) return false;
+    val first <- independent_formal_kind(nodes, names, formal, used, revision);
+    if (first != builtin_u8() && first != builtin_u64()) return false;
+    val second <- 0:UInt8;
+    formal <- work[formal].next;
+    if (formal != no_node()) {
+        second <- independent_formal_kind(nodes, names, formal, used, revision);
+        if ((second != builtin_u8() && second != builtin_u64()) || work[formal].next != no_node()) return false
+    };
+    views[header] <- make QualifiedParameters { first <- first; second <- second };
+    return true
+}
+
+data QualifiedSlot { first:UInt8, second:UInt8, method:UInt64, }
+array QualifiedSlots[UInt64]:QualifiedSlot
+
+# Reverse C3 replaces the body for a signature. A sibling's body
+# never determines the contract checked at this declaration.
+func add_qualified_slot(nodes:const ExprNodes in N, slots:QualifiedSlots in A, count:UInt64 in A,
+    obligations:QualifiedObligations in A, index:UInt64, method:UInt64, first:UInt8, second:UInt8)
+    -> bool where {const owner N, owner A} {
+    if (count != 0:UInt64 && (slots[0:UInt64].second == 0:UInt8) != (second == 0:UInt8)) return false;
+    val position <- count;
+    for (i in 0:UInt64 .. count) {
+        if (slots[i].first == first && slots[i].second == second) { (position <- i):void }
+    };
+    if (position >= slots.size) return false;
+    val key <- index * 4:UInt64 + position;
+    if (obligations[key] == 2:UInt8 && !is_function(nodes, method)) return false;
+    if (obligations[key] == 0:UInt8) {
+        obligations[key] <- if (is_function(nodes, method)) { 2:UInt8 } else { 1:UInt8 }
+    };
+    slots[position] <- make QualifiedSlot { first <- first; second <- second; method <- method };
+    if (position == count) { (count <- count + 1:UInt64):void };
+    return true
+}
+
+export func selected_qualified_candidate(views:const SuppliedViews in V, target:UInt64, method:UInt64)
+    -> bool where {const owner V} {
+    if (target >= views.size || method == no_node()) return false;
+    return case views[target] of {
+        QualifiedChoices { val first <-, val second <-, val third <-, val fourth <-, } ->
+            method == first || method == second || method == third || method == fourth;
+        _ -> false
+    }
 }
 
 # A cooperative body can have several different successors. Indices
@@ -766,7 +836,14 @@ func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes i
     links:const OrderLinks in O, revision:UInt64, used:UInt64, first:UInt64, views:SuppliedViews in V,
     ref var contexts:QualifiedContexts in V, count:UInt64 in V, report:NativeDeclarationResult in R) -> void
     where {const owner S, const owner N, owner B, owner W, owner H, const owner O, owner V, owner R} {
+    if (heads.size > no_node() / 4:UInt64) { reject_declaration(report, first, unsupported_qualified_method()); return };
+    ref obligations = make QualifiedObligations(heads.size * 4:UInt64, 0:UInt8);
     ref linearization = make Ancestry(heads.size, no_node());
+    ref slots = make QualifiedSlots(4:UInt64, make QualifiedSlot {
+        first <- 0:UInt8; second <- 0:UInt8; method <- no_node()
+    });
+    ref count_slots = make UInt64 { 0:UInt64 };
+    val header <- no_node();
     val length <- 0:UInt64;
     val depth <- 0:UInt64;
     val index <- no_node();
@@ -811,24 +888,38 @@ func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes i
             position <- links[position].next
         };
         length <- depth;
+        count_slots <- 0:UInt64;
         method <- no_node();
         while (depth != 0:UInt64) {
             depth <- depth - 1:UInt64;
             index <- linearization[depth];
-            origin <- qualified_origin(nodes, names, work, heads, index, revision, used, at, report);
+            origin <- qualified_origin(nodes, names, work, heads, index, revision, used, at, obligations, report);
             if (report.diagnostic != 0:UInt8) return;
             candidate <- local_qualified_method(source, nodes, work, revision, used, heads[index].declaration, spelling);
             if (candidate != no_node()) {
-                if (origin == no_node()) {
-                    (origin <- candidate):void
-                } else {
-                    result <- qualified_result(nodes, names, candidate, revision, used);
-                    if (result == 0:UInt8 || result != qualified_result(nodes, names, origin, revision, used) ||
-                        (is_function(nodes, origin) && !is_function(nodes, candidate))) {
-                        reject_declaration(report, at, incompatible_qualified_method());
-                        return
+                header <- qualified_header(nodes, revision, used, candidate);
+                if (header >= used) { reject_declaration(report, at, unsupported_qualified_method()); return };
+                case views[header] of {
+                    QualifiedParameters { val left <- first, val right <- second, } -> {
+                        if ((method != no_node() && count_slots == 0:UInt64) ||
+                            !add_qualified_slot(nodes, slots, count_slots, obligations, index, candidate, left, right)) {
+                            reject_declaration(report, at, incompatible_qualified_method());
+                            return
+                        }
+                    };
+                    _ -> {
+                        if (count_slots != 0:UInt64) { reject_declaration(report, at, unsupported_qualified_method()); return };
+                        if (origin != no_node()) {
+                            result <- qualified_result(nodes, names, candidate, revision, used);
+                            if (result == 0:UInt8 || result != qualified_result(nodes, names, origin, revision, used) ||
+                                (is_function(nodes, origin) && !is_function(nodes, candidate))) {
+                                reject_declaration(report, at, incompatible_qualified_method());
+                                return
+                            }
+                        }
                     }
                 };
+                if (origin == no_node()) { (origin <- candidate):void };
                 (method <- candidate):void
             };
             heads[index].candidate <- candidate;
@@ -838,10 +929,17 @@ func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes i
             reject_declaration(report, at, missing_qualified_method());
             return
         };
-        if (cooperative_site(views, qualified_header(nodes, revision, used, method)) != no_node()) {
+        if (count_slots > 1:UInt64) {
+            views[at] <- make QualifiedChoices {
+                first <- slots[0:UInt64].method; second <- slots[1:UInt64].method;
+                third <- if (count_slots > 2:UInt64) { (slots[2:UInt64].method) } else { no_node() };
+                fourth <- if (count_slots > 3:UInt64) { (slots[3:UInt64].method) } else { no_node() }
+            };
+            (method <- slots[0:UInt64].method):void
+        } else { if (cooperative_site(views, qualified_header(nodes, revision, used, method)) != no_node()) {
             plan_cooperative_calls(nodes, names, heads, linearization, length, revision, used, at, views, contexts, count, report);
             if (report.diagnostic != 0:UInt8) return
-        };
+        } };
         names[at].declaration <- method;
         names[at].kind <- callable_binding();
         at <- work[at].next
@@ -2501,6 +2599,8 @@ export data SuppliedView =
     NoSuppliedView {} |
     QualifiedBody { site:UInt64, first:UInt64, latest:UInt64, } |
     QualifiedStart { context:UInt64, } |
+    QualifiedParameters { first:UInt8, second:UInt8, } |
+    QualifiedChoices { first:UInt64, second:UInt64, third:UInt64, fourth:UInt64, } |
     QualifiedParticipant {} |
     BrandedArraySchema { element:DeclaredType, index:ArrayIndexDomain, } |
     PreparedGenericConstruction {
@@ -10140,6 +10240,13 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
     val signature <- OtherSignatureSyntax;
     for (at in 0:UInt64 .. used) {
         signature <- inspect_signature(nodes, revision, used, at, clause);
+        if (signature == SignatureHead && clause.parameter_tail != no_node() &&
+            method_qualifier(nodes, used, at) != no_node() &&
+            !prepare_qualified_parameters(nodes, names, work, views, at, names[clause.name].declaration,
+                clause.parameter_tail, revision, used)) {
+            reject_declaration(report, at, unsupported_qualified_method());
+            return false
+        };
         if (signature == ThrowsSignatureClause) { (rows <- no_node()):void };
         if (signature == OwningRegionResultClause &&
             names[at].declaration >= used) {
