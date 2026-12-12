@@ -99,3 +99,21 @@ binds its operation in the vocabulary's interpretation. Check each entry with
 These files check definition and signature publication without a concrete
 implementation in scope. Instantiating a constrained caller is a separate
 compiler step.
+
+## Selecting the implementation for a generic call
+
+[Selecting knowhow implementations](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Modules.md#selecting-knowhow-implementations)
+applies even to Constant. Its body never calls a comparison. Run these
+entries with the same two modes at both widths.
+
+- Demand selects the fulfilled head directly and by its renamed façade.
+  These paths supply one implementation. Both operands belong to the same
+  shipment. Hosted output is 7 twice.
+- OnlyOperation selects the fulfilled operation alone. BareHead also
+  selects the vocabulary head. Both lack a selected implementation for
+  the generic requirement at the call to compare_pair.
+- TiedHead selects two implementations. The call is ambiguous even in a
+  function where only one body would be callable.
+- TwoNeeds declares two directional requirements. TwoConstraints reaches
+  the current one-requirement specialization limit at the call. Neither
+  declaration requires an implementation until use.
