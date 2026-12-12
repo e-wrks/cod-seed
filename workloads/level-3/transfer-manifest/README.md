@@ -57,7 +57,16 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
 
 Expect twelve lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `21` encodes the two keyword-boundary errors at bytes 0 and 21. `25` reports the leading digit in a frame name, with accepted names `item_2` and `next_3` around the error. `6` reports the missing frame name at EOF. `16` and `17` locate the adjacent and spaced failures after a length. `5473` encodes both short-payload LF errors and the route at `[74,94)` survives. `19` reports EOF inside a partial payload. The next `1` confirms that the space and `#` after the colon are counted payload bytes in ` #x` at `[15,18)`. The final `1` checks the rendering of printable and escaped bytes, EOF, and a literal and label with the same spelling. The rendered bytes remain readable after the input region closes. [Name-token input](names.manifest) · [Missing name input](name-at-eof.manifest) · [Short payload at EOF](payload-at-eof.manifest) · [Marked payload](marked-payload.manifest)
 
-After `./build.sh`, run `build/bin/cod-booter --check-declarations workloads/level-3/transfer-manifest/IndexedManifest.cod` from the repository root. The standalone check exercises the direct calls with readonly grammar loans and the run’s writable fixed loans.
+The standalone check exercises imported grammar calls with readonly grammar loans and the run’s writable fixed loans. From the repository root, use the current built booter at both widths.
+
+```sh
+for width in 32 64; do
+    build/bin/cod-booter --ptr-bits "$width" --check-declarations \
+        workloads/level-3/transfer-manifest/IndexedManifest.cod || exit
+done
+```
+
+The original keyword adapter once failed in standalone checking of the imported `attempt` supplier. The checked booter now accepts the original adapter with the current manifest driver at both widths and reproduces the twelve hosted observations. In particular the shared frame head still backtracks, malformed inline frames stay committed, and the keyword boundary fixture still rejects the two prefixes at bytes 0 and 21. The shipped grammar uses `match_keyword` for this boundary. [Original adapter](https://github.com/e-wrks/cod-seed/blob/68c6aaa753c96b933dd75d528448e97010c54847/workloads/level-3/transfer-manifest/ManifestTokens.cod#L32-L53) · [Declaration fixes](https://github.com/e-wrks/cod-seed/commit/0e2507dae534165e432e47781802b534dbe02c4d)
 
 The fixture checks the renderer's text separately from the structured Megaparsec comparison. The unknown declaration renders as follows.
 
