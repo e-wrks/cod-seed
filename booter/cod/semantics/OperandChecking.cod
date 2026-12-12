@@ -16,7 +16,7 @@ using "./GenericTypes.cod" MemberInitializerWrite;
 using "./GenericBodyChecking.cod" { BoundBodyAction, ConstructorFieldWrite, ConstructorFieldWrites, prepare_argument_constructor_writes };
 using "./GenericTypes.cod" type_argument_domain_choice;
 using "./NameResolution.cod" {
-    action_signature_type, nominal_receiver_method_binding, named_member_binding, named_member_call_head, implicit_receiver_binding,
+    action_signature_type, nominal_receiver_method_binding, named_member_binding, named_requirement_binding, named_member_call_head, implicit_receiver_binding,
     same_name, unsupported_named_dotted_method, host_arguments_owner
 };
 using "./GenericInterfaces.cod" action_member_recipe;
@@ -27,7 +27,7 @@ using "./NameResolution.cod" { lexical_record_type, lexical_record_type_argument
 using "./../syntax/ParserStorage.cod" { FunctionLocalSites, inspect_function_local, fixed_reference_local };
 using "./../syntax/ParserStorage.cod" forwarding_callable_definition;
 using "./../graph/ModuleExportStorage.cod" {
-    lexical_record_interface, named_member_interface, intrinsic_type_view_interface, NamedTextMembers, write_payload_row,
+    lexical_record_interface, named_member_interface, named_requirement_interface, intrinsic_type_view_interface, NamedTextMembers, write_payload_row,
     InterfacePayload { LexicalRecordShape, LexicalRecordParameter, LexicalRecordComponent, NamedMember }
 };
 using "./../syntax/ParserStorage.cod" generator_for_supply;
@@ -1911,6 +1911,31 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
     return true
 }
 
+func append_named_requirement(source:const SourceBytes in S, lines:const SourceLines in S,
+    nodes:const ExprNodes in N, rows:ModuleInterfaces in I, next:UInt64, definition:UInt64,
+    module:UInt64, subject:UInt64, used:UInt64, revision:UInt64) -> bool
+    where {const owner S, const owner N, owner I} {
+    val header <- find_interface(rows, next, module, subject);
+    if (header >= next || rows[header].interface_kind != abstract_type_binding()) return false;
+    val name <- definition_name(nodes, revision, used, definition);
+    ref origin = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
+    locate_source_position(source, lines, syntax_first(nodes, used, name), origin);
+    write_payload_row(rows, next, module, definition, named_requirement_interface(), 0:UInt64,
+        syntax_first(nodes, used, name), syntax_past(nodes, used, name), make NamedMember {
+            next <- rows[header].named_member_head;
+            receiver_kind <- abstract_type_binding(); receiver_module <- module; receiver_identity <- subject;
+            result_builtin <- builtin_u64(); line <- origin.line; column <- origin.column
+        });
+    val member <- next:InterfaceRow;
+    rows[member].target_readonly <- 1:UInt8;
+    rows[member].owner_readonly <- 1:UInt8;
+    rows[member].callable_kind <- (CheckedFunction:InterfaceCallableKind);
+    rows[member].result_kind <- scalar_u64();
+    rows[member].failure_identity <- no_node();
+    rows[header].named_member_head <- next - header:UInt64;
+    return true
+}
+
 export func append_named_members(source:const SourceBytes in S, lines:const SourceLines in S,
     nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, selected:const SelectedExports in E,
     facts:const OperandFacts in F, rows:ModuleInterfaces in I, report:OperandCheckResult in R,
@@ -1921,7 +1946,12 @@ export func append_named_members(source:const SourceBytes in S, lines:const Sour
     val method <- links[root].first_receiver_method;
     for (unused in 0:UInt64 .. used) {
         if (method == no_node()) return next;
-        if (links[method].named_member_public) {
+        if (names[method].kind == named_requirement_binding()) {
+            if (next >= rows.size || !append_named_requirement(source, lines, nodes, rows, next, method, module,
+                names[method].declaration, used, revision)) return no_node();
+            (next <- next + 1:UInt64):void
+        };
+        if (names[method].kind != named_requirement_binding() && links[method].named_member_public) {
             if (facts[links[method].receiver_parameter].kind == string_kind() && string_view == no_node()) {
                 report.node <- definition_name(nodes, revision, used, method);
                 report.diagnostic <- unsupported_named_dotted_method();
@@ -8643,36 +8673,39 @@ func select_niladic_member(source:const SourceBytes in S, nodes:const ExprNodes 
     ref first = make UInt64 { no_node() };
     for (unused in 0:UInt64 .. used) {
         if (candidate == no_node()) return if (ambiguous) { ambiguous_value_call() } else { 0:UInt8 };
-        if (candidate >= used || names[candidate].kind != named_member_binding())
-            return invalid_operand_tree();
-        receiver <- links[candidate].receiver_parameter;
-        name <- definition_name(nodes, revision, used, candidate);
-        if (receiver >= used || name >= used || !callable_formals(nodes, revision, used, candidate, first))
-            return invalid_operand_tree();
-        if (first == no_node() && same_name(source, nodes, spelling, name)) {
-            applies <- text_conforms(facts[callee].kind, facts[receiver].kind);
-            if (facts[callee].kind == source_array_loan()) {
-                (applies <- same_operand_type(facts, callee, receiver)):void
-            };
-            if (facts[callee].kind == lexical_view_place() && facts[receiver].kind == lexical_view_place()) {
-                applies <- false;
-                if (facts[callee].identity_module == 0:UInt64) {
-                    match <- match_lexical_record_type(nodes, names, selected, facts, owners,
-                        facts[receiver].selection, callee, no_node(), used, revision, false);
-                    if (match != 0:UInt8 && match != wrong_operand_type()) return match;
-                    (applies <- match == 0:UInt8):void
+        if (candidate >= used) return invalid_operand_tree();
+        if (names[candidate].kind != named_requirement_binding()) {
+            if (names[candidate].kind != named_member_binding())
+                return invalid_operand_tree();
+            receiver <- links[candidate].receiver_parameter;
+            name <- definition_name(nodes, revision, used, candidate);
+            if (receiver >= used || name >= used || !callable_formals(nodes, revision, used, candidate, first))
+                return invalid_operand_tree();
+            if (first == no_node() && same_name(source, nodes, spelling, name)) {
+                applies <- text_conforms(facts[callee].kind, facts[receiver].kind);
+                if (facts[callee].kind == source_array_loan()) {
+                    (applies <- same_operand_type(facts, callee, receiver)):void
+                };
+                if (facts[callee].kind == lexical_view_place() && facts[receiver].kind == lexical_view_place()) {
+                    applies <- false;
+                    if (facts[callee].identity_module == 0:UInt64) {
+                        match <- match_lexical_record_type(nodes, names, selected, facts, owners,
+                            facts[receiver].selection, callee, no_node(), used, revision, false);
+                        if (match != 0:UInt8 && match != wrong_operand_type()) return match;
+                        (applies <- match == 0:UInt8):void
+                    }
                 }
-            }
-        } else { (applies <- false):void };
-        if (applies) {
-            candidate_exact <- facts[callee].kind == facts[receiver].kind;
-            if (method == no_node() || (candidate_exact && !exact)) {
-                method <- candidate;
-                exact <- candidate_exact;
-                (ambiguous <- false):void
-            } else {
-                if (candidate_exact == exact) { (ambiguous <- true):void }
-            }
+            } else { (applies <- false):void };
+            if (applies) {
+                candidate_exact <- facts[callee].kind == facts[receiver].kind;
+                if (method == no_node() || (candidate_exact && !exact)) {
+                    method <- candidate;
+                    exact <- candidate_exact;
+                    (ambiguous <- false):void
+                } else {
+                    if (candidate_exact == exact) { (ambiguous <- true):void }
+                }
+            };
         };
         candidate <- links[candidate].first_receiver_method
     };

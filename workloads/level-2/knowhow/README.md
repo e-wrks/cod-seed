@@ -175,3 +175,20 @@ head.
   directly but fails at compare_items for lack of the head.
 - WrongOrder rejects UInt32 in the second position even when its code
   equals the first Rune's scalar value.
+
+## Required readonly members
+
+Run the two checked commands at both widths on [capabilities/Client.cod](capabilities/Client.cod).
+It prints 41 and 42 for each warehouse. Label implements the short
+[Hashable requirement](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#hashable-keys)
+through a renamed and re-exported type. Limit implements Capacity's
+requirement with a named readonly owner. Both calls use the concrete
+record's own method. Unhashed can declare conformance before any code
+demands its hash.
+
+The [abstract declarations](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/Storage.md#named-library-capabilities)
+in Hashable and Capacity also check and run alone with no output.
+MissingExport tries to select a bare hash. Duplicate repeats a requirement
+and Concrete puts one on a record. Allocating asks for a writable owner.
+All four reject. This declaration profile covers a local abstract type
+and a readonly function with zero explicit arguments and a UInt64 result.
