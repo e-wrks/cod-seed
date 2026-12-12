@@ -114,3 +114,7 @@ Run the commands above from that directory with these entry names.
   the end of a one-byte string. The caller catches IndexOutOfBoundsError
   before the assignment changes its previous charge. Standalone declaration
   checking currently cannot import this bounds-fault summary.
+* ThroughOffer prints 12, 130 and 130. Offer re-exports the record and
+  its abstract contract under new names with compact export import
+  declarations. The field, direct type call and generic call all use
+  their original definitions. ViaLocal keeps the separate export form.
