@@ -130,3 +130,17 @@ types. Run each client from there with the same commands.
 * Branches prints 130 and 200. In this provider the parents introduced
   separate families. Conflict must diagnose both introductions at the
   demand through Special, even with a 300 implementation on the join.
+
+The public/parcel clients select independent conformances of one Parcel.
+The adapters import the record and use the abstract types from Rates.
+
+* Offer prints 130. Derived prints 130 twice because ViaBase inherits
+  BaseRate's default and Handling supplies a more specific body.
+* Unused reads 17 from Parcel. Both and Reverse diagnose ambiguity only
+  when the method is called. Import order gives neither default priority.
+* Three identifies Peak and ExpressHandling. The original Handling body
+  is less specific than ExpressHandling. Winner instead selects the later
+  CombinedService and prints 230 twice.
+* ReadOnly must reject the attempted extension through a using selection.
+* local/Published prints 130 then 100. The adapter's private conformance
+  applies to its own earlier call. Its client selects the original Parcel.

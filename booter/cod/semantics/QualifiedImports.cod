@@ -1,13 +1,13 @@
 using "./../SourceStorage.cod" SourceBytes;
 using "./../SourceAccess.cod" same_bytes;
 using "./../syntax/ParserStorage.cod" no_node;
-using "./NameResolution.cod" { record_type, abstract_type_binding };
+using "./NameResolution.cod" { NameWork, record_type, abstract_type_binding };
 using "./../graph/ModuleExportStorage.cod" {
-    InterfaceRow, ModuleInterfaces, qualified_member_interface,
-    AncestorHeaders, InterfacePayload { AbstractView, QualifiedMember }
+    InterfaceRow, ModuleInterfaces, find_interface, RecordMethodRows, qualified_member_interface,
+    AncestorHeaders, InterfacePayload { AbstractView, QualifiedMember, RecordConformance, RecordRelation }
 };
 
-export data QualifiedConflict { qualifier:UInt64, subject:InterfaceRow, left:InterfaceRow, right:InterfaceRow }
+export data QualifiedConflict { defaults:bool, qualifier:UInt64, subject:InterfaceRow, left:InterfaceRow, right:InterfaceRow }
 # Path positions and producer ordinals are independent indices. Only the
 # reached ordinals are read, after their parent-before-child assignment.
 export data FamilyStep { path:InterfaceRow, origin:InterfaceRow }
@@ -91,42 +91,178 @@ func merge_origins(rows:const ModuleInterfaces in I, published:UInt64, header:In
     return true
 }
 
-export func select_qualified(source:const SourceBytes in S, first:UInt64, past:UInt64,
+# The defining head has the first slot, even when a record has no
+# declared parent. Other slots represent independent selected views.
+export data DefaultChoice { start:InterfaceRow, origin:InterfaceRow, declaring:InterfaceRow, body:InterfaceRow }
+export array DefaultChoices[UInt64]:DefaultChoice
+
+func add_endpoint(choices:DefaultChoices in W, next:UInt64, endpoint:InterfaceRow) -> UInt64 where {owner W} {
+    for (prior in 0:UInt64 .. next) {
+        if (choices[prior].start == endpoint) return next
+    };
+    if (next >= choices.size) return 0:UInt64;
+    choices[next].start <- endpoint;
+    return next + 1:UInt64
+}
+
+export func collect_defaults(rows:const ModuleInterfaces in I, published:UInt64, head:InterfaceRow,
+    contributions:const RecordMethodRows in V, count:UInt64, links:const NameWork in L,
+    local_first:UInt64, choices:DefaultChoices in W)
+    -> UInt64 where {const owner I, const owner V, const owner L, owner W} {
+    if (head >= published || choices.size == 0:UInt64) return 0:UInt64;
+    if (rows[head].interface_kind == abstract_type_binding()) {
+        choices[0:UInt64].start <- head;
+        return 1:UInt64
+    };
+    if (rows[head].interface_kind != record_type()) return 0:UInt64;
+    val home <- rows[head].defining_module;
+    val identity <- rows[head].declaration;
+    val absent <- no_node():InterfaceRow;
+    val parent <- absent;
+    case rows[head].payload of {
+        RecordConformance { val module <- parent_module, val subject <- parent, } -> {
+            parent <- find_interface(rows, published, module, subject);
+            if (parent >= published) return 0:UInt64
+        };
+        _ -> {}
+    };
+    choices[0:UInt64].start <- parent;
+    val next <- 1:UInt64;
+    val row <- absent;
+    for (i in 0:UInt64 .. count) {
+        row <- contributions[i];
+        if (row >= published) return 0:UInt64;
+        case rows[row].payload of {
+            RecordRelation { val module <- receiver_module, val subject <- receiver_identity, val endpoint <-, }
+                | module == home && subject == identity -> {
+                if (endpoint >= row) return 0:UInt64;
+                next <- add_endpoint(choices, next, endpoint);
+                if (next == 0:UInt64) return 0:UInt64
+            };
+            _ -> {}
+        }
+    };
+    val local <- local_first;
+    while (local != no_node()) {
+        if (links[local].imported_type_module == home && links[local].imported_type_identity == identity) {
+            next <- add_endpoint(choices, next, links[local].imported_interface);
+            if (next == 0:UInt64) return 0:UInt64
+        };
+        local <- links[local].next_specialization
+    };
+    return next
+}
+
+func resolve_default(source:const SourceBytes in S, first:UInt64, past:UInt64,
     spellings:const SourceBytes in G, rows:const ModuleInterfaces in I, published:UInt64,
-    head:InterfaceRow, headers:const AncestorHeaders in G, used:UInt64, steps:FamilySteps in W,
-    conflict:QualifiedConflict in C) -> InterfaceRow
+    headers:const AncestorHeaders in G, used:UInt64, steps:FamilySteps in W, choice:DefaultChoice in W,
+    conflict:QualifiedConflict in C) -> bool
     where {const owner S, const owner G, const owner I, owner W, owner C} {
     val absent <- no_node():InterfaceRow;
-    if (head >= published) return absent;
+    val head <- choice.start;
+    choice.origin <- absent;
+    choice.declaring <- absent;
+    choice.body <- absent;
+    if (head == absent) return true;
+    if (head >= published) return false;
     val home <- rows[head].defining_module;
-    if (rows[head].interface_kind == record_type())
-        return written_qualified_member(source, first, past, spellings, rows, published, head);
     val population <- case rows[head].payload of {
         AbstractView { val extent <- population, } -> extent;
         _ -> 0:UInt64
     };
-    if (population == 0:UInt64 || population > published) return absent;
-    if (steps.size < population) return absent;
+    if (population == 0:UInt64 || population > steps.size) return false;
     val depth <- read_order(rows, published, head, headers, used, steps, home, population);
+    if (depth == 0:UInt64) return false;
     val current <- absent;
     val local <- absent;
-    val selected <- absent;
     while (depth != 0:UInt64) {
         depth <- depth - 1:UInt64;
         current <- steps[depth].path;
         local <- written_qualified_member(source, first, past, spellings, rows, published, current);
-        if (!merge_origins(rows, published, current, headers, used, steps, home, population, local, conflict)) {
-            conflict.subject <- head;
-            return absent
-        };
-        # All published bodies in this profile are niladic UInt64 functions.
-        # A promise contributes its family and permits an inherited body.
+        if (!merge_origins(rows, published, current, headers, used, steps, home, population, local, conflict)) return false;
+        # All admitted implementations are functions with the required
+        # niladic UInt64 shape, compatible with either promise ceiling.
         if (local < published && (case rows[local].payload of {
             QualifiedMember { val definition <-, } -> definition != no_node();
             _ -> false
-        })) { (selected <- local):void }
+        })) {
+            choice.declaring <- current;
+            (choice.body <- local):void
+        }
     };
-    return selected
+    choice.origin <- steps[ordinal_of(rows, published, head, home, population)].origin;
+    return true
+}
+
+# Both declaring types were validated while resolving the endpoints.
+# Use the order of the actual declaring type for nominal containment.
+func more_specific_default(rows:const ModuleInterfaces in I, published:UInt64, headers:const AncestorHeaders in G,
+    used:UInt64, steps:FamilySteps in W, candidate:InterfaceRow, prior:InterfaceRow)
+    -> bool where {const owner I, const owner G, owner W} {
+    if (candidate == prior || rows[candidate].defining_module != rows[prior].defining_module) return false;
+    val population <- case rows[candidate].payload of {
+        AbstractView { val extent <- population, } -> extent;
+        _ -> 0:UInt64
+    };
+    val depth <- read_order(rows, published, candidate, headers, used, steps, rows[candidate].defining_module, population);
+    for (i in 0:UInt64 .. depth) {
+        if (steps[i].path == prior) return true
+    };
+    return false
+}
+
+export func select_qualified(source:const SourceBytes in S, first:UInt64, past:UInt64,
+    spellings:const SourceBytes in G, rows:const ModuleInterfaces in I, published:UInt64,
+    head:InterfaceRow, headers:const AncestorHeaders in G, used:UInt64, steps:FamilySteps in W,
+    choices:DefaultChoices in W, count:UInt64, conflict:QualifiedConflict in C) -> InterfaceRow
+    where {const owner S, const owner G, const owner I, owner W, owner C} {
+    val absent <- no_node():InterfaceRow;
+    if (head >= published || count == 0:UInt64 || count > choices.size) return absent;
+    conflict.subject <- head;
+    val concrete <- absent;
+    if (rows[head].interface_kind == record_type()) {
+        (concrete <- written_qualified_member(source, first, past, spellings, rows, published, head)):void
+    };
+    val family <- absent;
+    val origin <- absent;
+    val best <- no_node();
+    for (i in 0:UInt64 .. count) {
+        if (!resolve_default(source, first, past, spellings, rows, published, headers, used, steps,
+            choices[i], conflict)) return absent;
+        origin <- choices[i].origin;
+        if (i == 0:UInt64 && origin == absent) { (origin <- concrete):void };
+        if (origin != absent) {
+            if (family != absent && family != origin) {
+                conflict.left <- family;
+                conflict.right <- origin;
+                return absent
+            };
+            (family <- origin):void
+        };
+        if (choices[i].body != absent && (best == no_node() ||
+            more_specific_default(rows, published, headers, used, steps, choices[i].declaring, choices[best].declaring))) {
+            (best <- i):void
+        }
+    };
+    if (concrete != absent || best == no_node()) return concrete;
+    # Incomparable bodies may both be displaced by a later implementation.
+    # Report two survivors only after checking the complete candidate set.
+    val challenger <- no_node();
+    for (i in 0:UInt64 .. count) {
+        if (choices[i].body != absent && choices[i].body != choices[best].body &&
+            !more_specific_default(rows, published, headers, used, steps, choices[best].declaring, choices[i].declaring) &&
+            (challenger == no_node() || more_specific_default(rows, published, headers, used, steps,
+                choices[i].declaring, choices[challenger].declaring))) {
+            (challenger <- i):void
+        }
+    };
+    if (challenger != no_node()) {
+        conflict.defaults <- true;
+        conflict.left <- choices[best].body;
+        conflict.right <- choices[challenger].body;
+        return absent
+    };
+    return choices[best].body
 }
 
 # The selected type header belongs to the original declaration even
