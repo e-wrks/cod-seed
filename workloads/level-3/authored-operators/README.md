@@ -2,15 +2,15 @@
 
 The numeric formula caller reads a vocabulary before parsing the formula file. Each vocabulary row gives associativity, rank, evaluation operation and spelling. The four baseline files register the same spellings with different fixities. The evaluator visits the grouped AST and applies `decimal` as `10*a+b` and `multiply` as `a*b`.
 
-Unsigned ASCII decimal literals range from 0 through 18446744073709551615 inclusive at both owner widths. Leading zeros are valid. The CoD term uses `pcl.read_bounded_decimal`, and the reference checks its `Integer` conversion against the same bound before consuming trivia. This bound applies to literals. The evaluator has its own arithmetic behavior. [CoD numeric term](NumericTerms.cod) · [Megaparsec numeric term](Reference.hs#L124-L131)
+Unsigned ASCII decimal literals range from 0 through 18446744073709551615 inclusive at both owner widths. Leading zeros are valid. The CoD term uses `pcl.read_bounded_decimal`, and the reference checks its `Integer` conversion against the same bound before consuming trivia. This bound applies to literals. The evaluator has its own arithmetic behavior. [CoD numeric term](NumericTerms.cod) · [Megaparsec numeric term](Reference.hs#L131-L138)
 
-The [Megaparsec reference](Reference.hs) uses 9.8.3 with `makeExprParser` from parser-combinators 1.3.0. Number and group terms are defined by the client. Symbolic tokens are complete contiguous runs in this grammar's ASCII alphabet. Lookup compares the complete spelling, and each operator occurrence in the tree carries the original byte span. Exact `//` and `::` are excluded from the operator vocabulary. The numeric fixture has no fraction production. The longer spellings `//+` and `::+` are single tokens. [CoD v0.3.0 symbolic tokens](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Source.md#symbolic-tokens-and-operations)
+The [Megaparsec reference](Reference.hs) uses 9.8.3 with `makeExprParser` from parser-combinators 1.3.0. Number and group terms are defined by the client. Symbolic tokens are complete contiguous runs in the client grammar’s alphabet. The CoD baseline recognizes ASCII. The reference also accepts the middle dot for the Unicode comparison below. Lookup compares the complete spelling, and each operator occurrence in the tree carries the original byte span. Exact `//` and `::` are excluded from the operator vocabulary. The numeric fixture has no fraction production. The longer spellings `//+` and `::+` are single tokens. [CoD v0.3.0 symbolic tokens](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Source.md#symbolic-tokens-and-operations)
 
 With the pinned packages available to GHC, set `stage` to a writable directory for temporary files and run from the repository root.
 
 ```sh
 workload="$PWD/workloads/level-3/authored-operators"
-ghc -Wall -Werror -package megaparsec -package parser-combinators \
+ghc -Wall -Werror -package megaparsec -package parser-combinators -package text \
     -outputdir "$stage/vocabulary-objects" -o "$stage/vocabulary" "$workload/Reference.hs"
 for rules in left right nonassociative tight; do
     "$stage/vocabulary" "$workload/$rules.operators" "$workload/formulas.txt"
@@ -41,6 +41,21 @@ With `left.operators`, `nested-spans.txt` parses `((2)) * 3`. The outer and inne
 
 `missing-close.txt` reports the LF at byte 8 and EOF at byte 13. Both errors expect `closing parenthesis`, `*` and `<+>`. The middle formula survives at `[9,10)` and evaluates to `3`. [Missing close fixture](missing-close.txt)
 
+## UTF-8 operator comparison
+
+The [client vocabulary](middle-dot.operators) gives `·` the decimal operation. The reference encodes U+00B7 with `Data.Text.Encoding.encodeUtf8` and compares the original bytes. Both vocabulary validation and expression parsing use the same maximal token rule. [Symbolic tokens in the merged specification](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Source.md#symbolic-tokens-and-operations)
+
+```sh
+for input in middle-dot middle-dot-recovery; do
+    "$stage/vocabulary" "$workload/middle-dot.operators" "$workload/$input.txt"
+done
+```
+
+- [One operator](middle-dot.txt) gives `12` for `1 · 2`. The operator spans bytes `[2,4)` and the expression spans `[0,6)`.
+- [Recovery](middle-dot-recovery.txt) rejects the whole unavailable `·+` at `[2,5)`, expecting `·` or the end of the formula. The next expression at `[8,14)` gives `12`.
+
+These are Megaparsec observations. The indexed CoD comparison needs a bounded Rune read on the original source bytes.
+
 ## Indexed CoD vocabulary
 
 The independent CoD client loads each vocabulary, copies its spellings into the grammar region and validates its complete entry set before publishing the entry count. The client lexer supplies complete symbolic spans to `pcl.infix_at`, which finds exact matches in the immutable table. [IndexedVocabulary.cod](IndexedVocabulary.cod) checks that the table works after the vocabulary file owner closes. It also checks that one available row for two declarations fails before publishing. The configured buffer sizes belong to the workload driver.
@@ -65,7 +80,7 @@ The numeric grammar supplies space and tab as trivia and disables line comments.
 
 The [hosted driver](IndexedFormulas.cod) checks the baseline and equal-rank vocabularies at both owner widths. It publishes each root after the line terminator accepts and checks the published trees after the parse region closes. It compares the complete unexpected spans and expected sets, including the closing-parenthesis conflict and the missing operand. It checks that rejected declarations leave the draft empty and recovery reaches the next valid indexed line.
 
-The driver supplies a declaration grammar and diagnostic observer to `pcl.run_in`. The grammar composes `pcl.repeat_to_end` with `pcl.with_recovery`. The repetition follows the byte cursor through EOF. The formula grammar owns each declaration, its line recovery and its publication. A blank line reaches the grammar, and an empty file runs no item. The EOF fixture leaves the first root published. Recovery consumes the blank line's LF at byte 2, producing a consumed success at byte 3 with no hint. The unfinished right operand at EOF produces an empty recovery success at byte 8 with `term` still expected. Both original errors are registered. [CoD driver](IndexedFormulas.cod) · [Megaparsec production](Reference.hs#L141-L145)
+The driver supplies a declaration grammar and diagnostic observer to `pcl.run_in`. The grammar composes `pcl.repeat_to_end` with `pcl.with_recovery`. The repetition follows the byte cursor through EOF. The formula grammar owns each declaration, its line recovery and its publication. A blank line reaches the grammar, and an empty file runs no item. The EOF fixture leaves the first root published. Recovery consumes the blank line's LF at byte 2, producing a consumed success at byte 3 with no hint. The unfinished right operand at EOF produces an empty recovery success at byte 8 with `term` still expected. Both original errors are registered. [CoD driver](IndexedFormulas.cod) · [Megaparsec production](Reference.hs#L148-L152)
 
 With the source driver prepared as above, run the following from `workloads/level-3/authored-operators`.
 

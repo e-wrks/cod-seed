@@ -1,5 +1,5 @@
 {- cabal:
-build-depends: base, bytestring, containers, megaparsec == 9.8.3, parser-combinators == 1.3.0
+build-depends: base, bytestring, text, containers, megaparsec == 9.8.3, parser-combinators == 1.3.0
 -}
 module Main (main) where
 
@@ -13,6 +13,8 @@ import Data.List (find, groupBy, sortOn)
 import qualified Data.List.NonEmpty as NonEmpty
 import Data.Ord (Down (..))
 import qualified Data.Set as Set
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Utf8
 import Data.Void (Void)
 import Data.Word (Word8, Word64)
 import System.Environment (getArgs)
@@ -46,14 +48,14 @@ parseVocabulary input = do
         then Right entries
         else Left "duplicate operator spelling"
   where
-    row line = case map Bytes.unpack (Bytes.words line) of
+    row line = case Bytes.words line of
         [direction, precedence, meaning, symbol]
-            | Just associativity <- lookup direction directions
-            , Just priority <- readMaybe precedence
-            , Just operation <- lookup meaning operations
-            , not (null symbol) && all operatorChar symbol
-            , symbol /= "//" && symbol /= "::" ->
-                Right (Fixity (Bytes.pack symbol) priority associativity operation)
+            | Just associativity <- lookup (Bytes.unpack direction) directions
+            , Just priority <- readMaybe (Bytes.unpack precedence)
+            , Just operation <- lookup (Bytes.unpack meaning) operations
+            , not (Bytes.null symbol) && operatorChunk symbol == symbol
+            , symbol /= Bytes.pack "//" && symbol /= Bytes.pack "::" ->
+                Right (Fixity symbol priority associativity operation)
         _ -> Left ("invalid vocabulary row " ++ show line)
     directions = [("left", Leftward), ("right", Rightward), ("none", Neither)]
     operations = [("decimal", Decimal), ("multiply", Multiply)]
@@ -81,7 +83,12 @@ operatorChar :: Char -> Bool
 operatorChar char = char `elem` ("!$%&*+-./:<=>|" :: String)
 
 operatorChunk :: ByteString -> ByteString
-operatorChunk = Bytes.takeWhile operatorChar
+operatorChunk input = Bytes.take (Bytes.length input - Bytes.length (remaining input)) input
+  where
+    middleDot = Utf8.encodeUtf8 (Text.singleton '·')
+    remaining bytes = case Bytes.dropWhile operatorChar bytes of
+        rest | Just more <- Bytes.stripPrefix middleDot rest -> remaining more
+             | otherwise -> rest
 
 tokenItem :: ByteString -> Maybe (ErrorItem Word8)
 tokenItem = fmap Tokens . NonEmpty.nonEmpty . map (fromIntegral . fromEnum) . Bytes.unpack
