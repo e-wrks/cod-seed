@@ -328,7 +328,7 @@ export data NameWorkSlot {
     # Effect prefix at expression entry. An installation links to its
     # preceding prefix. The syntax count marks an unresolved join.
     effect_prefix:UInt64,
-    # In addition to sequence and signature links, a local abstract
+    # In addition to sequence and signature links, a local type
     # declaration heads its qualified members here. Each such
     # member holds its qualifier site until linked in module types.
     next:UInt64,
@@ -791,6 +791,7 @@ export func inherited_method_use() -> UInt8 { return 102:UInt8 }
 export func cooperative_method_use() -> UInt8 { return 103:UInt8 }
 export func ancestor_method_use() -> UInt8 { return 104:UInt8 }
 export func qualified_requirement_binding() -> UInt8 { return 105:UInt8 }
+export func imported_qualified_use() -> UInt8 { return 106:UInt8 }
 
 export func receiver_callable_binding(kind:UInt8) -> bool {
     return kind == receiver_method_binding() || kind == nominal_receiver_method_binding()
@@ -5167,13 +5168,18 @@ export func local_qualified_method(source:const SourceBytes in S, nodes:const Ex
     return no_node()
 }
 
-func local_qualifier(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
-    work:const NameWork in W, state:NameState in R, qualifier:UInt64) -> UInt64
+func resolve_qualifier(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
+    work:const NameWork in W, state:NameState in R, qualifier:UInt64, allow_record:bool, allow_import:bool) -> UInt64
     where {const owner S, const owner N, owner B, const owner W, owner R} {
     if (name_syntax(nodes, state.syntax_used, qualifier) == OrdinaryName) {
         resolve_type_name(source, nodes, bindings, work, state, qualifier);
         if (state.diagnostic != 0:UInt8) return no_node();
-        if (bindings[qualifier].kind == abstract_type_binding()) return bindings[qualifier].declaration
+        val subject <- bindings[qualifier].declaration;
+        if (bindings[qualifier].kind == abstract_type_binding() ||
+            (allow_record && bindings[qualifier].kind == record_type()) ||
+            (allow_import && bindings[qualifier].kind == ordinary_selection() && subject < state.syntax_used &&
+                (work[subject].module_kind == record_export() || work[subject].module_kind == abstract_type_export())))
+            return subject
     };
     reject_name(state, qualifier, unsupported_qualified_method());
     return no_node()
@@ -5206,8 +5212,18 @@ func bind_qualified_target(source:const SourceBytes in S, nodes:const ExprNodes 
         remember(bindings, at, method, cooperative_method_use());
         return
     };
-    val subject <- local_qualifier(source, nodes, bindings, work, state, qualifier);
+    val subject <- resolve_qualifier(source, nodes, bindings, work, state, qualifier, !ancestor, !ancestor);
     if (subject == no_node()) return;
+    if (bindings[qualifier].kind == ordinary_selection()) {
+        remember(bindings, at, qualifier, imported_qualified_use());
+        return
+    };
+    if (bindings[qualifier].kind == record_type()) {
+        val body <- local_qualified_method(source, nodes, work, state.syntax_revision, state.syntax_used, subject, name);
+        if (body == no_node()) { reject_name(state, at, unsupported_qualified_method()); return };
+        remember(bindings, at, body, callable_binding());
+        return
+    };
     if (ancestor) {
         remember(bindings, at, subject, ancestor_method_use());
         return
@@ -7271,10 +7287,7 @@ func register_callables(source:const SourceBytes in S, nodes:const ExprNodes in 
             };
             qualifier <- method_qualifier(nodes, state.syntax_used, head);
             if (qualifier != no_node()) {
-                if (module_item_publication(nodes, state.syntax_used, item)) {
-                    reject_name(state, header.name, unsupported_qualified_method());
-                    return
-                };
+                work[form].named_member_public <- module_item_publication(nodes, state.syntax_used, item);
                 work[form].next <- qualifier;
                 remember(bindings, form, form, qualified_requirement_binding());
                 remember(bindings, header.name, form, qualified_requirement_binding())
@@ -7299,10 +7312,7 @@ func register_callables(source:const SourceBytes in S, nodes:const ExprNodes in 
             name <- header.name;
             qualifier <- method_qualifier(nodes, state.syntax_used, head);
             if (qualifier != no_node()) {
-                if (module_item_publication(nodes, state.syntax_used, item)) {
-                    reject_name(state, name, unsupported_qualified_method());
-                    return
-                };
+                work[form].named_member_public <- module_item_publication(nodes, state.syntax_used, item);
                 work[form].next <- qualifier;
                 remember(bindings, form, form, callable_binding());
                 remember(bindings, name, form, callable_binding())
@@ -8711,18 +8721,21 @@ func resolve_callable_body(source:const SourceBytes in S, nodes:const ExprNodes 
     };
     resolve_header_types(source, nodes, bindings, work, state, head);
     if (state.diagnostic != 0:UInt8) return;
-    if (bindings[definition].kind == qualified_requirement_binding()) {
-        # Only the niladic UInt64 contract is checked here. No body or
-        # implicit receiver participates in the ordinary promise family.
+    if (bindings[definition].kind == qualified_requirement_binding() ||
+        (work[definition].named_member_public && method_qualifier(nodes, state.syntax_used, head) != no_node())) {
+        # A qualified requirement has no body or implicit receiver.
+        # Public implementations in this slice use the scalar function ABI.
         ref contract = make SignatureSites {
             previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
         };
         if (header.parameter_tail != no_node() ||
+            (mode == ModuleCallable && !callable.function_form) ||
             inspect_signature(nodes, state.syntax_revision, state.syntax_used, callable.signature, contract) != ValueResultClause ||
             contract.previous != head || bindings[contract.annotation].kind != builtin_u64()) {
-            reject_name(state, header.name, unsupported_qualified_method())
+            reject_name(state, header.name, unsupported_qualified_method());
+            return
         };
-        return
+        if (mode == ModuleCallablePromise) return
     };
     if (bindings[definition].kind == named_requirement_binding()) {
         resolve_named_requirement(source, nodes, bindings, work, state, definition, head, header, callable.function_form);
@@ -9509,7 +9522,8 @@ func resolve_parent_list(source:const SourceBytes in S, nodes:const ExprNodes in
 func link_qualified_method(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
     work:NameWork in W, state:NameState in R, method:UInt64) -> void
     where {const owner S, const owner N, owner B, owner W, owner R} {
-    val subject <- local_qualifier(source, nodes, bindings, work, state, work[method].next);
+    val subject <- resolve_qualifier(source, nodes, bindings, work, state, work[method].next,
+        work[method].named_member_public && bindings[method].kind == callable_binding(), false);
     if (subject == no_node()) return;
     val name <- definition_name(nodes, state.syntax_revision, state.syntax_used, method);
     if (local_qualified_method(source, nodes, work, state.syntax_revision, state.syntax_used, subject, name) != no_node()) {

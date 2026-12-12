@@ -94,3 +94,14 @@ PriceContract prints 100. Advertised requires a function, and the first
 body in the order is Fixed's function. Calculated's later procedure stays
 unused. BadOffer puts Calculated first. Its procedure fails the contract
 even though the caller may invoke procedures and Fixed is available.
+
+The shop directory checks public type methods across module boundaries.
+Run the commands above from that directory with these entry names.
+
+* ShopAll prints 12 from the stored month, 130 from the type selected as
+  December, 90 from the adjacent Daily type, and 99 from the free minimum.
+* ViaLocal prints 130 using the type re-exported as Special. It creates
+  no policy or order.
+* Unlisted has its own field and the Tariff conformance. It has no
+  implementation of the required method. Its call must fail even though
+  two neighboring types supply that name.
