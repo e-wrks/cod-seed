@@ -2441,6 +2441,18 @@ class BodyExtraction {
       return extraction_.declarations_.ordinary_family(module_, name);
     }
 
+    const CheckedFamily *rune_iterator(const Type &receiver, const Location &at) const {
+      const auto &traversal = extraction_.declarations_.source_.rune_traversal;
+      if (!traversal.problem.empty()) fail(at, "cannot use array[Rune].iter(): " + traversal.problem);
+      if (traversal.provider) {
+        const auto &views = extraction_.declarations_.modules_.at(*traversal.provider).public_receiver_members;
+        if (const auto view = views.find({receiver.kind, receiver.identity}); view != views.end())
+          if (const auto method = view->second.find("iter"); method != view->second.end())
+            return &declarations().families.at(method->second);
+      }
+      fail(at, "bundled array[Rune].iter() is unavailable");
+    }
+
     const CheckedFamily *text_member(Type::Kind receiver, const std::string &name) const {
       const auto &views = names().receiver_members;
       if (const auto view = views.find({receiver, 0}); view != views.end()) {
@@ -5417,6 +5429,7 @@ class BodyExtraction {
         }
         const auto kind = prepared_first->type.kind;
         if (kind == Type::lexical_record) member = view_member(prepared_first->type, expr.text);
+        else if (kind == Type::array && expr.text == "iter") member = rune_iterator(prepared_first->type, expr.at);
         else member = text_member(kind, expr.text);
         if (!member && kind == Type::c_string) member = text_member(Type::string, expr.text);
       }
@@ -5771,7 +5784,8 @@ class BodyExtraction {
       if (!target) {
         const auto &receiver = extract(source, false, false,
             member.text == "size" ? OperandUse::array_view : OperandUse::raw_slot);
-        if (text_type(receiver.type) || receiver.type.kind == Type::lexical_record || receiver.type == Type::never) {
+        if (text_type(receiver.type) || receiver.type.kind == Type::lexical_record ||
+            (member.text == "iter" && declarations().intrinsic_rune_array(receiver.type)) || receiver.type == Type::never) {
           expect(!expr.has_here_body(), expr.at, "seed needs a niladic member call without a supplied body");
           require_readiness(receiver, OperandUse::ordinary_argument, source.at);
           return call(expr, CallSite::value, &receiver, &source).value();
@@ -7910,7 +7924,7 @@ class BodyExtraction {
     IndexedPlace prepare_index(const Expression &expr, CheckedOperation place, const CheckedOperation &value) {
       place = finish_index_operand(declarations(), expr, std::move(place), value);
       if (place.type != Type::never &&
-          !extraction_.declarations_.source_.modules.at(module_).no_bounds_checks.value_or(!extraction_.bounds_checks_))
+          !extraction_.declarations_.source_.method_module(module_).no_bounds_checks.value_or(!extraction_.bounds_checks_))
         record_exception_departure(ExceptionCategory::index_out_of_bounds);
       return {std::move(place), {}};
     }
@@ -13008,7 +13022,7 @@ class BodyExtraction {
       const auto &index = operand(expr, 1);
       if (index.type == Type::never) return abrupt_place(CheckedOperation{});
       expect(index.type == Type::uint64, expr.at, "host argument index must have type UInt64");
-      if (!extraction_.declarations_.source_.modules.at(module_).no_bounds_checks.value_or(!extraction_.bounds_checks_))
+      if (!extraction_.declarations_.source_.method_module(module_).no_bounds_checks.value_or(!extraction_.bounds_checks_))
         record_exception_departure(ExceptionCategory::index_out_of_bounds);
       CheckedOperation op;
       op.type = Type::c_string;
@@ -16961,7 +16975,9 @@ class BodyExtraction {
         input.lexical_array_view = false;
       }
       const auto &method = program.methods.at(body.instance.method);
-      const auto &module = declarations_.source_.modules.at(method.module);
+      const auto &module = declarations_.source_.method_module(method.module);
+      const auto &traversal = declarations_.source_.rune_traversal;
+      if (traversal.provider == method.module && traversal.exception_values) program.exception_values = true;
       const auto module_width = module.lexical_ptr_bits.value_or(lexical_ptr_bits_);
       body.instance.lexical_ptr_bits = method.source->body
           ? method.source->body->lexical_ptr_bits.value_or(module_width) : module_width;

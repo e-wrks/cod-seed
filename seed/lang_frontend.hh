@@ -114,7 +114,7 @@ public:
     auto &diagnostics = result.diagnostics;
     try {
       if (!diagnostics.complete()) return result;
-      auto declarations = ModuleBinder::bind_module_declarations(std::move(parsed.source_), diagnostics);
+      auto declarations = ModuleBinder::bind_module_declarations(std::move(parsed.source_), diagnostics, true);
       if (!declarations || promotes_warning(diagnostics)) return result;
       const auto executable = seed::BodyExtraction::bind(std::move(*declarations), bounds_checks_, lexical_ptr_bits_);
       emit(result, executable.program(), executable.source(), emit_text, emit_bitcode, emit_providers);

@@ -752,12 +752,15 @@ class ModuleBinder {
   void register_named_receiver(CheckedMethod method) {
     const auto &source = *method.source;
     if (source.kind != Form::Kind::function || !source.body || !method.result.type ||
-        method.parameters.size() != 1 || !named_receiver_type(method.parameters.front()) || !method.type_parameters.empty())
-      implementation_gap(source.at, "named receiver method outside a niladic text or lexical record function");
+        method.parameters.size() != 1 || !method.type_parameters.empty())
+      implementation_gap(source.at, "named receiver method outside a niladic function");
     const auto &receiver = method.parameters.front();
-    if (text_type(receiver) && (!source.parameters.front().read_only || source.owner_parameters.size() != 1 ||
+    const bool runes = source.name == "iter" && program_.intrinsic_rune_array(receiver);
+    if (!named_receiver_type(receiver) && !runes)
+      implementation_gap(source.at, "named receiver outside text, a lexical record or a Rune array");
+    if ((text_type(receiver) || runes) && (!source.parameters.front().read_only || source.owner_parameters.size() != 1 ||
         !source.owner_parameters.front().read_only))
-      implementation_gap(source.at, "a named text method needs a readonly receiver under a readonly owner");
+      implementation_gap(source.at, "this named method needs a readonly receiver under a readonly owner");
     const ModuleNames::ReceiverType type{receiver.kind, receiver.identity};
     const auto family = register_family({}, source.at, {});
     const ModuleNames::ReceiverMembers member{{source.name, family}};
@@ -2986,6 +2989,55 @@ class ModuleBinder {
     return true;
   }
 
+  // Binding fixes method numbers before extraction can allocate any
+  // specializations. Keep the standalone leaf and its findings private
+  // until a typed receiver actually selects the builtin operation.
+  void prepare_rune_traversal(SourceProgram &source) {
+    auto &candidate = source.rune_traversal;
+    if (candidate.path.empty()) return;
+    candidate.leaf = std::make_unique<SourceModule>();
+    auto &leaf = *candidate.leaf;
+    leaf.path = candidate.path;
+    try {
+      leaf.source = std::make_shared<IndexedSource>(leaf.path);
+    } catch (const std::runtime_error &error) {
+      candidate.problem = leaf.path.string() + ": " + error.what();
+      return;
+    }
+    const auto first_method = program_.methods.size(), first_family = program_.families.size();
+    const auto first_view = program_.views.size();
+    const bool exception_values = program_.exception_values;
+    try {
+      auto parsed = Parser(leaf.source).parse();
+      if (!parsed.reports.empty()) fail(parsed.reports.front().at, parsed.reports.front().message);
+      leaf.syntax = std::move(parsed.forms);
+      for (const auto &form : leaf.forms()) {
+        if (form->kind != Form::Kind::lexical_record &&
+            !(form->kind == Form::Kind::using_resource && form->path == COD_LANG_EXCEPTION_MODULE && !form->using_symbol) &&
+            !(form->kind == Form::Kind::function && form->named_receiver && form->body && !form->c_linkage))
+          implementation_gap(form->at, "builtin Rune traversal requires a standalone cursor and its methods");
+        require_implemented_header(*form);
+      }
+      const ModuleLookup lookup(module_, modules_.size());
+      modules_.emplace_back();
+      const auto &array = intrinsic_array_family().name;
+      module_names().types.emplace(array, modules_.front().types.at(array));
+      std::optional<size_t> print_symbol;
+      if (!register_module(source, leaf, print_symbol, nullptr))
+        fail({leaf.path.string()}, "incomplete Rune array traversal declarations");
+      candidate.provider = module_;
+      candidate.exception_values = program_.exception_values;
+    } catch (const LocatedFailure &failure) {
+      candidate.problem = failure.what();
+      program_.methods.resize(first_method);
+      program_.families.resize(first_family);
+      program_.views.resize(first_view);
+      modules_.resize(source.modules.size());
+    }
+    // Only a reached provider can require the wider scalar representation.
+    program_.exception_values = exception_values;
+  }
+
 public:
   class ModuleDeclarations {
     friend class ModuleBinder;
@@ -3183,10 +3235,12 @@ public:
   };
 
   static std::optional<ModuleDeclarations> bind_module_declarations(SourceProgram source,
-                                                                    CompilationDiagnostics &diagnostics) {
+                                                                    CompilationDiagnostics &diagnostics,
+                                                                    bool translate = false) {
     ModuleBinder binder;
     if (!binder.register_source_modules(source, diagnostics)) return {};
     binder.register_host_command(source);
+    if (translate) binder.prepare_rune_traversal(source);
     binder.program_.nominal_defaults = std::move(binder.nominal_defaults_);
     return ModuleDeclarations{std::move(source), std::move(binder.modules_), std::move(binder.program_),
                               std::move(binder.members_), std::move(binder.interpretations_),

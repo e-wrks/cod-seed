@@ -868,6 +868,7 @@ public:
 struct ParsedSource {
   ParsedForms forms;
   std::vector<SyntaxDiagnostic> reports;
+  bool possible_iter = false;
 };
 
 class Parser {
@@ -876,6 +877,7 @@ class Parser {
   std::vector<Token> tokens_;
   size_t cursor_ = 0;
   bool needs_source_form_check_ = false;
+  bool possible_iter_ = false;
   static constexpr size_t structure_limit = 128;
   static constexpr size_t recursion_limit = 1024;
   size_t recursion_ = 0;
@@ -3355,6 +3357,7 @@ class Parser {
         if (left->kind == Expression::Kind::field && is(")", 1)) {
           call->named_dotted = true;
           call->text = left->text;
+          possible_iter_ |= call->text == "iter";
         }
         call->children.push_back(std::move(left));
         arguments(*call, !pipeline_operand);
@@ -4431,7 +4434,7 @@ public:
         record_fault(failure.diagnostic);
       }
     }
-    return {ParsedForms{std::move(forms), needs_source_form_check_}, std::move(reports_)};
+    return {ParsedForms{std::move(forms), needs_source_form_check_}, std::move(reports_), possible_iter_};
   }
 };
 

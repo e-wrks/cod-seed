@@ -36,6 +36,21 @@ struct SourceProgram {
   std::optional<size_t> bundled_os_path;
   std::optional<size_t> bundled_path_components;
 
+  // A possible builtin member is not a source import. A written edge
+  // uses its ordinary module ID. A private leaf stays outside the graph.
+  struct RuneTraversal {
+    std::filesystem::path path;
+    std::optional<size_t> provider;
+    std::unique_ptr<SourceModule> leaf;
+    bool exception_values = false;
+    std::string problem;
+  } rune_traversal;
+
+  const SourceModule &method_module(size_t id) const {
+    if (id == modules.size() && rune_traversal.leaf) return *rune_traversal.leaf;
+    return modules.at(id);
+  }
+
   bool ready_for_checking() const {
     return !modules.empty() && construction_order.size() == modules.size() &&
         std::ranges::all_of(modules, [](const auto &module) {
@@ -51,6 +66,7 @@ struct ModuleSearchInputs {
 
 class ModuleLoader {
   SourceProgram program_;
+  bool possible_iter_ = false;
   ModuleSearchInputs search_;
   CompilationDiagnostics &diagnostics_;
   std::optional<std::vector<std::filesystem::path>> package_roots_;
@@ -245,6 +261,7 @@ class ModuleLoader {
       return id;
     }
     auto parsed = Parser(source).parse();
+    possible_iter_ |= parsed.possible_iter;
     module.source = std::move(source);
     module.syntax = std::move(parsed.forms);
     resolve_compiler_defaults(module, !dependency && resolved.filename() == "__main__.cod", parsed.reports);
@@ -311,6 +328,12 @@ public:
           if (const auto found = paths_.find(path); found != paths_.end()) return found->second;
         return {};
       };
+      if (possible_iter_) {
+        auto &traversal = program_.rune_traversal;
+        constexpr auto leaf = "containers/interfaces/RuneArray.cod";
+        traversal.provider = bundled_module(leaf);
+        if (!traversal.provider) traversal.path = search_.bundle / leaf;
+      }
       program_.bundled_cod_lang = bundled_module("cod/lang/__modu__.cod");
       program_.bundled_os = bundled_module("os/__modu__.cod");
       program_.bundled_os_path = bundled_module("os/path/__modu__.cod");

@@ -27,3 +27,12 @@ binding selects a second array after the first cursor is created.
 The index expression then moves the backing. Both cursors still
 read the original three-element array. Separate static cursors check
 their independent positions on different scalars.
+
+Iterate.cod uses the builtin member from
+[Collections, Iterables and zipped traversal](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/libraries/Collections.md#iterables-and-zipped-traversal).
+Translate it with the seed and link with entry.c as for Spelling.cod.
+The observer expects 41. The flag walk counts five elements, the
+empty spelling has no current item and two cursors over one borrowed
+array read 界 and a independently. The source selects no library names.
+The bundled implementation lives in
+[RuneArray.cod](../../../../booter/library/containers/interfaces/RuneArray.cod).
