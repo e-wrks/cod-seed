@@ -108,18 +108,20 @@ spanned parser = do
     past <- getOffset
     pure (Span first past, value)
 
-lowercase, identifierByte :: Char -> Bool
+lowercase :: Char -> Bool
 lowercase c = 'a' <= c && c <= 'z'
-identifierByte c = lowercase c || ('0' <= c && c <= '9') || c == '_'
 
-identifier :: Monad m => Parser m ByteString
-identifier = do
+identifierByte :: Bool -> Char -> Bool
+identifierByte underscores c = lowercase c || ('0' <= c && c <= '9') || (underscores && c == '_')
+
+identifier :: Monad m => Bool -> Parser m ByteString
+identifier underscores = do
     first <- satisfy (ascii lowercase)
-    rest <- takeWhileP Nothing (ascii identifierByte)
+    rest <- takeWhileP Nothing (ascii (identifierByte underscores))
     pure (Bytes.cons (toEnum (fromIntegral first)) rest)
 
-expression :: Monad m => [Fixity] -> Parser m Expr
-expression rules = expr
+expression :: Monad m => [Fixity] -> Bool -> Parser m Expr
+expression rules underscores = expr
   where
     expr = makeExprParser term (operatorTable rules)
     term = label "term" (grouped <|> quoted <|> atom)
@@ -146,7 +148,7 @@ expression rules = expr
     escape = hidden (byte '\\') *> label "escape code"
         (byte '"' <|> byte '\\' <|> (10 <$ byte 'n'))
     atom = do
-        (nameSpan@(Span first _), name) <- lexeme (spanned identifier)
+        (nameSpan@(Span first _), name) <- lexeme (spanned (identifier underscores))
         label "call arguments" (call first nameSpan name <|> pure (Name nameSpan name))
     call first nameSpan name = do
         void (lexeme (byte '('))
@@ -160,27 +162,29 @@ expression rules = expr
 lineEnd :: Monad m => Parser m ()
 lineEnd = label "end of declaration" (void (byte '\n') <|> eof)
 
-keyword :: Monad m => ByteString -> Parser m ()
-keyword spelling = void $ lexeme $ try (string spelling <* notFollowedBy (satisfy (ascii identifierByte)))
+keyword :: Monad m => Bool -> ByteString -> Parser m ()
+keyword underscores spelling =
+    void $ lexeme $ try (string spelling <* notFollowedBy (satisfy (ascii (identifierByte underscores))))
 
-costHead :: Monad m => Parser m (Int, ByteString)
-costHead = do
+costHead :: Monad m => Bool -> Parser m (Int, ByteString)
+costHead underscores = do
     horizontalSpace
     first <- getOffset
-    keyword (Bytes.pack "cost")
-    name <- lexeme (label "declaration name" identifier)
+    keyword underscores (Bytes.pack "cost")
+    name <- lexeme (label "declaration name" (identifier underscores))
     void (lexeme (byte '='))
     pure (first, name)
 
-declaration :: Monad m => Parser m Expr -> Parser m Entry
-declaration parseExpr = do
-    (first, name) <- costHead
+declaration :: Monad m => Bool -> Parser m Expr -> Parser m Entry
+declaration underscores parseExpr = do
+    (first, name) <- costHead underscores
     value <- parseExpr
     let Span _ past = exprSpan value
     Accepted (Cost (Span first past) name value) <$ lineEnd
 
-sourceFile :: Monad m => [Fixity] -> Parser m [Entry]
-sourceFile rules = many (notFollowedBy eof *> withRecovery recover (declaration (expression rules))) <* eof
+sourceFile :: Monad m => [Fixity] -> Bool -> Parser m [Entry]
+sourceFile rules underscores =
+    many (notFollowedBy eof *> withRecovery recover (declaration underscores (expression rules underscores))) <* eof
   where
     recover problem = Recovered problem <$ takeWhileP Nothing (ascii (/= '\n')) <* lineEnd
 
@@ -194,14 +198,14 @@ toolingFile rules = void (many (notFollowedBy eof *> withRecovery skipBad statem
         lift (tell [root])
     returnLine = do
         first <- getOffset
-        keyword (Bytes.pack "return")
-        value <- expression rules
+        keyword True (Bytes.pack "return")
+        value <- expression rules True
         let Span _ past = exprSpan value
         pure (Return (Span first past) value)
     costLine = do
-        (first, name) <- costHead
+        (first, name) <- costHead True
         entry <- getOffset
-        value <- withRecovery (insertMissing entry) (expression rules)
+        value <- withRecovery (insertMissing entry) (expression rules True)
         let Span _ past = exprSpan value
         pure (CostRoot (Cost (Span first past) name value))
     insertMissing entry problem = do
@@ -236,13 +240,14 @@ main = do
     arguments <- getArgs
     case arguments of
         "--tooling" : paths@(_ : _) -> mapM_ checkTooling paths
-        "--flipped" : paths@(_ : _) -> mapM_ (check True) paths
+        "--flipped" : paths@(_ : _) -> mapM_ (check True True) paths
+        "--no-underscores" : paths@(_ : _) -> mapM_ (check False False) paths
         [] -> die "supply at least one formula file"
-        paths -> mapM_ (check False) paths
+        paths -> mapM_ (check False True) paths
   where
-    check flipped path = do
+    check flipped underscores path = do
         input <- Bytes.readFile path
-        case runParser (sourceFile (fixities flipped)) path input of
+        case runParser (sourceFile (fixities flipped) underscores) path input of
             Left problem -> die (errorBundlePretty problem)
             Right entries -> mapM_ (putStrLn . describeEntry) entries
     checkTooling path = do
