@@ -54,7 +54,9 @@ done
 - [One operator](middle-dot.txt) gives `12` for `1 · 2`. The operator spans bytes `[2,4)` and the expression spans `[0,6)`.
 - [Recovery](middle-dot-recovery.txt) rejects the whole unavailable `·+` at `[2,5)`, expecting `·` or the end of the formula. The next expression at `[8,14)` gives `12`.
 
-These are Megaparsec observations. The indexed CoD comparison needs a bounded Rune read on the original source bytes.
+[FormulaTokens.cod](FormulaTokens.cod) supplies the same scanner to vocabulary loading and formula parsing. It recognizes ASCII symbols directly and uses [read_rune](../../../booter/library/pcl/RuneInput.cod) to admit `"·":Rune`. A nonmember or malformed scalar remains available to the enclosing grammar. The two CoD cases above compare the original byte spans, the expected items and the evaluated tree after the parse region closes.
+
+`read_rune(source, first, limit)` requires `first <= limit <= source.size`. It returns `AtEnd` for an empty range, `InvalidUtf8` for an invalid or incomplete first scalar, or `Decoded` with the Rune and the exclusive byte offset. The result contains no source loan. [CheckRuneRead.cod](CheckRuneRead.cod) exercises NUL, U+00B7, a four-byte rocket, cuts inside both multibyte scalars, a continuation byte, FF and invalid bounds. Run it with `--run CheckRuneRead.cod` and expect two lines containing `1`.
 
 ## Indexed CoD vocabulary
 
@@ -89,7 +91,7 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedFormulas.cod "$stage/source-driver.a"
 ```
 
-Expect 32 lines containing `1`. The full numeric client also passes `--check-declarations`. The cost grammar uses the shared expression and grouping operations to build its own expression type. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
+Expect 36 lines containing `1`. A failed vocabulary load prints `8`. The full numeric client also passes `--check-declarations`. The cost grammar uses the shared expression and grouping operations to build its own expression type. [Cost grammar comparison](../fixity-expressions/README.md#cod-comparison)
 
 Run `--check-declarations CheckPublicExit.cod` and `--run CheckPublicExit.cod` with the same booter. The public `pcl.infix_expression` exposes the caller's exit during its suppliers. On `1 <+> 2 * 3`, the inner binary supplier sees an empty expected set and the outer supplier saves a head containing only `*`. The final exit contains both `<+>` and `*`. Both heads remain readable after consuming LF and releasing the vocabulary. The check prints `1` at each owner width and needs no source-driver archive. [Public exit check](CheckPublicExit.cod)
 

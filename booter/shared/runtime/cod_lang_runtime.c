@@ -1580,6 +1580,16 @@ int cod_lang_lexical_working_directory(void **allocations, void **result) {
 
 #include "cod_lang_path_provider.inc"
 
+uint64_t cod_lang_decode_utf8_span(uint64_t *result, uint64_t first, uint64_t past,
+                                   const uint8_t *input, uint64_t size) {
+    if (!result || !input || first >= past || past > size || size > PTRDIFF_MAX)
+        return 0;
+    uint32_t scalar;
+    const size_t width = cod_utf8_decode(input + first, (size_t)(past - first), &scalar);
+    if (width) *result = scalar;
+    return width;
+}
+
 uint64_t cod_lang_read_text_scalar(const void *input, uint64_t offset, uint64_t width_only) {
     const struct cod_text *text = input;
     if (offset >= text->size) return UINT64_MAX;

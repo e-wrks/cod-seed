@@ -3562,6 +3562,7 @@ class BodyExtraction {
       if (primitive->second == COD_LANG_BUILDER_APPEND_EXPORT) return BuiltinOperation::builder_append;
       if (primitive->second == COD_LANG_BUILDER_APPEND_UTF8_SPAN_EXPORT)
         return BuiltinOperation::builder_append_utf8_span;
+      if (primitive->second == COD_LANG_DECODE_UTF8_SPAN_EXPORT) return BuiltinOperation::decode_utf8_span;
       return text_access(primitive->second);
     }
 
@@ -3575,17 +3576,21 @@ class BodyExtraction {
     static void check_text_operation_input(const CheckedProgram &program, const OwnerFacts &facts,
                                            BuiltinOperation builtin, const Location &at, size_t index,
                                            const CheckedOperation &input) {
-      if (builtin == BuiltinOperation::builder_append || builtin == BuiltinOperation::builder_append_utf8_span) {
-        if (index == 0) {
+      const bool decode = builtin == BuiltinOperation::decode_utf8_span;
+      if (decode || builtin == BuiltinOperation::builder_append || builtin == BuiltinOperation::builder_append_utf8_span) {
+        if (index == 0 && decode) {
+          if (input.type != Type::rune || !input.binding || input.read_only)
+            fail(at, "UTF-8 decoding requires a writable Rune binding");
+        } else if (index == 0) {
           const auto owner = single_owner(input, at);
           if (!program.builder_type(input.type) || input.read_only || facts.const_input_owner(owner))
             fail(at, "text append requires writable builder and owner access");
         } else if (builtin == BuiltinOperation::builder_append) {
           if (!text_piece(program, input.type)) fail(at, "text append requires a text piece");
           single_owner(input, at);
-        } else if (index == 1) {
+        } else if (index == (decode ? 3 : 1)) {
           if (input.type.kind != Type::array || program.arrays.at(input.type.identity).element != Type::uint8)
-            fail(at, "UTF-8 append requires a byte array loan");
+            fail(at, "UTF-8 span requires a byte array loan");
           single_owner(input, at);
         } else if (input.type != Type::uint64) {
           fail(at, "UTF-8 span bounds must have type UInt64");
@@ -3614,6 +3619,11 @@ class BodyExtraction {
       if (builtin == BuiltinOperation::builder_append)
         expect(expr.children.size() == 2 && !expr.has_here_body(), expr.at,
                "text append requires a builder and one text piece");
+      else if (builtin == BuiltinOperation::decode_utf8_span) {
+        expect(expr.children.size() == 4 && !expr.has_here_body(), expr.at,
+               "UTF-8 decoding requires a Rune destination, two bounds and a byte array");
+        op.type = Type::uint64;
+      }
       else if (builtin == BuiltinOperation::builder_append_utf8_span) {
         expect(expr.children.size() == 4 && !expr.has_here_body(), expr.at,
                "UTF-8 append requires a builder, byte array and two bounds");

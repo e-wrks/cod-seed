@@ -7225,6 +7225,28 @@ class LLVMEmission {
           fact.builtin == BuiltinOperation::text_slice || fact.builtin == BuiltinOperation::text_rune ||
           fact.builtin == BuiltinOperation::text_rune_width)
         return emit_text_access(expr, fact.builtin, discard);
+      if (fact.builtin == BuiltinOperation::decode_utf8_span) {
+        auto *target = emit_expression(*expr.children[0], Projection::target);
+        if (!reachable()) return nullptr;
+        auto *first = emit_expression(*expr.children[1]);
+        if (!reachable()) return nullptr;
+        auto *past = emit_expression(*expr.children[2]);
+        if (!reachable()) return nullptr;
+        auto *bytes = emit_expression(*expr.children[3], Projection::target);
+        if (!reachable()) return nullptr;
+        auto *scalar = slot(b_.getInt64Ty(), "decoded.scalar");
+        auto decode = runtime("cod_lang_decode_utf8_span", b_.getInt64Ty(),
+            {b_.getPtrTy(), b_.getInt64Ty(), b_.getInt64Ty(), b_.getPtrTy(), b_.getInt64Ty()});
+        auto *width = b_.CreateCall(decode, {scalar, unpack(first, Type::uint64), unpack(past, Type::uint64),
+                                            array_data(bytes), array_length(bytes)});
+        auto *decoded = block("utf8.decoded"), *done = block("utf8.done");
+        b_.CreateCondBr(b_.CreateICmpNE(width, integer(0)), decoded, done);
+        b_.SetInsertPoint(decoded);
+        b_.CreateStore(b_.CreateTrunc(load(scalar), b_.getInt32Ty()), target);
+        b_.CreateBr(done);
+        b_.SetInsertPoint(done);
+        return pack(width, Type::uint64);
+      }
       if (fact.builtin == BuiltinOperation::builder_append_utf8_span) {
         auto *builder = emit_expression(*expr.children[0], Projection::target);
         if (!reachable()) return nullptr;

@@ -228,6 +228,9 @@ enum cod_text_slice_status {
 };
 int cod_lang_lexical_text_slice(void **allocations, const void *input, uint64_t first, uint64_t past,
                                void **result);
+/* A nonzero width publishes one scalar into the caller's word. */
+uint64_t cod_lang_decode_utf8_span(uint64_t *result, uint64_t first, uint64_t past,
+                                   const uint8_t *input, uint64_t size);
 /* Reads a scalar or its encoded width. UINT64_MAX means an invalid offset. */
 uint64_t cod_lang_read_text_scalar(const void *input, uint64_t offset, uint64_t width_only);
 void *cod_lang_lexical_builder_create(void **allocations, const void *left, const void *right, uint32_t builders);
