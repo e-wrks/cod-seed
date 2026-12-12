@@ -1,4 +1,6 @@
-using "./../syntax/ParserStorage.cod" is_here_formal;
+using "./../syntax/ParserStorage.cod" { inspect_knowhow, KnowhowSites, is_here_formal };
+using "./../syntax/ParserStorage.cod" CallableSyntax { KnowhowRequirement };
+using "./../syntax/ParserStorage.cod" ExprPayload { AppliedType };
 using "./../syntax/ParserStorage.cod" {
     ReceiverSignatureSites, inspect_receiver_signature, ActionSlotSites, inspect_action_slot,
     ReceiverLocalSites, inspect_receiver_local, syntax_is_action_type, syntax_is_functor_type
@@ -770,6 +772,8 @@ export func named_member_binding() -> UInt8 { return 94:UInt8 }
 export func named_member_call_head() -> UInt8 { return 95:UInt8 }
 export func builtin_rune() -> UInt8 { return 96:UInt8 }
 export func builtin_i8() -> UInt8 { return 97:UInt8 }
+export func knowhow_binding() -> UInt8 { return 98:UInt8 }
+export func knowhow_operation_binding() -> UInt8 { return 99:UInt8 }
 
 export func receiver_callable_binding(kind:UInt8) -> bool {
     return kind == receiver_method_binding() || kind == nominal_receiver_method_binding()
@@ -2063,7 +2067,8 @@ func resolve_type_reference(source:const SourceBytes in S, nodes:const ExprNodes
     where {const owner S, const owner N, owner B, const owner W, owner R} {
     if (written_callable_kind(nodes, name) != 0:UInt8) return;
     val scope <- bindings[state.scope_node].kind;
-    val template_scope <- generic_type_binding(scope) || scope == lexical_record_type();
+    val template_scope <- generic_type_binding(scope) || scope == lexical_record_type() ||
+        scope == knowhow_operation_binding();
     if (name_syntax(nodes, state.syntax_used, name) != OrdinaryName) {
         ref application = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
         if (inspect_type_application(nodes, state.syntax_revision, state.syntax_used, name, application)) {
@@ -2296,7 +2301,12 @@ func link_entries(nodes:const ExprNodes in N, work:NameWork in W, revision:UInt6
         if (clause != OtherSignatureSyntax && clause != SignatureHead && signature.previous != no_node()) {
             previous <- signature.previous;
             clause <- inspect_signature(nodes, revision, used, previous, signature);
-            if (clause == InvalidSignature || clause == OtherSignatureSyntax || work[previous].next != no_node()) return false;
+            # A conditional knowhow block roots its outer where chain at the applied head.
+            if (clause == InvalidSignature || work[previous].next != no_node()) return false;
+            if (clause == OtherSignatureSyntax && !(case nodes[previous:AstRow] of {
+                Occupied { val syntax <- node, } -> case syntax.payload of { AppliedType -> true; _ -> false };
+                Vacant -> false
+            })) return false;
             (work[previous].next <- at):void;
         };
     };
@@ -6073,10 +6083,60 @@ func register_product_head(source:const SourceBytes in S, nodes:const ExprNodes 
     }
 }
 
+# Only block sites use this chain. Complete the module namespace first so
+# a later written selection cannot turn a fulfillment into a fresh family.
+func register_knowhow(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
+    work:NameWork in W, state:NameState in R, site:UInt64) -> void
+    where {const owner S, const owner N, owner B, owner W, owner R} {
+    ref block = make KnowhowSites { application <- no_node(); constraints <- no_node(); operations <- no_node() };
+    ref head = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+    val revision <- state.syntax_revision;
+    val used <- state.syntax_used;
+    val item <- no_node();
+    if (!inspect_knowhow(nodes, revision, used, site, block) ||
+        !inspect_type_application(nodes, revision, site, block.application, head) ||
+        !first_sequence_entry(nodes, revision, site, block.operations, ModuleSequence, item)) {
+        reject_name(state, site, invalid_module_tree());
+        return
+    };
+    val prior <- lookup(source, nodes, work, head.name, 0:UInt64, state.used);
+    if (prior != no_node() || builtin_type_name(source, nodes, head.name) != 0:UInt8 ||
+        block.constraints != block.application) {
+        reject_name(state, head.name, unsupported_module_declaration());
+        return
+    };
+    declare_module_name(source, nodes, bindings, work, state, head.name, site, knowhow_binding());
+    if (state.diagnostic != 0:UInt8) return;
+    remember(bindings, site, site, knowhow_binding());
+    remember(bindings, block.application, site, knowhow_binding());
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    val name <- no_node();
+    while (item != no_node()) {
+        if (inspect_sequence_entry(nodes, revision, site, item, entry) != ModuleSequence) {
+            reject_name(state, item, invalid_module_tree());
+            return
+        };
+        if (inspect_callable(nodes, revision, site, entry.item, callable) != KnowhowRequirement) {
+            reject_name(state, entry.item, unsupported_module_declaration());
+            return
+        };
+        name <- signature_name(nodes, revision, used, callable.signature);
+        if (name == no_node()) { reject_name(state, entry.item, invalid_module_tree()); return };
+        declare_module_name(source, nodes, bindings, work, state, name, entry.item, knowhow_operation_binding());
+        if (state.diagnostic != 0:UInt8) return;
+        remember(bindings, entry.item, site, knowhow_operation_binding());
+        item <- work[item].next
+    };
+}
+
 func register_module(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
                      selected:const SelectedExports in E, work:NameWork in W, state:NameState in R,
                      first:UInt64) -> void
     where {const owner S, const owner N, owner B, const owner E, owner W, owner R} {
+    val blocks <- no_node();
+    val last_block <- no_node();
+    ref block = make KnowhowSites { application <- no_node(); constraints <- no_node(); operations <- no_node() };
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node(); };
     ref declaration = make DeclarationSites {
         name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
@@ -6092,13 +6152,16 @@ func register_module(source:const SourceBytes in S, nodes:const ExprNodes in N, 
     val kind <- 0:UInt8;
     val declaration_shape <- OtherDeclaration;
     val selection_shape <- SelectionReady;
-    for (unused in 0:UInt64 .. state.syntax_used) {
-        if (item == no_node()) return;
+    while (item != no_node()) {
         if (inspect_sequence_entry(nodes, state.syntax_revision, state.syntax_used, item, entry) != ModuleSequence) {
             reject_name(state, item, invalid_module_tree());
             return;
         };
         form <- entry.item;
+        if (inspect_knowhow(nodes, state.syntax_revision, state.syntax_used, form, block)) {
+            if (last_block == no_node()) { (blocks <- form):void } else { (work[last_block].next <- form):void };
+            (last_block <- form):void
+        };
         declaration_shape <- inspect_declaration(nodes, state.syntax_revision, state.syntax_used, form, declaration);
         selection_shape <- inspect_module_selection(nodes, state.syntax_revision, state.syntax_used, form, selection);
         if (declaration_shape == InvalidDeclaration || selection_shape == InvalidSelection) {
@@ -6135,6 +6198,10 @@ func register_module(source:const SourceBytes in S, nodes:const ExprNodes in N, 
         };
         if (state.diagnostic != 0:UInt8) return;
         item <- work[item].next;
+    };
+    while (blocks != no_node() && state.diagnostic == 0:UInt8) {
+        register_knowhow(source, nodes, bindings, work, state, blocks);
+        blocks <- work[blocks].next
     };
 }
 
@@ -8183,6 +8250,11 @@ func resolve_callable_body(source:const SourceBytes in S, nodes:const ExprNodes 
     val type_parameters <- register_constraints(source, nodes, bindings, work, state, head,
         mode == ModuleCallable && !constructor && !sum_constructor);
     if (state.diagnostic != 0:UInt8) return;
+    if (mode == KnowhowRequirement) {
+        if (type_parameters) { reject_name(state, definition, unsupported_generic_type()); return };
+        bindings[definition].template_body <- true;
+        (state.generic_method <- definition):void
+    };
     if (named_member && type_parameters) {
         reject_name(state, header.name, unsupported_named_dotted_method());
         return
@@ -8210,7 +8282,7 @@ func resolve_callable_body(source:const SourceBytes in S, nodes:const ExprNodes 
         resolve_receiver_type(source, nodes, bindings, work, state, definition, header);
         if (state.diagnostic != 0:UInt8) return
     };
-    val role <- if (mode == ModuleCallable || mode == ModuleCallablePromise || mode == LexicalCallable) {
+    val role <- if (mode == ModuleCallable || mode == ModuleCallablePromise || mode == KnowhowRequirement || mode == LexicalCallable) {
         OrdinaryParameters:FormalNameRole
     } else { OtherCallableParameters:FormalNameRole };
     resolve_formals(source, nodes, bindings, work, state, header.parameter_tail, role);
@@ -9217,10 +9289,49 @@ func resolve_procedure_symbol_signature(source:const SourceBytes in S, nodes:con
     reject_name(state, tail, invalid_module_tree());
 }
 
+func resolve_knowhow_requirements(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    bindings:NameBindings in B, work:NameWork in W, state:NameState in R, site:UInt64) -> void
+    where {const owner S, const owner N, owner B, owner W, owner R} {
+    ref block = make KnowhowSites { application <- no_node(); constraints <- no_node(); operations <- no_node() };
+    ref head = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    val item <- no_node();
+    val revision <- state.syntax_revision;
+    if (!inspect_knowhow(nodes, revision, state.syntax_used, site, block) ||
+        !inspect_type_application(nodes, revision, site, block.application, head) ||
+        !first_sequence_entry(nodes, revision, site, block.operations, ModuleSequence, item)) {
+        reject_name(state, site, invalid_module_tree());
+        return
+    };
+    val enclosing <- state.scope_node;
+    val first <- state.first;
+    if (!bind_generic_parameters(source, nodes, bindings, work, state, site, head.arguments)) return;
+    # Keep head type binders live across signatures. Formal and owner names
+    # have a separate scope for each free operation.
+    val parameters <- state.used;
+    while (item != no_node() && state.diagnostic == 0:UInt8) {
+        if (inspect_sequence_entry(nodes, revision, site, item, entry) != ModuleSequence) {
+            reject_name(state, item, invalid_module_tree());
+            return
+        };
+        state.used <- parameters;
+        resolve_callable(source, nodes, bindings, work, state, entry.item);
+        item <- work[item].next
+    };
+    state.first <- first;
+    state.scope_node <- enclosing;
+    state.used <- state.module_names;
+    return
+}
+
 func resolve_module_form(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
                          work:NameWork in W, state:NameState in R, form:UInt64, definitions:bool, published:bool) -> void
     where {const owner S, const owner N, owner B, owner W, owner R} {
     if (is_compiler_directive(nodes, state.syntax_used, form)) return;
+    if (bindings[form].kind == knowhow_binding()) {
+        if (definitions) { resolve_knowhow_requirements(source, nodes, bindings, work, state, form) };
+        return
+    };
     ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false; };
     val mode <- inspect_callable(nodes, state.syntax_revision, state.syntax_used, form, callable);
     ref declaration = make DeclarationSites {
