@@ -1,7 +1,7 @@
 using "./../graph/ModuleExports.cod" record_export;
 using "./GenericInterfaces.cod" append_member_here_contract;
 using "./../syntax/ParserStorage.cod" is_here_formal;
-using "./DeclarationTypes.cod" { lookup_imported_member, MemberLookup { AmbiguousMember, InvalidMemberView } };
+using "./DeclarationTypes.cod" { published_named_field, lookup_imported_member, MemberLookup { AmbiguousMember, InvalidMemberView } };
 using "./../graph/ModuleExportStorage.cod" interface_product_loan as source_product_loan;
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { FunctionValueParameter };
 using "./../syntax/ParserStorage.cod" { FunctionValueTypeSites, inspect_function_value_type };
@@ -5887,7 +5887,9 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
     where {const owner N, const owner B, const owner E, const owner L, owner F, const owner T, owner O, const owner C, const owner V} {
     if (has_writable_text_place(facts, formal)) return unsupported_text_operation();
     val kind <- facts[formal].kind;
-    val operand <- ordinary_argument_value(nodes, used, revision, argument);
+    val operand <- if (names[argument].kind == named_member_call_head()) {
+        (facts[argument].selection)
+    } else { ordinary_argument_value(nodes, used, revision, argument) };
     if (kind == lexical_view_place() && operand < used && facts[operand].kind != never_result()) {
         return check_view_argument(nodes, names, selected, facts, owners, argument, formal, operand,
             invocation, used, revision)
@@ -9051,8 +9053,22 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
         return remember_native_result(facts, at, links[at].value_kind, links[at].value_module,
             links[at].value_identity)
     };
-    if (here_method == no_node() && names[callee].kind != callable_binding()) return unproved_call_target();
-    val definition <- if (here_method == no_node()) { (names[callee].declaration) } else { here_method };
+    val free_receiver <- no_node();
+    val call_name <- callee;
+    if (here_method == no_node() && names[callee].kind != callable_binding()) {
+        if (member_head >= at || names[member_head].kind != named_member_call_head() ||
+            !record_loan_operand(facts, member_head) || links[at].expects_here != 0:UInt8)
+            return unproved_call_target();
+        ref free_projection = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+        if (!inspect_field_selection(nodes, revision, used, member_head, free_projection) ||
+            facts[member_head].selection != free_projection.receiver) return unproved_call_target();
+        call_name <- free_projection.field;
+        val free_method <- names[call_name].declaration;
+        if (free_method >= used || names[free_method].kind != callable_binding() || links[free_method].next_method != no_node() ||
+            links[free_method].mirrored_formals || !scalar_kind(facts[free_method].kind)) return unproved_call_target();
+        (free_receiver <- free_projection.receiver):void
+    };
+    val definition <- if (here_method == no_node()) { (names[call_name].declaration) } else { here_method };
     if (here_method != no_node()) {
         val receiver_issue <- check_here_receiver_argument(nodes, names, facts, owners, definition, callee, at, used, revision);
         if (receiver_issue != 0:UInt8) return receiver_issue;
@@ -9208,6 +9224,20 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
         }));
     val can_enter <- true;
     val diagnostic <- 0:UInt8;
+    # Formal zero uses the already selected receiver. Written arguments
+    # retain their own slots, evaluation order and diagnostic locations.
+    if (free_receiver != no_node()) {
+        if (ordinary_here || order != FormalArgumentOrder || formal >= used ||
+            facts[formal].kind != source_product_loan() || facts[formal].target_readonly == 0:UInt8 ||
+            facts[free_receiver].kind != source_product_loan()) return unproved_call_target();
+        diagnostic <- check_argument(nodes, names, selected, links, facts, types, owners, cases, views, member_head,
+            formal, at, used, revision, permits_scoped_loan, definition, first_formal, source_only,
+            checks_scoped_call, checks_slot_call, checked_mixed_loan);
+        if (diagnostic != 0:UInt8) { report.node <- free_receiver; report.diagnostic <- diagnostic; return diagnostic };
+        facts[member_head].selection <- free_receiver;
+        loans_scoped_aggregate <- has_scoped_aggregate_loan(facts, member_head);
+        (formal <- links[formal].next):void
+    };
     val input <- no_node();
     val here_operand <- false;
     val checked_here_owner <- no_node();
@@ -9291,7 +9321,10 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
                     formal, at, used, revision, permits_scoped_loan, definition, first_formal, source_only,
                     checks_scoped_call, checks_slot_call, checked_mixed_loan)):void
             };
-            if (diagnostic != 0:UInt8) return diagnostic;
+            if (diagnostic != 0:UInt8) {
+                if (free_receiver != no_node()) { report.diagnostic <- diagnostic; (report.node <- ordinary_argument_value(nodes, used, revision, argument)):void };
+                return diagnostic
+            };
             loans_local_handle <- loans_local_handle || has_local_handle_loan(facts, argument);
             loans_scoped_aggregate <- loans_scoped_aggregate || has_scoped_aggregate_loan(facts, argument);
             (loans_array_slot <- loans_array_slot || facts[argument].array_slot != no_node()):void
@@ -29491,6 +29524,19 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                 copy_fact(facts, at, receiver);
                 links[at].imported_interface <- record_method:InterfaceRow;
                 return 0:UInt8
+            };
+            # A projected field keeps its ordinary meaning. Only an absent
+            # member with a visible local family can lend the receiver as
+            # the first argument of a free call.
+            val free <- names[field.field].declaration;
+            if (free < used && names[free].kind == callable_binding()) {
+                val base <- find_interface(interfaces, published, facts[receiver].identity_module, facts[receiver].identity);
+                if (base:UInt64 < published && published_named_field(source, nodes, spellings, spelling_used,
+                    interfaces, published, base:UInt64, field.field, used) == no_node()) {
+                    copy_fact(facts, at, receiver);
+                    facts[at].selection <- receiver;
+                    return 0:UInt8
+                }
             }
         };
         if (names[at].kind == named_member_call_head() &&
@@ -30301,7 +30347,8 @@ proc check_operand_range(source:const SourceBytes in S, nodes:const ExprNodes in
                             diagnostic == wrong_return_type()) {
                             failed_return_body(nodes, names, facts, at, past, used, revision, callable)
                         } else { no_node() };
-                        if (failed_body == no_node()) return operand_problem(report, at, diagnostic);
+                        if (failed_body == no_node()) return operand_problem(report,
+                            if (report.diagnostic == diagnostic && report.node < at) { (report.node) } else { at }, diagnostic);
                         facts[at].kind <- rejected_return_result();
                         recovery.rejected <- recovery.rejected + 1:UInt64;
                         if (rejected_definition == no_node() || !planned_return(recovery_sites, at)) {
