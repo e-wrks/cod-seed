@@ -80,6 +80,7 @@ static const char *unsupported_source_form(uint32_t code) {
     case 63: return "supplier-owned allocation in a single-brace here body";
     case 65: return "selection of an imported here signature";
     case 71: return "unproved native here feedback type";
+    case 111: return "type-qualified method";
     case 152: return "generic type instantiation";
     case 153: return "nullable pointer result checking";
     case 157: return "generic product constructor binding";
@@ -574,6 +575,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: inconsistent order of inherited types\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 107)
         fputs(": error: a direct place parameter requires writable val var String storage\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 112)
+        fputs(": error: duplicate type-qualified method\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 110)
         fputs(": error: a direct String place requires a String or CString source\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 116)
