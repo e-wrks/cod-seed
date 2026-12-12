@@ -1458,6 +1458,57 @@ class Parser {
     }
     return false;
   }
+  Type callable_type(const Token &token) {
+    Type type{Type::procedure};
+    type.pure_callable = token.text == "func" || token.text == "function";
+    if (is("[")) fail(peek().at, "callable types associate owners with 'with {region name}'; brackets list body captures");
+    expect("(");
+    if (!take(")")) {
+      do {
+        if (type.variadic) fail(peek().at, "only the last procedure parameter can be variadic");
+        bool read_only = false;
+        std::string mode;
+        type.parameters.push_back(signature_type(read_only, mode));
+        if (type.pure_callable)
+          type.argument_modes.push_back(mode == "ref" ? ArgumentMode::borrowed_ref :
+              mode == "ptr" ? ArgumentMode::borrowed_ptr : ArgumentMode::value);
+        type.const_views.push_back(read_only);
+        type.nullable_views.push_back(mode == "ptr");
+        type.variadic = take("...");
+      } while (take(","));
+      expect(")");
+    }
+    if (std::ranges::all_of(type.argument_modes, [](auto mode) { return mode == ArgumentMode::value; }))
+      type.argument_modes.clear();
+    expect("->");
+    bool result_const = false;
+    std::string result_mode;
+    type.target = std::make_shared<Type>(result_signature_type(result_const, result_mode));
+    const bool named_procedure_result = !type.pure_callable && type.target->kind == Type::named && !type.target->target;
+    if (result_mode == "val" && !numeric(*type.target) && *type.target != Type::boolean && !named_procedure_result)
+      fail(token.at, "seed translation limit: explicit val callable results require a concrete scalar type");
+    type.value_result = result_mode != "ref" && result_mode != "ptr" &&
+        (result_const || result_mode == "val" || numeric(*type.target) || *type.target == Type::boolean ||
+         *type.target == Type::void_type || *type.target == Type::never || type.target->kind == Type::procedure);
+    type.const_views.push_back(result_const);
+    type.nullable_views.push_back(result_mode == "ptr");
+    if (std::none_of(type.const_views.begin(), type.const_views.end(), [](bool value) { return value; })) type.const_views.clear();
+    if (std::none_of(type.nullable_views.begin(), type.nullable_views.end(), [](bool value) { return value; })) type.nullable_views.clear();
+    if (take("with")) {
+      expect("{");
+      do {
+        expect("region");
+        const auto owner = ordinary_name();
+        if (std::find(type.capture_owners.begin(), type.capture_owners.end(), owner.text) != type.capture_owners.end())
+          fail(owner.at, "duplicate callable environment owner '" + owner.text + "'");
+        type.capture_owners.push_back(owner.text);
+      } while (take(","));
+      expect("}");
+    }
+    if (take("throws")) type.throws_types.push_back(parse_type());
+    return type;
+  }
+
   Type parse_type_impl(Parameter *parameter, Expression *assertion) {
     if (take("(")) {
       auto type = parse_type(parameter, assertion);
@@ -1468,54 +1519,7 @@ class Parser {
     if (token.text == "region" || (token.text == "own" && is("region")))
       fail(token.at, "region is a declaration keyword; use 'region name:Root' or 'own region name:Root'");
     if (token.text == "proc" || token.text == "procedure" || token.text == "func" || token.text == "function") {
-      Type type{Type::procedure};
-      type.pure_callable = token.text == "func" || token.text == "function";
-      if (is("[")) fail(peek().at, "callable types associate owners with 'with {region name}'; brackets list body captures");
-      expect("(");
-      if (!take(")")) {
-        do {
-          if (type.variadic) fail(peek().at, "only the last procedure parameter can be variadic");
-          bool read_only = false;
-          std::string mode;
-          type.parameters.push_back(signature_type(read_only, mode));
-          if (type.pure_callable)
-            type.argument_modes.push_back(mode == "ref" ? ArgumentMode::borrowed_ref :
-                mode == "ptr" ? ArgumentMode::borrowed_ptr : ArgumentMode::value);
-          type.const_views.push_back(read_only);
-          type.nullable_views.push_back(mode == "ptr");
-          type.variadic = take("...");
-        } while (take(","));
-        expect(")");
-      }
-      if (std::ranges::all_of(type.argument_modes, [](auto mode) { return mode == ArgumentMode::value; }))
-        type.argument_modes.clear();
-      expect("->");
-      bool result_const = false;
-      std::string result_mode;
-      type.target = std::make_shared<Type>(result_signature_type(result_const, result_mode));
-      const bool named_procedure_result = !type.pure_callable && type.target->kind == Type::named && !type.target->target;
-      if (result_mode == "val" && !numeric(*type.target) && *type.target != Type::boolean && !named_procedure_result)
-        fail(token.at, "seed translation limit: explicit val callable results require a concrete scalar type");
-      type.value_result = result_mode != "ref" && result_mode != "ptr" &&
-          (result_const || result_mode == "val" || numeric(*type.target) || *type.target == Type::boolean ||
-           *type.target == Type::void_type || *type.target == Type::never || type.target->kind == Type::procedure);
-      type.const_views.push_back(result_const);
-      type.nullable_views.push_back(result_mode == "ptr");
-      if (std::none_of(type.const_views.begin(), type.const_views.end(), [](bool value) { return value; })) type.const_views.clear();
-      if (std::none_of(type.nullable_views.begin(), type.nullable_views.end(), [](bool value) { return value; })) type.nullable_views.clear();
-      if (take("with")) {
-        expect("{");
-        do {
-          expect("region");
-          const auto owner = ordinary_name();
-          if (std::find(type.capture_owners.begin(), type.capture_owners.end(), owner.text) != type.capture_owners.end())
-            fail(owner.at, "duplicate callable environment owner '" + owner.text + "'");
-          type.capture_owners.push_back(owner.text);
-        } while (take(","));
-        expect("}");
-      }
-      if (take("throws")) type.throws_types.push_back(parse_type());
-      return type;
+      return callable_type(token);
     }
     if (token.text == "ref" || token.text == "ptr" || token.text == "val")
       fail(token.at, "ref/ptr/val are declaration modifiers, not type constructors; name the target type directly");
@@ -4062,10 +4066,14 @@ public:
       }
       const bool region_symbol = is("region") && is("symbol", 1);
       const bool explicit_value_symbol = value_symbol_head();
+      const bool procedure_head = is("proc") && is("symbol", 1);
+      const auto head = cursor_;
+      if (procedure_head) expect("proc");
       if (region_symbol) expect("region");
       if (explicit_value_symbol) expect("val");
       if (take("symbol")) {
         if (is("from") && tokens_[cursor_ + 1].kind == TokenKind::string) {
+          if (procedure_head) fail(peek().at, "expected a symbol name after 'proc symbol'");
           if (explicit_value_symbol) fail(peek().at, "expected a symbol name after 'val symbol'");
           expect("from");
           if (region_symbol) fail(start.at, "use 'symbol from' to select a symbol identity; 'region symbol' declares one");
@@ -4081,7 +4089,7 @@ public:
           do {
             auto declaration = std::make_unique<Form>();
             declaration->kind = Form::Kind::symbol;
-            const auto token = explicit_value_symbol || peek().kind == TokenKind::symbol
+            const auto token = procedure_head || explicit_value_symbol || peek().kind == TokenKind::symbol
                 ? name(TokenKind::symbol) : ordinary_name();
             declaration->name = token.text;
             declaration->explicit_value_symbol = explicit_value_symbol;
@@ -4092,16 +4100,21 @@ public:
             if (region_symbol) {
               declaration->result_type = region_annotation(false);
             } else {
-              if (!is("::") && !is(":")) fail(peek().at, "a symbol declaration requires an explicit type");
-              type_separator();
-              if (declarations.empty() && !explicit_value_symbol &&
-                  (is("proc") || is("procedure")) && is("(", 1) &&
-                  (is(":", 3) || is("::", 3))) {
+              if (!procedure_head) {
+                if (!is("::") && !is(":")) fail(peek().at, "a symbol declaration requires an explicit type");
+                type_separator();
+              }
+              const auto kind = procedure_head ? head : cursor_;
+              const bool procedure_contract = procedure_head ||
+                  (declarations.empty() && !explicit_value_symbol && (is("proc") || is("procedure")) && is("(", 1));
+              if (procedure_contract && !procedure_head) ++cursor_;
+              const size_t label = is("ref", 1) || is("ptr", 1) || is("val", 1) || is("const", 1) ? 2 : 1;
+              if (procedure_contract && (is(":", label + 1) || is("::", label + 1))) {
                 // A named procedure contract has the same formals and owner
                 // binders as a method declaration on the symbol.
                 declaration->kind = Form::Kind::procedure;
                 declaration->explicit_procedure_symbol = true;
-                cursor_ += 2;
+                expect("(");
                 do {
                   declaration->parameters.push_back(parameter_declaration());
                 } while (take(","));
@@ -4113,19 +4126,25 @@ public:
                 if (take("where")) generic_clause(*declaration);
                 if (take("throws")) declaration->throws_types.push_back(parse_type());
                 expect(";");
-                declaration->span.past = tokens_[cursor_ - 1].at.span.past;
                 append(std::move(declaration));
+                forms.back()->span.first = start.at.span.first;
                 return;
               }
-              declaration->owning_handle_symbol = ownership_qualifier("handle");
-              if (declaration->owning_handle_symbol) { expect("own"); expect("handle"); }
-              declaration->result_type = parse_type();
+              if (procedure_contract) {
+                declaration->result_type = callable_type(tokens_[kind]);
+                type_depth(*declaration->result_type, tokens_[kind].at);
+              } else {
+                declaration->owning_handle_symbol = ownership_qualifier("handle");
+                if (declaration->owning_handle_symbol) { expect("own"); expect("handle"); }
+                declaration->result_type = parse_type();
+              }
             }
             const auto owner = take("in") ? ordinary_name().text : std::string{};
             const bool first = declarations.empty();
             declarations.emplace_back(declaration.get(), owner);
             append(std::move(declaration));
-            if (first && explicit_value_symbol) declarations.back().first->span.first = start.at.span.first;
+            if (first)
+              declarations.back().first->span.first = start.at.span.first;
             if (form->exporting && is(",")) fail(peek().at, "export requires a single named symbol declaration");
           } while (take(","));
           if (take("where")) {
