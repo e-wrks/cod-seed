@@ -576,6 +576,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: inconsistent order of inherited types\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 107)
         fputs(": error: a direct place parameter requires writable val var String storage\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 127)
+        fputs(": error: named super requires a strict ancestor of the declaring type\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 120)
         fputs(": error: no successor for this cooperative type-qualified call\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 114)

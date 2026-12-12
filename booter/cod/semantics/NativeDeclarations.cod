@@ -1,5 +1,5 @@
 using "./../graph/ModuleExportStorage.cod" RecordViews;
-using "./NameResolution.cod" { named_member_call_head, find_named_field, local_qualified_method, inherited_method_use, cooperative_method_use, qualified_header };
+using "./NameResolution.cod" { named_member_call_head, find_named_field, local_qualified_method, inherited_method_use, cooperative_method_use, ancestor_method_use, qualified_header };
 using "./../syntax/ParserStorage.cod" { inspect_region_binding, RegionBindingSites, type_list_count, SequenceSyntax { TypeSequence } };
 using "./../graph/ModuleExportStorage.cod" { published_region_schema, interface_product_loan };
 using "./DeclarationTypes.cod" { lookup_imported_member, MemberLookup { MemberLookupReady } };
@@ -12,7 +12,7 @@ using "./../graph/ModuleExports.cod" lexical_record_export;
 using "./../graph/ModuleExportStorage.cod" BackedLayout;
 using "./NameResolution.cod" { is_array_construction, selector_abstraction, source_call_scalar, fresh_policy_binding };
 using "./../syntax/Lexer.cod" source_spelling_is;
-using "./../syntax/ParserStorage.cod" { inspect_managed_construction, forwarding_callable_definition };
+using "./../syntax/ParserStorage.cod" { method_qualifier, inspect_managed_construction, forwarding_callable_definition };
 using "./../graph/ModuleExportStorage.cod" ExportRow;
 using "./NameResolution.cod" TypeAssertionSelection { ConstantNumericAssertion };
 using "./NameResolution.cod" { owned_region_binding, size_member_spelling, sum_constructor_binding, lexical_record_type, named_member_binding, builtin_rune };
@@ -192,6 +192,7 @@ func cyclic_nominal_parent() -> UInt8 { return 106:UInt8; }
 func duplicate_parent() -> UInt8 { return 108:UInt8 }
 func inconsistent_parent_order() -> UInt8 { return 109:UInt8 }
 func missing_successor() -> UInt8 { return 120:UInt8 }
+func invalid_named_ancestor() -> UInt8 { return 127:UInt8 }
 func unsupported_cooperative_call() -> UInt8 { return 126:UInt8 }
 func missing_qualified_method() -> UInt8 { return 113:UInt8 }
 func conflicting_qualified_families() -> UInt8 { return 114:UInt8 }
@@ -709,7 +710,13 @@ func plan_cooperative_calls(nodes:const ExprNodes in N, names:NameBindings in B,
             head <- qualified_header(nodes, revision, used, method);
             site <- cooperative_site(views, head);
             if (site == no_node() && prior == no_node()) return;
-            if (!is_function(nodes, method) || qualified_result(nodes, names, method, revision, used) != builtin_u64()) {
+            # Ordinary checking sees the exact root. Inside the chain
+            # it is the immediately calling body that limits this edge.
+            if (prior != no_node() && is_function(nodes, contexts[prior].method) && !is_function(nodes, method)) {
+                reject_declaration(report, at, procedure_in_function());
+                return
+            };
+            if (qualified_result(nodes, names, method, revision, used) != builtin_u64()) {
                 reject_declaration(report, at, unsupported_cooperative_call());
                 return
             };
@@ -738,7 +745,7 @@ func plan_cooperative_calls(nodes:const ExprNodes in N, names:NameBindings in B,
             } else {
                 contexts[prior].successor <- method;
                 contexts[prior].continuation <- context;
-                # Only the common niladic result and kind use a representative.
+                # Only the common niladic result shape uses a representative.
                 # Each actual call edge is retained for its own activation.
                 if (names[contexts[prior].site].kind == cooperative_method_use()) {
                     names[contexts[prior].site].kind <- callable_binding();
@@ -755,10 +762,10 @@ func plan_cooperative_calls(nodes:const ExprNodes in N, names:NameBindings in B,
 # The defining qualifier of the selected method identifies one position
 # in this start's C3 order. Keep the written qualifier bound to the start.
 func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes in N,
-    names:NameBindings in B, work:const NameWork in W, heads:AbstractHeads in H,
+    names:NameBindings in B, work:NameWork in W, heads:AbstractHeads in H,
     links:const OrderLinks in O, revision:UInt64, used:UInt64, first:UInt64, views:SuppliedViews in V,
     ref var contexts:QualifiedContexts in V, count:UInt64 in V, report:NativeDeclarationResult in R) -> void
-    where {const owner S, const owner N, owner B, const owner W, owner H, const owner O, owner V, owner R} {
+    where {const owner S, const owner N, owner B, owner W, owner H, const owner O, owner V, owner R} {
     ref linearization = make Ancestry(heads.size, no_node());
     val length <- 0:UInt64;
     val depth <- 0:UInt64;
@@ -777,6 +784,20 @@ func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes i
                 _ -> no_node()
             };
             Vacant -> no_node()
+        };
+        if (names[at].kind == ancestor_method_use()) {
+            # Test the declaring type, independent of a later caller's start.
+            # The first link is the declaring type itself.
+            position <- heads[work[at].active].order;
+            work[at].active <- no_node();
+            if (position != no_node()) { (position <- links[position].next):void };
+            while (position != no_node() && links[position].declaration != names[at].declaration) {
+                position <- links[position].next
+            };
+            if (position == no_node()) {
+                reject_declaration(report, at, invalid_named_ancestor());
+                return
+            }
         };
         position <- heads[work[names[at].declaration].active].order;
         if (position == no_node() || spelling >= at) {
@@ -10167,7 +10188,21 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
         shape <- check_type_declaration(nodes, names, selected, work, interfaces, interface_used,
             facts, at, used, revision, checked, report);
         if (report.diagnostic != 0:UInt8) return false;
-        if (names[at].kind == inherited_method_use()) {
+        if (names[at].kind == ancestor_method_use()) {
+            cooperative <- method_qualifier(nodes, used, qualified_header(nodes, revision, used,
+                enclosing_callable(nodes, names, names[at].scope)));
+            if (cooperative >= used || names[cooperative].kind != abstract_type_binding() ||
+                names[cooperative].declaration >= used ||
+                work[names[cooperative].declaration].active >= abstract_count) {
+                reject_declaration(report, at, invalid_named_ancestor());
+                return false
+            };
+            # This target needs the declaring order for the strict ancestor
+            # check and the named order for independent method selection.
+            work[at].active <- work[names[cooperative].declaration].active;
+            (heads[work[at].active].demanded <- true):void
+        };
+        if (names[at].kind == inherited_method_use() || names[at].kind == ancestor_method_use()) {
             index <- work[names[at].declaration].active;
             if (index >= abstract_count) {
                 reject_declaration(report, at, invalid_nominal_parent());

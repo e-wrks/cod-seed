@@ -48,3 +48,20 @@ The hosted caller catches its bounds failure and prints 41. Standalone
 checking currently rejects the import at 6:21 because the scalar signature
 cannot carry that possible bounds failure. Reversing the two calls in
 FailingCharges must preserve both observations.
+
+FreshAlias calls `super(Listed)::minimum()` where Listed names Standard.
+It prints 135, 135, 105, 200. In the first call, starting over at Standard
+skips Peak and adds 5 then 30 to 100. Calling `super::minimum()` in that
+same spot instead gives 235, 135, 105, 200. SelfAlias resolves Listed
+to Handling itself and rejects. Sibling rejects Peak because it is only
+a sibling of Handling in the combined order.
+
+ProcTrace emits a marker on entry to BaseRate (1), Handling (2) and
+Peak (3). The caller prints each charge after the chain returns.
+
+| Starting type | Markers | Charge |
+| --- | --- | --- |
+| BaseRate | 1 | 100 |
+| Handling | 2, 1 | 130 |
+| HolidayParcel | 2, 3, 1 | 230 |
+| PeakWithHandling | 3, 2, 1 | 260 |
