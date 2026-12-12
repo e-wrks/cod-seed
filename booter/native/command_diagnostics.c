@@ -122,6 +122,12 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: lexical record is outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 244)
         fputs(": error: public String method requires a published String type view\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 166)
+        fputs(": error: a knowhow implementation requires an imported knowhow head\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 192)
+        fputs(": error: supply a body for every required knowhow operation and no other operation\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 193)
+        fputs(": error: this method does not satisfy the required knowhow signature\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 245)
         fputs(": error: a lexical record value component requires a fixed-size bits type\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 247)
@@ -482,7 +488,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: native here completion requires a u8 value\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 69)
         fputs(": error: the selected C provider needs a here argument supported by this compiler command\n", stderr);
-    else if (diagnostic->stage == 3 && diagnostic->code == 70)
+    else if ((diagnostic->stage == 3 && diagnostic->code == 70) ||
+             (diagnostic->stage == 4 && diagnostic->code == 16))
         fputs(": error: a function cannot invoke a procedure\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 72)
         fputs(": error: an owner requires an input that selects it\n", stderr);

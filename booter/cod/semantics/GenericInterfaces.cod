@@ -45,10 +45,10 @@ using "./../syntax/ParserStorage.cod" {
     ConstructionSites, inspect_construction, inspect_managed_construction, inspect_managed_array_construction, ConstructionSyntax { BracedConstruction, PositionalConstruction },
     AssignmentSyntax { OtherAssignmentSyntax, PlaceRebind, PlaceTransfer, FieldTransfer, FieldRebind }, NodeLink { NoLink, LinkTo }, AstSlot { Vacant, Occupied },
     ExprPayload { NullLiteral, DiscardedExpression, RaiseValue, LexicalRecordBinding },
-    CallableSites, inspect_callable, SignatureSites, inspect_signature, find_signature_clause, signature_formals,
+    CallableSites, inspect_callable, inspect_source_callable, SignatureSites, inspect_signature, find_signature_clause, signature_formals,
     SequenceSyntax { ModuleSequence, TypeSequence, FormalSequence, BlockSequence, ArgumentSequence, HereReceiverSequence }, BindingSyntax { TypedBinding, BareBinding, InvalidBindingSyntax },
     FormalSyntax { OrdinaryFormal, HereFormalSyntax }, FormalMode { ValueFormal, ReferenceFormal, PointerFormal },
-    CallableSyntax { ModuleCallable, ModuleCallablePromise, KnowhowRequirement },
+    CallableSyntax { ModuleCallable, ModuleCallablePromise, KnowhowRequirement, KnowhowImplementation },
     SignatureSyntax { SignatureHead, TypeSignatureClause, OwnerSignatureClause, ValueResultClause, BorrowedResultClause,
         PointerResultClause, FittedResultClause, ThrowsSignatureClause },
 };
@@ -73,14 +73,14 @@ using "./../syntax/ParserStorage.cod" labelled_yield_formal;
 using "./NameResolution.cod" source_call_scalar;
 using "./../graph/ModuleExportStorage.cod" {
     InterfaceRow, find_interface, enum_type,
-    knowhow_interface, knowhow_operation_interface,
+    knowhow_interface, knowhow_operation_interface, knowhow_implementation_interface,
     ModuleInterfaces, write_payload_row, recipe_entry, generic_product_interface, generic_array_interface, generic_abstract_interface, generic_sum_interface,
     generic_callable_interface, receiver_call_interface, ordinary_here_interface, closed_member_term_interface, published_region_root,
     RecipeExtentPart, RecipeExtentPart { NoExtentPart, ExtentBytes, PrefixBytes, LeftoverBytes },
     RecipeResultMode { ValueRecipe, ReferenceRecipe, PointerRecipe, FittedRecipe },
     GenericMethodExit { UnprovedMethodBody, EmptyMethodBody, NullMethodResult, FieldOperationsBody },
     FamilyMembership { PromiseOnly }, InterfaceCallableKind { CheckedFunction, CheckedProcedure },
-    InterfacePayload { KnowhowHead, RequiredFamily, KnowhowSignature, NoInterfacePayload, GenericProduct, ProductSpecialization, GenericArray, GenericAbstract, GenericSum, RecipeSumArm, GenericCallable,
+    InterfacePayload { KnowhowImplementationHead, FulfilledFamily, KnowhowHead, RequiredFamily, KnowhowSignature, NoInterfacePayload, GenericProduct, ProductSpecialization, GenericArray, GenericAbstract, GenericSum, RecipeSumArm, GenericCallable,
         ReceiverCallMethod, RecipeReceiver, RecipeReceiverInvoke, RecipeReceiverInvokeField, RecipeReceiverPackedArguments,
         RecipeActionType, RecipeActionSlot, RecipeActionPack, RecipeActionException, RecipeActionSymbol,
         RecipeActionEffectParameter, CallablePromise, ClosedMemberTerm, RecipeParameter, RecipeOwner, RecipeUpperBound,
@@ -3117,6 +3117,188 @@ func append_callable_signature(nodes:const ExprNodes in N, names:const NameBindi
     return no_node()
 }
 
+# The actuals and the substituted signature use the existing type terms.
+# This first concrete profile admits one nominal or builtin row per type.
+func same_concrete_term(required:const ModuleInterfaces in R, a:UInt64, actual:const ModuleInterfaces in A,
+    b:UInt64) -> bool where {const owner R, const owner A} {
+    return case required[a:InterfaceRow].payload of {
+        RecipeBuiltin { val kind <-, val mode <-, } -> case actual[b:InterfaceRow].payload of {
+            RecipeBuiltin { val selected <- kind, val written <- mode, } -> selected == kind && mode == written;
+            _ -> false
+        };
+        RecipeNominal { val defining_module <-, val declaration <-, val mode <-, } ->
+            case actual[b:InterfaceRow].payload of {
+                RecipeNominal { val origin <- defining_module, val target <- declaration, val written <- mode, } ->
+                    origin == defining_module && target == declaration && mode == written;
+                _ -> false
+            };
+        _ -> false
+    }
+}
+
+func matches_term(required:const ModuleInterfaces in R, parameters:UInt64, count:UInt64, at:UInt64,
+    actual:const ModuleInterfaces in A, arguments:UInt64, term:UInt64) -> bool where {const owner R, const owner A} {
+    case required[at:InterfaceRow].payload of {
+        RecipeTypeParameter { val binder <-, val mode <-, } -> {
+            if (mode != 0:UInt8) return false;
+            for (index in 0:UInt64 .. count) {
+                if (required[(parameters + index):InterfaceRow].declaration == binder)
+                    return same_concrete_term(actual, arguments + index, actual, term)
+            };
+            return false
+        };
+        _ -> { return same_concrete_term(required, at, actual, term) }
+    }
+}
+
+func signature_role(rows:const ModuleInterfaces in I, at:UInt64) -> UInt64 where {const owner I} {
+    return case rows[at:InterfaceRow].payload of {
+        RecipeResult { val owner_role <-, } -> owner_role;
+        RecipeFormal { val owner_role <-, } -> owner_role;
+        _ -> no_node()
+    }
+}
+
+func owner_access(rows:const ModuleInterfaces in I, start:UInt64, end:UInt64, role:UInt64) -> UInt8 where {const owner I} {
+    for (at in start .. end) {
+        if (rows[at:InterfaceRow].declaration == role) return case rows[at:InterfaceRow].payload of {
+            RecipeOwner { val readonly <-, } -> if (readonly) { 1:UInt8 } else { 2:UInt8 };
+            _ -> 0:UInt8
+        }
+    };
+    return 0:UInt8
+}
+
+# Compare role equality among corresponding occurrences within each
+# signature. Owner spelling and declaration order are immaterial.
+func matches_role(required:const ModuleInterfaces in R, start:UInt64, actual:const ModuleInterfaces in A,
+    written:UInt64, owners_past:UInt64, position:UInt64) -> bool where {const owner R, const owner A} {
+    val left <- signature_role(required, start + position);
+    val right <- signature_role(actual, written + position);
+    if (left == no_node() || right == no_node()) return left == right;
+    val access <- owner_access(required, start + 2:UInt64, start + owners_past, left);
+    if (access == 0:UInt8 || access != owner_access(actual, written + 2:UInt64, written + owners_past, right))
+        return false;
+    val earlier <- 0:UInt64;
+    while (earlier < position) {
+        if ((signature_role(required, start + earlier) == left) !=
+            (signature_role(actual, written + earlier) == right)) return false;
+        earlier <- if (earlier == 0:UInt64) { owners_past } else { earlier + 2:UInt64 }
+    };
+    return true
+}
+
+func matches_parameter(required:const ModuleInterfaces in R, at:UInt64, actual:const ModuleInterfaces in A,
+    written:UInt64) -> bool where {const owner R, const owner A} {
+    return case required[at:InterfaceRow].payload of {
+        RecipeResult { val mode <-, val readonly <-, } -> case actual[written:InterfaceRow].payload of {
+            RecipeResult { val shape <- mode, val access <- readonly, } -> mode == shape && readonly == access;
+            _ -> false
+        };
+        RecipeFormal { val mode <-, val readonly <-, val fixed <-, val raw_target <-, } ->
+            case actual[written:InterfaceRow].payload of {
+                RecipeFormal { val shape <- mode, val access <- readonly, val stable <- fixed, val raw <- raw_target, } ->
+                    mode == shape && readonly == access && fixed == stable && raw_target == raw;
+                _ -> false
+            };
+        _ -> false
+    }
+}
+
+func matches_operation(required:const ModuleInterfaces in R, parameters:UInt64, count:UInt64, signature:InterfaceRow,
+    actual:const ModuleInterfaces in A, arguments:UInt64, written:UInt64, past:UInt64) -> bool
+    where {const owner R, const owner A} {
+    val start <- signature:UInt64 + 1:UInt64;
+    val size <- required[signature].entry_count;
+    if (size < 2:UInt64 || size != past - written) return false;
+    val owners_past <- 2:UInt64;
+    while (owners_past < size && (case required[(start + owners_past):InterfaceRow].payload of {
+        RecipeOwner -> true; _ -> false
+    })) {
+        if (!(case actual[(written + owners_past):InterfaceRow].payload of { RecipeOwner -> true; _ -> false }))
+            return false;
+        owners_past <- owners_past + 1:UInt64
+    };
+    val position <- 0:UInt64;
+    while (position < size) {
+        if (size - position < 2:UInt64 ||
+            !matches_parameter(required, start + position, actual, written + position) ||
+            !matches_term(required, parameters, count, start + position + 1:UInt64,
+                actual, arguments, written + position + 1:UInt64) ||
+            !matches_role(required, start, actual, written, owners_past, position)) return false;
+        position <- if (position == 0:UInt64) { owners_past } else { position + 2:UInt64 }
+    };
+    return true
+}
+
+func append_fulfilled_family(actual:ModuleInterfaces in I, writer:RecipeWriter in W, method:UInt64,
+    operation:UInt64) -> bool where {owner I, owner W} {
+    return append_recipe(actual, writer, method, 0:UInt64, 0:UInt64, make FulfilledFamily { operation <- operation })
+}
+
+func stage_fulfillment(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
+    work:const NameWork in L, required:const ModuleInterfaces in G, actual:ModuleInterfaces in I,
+    writer:RecipeWriter in W, site:UInt64, report:NativeDeclarationResult in R) -> bool
+    where {const owner N, const owner B, const owner E, const owner L, const owner G, owner I, owner W, owner R} {
+    ref block = make KnowhowSites { application <- no_node(); constraints <- no_node(); operations <- no_node() };
+    ref head = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref method = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    ref syntax = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    val definition <- work[site].imported_interface;
+    val item <- no_node();
+    if (definition:UInt64 >= writer.published ||
+        !inspect_knowhow(nodes, writer.revision, writer.used, site, block) ||
+        !inspect_type_application(nodes, writer.revision, site, block.application, head) ||
+        !first_sequence_entry(nodes, writer.revision, site, head.arguments, TypeSequence, item)) return false;
+    val start <- writer.next;
+    val args <- start + 1:UInt64;
+    val count <- type_list_count(nodes, head.arguments);
+    if (!append_recipe(actual, writer, site, 0:UInt64, 0:UInt64, make NoInterfacePayload {})) return false;
+    while (item != no_node()) {
+        if (inspect_sequence_entry(nodes, writer.revision, site, item, entry) != TypeSequence ||
+            !append_type_recipe(nodes, names, selected, work, actual, writer, entry.item)) return false;
+        item <- work[item].next
+    };
+    if (writer.next - args != count ||
+        !first_sequence_entry(nodes, writer.revision, site, block.operations, ModuleSequence, item)) return false;
+    val contract <- no_node():InterfaceRow;
+    val signature <- no_node();
+    val mark <- no_node();
+    while (item != no_node()) {
+        if (inspect_sequence_entry(nodes, writer.revision, site, item, entry) != ModuleSequence ||
+            names[entry.item].scope != site || names[entry.item].kind != callable_binding() ||
+            inspect_source_callable(nodes, writer.revision, site, entry.item, method) != KnowhowImplementation ||
+            !find_signature_clause(nodes, writer.revision, site, method.signature, SignatureHead, signature) ||
+            inspect_signature(nodes, writer.revision, site, signature, syntax) != SignatureHead) return false;
+        contract <- work[entry.item].imported_interface;
+        if (contract:UInt64 >= writer.published) return false;
+        # Scratch rows are replaced by the association. The local body
+        # retains its ordinary ABI, separate from the required family.
+        mark <- writer.next;
+        if (append_callable_signature(nodes, names, selected, work, actual, writer, entry.item,
+                signature, false, no_node()) != 0:UInt64 ||
+            !append_members(nodes, names, selected, work, actual, writer, syntax.parameter_tail, false, false) ||
+            (required[contract].callable_kind == CheckedFunction && !method.function_form) ||
+            !matches_operation(required, definition:UInt64 + 1:UInt64, count, contract,
+                actual, args, mark, writer.next)) {
+            report.diagnostic <- 193:UInt8;
+            report.node <- syntax.name;
+            return false
+        };
+        writer.next <- mark;
+        if (!append_fulfilled_family(actual, writer, entry.item, required[contract].declaration)) return false;
+        item <- work[item].next
+    };
+    write_payload_row(actual, start, writer.module, site, knowhow_implementation_interface(), writer.next - args,
+        0:UInt64, 0:UInt64, make KnowhowImplementationHead {
+            origin <- required[definition].defining_module; head <- required[definition].declaration; arguments <- count
+        });
+    return true
+}
+
 func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
     work:const NameWork in L,
     imported:const ModuleInterfaces in G, spellings:const SourceBytes in G, interfaces:ModuleInterfaces in I, writer:RecipeWriter in W, site:UInt64) -> bool
@@ -3297,8 +3479,12 @@ export func stage_generic_interfaces(source:const SourceBytes in S, nodes:const 
             }
         } else { if (kind == generic_array_binding() && names[site].declaration == site) {
             stage_array_recipe(nodes, names, selected, work, interfaces, writer, site)
-        } else { if (kind == knowhow_binding() && family == site) {
-            stage_knowhow_head(nodes, names, selected, work, interfaces, writer, site)
+        } else { if (kind == knowhow_binding()) {
+            if (family == site) {
+                stage_knowhow_head(nodes, names, selected, work, interfaces, writer, site)
+            } else { if (work[site].imported_interface != (no_node():InterfaceRow)) {
+                stage_fulfillment(nodes, names, selected, work, imported, interfaces, writer, site, report)
+            } else { true } }
         } else { if (kind == knowhow_operation_binding() && family < used && names[family].kind == knowhow_binding() &&
             inspect_callable(nodes, revision, used, site, declaration) == KnowhowRequirement) {
             stage_callable_recipe(source, nodes, names, selected, work, imported, spellings, interfaces, writer, site)
@@ -3334,7 +3520,7 @@ export func stage_generic_interfaces(source:const SourceBytes in S, nodes:const 
             }
         } } } } } } } } };
         if (!ready) {
-            if (writer.exhausted) return no_node();
+            if (writer.exhausted || report.diagnostic != 0:UInt8) return no_node();
             if (kind == generic_method_binding() && names[site].object_body_deferred) {
                 (writer.next <- first):void
             } else {

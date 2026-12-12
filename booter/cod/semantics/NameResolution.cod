@@ -1,5 +1,9 @@
 using "./../syntax/ParserStorage.cod" { inspect_knowhow, KnowhowSites, is_here_formal };
-using "./../syntax/ParserStorage.cod" CallableSyntax { KnowhowRequirement };
+using "./../syntax/ParserStorage.cod" CallableSyntax { KnowhowRequirement, KnowhowImplementation };
+using "./../syntax/ParserStorage.cod" inspect_source_callable;
+using "./../graph/ModuleExports.cod" { knowhow_export, knowhow_operation_export };
+using "./../graph/ModuleExportStorage.cod" { knowhow_interface, knowhow_operation_interface,
+    InterfacePayload { KnowhowHead, KnowhowSignature, RequiredFamily } };
 using "./../syntax/ParserStorage.cod" ExprPayload { AppliedType };
 using "./../syntax/ParserStorage.cod" {
     ReceiverSignatureSites, inspect_receiver_signature, ActionSlotSites, inspect_action_slot,
@@ -6083,11 +6087,156 @@ func register_product_head(source:const SourceBytes in S, nodes:const ExprNodes 
     }
 }
 
+func required_operation(source:const SourceBytes in S, nodes:const ExprNodes in N, spellings:const SourceBytes in I,
+    interfaces:const ModuleInterfaces in I, first:UInt64, past:UInt64, name:UInt64) -> UInt64
+    where {const owner S, const owner N, const owner I} {
+    val start <- spelling_start(nodes, name);
+    val end <- spelling_end(source, nodes, name);
+    for (index in first .. past) {
+        if (!(case interfaces[index:InterfaceRow].payload of { RequiredFamily -> true; _ -> false })) return no_node();
+        if (same_resource_name(source, start, end, spellings, interfaces[index:InterfaceRow].name_first, interfaces[index:InterfaceRow].name_past))
+            return interfaces[index:InterfaceRow].declaration
+    };
+    return no_node()
+}
+
+func selected_operation(selections:const CheckedSelections in C, selected_used:UInt64, row:UInt64, revision:UInt64,
+    origin:UInt64, required:UInt64) -> bool where {const owner C} {
+    if (row >= selected_used) return false;
+    return case selections[row] of {
+        SelectedResource { val rev <- revision, val mode <-, val kind <- export_kind,
+            val defining_module <-, val identity <-, } ->
+            rev == revision && mode != ReexportResource && kind == knowhow_operation_export() &&
+            defining_module == origin && identity == required;
+        _ -> false
+    }
+}
+
+func admit_fulfillment(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
+    work:NameWork in W, state:NameState in R, selected:const SelectedExports in E, spellings:const SourceBytes in I,
+    interfaces:const ModuleInterfaces in I, published:UInt64, site:UInt64,
+    selections:const CheckedSelections in C, selected_used:UInt64,
+    head:const TypeApplicationSites in H, item_first:UInt64) -> void
+    where {const owner S, const owner N, owner B, owner W, owner R, const owner E, const owner I, const owner C, const owner H} {
+    val revision <- state.syntax_revision;
+    val used <- state.syntax_used;
+    val selection <- bindings[head.name].declaration;
+    val resource <- if (selection == head.name) { (work[head.name].module_selection) }
+        else { (selected[selection:AstRow].checked_resource) };
+    val origin <- 0:UInt64;
+    val identity <- no_node();
+    if (resource < selected_used) {
+        case selections[resource] of {
+            SelectedResource { val rev <- revision, val mode <-, val kind <- export_kind,
+                val defining_module <-, val target <- identity, } |
+                rev == revision && mode == ImportResource && kind == knowhow_export() -> {
+                    origin <- defining_module;
+                    (identity <- target):void
+                };
+            _ -> {}
+        }
+    };
+    if (origin == 0:UInt64 || identity == no_node()) {
+        reject_name(state, head.name, 166:UInt8);
+        return
+    };
+    val header <- find_interface(interfaces, published, origin, identity);
+    if (header:UInt64 >= published || interfaces[header].interface_kind != knowhow_interface()) {
+        reject_name(state, head.name, unproved_module_binding());
+        return
+    };
+    val parameters <- case interfaces[header].payload of { KnowhowHead { val parameters <-, } -> parameters; _ -> no_node() };
+    if (parameters != type_list_count(nodes, head.arguments)) {
+        reject_name(state, head.name, wrong_type_argument_count());
+        return
+    };
+    val past <- header:UInt64 + 1:UInt64 + interfaces[header].entry_count;
+    val first <- header:UInt64 + 1:UInt64 + parameters;
+    if (first > past || past > published) { reject_name(state, head.name, unproved_module_binding()); return };
+    remember(bindings, site, selection, knowhow_binding());
+    work[site].imported_interface <- header;
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    ref earlier = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    val item <- item_first;
+    val count <- 0:UInt64;
+    val prior <- no_node();
+    val name <- no_node();
+    val required <- no_node();
+    val contract <- no_node():InterfaceRow;
+    val target <- no_node();
+    val previous <- no_node();
+    while (item != no_node()) {
+        if (inspect_sequence_entry(nodes, revision, site, item, entry) != ModuleSequence ||
+            inspect_source_callable(nodes, revision, site, entry.item, callable) != KnowhowImplementation) {
+            reject_name(state, item, 192:UInt8);
+            return
+        };
+        name <- signature_name(nodes, revision, site, callable.signature);
+        if (name >= site) { reject_name(state, entry.item, invalid_module_tree()); return };
+        required <- required_operation(source, nodes, spellings, interfaces, first, past, name);
+        if (required == no_node()) { reject_name(state, name, 192:UInt8); return };
+        contract <- find_interface(interfaces, published, origin, required);
+        if (contract:UInt64 >= published || interfaces[contract].interface_kind != knowhow_operation_interface() ||
+            !(case interfaces[contract].payload of { KnowhowSignature { val head <-, } -> head == identity; _ -> false })) {
+            reject_name(state, name, unproved_module_binding());
+            return
+        };
+        # The first block introduces the original free family. Each local
+        # method has its own body identity, including in subsequent blocks.
+        prior <- lookup(source, nodes, work, name, 0:UInt64, state.used);
+        if (prior == no_node()) {
+            if (work[name].module_selection == no_node()) {
+                declare_module_name(source, nodes, bindings, work, state, name, entry.item, knowhow_operation_binding());
+                if (state.diagnostic != 0:UInt8) return
+            } else {
+                if (!selected_operation(selections, selected_used, work[name].module_selection, revision, origin, required) ||
+                    !select_on_lexical_miss(bindings, work, state, name, SelectedPublication:ModuleNameUse, false)) {
+                    reject_name(state, name, unproved_module_binding());
+                    return
+                }
+            }
+        } else {
+            target <- bindings[prior].declaration;
+            if (target >= used || !((bindings[prior].kind == knowhow_operation_binding() &&
+                    work[target].imported_interface == contract) ||
+                (bindings[prior].kind == ordinary_selection() &&
+                    selected_operation(selections, selected_used, selected[target:AstRow].checked_resource,
+                        revision, origin, required)))) {
+                reject_name(state, name, unproved_module_binding());
+                return
+            };
+            remember(bindings, name, target, bindings[prior].kind)
+        };
+        # One required identity may occur only once within this block.
+        previous <- item_first;
+        while (previous != item) {
+            if (inspect_sequence_entry(nodes, revision, site, previous, earlier) != ModuleSequence ||
+                work[earlier.item].imported_interface == contract) {
+                reject_name(state, name, duplicate_binding());
+                return
+            };
+            previous <- work[previous].next
+        };
+        remember(bindings, entry.item, entry.item, callable_binding());
+        bindings[entry.item].scope <- site;
+        work[entry.item].module_kind <- knowhow_operation_export();
+        work[entry.item].imported_interface <- contract;
+        work[entry.item].imported_type_module <- origin;
+        work[entry.item].imported_type_identity <- required;
+        count <- count + 1:UInt64;
+        item <- work[item].next
+    };
+    if (count != past - first) { reject_name(state, head.name, 192:UInt8) }
+}
+
 # Only block sites use this chain. Complete the module namespace first so
 # a later written selection cannot turn a fulfillment into a fresh family.
 func register_knowhow(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
-    work:NameWork in W, state:NameState in R, site:UInt64) -> void
-    where {const owner S, const owner N, owner B, owner W, owner R} {
+    work:NameWork in W, state:NameState in R, site:UInt64, selected:const SelectedExports in E,
+    spellings:const SourceBytes in I, interfaces:const ModuleInterfaces in I, published:UInt64,
+    selections:const CheckedSelections in C, selected_used:UInt64) -> void
+    where {const owner S, const owner N, owner B, owner W, owner R, const owner E, const owner I, const owner C} {
     ref block = make KnowhowSites { application <- no_node(); constraints <- no_node(); operations <- no_node() };
     ref head = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
     val revision <- state.syntax_revision;
@@ -6100,15 +6249,24 @@ func register_knowhow(source:const SourceBytes in S, nodes:const ExprNodes in N,
         return
     };
     val prior <- lookup(source, nodes, work, head.name, 0:UInt64, state.used);
-    if (prior != no_node() || builtin_type_name(source, nodes, head.name) != 0:UInt8 ||
-        block.constraints != block.application) {
+    if (block.constraints != block.application) { reject_name(state, head.name, unsupported_module_declaration()); return };
+    remember(bindings, block.application, site, knowhow_binding());
+    if (prior != no_node() && bindings[prior].kind == ordinary_selection()) {
+        remember(bindings, head.name, bindings[prior].declaration, ordinary_selection())
+    };
+    if ((prior != no_node() && bindings[prior].kind == ordinary_selection()) ||
+        (prior == no_node() && select_on_lexical_miss(bindings, work, state, head.name, SelectedPublication:ModuleNameUse, false))) {
+        admit_fulfillment(source, nodes, bindings, work, state, selected, spellings, interfaces, published,
+            site, selections, selected_used, head, item);
+        return
+    };
+    if (prior != no_node() || builtin_type_name(source, nodes, head.name) != 0:UInt8) {
         reject_name(state, head.name, unsupported_module_declaration());
         return
     };
     declare_module_name(source, nodes, bindings, work, state, head.name, site, knowhow_binding());
     if (state.diagnostic != 0:UInt8) return;
     remember(bindings, site, site, knowhow_binding());
-    remember(bindings, block.application, site, knowhow_binding());
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
     ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
     val name <- no_node();
@@ -6132,8 +6290,9 @@ func register_knowhow(source:const SourceBytes in S, nodes:const ExprNodes in N,
 
 func register_module(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
                      selected:const SelectedExports in E, work:NameWork in W, state:NameState in R,
-                     first:UInt64) -> void
-    where {const owner S, const owner N, owner B, const owner E, owner W, owner R} {
+                     first:UInt64, spellings:const SourceBytes in I, interfaces:const ModuleInterfaces in I, published:UInt64,
+    selections:const CheckedSelections in C, selected_used:UInt64) -> void
+    where {const owner S, const owner N, owner B, const owner E, owner W, owner R, const owner I, const owner C} {
     val blocks <- no_node();
     val last_block <- no_node();
     ref block = make KnowhowSites { application <- no_node(); constraints <- no_node(); operations <- no_node() };
@@ -6200,7 +6359,7 @@ func register_module(source:const SourceBytes in S, nodes:const ExprNodes in N, 
         item <- work[item].next;
     };
     while (blocks != no_node() && state.diagnostic == 0:UInt8) {
-        register_knowhow(source, nodes, bindings, work, state, blocks);
+        register_knowhow(source, nodes, bindings, work, state, blocks, selected, spellings, interfaces, published, selections, selected_used);
         blocks <- work[blocks].next
     };
 }
@@ -9289,7 +9448,7 @@ func resolve_procedure_symbol_signature(source:const SourceBytes in S, nodes:con
     reject_name(state, tail, invalid_module_tree());
 }
 
-func resolve_knowhow_requirements(source:const SourceBytes in S, nodes:const ExprNodes in N,
+func resolve_knowhow_operations(source:const SourceBytes in S, nodes:const ExprNodes in N,
     bindings:NameBindings in B, work:NameWork in W, state:NameState in R, site:UInt64) -> void
     where {const owner S, const owner N, owner B, owner W, owner R} {
     ref block = make KnowhowSites { application <- no_node(); constraints <- no_node(); operations <- no_node() };
@@ -9305,7 +9464,25 @@ func resolve_knowhow_requirements(source:const SourceBytes in S, nodes:const Exp
     };
     val enclosing <- state.scope_node;
     val first <- state.first;
-    if (!bind_generic_parameters(source, nodes, bindings, work, state, site, head.arguments)) return;
+    if (bindings[site].declaration == site) {
+        if (!bind_generic_parameters(source, nodes, bindings, work, state, site, head.arguments)) return
+    } else {
+        val argument <- no_node();
+        if (!first_sequence_entry(nodes, revision, site, head.arguments, TypeSequence, argument)) {
+            reject_name(state, site, invalid_module_tree());
+            return
+        };
+        while (argument != no_node()) {
+            if (inspect_sequence_entry(nodes, revision, site, argument, entry) != TypeSequence ||
+                name_syntax(nodes, site, entry.item) != OrdinaryName || written_specialization_mode(nodes, argument)) {
+                reject_name(state, argument, unsupported_generic_type());
+                return
+            };
+            resolve_type_name(source, nodes, bindings, work, state, entry.item);
+            if (state.diagnostic != 0:UInt8) return;
+            argument <- work[argument].next
+        }
+    };
     # Keep head type binders live across signatures. Formal and owner names
     # have a separate scope for each free operation.
     val parameters <- state.used;
@@ -9329,7 +9506,7 @@ func resolve_module_form(source:const SourceBytes in S, nodes:const ExprNodes in
     where {const owner S, const owner N, owner B, owner W, owner R} {
     if (is_compiler_directive(nodes, state.syntax_used, form)) return;
     if (bindings[form].kind == knowhow_binding()) {
-        if (definitions) { resolve_knowhow_requirements(source, nodes, bindings, work, state, form) };
+        if (definitions) { resolve_knowhow_operations(source, nodes, bindings, work, state, form) };
         return
     };
     ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false; };
@@ -9716,7 +9893,7 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
         failed_node <- no_node(); enclosing_defer <- no_node();
     };
 
-    register_module(source, nodes, bindings, selected, work, state, first);
+    register_module(source, nodes, bindings, selected, work, state, first, spellings, interfaces, published, selections, selected_used);
     if (state.diagnostic == 0:UInt8) {
         register_callables(source, nodes, bindings, selected, selections, selected_used, work, state, interfaces, published,
             first, declarations_only)
