@@ -65,3 +65,10 @@ Peak (3). The caller prints each charge after the chain returns.
 | Handling | 2, 1 | 130 |
 | HolidayParcel | 2, 3, 1 | 230 |
 | PeakWithHandling | 3, 2, 1 | 260 |
+
+Widening and Incomparable exercise the ordinary overload selector used for
+explicit arguments. Widening prints 1 and 2 once in order, then 455 after
+widening the second argument. A small UInt64 stays wide and gives 362.
+When both unary signatures need widening, UInt32 wins for a UInt8 input
+(385). A UInt64 input selects UInt64 (102). Incomparable rejects the pair
+because each mixed signature is more specific on only one argument.
