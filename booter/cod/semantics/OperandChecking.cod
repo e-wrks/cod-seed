@@ -1653,8 +1653,9 @@ func prepare_product_layout(nodes:const ExprNodes in N, names:const NameBindings
 }
 
 func prepare_lexical_record_layout(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
-    views:const SuppliedViews in V, facts:OperandFacts in F, record:UInt64, used:UInt64, revision:UInt64, tail:UInt64) -> void
-    where {const owner N, const owner B, const owner L, const owner V, owner F} {
+    views:const SuppliedViews in V, facts:OperandFacts in F, record:UInt64, used:UInt64, revision:UInt64, tail:UInt64,
+    source_only:bool, report:OperandCheckResult in R) -> void
+    where {const owner N, const owner B, const owner L, const owner V, owner F, owner R} {
     ref field = make UInt64 { no_node() };
     if (!first_sequence_entry(nodes, revision, used, tail, FormalSequence, field)) return;
     ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ExplicitValueFormal };
@@ -1663,23 +1664,47 @@ func prepare_lexical_record_layout(nodes:const ExprNodes in N, names:const NameB
     };
     val words <- 0:UInt64;
     val kind <- 0:UInt8;
+    val incomplete <- no_node();
+    val intrinsic <- false;
+    val loan <- false;
     for (unused in 0:UInt64 .. used) {
         if (field == no_node()) {
-            facts[record].product_words <- words;
+            if (incomplete == no_node()) { (facts[record].product_words <- words):void }
+            else { if (intrinsic) {
+                report.diagnostic <- unsupported_lexical_record_layout();
+                (report.node <- incomplete):void
+            } };
             return
         };
         if (inspect_formal(nodes, revision, used, field, formal) != OrdinaryFormal ||
             inspect_binding(nodes, revision, used, formal.binding, binding) != TypedBinding) return;
         kind <- names[binding.target_type].kind;
+        loan <- formal.mode == ReferenceFormal && binding.readonly &&
+            formal_binding_is_fixed(nodes, revision, used, field);
+        if (intrinsic_array_application(names, binding.target_type)) {
+            # Preserve the checked array member independently of the
+            # lexical component's offset and owner parameter.
+            intrinsic <- true;
+            if (!loan || binding.owner_name >= used ||
+                check_named_array_formal(facts, views, field, binding.target_type,
+                    names[binding.owner_name].declaration, 1:UInt8, source_only) != 0:UInt8 ||
+                !facts[field].array_intrinsic || facts[field].array_scalar != scalar_rune() ||
+                facts[field].array_index_backing != builtin_u32() ||
+                facts[field].array_index_identity != no_node() || facts[field].array_index_module != 0:UInt64) {
+                report.diagnostic <- unsupported_lexical_record_layout();
+                report.node <- field;
+                return
+            };
+            (facts[field].array_slot <- no_node()):void
+        };
         facts[field].word_offset <- words;
         if (formal.mode == ExplicitValueFormal && declared_scalar(kind) != 0:UInt8) {
             (words <- words + 1:UInt64):void
         } else {
-            if (formal.mode != ReferenceFormal || !binding.readonly ||
-                !formal_binding_is_fixed(nodes, revision, used, field) ||
-                (kind != builtin_string() && kind != builtin_c_string() &&
-                 !(case views[field] of { ArraySlotFormal -> true; _ -> false }))) return;
-            (words <- words + 2:UInt64):void
+            if (loan && (kind == builtin_string() || kind == builtin_c_string() || facts[field].array_intrinsic ||
+                (field < views.size && (case views[field] of { ArraySlotFormal -> true; _ -> false })))) {
+                (words <- words + 2:UInt64):void
+            } else { if (incomplete == no_node()) { (incomplete <- field):void } }
         };
         field <- links[field].next
     }
@@ -1711,14 +1736,17 @@ func append_lexical_component(nodes:const ExprNodes in N, names:const NameBindin
         type_list_count(nodes, names[marker].declaration)
     } else { no_node() };
     ref type = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
-    if (parameter == no_node() && !describe_type(nodes, names, selected, marker, module, revision, used, type)) {
+    if (facts[field].array_intrinsic) {
+        type.kind <- array_type();
+        (type.identity <- intrinsic_array_declaration()):void
+    } else { if (parameter == no_node() && !describe_type(nodes, names, selected, marker, module, revision, used, type)) {
         val selection <- names[marker].declaration;
         if (names[marker].kind != array_type() &&
             !(names[marker].kind == ordinary_selection() && selected[selection:AstRow].kind == array_export())) return false;
         type.kind <- array_type();
         type.defining_module <- type_module(names, selected, marker, module);
         (type.identity <- type_identity(names, selected, marker)):void
-    };
+    } };
     write_payload_row(rows, row, module, field, 0:UInt8, 0:UInt64,
         syntax_first(nodes, used, binding.name), syntax_past(nodes, used, binding.name), make LexicalRecordComponent {
             owner_position <- role; type_position <- parameter; fixed <- formal_binding_is_fixed(nodes, revision, used, field)
@@ -1728,6 +1756,10 @@ func append_lexical_component(nodes:const ExprNodes in N, names:const NameBindin
     rows[row:InterfaceRow].value_kind <- type.kind;
     rows[row:InterfaceRow].type_module <- type.defining_module;
     rows[row:InterfaceRow].type_identity <- type.identity;
+    if (facts[field].array_intrinsic) {
+        rows[row:InterfaceRow].element_kind <- facts[field].array_scalar;
+        (rows[row:InterfaceRow].array_index_kind <- facts[field].array_index_backing):void
+    };
     rows[row:InterfaceRow].object_offset <- facts[field].word_offset;
     return true
 }
@@ -2906,6 +2938,23 @@ func check_named_backed_receiver(nodes:const ExprNodes in N, names:const NameBin
     return 0:UInt8
 }
 
+# A local free factory can deliver a cursor under its single array loan.
+# The result role must be exactly the one proved by argument binding.
+func view_factory_owner(nodes:const ExprNodes in N, names:const NameBindings in B,
+    facts:const OperandFacts in F, formal:UInt64, annotation:UInt64, used:UInt64, revision:UInt64)
+    -> UInt64 where {const owner N, const owner B, const owner F} {
+    ref application = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    if (formal >= used || inspect_sequence_entry(nodes, revision, used, formal, entry) != FormalSequence ||
+        entry.previous != no_node() || facts[formal].kind != source_array_loan() ||
+        !facts[formal].array_intrinsic || facts[formal].target_readonly == 0:UInt8 ||
+        !inspect_type_application(nodes, revision, used, annotation, application) ||
+        inspect_sequence_entry(nodes, revision, used, application.arguments, entry) != TypeSequence ||
+        entry.previous != no_node() || names[entry.item].kind != owner_binding() ||
+        names[entry.item].declaration != facts[formal].owner) return no_node();
+    return facts[formal].owner
+}
+
 func check_signature(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
                      facts:OperandFacts in F, views:const SuppliedViews in H,
                      selected:const SelectedExports in E, cases:const ConstructorCaseFacts in P,
@@ -3002,6 +3051,18 @@ func check_signature(nodes:const ExprNodes in N, names:const NameBindings in B, 
             facts[first].owner == facts[definition].owner && storage_locator_operand(facts, first)) {
             mark_storage_locator_operand(facts, definition)
         }
+    };
+    if (report.diagnostic == 0:UInt8 && facts[definition].kind == lexical_record_result() &&
+        names[definition].kind == callable_binding()) {
+        val annotation <- facts[definition].selection;
+        val cursor_owner <- view_factory_owner(nodes, names, facts, sites.parameter_tail, annotation, used, revision);
+        if (!source_only && (cursor_owner == no_node() || !module_callable || names[definition].declaration != definition ||
+            links[definition].next_method != no_node() || links[definition].active != no_node())) {
+            report.node <- annotation;
+            report.diagnostic <- unsupported_lexical_record_layout();
+            return
+        };
+        (facts[definition].owner <- cursor_owner):void
     };
     if (report.diagnostic == 0:UInt8 && facts[definition].kind == function_value_result() &&
         (!module_callable || callable.body == no_node() || names[definition].declaration != definition ||
@@ -6246,7 +6307,12 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
             (actual <- argument):void
         };
         if (kind == source_array_loan()) {
-            if (!same_operand_type(facts, actual, formal)) return wrong_operand_type()
+            if (!same_operand_type(facts, actual, formal)) return wrong_operand_type();
+            if (definition < used && facts[definition].kind == lexical_record_result()) {
+                if (facts[actual].target_presence != present_target() || facts[actual].reservation != no_node())
+                    return unproved_nonnull_borrow();
+                if (array_payload_readiness(facts, actual) != (ReadyPayload:PayloadReadiness)) return raw_place_use_required()
+            }
         } else {
             if (facts[actual].kind != kind || facts[actual].identity != facts[formal].identity ||
                 facts[actual].identity_module != facts[formal].identity_module ||
@@ -9689,6 +9755,10 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
                 return 0:UInt8
             };
             if (!pending) { copy_fact(facts, at, definition) };
+            if (facts[definition].kind == lexical_record_result()) {
+                if (result_owner >= used || owners[result_owner].call_site != at) return unproved_owner();
+                (facts[at].owner <- owners[result_owner].actual_owner):void
+            };
             if (borrowed_reception(facts[definition].reception) && result_owner != static_text_owner()) {
                 if (caller_owned_aggregate_result(facts, definition)) {
                     diagnostic <- bind_caller_result_owner(nodes, names, facts, at);
@@ -16849,7 +16919,8 @@ func check_lexical_record_field(source:const SourceBytes in S, nodes:const ExprN
     val selected_type <- facts[receiver].selection;
     val result <- if (facts[selected_type].kind == lexical_record_result()) { selected_type } else { no_node() };
     val annotation <- if (result == no_node()) { selected_type } else { (facts[result].selection) };
-    val array_component <- case views[component] of { ArraySlotFormal -> true; _ -> false };
+    val array_component <- facts[component].array_intrinsic ||
+        (case views[component] of { ArraySlotFormal -> true; _ -> false });
     val marker <- field.target_type;
     if (names[marker].kind == type_parameter_binding()) {
         (marker <- lexical_record_type_argument(nodes, annotation, names[marker].declaration, used, revision)):void
@@ -16866,8 +16937,13 @@ func check_lexical_record_field(source:const SourceBytes in S, nodes:const ExprN
         if (role >= used) return invalid_operand_tree();
         owner_site <- text_call_view_owner(names, facts, result, role);
         if (array_component) {
-            val array_issue <- record_array_slot_loan(facts, views, component, at, owner_site, used, source_only);
-            if (array_issue != 0:UInt8) return array_issue;
+            if (facts[component].array_intrinsic) {
+                copy_fact(facts, at, component);
+                (facts[at].owner <- owner_site):void
+            } else {
+                val array_issue <- record_array_slot_loan(facts, views, component, at, owner_site, used, source_only);
+                if (array_issue != 0:UInt8) return array_issue
+            };
             facts[at].selection <- component;
             facts[at].array_slot <- no_node();
             return 0:UInt8
@@ -16910,7 +16986,8 @@ func check_view_result_argument(nodes:const ExprNodes in N, names:const NameBind
     };
     if (facts[input].kind == never_result()) return 0:UInt8;
     val annotation <- facts[scope].selection;
-    val array_component <- case views[names[at].declaration] of { ArraySlotFormal -> true; _ -> false };
+    val intrinsic <- facts[names[at].declaration].array_intrinsic;
+    val array_component <- intrinsic || (case views[names[at].declaration] of { ArraySlotFormal -> true; _ -> false });
     val marker <- field.target_type;
     if (names[marker].kind == type_parameter_binding()) {
         (marker <- lexical_record_type_argument(nodes, annotation, names[marker].declaration, used, revision)):void
@@ -16939,7 +17016,10 @@ func check_view_result_argument(nodes:const ExprNodes in N, names:const NameBind
     };
     val expected <- declared_borrow(names, facts, marker);
     val matches <- if (immutable_text_kind(expected)) { text_conforms(facts[input].kind, expected) } else {
-        if (array_component) {
+        if (intrinsic) {
+            facts[input].array_intrinsic && same_operand_type(facts, input, names[at].declaration) &&
+                array_payload_readiness(facts, input) == (ReadyPayload:PayloadReadiness)
+        } else { if (array_component) {
             case views[names[at].declaration] of {
                 ArraySlotFormal { val module <- type_module, val declaration <- type_identity, } ->
                     facts[input].kind == source_array_loan() && facts[input].array_member == no_node() && facts[input].identity_module == module &&
@@ -16948,7 +17028,7 @@ func check_view_result_argument(nodes:const ExprNodes in N, names:const NameBind
             }
         } else { matches_element_type(facts, input, type) ||
             (expected == product_kind() && facts[input].kind == product_kind() &&
-             facts[input].identity == type.identity && facts[input].identity_module == type.defining_module) }
+             facts[input].identity == type.identity && facts[input].identity_module == type.defining_module) } }
     };
     if (!matches || (facts[input].reception != borrowed_ref() && !(pointer && facts[input].reception == nullable_ptr())))
         return wrong_operand_type();
@@ -32592,8 +32672,10 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
             prepare_product_layout(nodes, names, links, facts, at, tree.revision, tree.used, declaration.entries,
                 declaration.parent_type);
         } else {
-            if (!source_only && declaration_shape == LexicalRecordDeclaration) {
-                prepare_lexical_record_layout(nodes, names, links, views, facts, at, tree.used, tree.revision, declaration.entries)
+            if (declaration_shape == LexicalRecordDeclaration) {
+                prepare_lexical_record_layout(nodes, names, links, views, facts, at, tree.used, tree.revision,
+                    declaration.entries, source_only, report);
+                if (report.diagnostic != 0:UInt8) return false
             }
         };
     };

@@ -114,6 +114,24 @@ check_rejected $'view Cursor { val position:UInt64 }\ndata Scratch[T] { val item
 check_accepted 'export view Cursor { val position:UInt64 }'
 check_accepted $'view Cursor { val position:UInt64 }\nexport Cursor;'
 
+# Publishing the view alone must complete the field's array member.
+rune_cursor='export view Cursor[owner O] {
+    const ref items:const array[Rune] in O,
+    val index:UInt64,
+}'
+check_accepted "$rune_cursor"
+check_accepted "${rune_cursor/array\[Rune\]/array[Rune, UInt32]}"
+check_rejected "${rune_cursor/Rune/UInt32}" '2:5: error: lexical record is outside'
+check_rejected "${rune_cursor/array\[Rune\]/array[Rune, UInt64]}" '2:5: error: lexical record is outside'
+for other in 'Named' 'array[Rune, Axis]' 'array[UInt32]'; do
+    check_rejected "array Named[UInt32]:Rune;
+type Axis =: UInt32;
+$rune_cursor
+func cursor(items:const $other in O) -> Cursor[O] where {const owner O} {
+    return { items -> items, 0:UInt64 -> index }
+}" 'operand checking failed (code 2)'
+done
+
 cat >"$stage/Cursors.cod" <<'EOF'
 export array Runes[UInt64]:Rune
 export view Cursor[owner O] {
