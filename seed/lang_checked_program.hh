@@ -920,6 +920,12 @@ struct CheckedProgram {
     const auto &type = views.at(view.identity).components.at(ordinal).type;
     return type.kind == Type::parameter ? view.parameters.at(type.identity) : type;
   }
+  bool intrinsic_rune_array(const Type &type) const {
+    if (type.kind != Type::array) return false;
+    const auto &array = arrays.at(type.identity);
+    return array.source == &intrinsic_array_family() && array.storage == PlaceKind::value &&
+        array.element == Type::rune && array.index == Type::uint32;
+  }
   bool supported_view_layout(const Type &view) const {
     const auto &components = views.at(view.identity).components;
     for (size_t i = 0; i < components.size(); ++i) {
@@ -927,7 +933,7 @@ struct CheckedProgram {
       const auto &type = view_component_type(view, i);
       if (!field.owner) {
         if (!scalar_type(type)) return false;
-      } else if (!text_type(type) || field.source->declaration_kind != "ref" ||
+      } else if ((!text_type(type) && !intrinsic_rune_array(type)) || field.source->declaration_kind != "ref" ||
                  !field.source->fixed_binding || !field.source->read_only) return false;
     }
     return true;

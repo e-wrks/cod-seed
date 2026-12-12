@@ -18,3 +18,12 @@ booter. Its first indexed read must take the bounds handler and print
 41. To probe the axis boundary use a readonly `array[Rune, UInt8]`
 parameter. A literal containing 256 copies of 界 fits at indices 0
 through 255. One more must fail during checking.
+
+Loan.cod isolates delivery of the lexical cursor through the free
+function `start`. Use the seed with the existing
+[Linux movement observer](../seed-view/observe.c) and link with
+`-Wl,--wrap=mremap`. Expect `41 with 2 observed moves`. The source
+binding selects a second array after the first cursor is created.
+The index expression then moves the backing. Both cursors still
+read the original three-element array. Separate static cursors check
+their independent positions on different scalars.

@@ -2846,14 +2846,14 @@ class LLVMEmission {
       prepared.push_back(llvm::Constant::getNullValue(allocation_capability_));
     }
   }
-  llvm::StructType *view_text_layout() {
+  llvm::StructType *view_loan_layout() {
     return llvm::StructType::get(context_, {b_.getInt64Ty(), b_.getPtrTy()});
   }
   llvm::StructType *lexical_view_layout(const Type &type) {
     std::vector<llvm::Type *> fields;
     const auto &components = program_->views.at(type.identity).components;
     for (size_t i = 0; i < components.size(); ++i) {
-      llvm::Type *field = components[i].owner ? view_text_layout()
+      llvm::Type *field = components[i].owner ? view_loan_layout()
           : native_type(program_->view_component_type(type, i));
       fields.push_back(field);
     }
@@ -5345,7 +5345,13 @@ class LLVMEmission {
     if (const auto *loan = bound_array_loan(source))
       return {loan_position(*loan), loan_controller(*loan), loan->may_be_direct, selected_owner(source)};
     const auto &operation = ungrouped_expression(source);
-    if (checked_.at(&operation).lexical_array_result) {
+    const auto &fact = checked_.at(&operation);
+    if (operation.kind == Expression::Kind::field && fact.view_component) {
+      const auto [position, controller] = load_view_loan(operation, fact);
+      if (!reachable()) return {};
+      return {position, controller, true, selected_owner(source)};
+    }
+    if (fact.lexical_array_result) {
       std::vector<llvm::Value *> owners;
       auto *value = emit_ordinary_call(operation, owners);
       return reachable() ? receive_lexical_array(operation, value) : ArrayPlace{};
@@ -5459,7 +5465,7 @@ class LLVMEmission {
       const auto &selected = ungrouped_expression(child);
       const auto &selection = checked_.at(&selected);
       if (selection.view_component && selected.kind == Expression::Kind::field) {
-        const auto saved = load_view_text(selected, selection);
+        const auto saved = load_view_loan(selected, selection);
         return reachable() ? encode_adaptive_text(saved.first, saved.second, argument.type) : nullptr;
       }
     }
@@ -6909,10 +6915,10 @@ class LLVMEmission {
     return b_.CreateStructGEP(lexical_view_layout(fact.operand_type), base, *fact.view_component);
   }
 
-  std::pair<llvm::Value *, llvm::Value *> load_view_text(const Expression &expr, const CheckedOperation &fact) {
+  std::pair<llvm::Value *, llvm::Value *> load_view_loan(const Expression &expr, const CheckedOperation &fact) {
     auto *field = view_component_address(expr, fact);
     if (!reachable()) return {};
-    auto *layout = view_text_layout();
+    auto *layout = view_loan_layout();
     auto *position = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(layout, field, 0));
     auto *controller = b_.CreateLoad(b_.getPtrTy(), b_.CreateStructGEP(layout, field, 1));
     return {position, controller};
@@ -6941,6 +6947,16 @@ class LLVMEmission {
       }
       const auto &component = checked_.at(&item);
       auto *field = b_.CreateStructGEP(layout, view_return_destination_, delivery.view_initializers[i]);
+      if (component.type.kind == Type::array) {
+        // A lexical span starts with the same storage controller as a
+        // region. Retain its offset and keep the actual owner independent.
+        auto *header = span_header(input);
+        const auto place = header ? ArrayPlace{load(header), span_for_array(input)} : capture_array_place(input);
+        if (!reachable()) return;
+        store_array_place({b_.CreateStructGEP(view_loan_layout(), field, 1),
+                           b_.CreateStructGEP(view_loan_layout(), field, 0), component.type}, place);
+        continue;
+      }
       if (!text_type(component.type)) {
         auto *value = emit_expression(input);
         if (!reachable()) return;
@@ -6949,7 +6965,7 @@ class LLVMEmission {
       }
       const auto &selected_source = ungrouped_expression(input);
       const auto &selected = checked_.at(&selected_source);
-      auto *loan = view_text_layout();
+      auto *loan = view_loan_layout();
       if (selected.view_component && selected_source.kind == Expression::Kind::field) {
         auto *previous = view_component_address(selected_source, selected);
         if (!reachable()) return;
@@ -7594,8 +7610,13 @@ class LLVMEmission {
     case K::field: {
       if (fact.type == Type::never) return emit_expression(*expr.children.front(), Projection::value, true);
       if (fact.view_component) {
+        if (fact.type.kind == Type::array) {
+          const auto place = capture_array_place(expr);
+          const auto bytes = module_.getDataLayout().getTypeAllocSize(array_header_).getFixedValue();
+          return reachable() ? resolve_array_place(place, bytes) : nullptr;
+        }
         if (text_type(fact.type)) {
-          const auto [position, controller] = load_view_text(expr, fact);
+          const auto [position, controller] = load_view_loan(expr, fact);
           return reachable() ? resolve_selection(controller, position, integer(sizeof(uint64_t)), true) : nullptr;
         }
         auto *field = view_component_address(expr, fact);

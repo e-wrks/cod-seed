@@ -1553,7 +1553,7 @@ class ModuleBinder {
     return valid;
   }
 
-  void bind_view_components(CheckedView &shape) const {
+  void bind_view_components(CheckedView &shape, seed::NominalLayouts::Members &members) {
     const auto &definition = *shape.source;
     std::set<std::string> names;
     std::vector<CheckedView::Component> components;
@@ -1562,6 +1562,9 @@ class ModuleBinder {
       auto type = nominal_recipe_type(field.type, definition, field.at);
       if (type.kind == Type::lexical_record)
         fail(field.at, "a lexical record is not a component payload or target");
+      if (type.kind == Type::array_application && &program_.type_family(type) == &intrinsic_array_family() &&
+          type.parameters.size() == 2 && type.parameters[0] == Type::rune && type.parameters[1] == Type::uint32)
+        type = nominal_layouts_.expand(type, field.at, members);
       if (field.declaration_kind == "val") {
         if (type.kind != Type::parameter && !nominal_application(type) && !program_.bits_payload(type))
           fail(field.at, "a lexical record value component needs fixed-size bits");
@@ -1751,11 +1754,11 @@ class ModuleBinder {
         program_.arrays[first_array + offset] = std::move(draft.definition);
       else valid = false;
     }
-    valid &= complete_array_member_layouts(program_, end_array, unavailable, diagnostics);
     for (size_t id = first_view; id < program_.views.size(); ++id) {
-      valid &= check_schema_part(diagnostics, [&] { bind_view_components(program_.views[id]); });
+      valid &= check_schema_part(diagnostics, [&] { bind_view_components(program_.views[id], members); });
       if (diagnostics && !diagnostics->complete()) return false;
     }
+    valid &= complete_array_member_layouts(program_, end_array, unavailable, diagnostics);
     if (valid) nominal_layouts_.publish(members);
     return valid;
   }
