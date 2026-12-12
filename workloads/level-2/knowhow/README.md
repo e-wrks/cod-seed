@@ -117,3 +117,16 @@ entries with the same two modes at both widths.
 - TwoNeeds declares two directional requirements. TwoConstraints reaches
   the current one-requirement specialization limit at the call. Neither
   declaration requires an implementation until use.
+
+## Calling the operation in a generic body
+
+DirectRenamed selects only the fulfilled head through Facade. Relative
+binds its own renamed operation and returns the nominal Ordering as a
+case subject. The parcel and limit live in separate 32-bit and 64-bit
+owners. Check and run at both widths. Expect 41, 42 and 43.
+
+ProcPair selects a procedure under the vocabulary's proc ceiling. The
+generic function cannot call this implementation. SwapPair instantiates
+Swapped, which sends the limit first to the selected parcel-first block.
+Both reject at the generic call. The current diagnostic reports failure
+to prove the generic body.

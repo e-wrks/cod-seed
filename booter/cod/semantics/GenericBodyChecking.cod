@@ -1,3 +1,6 @@
+using "./../graph/KnowhowViews.cod" fulfilled_entry;
+using "./../graph/ModuleExportStorage.cod" knowhow_operation_interface;
+using "./DeclarationTypes.cod" fixed_enum_result;
 using "./GenericTypes.cod" {
     same_contract_type, bind_fixed_constructor_parameters, constructor_result_row, more_specific_functor_formals, reset_type_arguments,
     match_promise_term, type_argument_domain_choice, type_key_has_bits, value_action_slot,
@@ -226,6 +229,7 @@ data RecursiveArgument {
 array RecursiveArguments[UInt64]:RecursiveArgument;
 
 data BodyCursor {
+    implementation:InterfaceRow,
     published:UInt64,
     type_interfaces_count:UInt64,
     local_module:UInt64,
@@ -2574,10 +2578,19 @@ func read_body_family_call(rows:const ModuleInterfaces in I, imported:const Modu
             (actuals[at].mode != ReferenceFormal || actuals[at].owner_formal == no_node())) return false
     };
     val local <- find_interface(rows, cursor.published, module, family);
-    if (local != (no_node()):InterfaceRow) return prepare_body_call(rows, cursor.published, local,
-        rows, members, values, cursor, operations, actuals, site + 1:UInt64, suppliers, result);
-    val external <- find_interface(imported, cursor.type_interfaces_count, module, family);
-    return external != (no_node()):InterfaceRow && prepare_body_call(imported, cursor.type_interfaces_count, external,
+    if (local != (no_node()):InterfaceRow && rows[local].interface_kind != knowhow_operation_interface())
+        return prepare_body_call(rows, cursor.published, local,
+            rows, members, values, cursor, operations, actuals, site + 1:UInt64, suppliers, result);
+    # The evidence belongs to the common published graph. The concrete
+    # signature checks the substituted inputs, owners and callable kind.
+    val external <- if (cursor.published_names) { local } else {
+        find_interface(imported, cursor.type_interfaces_count, module, family)
+    };
+    if (external >= cursor.type_interfaces_count) return false;
+    if (imported[external].interface_kind == knowhow_operation_interface()) {
+        external <- fulfilled_entry(imported, cursor.type_interfaces_count, cursor.implementation, external)
+    };
+    return external < cursor.type_interfaces_count && prepare_body_call(imported, cursor.type_interfaces_count, external,
         rows, members, values, cursor, operations, actuals, site + 1:UInt64, suppliers, result)
 }
 
@@ -5032,7 +5045,8 @@ func finish_body_call_return(rows:const ModuleInterfaces in I, imported:const Mo
     type_work:const NameWork in H, members:const ConcreteMembers in M, values:BodyValues in V, cursor:BodyCursor in C, managed:const GenericRecipeSites in D,
     operations:GenericBodyOperations in P, result:const BodyValue in R, input:BodyValue in B) -> bool
     where {const owner I, const owner J, const owner H, const owner M, owner V, owner C, const owner D, owner P, const owner R, owner B} {
-    val scalar_result <- result.category == ScalarType && (result.type_kind == builtin_u64() || result.type_kind == builtin_bool());
+    val scalar_result <- independent_enum(result) || (result.category == ScalarType &&
+        (result.type_kind == builtin_u64() || result.type_kind == builtin_bool()));
     val borrowed <- result.mode == PointerFormal || result.mode == ReferenceFormal;
     if (result.raw_target != (NotRaw:RawBodyTarget) ||
         (!scalar_result && (result.category != ConcreteProductType || !borrowed))) return false;
@@ -5052,7 +5066,7 @@ func finish_body_call_return(rows:const ModuleInterfaces in I, imported:const Mo
     if (!same_body_type(result, input)) return false;
     if (borrowed) {
         if ((scalar_result && input.mode != PointerFormal) || !legal_body_return(result, input)) return false
-    } else { if (!independent_nested_scalar(input)) { return false } };
+    } else { if (!independent_nested_scalar(input) && !independent_enum(input)) { return false } };
     if (cursor.emit_operations) {
         if (cursor.operations >= operations.size) return false;
         # A nested borrowed result already carries its checked owner's locator.
@@ -5983,7 +5997,7 @@ export data GenericObjectCounts {
 # also asks for the resolved locations and control operations.
 export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:UInt64, type_interfaces:const ModuleInterfaces in J, type_count:UInt64,
     type_work:const NameWork in H, local_module:UInt64,
-    members:const ConcreteMembers in M,
+    members:const ConcreteMembers in M, implementation:InterfaceRow,
     first:UInt64, body:UInt64, past:UInt64,
     argument_first:UInt64, arity:UInt64, local_recipe:bool, published_names:bool,
     managed:const GenericRecipeSites in D, dependency_first:UInt64, dependency_past:UInt64,
@@ -6010,6 +6024,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         callee_formal <- no_node(); caller_owner <- no_node(); caller_role <- no_node(); const_owner <- false; operation <- no_node()
     });
     const ref cursor = make BodyCursor {
+        implementation <- implementation;
         published <- published; type_interfaces_count <- type_count; local_module <- local_module; first <- first; next <- body; past <- past; argument_first <- argument_first; arity <- arity; local_recipe <- local_recipe; published_names <- published_names; values <- 0:UInt64; formals <- 0:UInt64; allocation <- no_node();
         may_use_incoming_policy <- false; array_read_closed <- true; array_read_bounds <- false;
         normal <- true; emit_operations <- plan.emit_operations; operations <- operation_start; slots <- 0:UInt64;
@@ -6027,6 +6042,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
     };
     val slot <- 0:UInt64;
     val product_result <- no_node();
+    val domain <- no_node():InterfaceRow;
     val action <- false;
     val role <- no_node();
     ref matched_past = make UInt64 { no_node() };
@@ -6055,17 +6071,25 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
                     result.mode <- PointerFormal;
                     (result.role <- owner_role):void
                 } else {
-                    if (read_body_type(rows, products, arrays, arguments, cursor, body, row + 1:UInt64, result) == no_node()) return false;
-                    if (mode == ValueRecipe) {
-                        if (result.category != ScalarType ||
-                            (result.type_kind != builtin_void() && result.type_kind != builtin_u64() && result.type_kind != builtin_bool()) ||
-                            owner_role != no_node())
-                            return false
+                    domain <- fixed_enum_result(rows, row, body, type_interfaces, type_count);
+                    if (domain < type_count) {
+                        result.category <- BitsNominal;
+                        result.type_kind <- enum_type();
+                        result.module <- type_interfaces[domain].defining_module;
+                        (result.identity <- type_interfaces[domain].declaration):void
                     } else {
-                        if ((mode != PointerRecipe && mode != ReferenceRecipe) || owner_role == no_node()) return false;
-                        result.mode <- if (mode == ReferenceRecipe) { ReferenceFormal } else { PointerFormal };
-                        result.role <- owner_role;
-                        (result.readonly <- readonly):void
+                        if (read_body_type(rows, products, arrays, arguments, cursor, body, row + 1:UInt64, result) == no_node()) return false;
+                        if (mode == ValueRecipe) {
+                            if (result.category != ScalarType ||
+                                (result.type_kind != builtin_void() && result.type_kind != builtin_u64() && result.type_kind != builtin_bool()) ||
+                                owner_role != no_node())
+                                return false
+                        } else {
+                            if ((mode != PointerRecipe && mode != ReferenceRecipe) || owner_role == no_node()) return false;
+                            result.mode <- if (mode == ReferenceRecipe) { ReferenceFormal } else { PointerFormal };
+                            result.role <- owner_role;
+                            (result.readonly <- readonly):void
+                        }
                     }
                 }
             };
