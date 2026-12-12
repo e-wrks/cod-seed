@@ -1,0 +1,236 @@
+using "./ModuleExports.cod" { CheckedSelections, CheckedSelection { SelectedResource }, record_export };
+using "./ModuleExportStorage.cod" {
+    ExportRow, ModuleExports, ModuleInterfaces, InterfaceRow, RecordViews, named_member_interface,
+    record_view_interface, interface_product_loan, recipe_entry, write_payload_row, write_interface_header,
+    find_interface, InterfacePayload { NamedMember, RecordMethodLink, RecipeHereOffer, RecipeNominal, RecipeBuiltin },
+};
+using "./../syntax/ParserStorage.cod" { no_node, ModuleSelectionMode { UseResource, ImportResource } };
+
+# A view only links to contracts in this published graph. Its owner fields
+# locate the publication. Nominal identity and layout stay with the record.
+func record_method(rows:const ModuleInterfaces in I, method:InterfaceRow,
+    home:UInt64, identity:UInt64) -> bool where {const owner I} {
+    return rows[method].interface_kind == named_member_interface() &&
+        (case rows[method].payload of {
+            NamedMember { val kind <- receiver_kind, val module <- receiver_module, val type <- receiver_identity, } ->
+                kind == interface_product_loan() && module == home && type == identity;
+            _ -> false
+        })
+}
+
+func selected_view(selections:const CheckedSelections in C, at:UInt64, rows:const ModuleInterfaces in I,
+    published:UInt64) -> UInt64 where {const owner C, const owner I} {
+    return case selections[at] of {
+        SelectedResource { val mode <-, val kind <- export_kind, val module <- defining_module, val identity <-,
+            val publisher <- owner_module, val view <- owner_identity, } |
+            (mode == UseResource || mode == ImportResource) && kind == record_export() && publisher != 0:UInt64 -> {
+                if (view >= published || rows[view:InterfaceRow].interface_kind != record_view_interface() ||
+                    rows[view:InterfaceRow].defining_module != publisher || rows[view:InterfaceRow].type_module != module ||
+                    rows[view:InterfaceRow].type_identity != identity || rows[view:InterfaceRow].entry_count >= published - view)
+                    return published;
+                view
+            };
+        _ -> no_node()
+    }
+}
+
+export func record_method_capacity(selections:const CheckedSelections in C, count:UInt64,
+    rows:const ModuleInterfaces in I, published:UInt64) -> UInt64 where {const owner C, const owner I} {
+    val capacity <- 0:UInt64;
+    val head <- no_node();
+    for (at in 0:UInt64 .. count) {
+        head <- selected_view(selections, at, rows, published);
+        if (head == published) return no_node();
+        if (head < published) {
+            if (rows[head:InterfaceRow].entry_count >= no_node() - capacity) return no_node();
+            (capacity <- capacity + rows[head:InterfaceRow].entry_count):void
+        }
+    };
+    return capacity
+}
+
+export data RecordConflict { site:UInt64, first:InterfaceRow, second:InterfaceRow, diagnostic:UInt8 }
+
+# Distinguish two definitions of one slot from a set of overloads beyond
+# this profile. A result annotation cannot disambiguate a dotted call.
+func same_inputs(rows:const ModuleInterfaces in I, a:InterfaceRow, b:InterfaceRow) -> bool where {const owner I} {
+    val count <- rows[a].entry_count;
+    if (count != rows[b].entry_count || rows[a].has_here != rows[b].has_here ||
+        rows[a].callable_kind != rows[b].callable_kind) return false;
+    val left <- a;
+    val right <- b;
+    for (index in 0:UInt64 .. count) {
+        left <- left + 1:UInt64;
+        right <- right + 1:UInt64;
+        if (rows[left].value_kind != rows[right].value_kind || rows[left].native_reception != rows[right].native_reception ||
+            rows[left].type_module != rows[right].type_module || rows[left].type_identity != rows[right].type_identity)
+            return false;
+        if (rows[a].has_here != 0:UInt8) {
+            case rows[left].payload of {
+                RecipeHereOffer { val mode <-, val readonly <-, } -> {
+                    if (!(case rows[right].payload of {
+                        RecipeHereOffer { val other <- mode, val access <- readonly, } -> mode == other && readonly == access;
+                        _ -> false
+                    })) return false
+                };
+                RecipeNominal { val module <- defining_module, val type <- declaration, } -> {
+                    if (!(case rows[right].payload of {
+                        RecipeNominal { val other <- defining_module, val nominal <- declaration, } ->
+                            module == other && type == nominal;
+                        _ -> false
+                    })) return false
+                };
+                RecipeBuiltin { val kind <-, } -> {
+                    if (!(case rows[right].payload of { RecipeBuiltin { val other <- kind, } -> kind == other; _ -> false }))
+                        return false
+                };
+                _ -> {}
+            }
+        }
+    };
+    return true
+}
+
+func compatible(rows:const ModuleInterfaces in I, a:InterfaceRow, b:InterfaceRow,
+    conflict:RecordConflict in R) -> bool where {const owner I, owner R} {
+    if (rows[a].name_first != rows[b].name_first || rows[a].name_past != rows[b].name_past) return true;
+    conflict.first <- a;
+    conflict.second <- b;
+    conflict.diagnostic <- if (same_inputs(rows, a, b)) { 24:UInt8 } else { 25:UInt8 };
+    return false
+}
+
+func check_base_members(rows:const ModuleInterfaces in I, published:UInt64, base:InterfaceRow,
+    method:InterfaceRow, conflict:RecordConflict in R) -> bool where {const owner I, owner R} {
+    val offset <- rows[base].named_member_head;
+    val previous <- no_node():InterfaceRow;
+    val next <- no_node();
+    while (offset != no_node()) {
+        if (offset == 0:UInt64 || offset >= published - base:UInt64) return false;
+        previous <- base + offset;
+        if (!record_method(rows, previous, rows[base].defining_module, rows[base].declaration) ||
+            !compatible(rows, previous, method, conflict)) return false;
+        next <- case rows[previous].payload of { NamedMember { val following <- next, } -> following; _ -> 0:UInt64 };
+        if (next != no_node() && next >= offset) return false;
+        offset <- next
+    };
+    return true
+}
+
+func include_method(rows:const ModuleInterfaces in I, published:UInt64, head:InterfaceRow,
+    base:InterfaceRow, method:InterfaceRow, views:RecordViews in V, conflict:RecordConflict in R) -> bool
+    where {const owner I, owner V, owner R} {
+    val home <- rows[head].type_module;
+    val identity <- rows[head].type_identity;
+    if (method >= head || rows[method].entry_count >= published - method:UInt64 ||
+        !record_method(rows, method, home, identity)) return false;
+    val old <- no_node():InterfaceRow;
+    val position <- views.count;
+    for (index in 0:UInt64 .. views.count) {
+        old <- views.methods[index];
+        if (old == method) return true;
+        if (record_method(rows, old, home, identity) && !compatible(rows, old, method, conflict)) return false;
+        if (old > method && position == views.count) { (position <- index):void }
+    };
+    if (views.count >= views.methods.size || !check_base_members(rows, published, base, method, conflict)) return false;
+    val destination <- 0:UInt64;
+    for (distance in 0:UInt64 .. views.count - position) {
+        destination <- views.count - distance;
+        (views.methods[destination] <- views.methods[destination - 1:UInt64]):void
+    };
+    views.methods[position] <- method;
+    views.count <- views.count + 1:UInt64;
+    return true
+}
+
+export func stage_record_methods(selections:const CheckedSelections in C, count:UInt64,
+    rows:const ModuleInterfaces in I, published:UInt64, views:RecordViews in V, conflict:RecordConflict in R) -> bool
+    where {const owner C, const owner I, owner V, owner R} {
+    if (views.methods.size == 0:UInt64) return true;
+    val base <- no_node():InterfaceRow;
+    val head <- no_node();
+    val method <- no_node():InterfaceRow;
+    for (at in 0:UInt64 .. count) {
+        head <- selected_view(selections, at, rows, published);
+        if (head == published) return false;
+        if (head < published) {
+            base <- find_interface(rows, published, rows[head:InterfaceRow].type_module, rows[head:InterfaceRow].type_identity);
+            if (base:UInt64 >= published) return false;
+            for (index in 0:UInt64 .. rows[head:InterfaceRow].entry_count) {
+                method <- case rows[(head + 1:UInt64 + index):InterfaceRow].payload of {
+                    RecordMethodLink { val target <- method, } -> target;
+                    _ -> no_node():InterfaceRow
+                };
+                if (!include_method(rows, published, head:InterfaceRow, base, method, views, conflict)) {
+                    conflict.site <- case selections[at] of { SelectedResource { val site <-, } -> site:UInt64; _ -> no_node() };
+                    return false
+                }
+            }
+        }
+    };
+    return true
+}
+
+func append_link(rows:ModuleInterfaces in I, next:UInt64, module:UInt64, method:InterfaceRow)
+    -> void where {owner I} {
+    write_payload_row(rows, next, module, no_node(), 0:UInt8, 0:UInt64, 0:UInt64, 0:UInt64,
+        make RecordMethodLink { method <- method });
+    (rows[next:InterfaceRow].value_kind <- recipe_entry()):void
+}
+
+# Each exported receiver gets the selected contributions once. Local
+# ordinals are relative to this unit until the graph publishes the prefix.
+export func publish_record_views(exports:ModuleExports in E, count:UInt64, module:UInt64,
+    views:const RecordViews in V, published:const ModuleInterfaces in P, prefix:UInt64,
+    rows:ModuleInterfaces in I, first:UInt64, past:UInt64) -> UInt64
+    where {owner E, const owner V, const owner P, owner I} {
+    val next <- past;
+    val head <- no_node();
+    val old <- no_node();
+    val method <- no_node():InterfaceRow;
+    val home <- no_node();
+    val identity <- no_node();
+    for (index in 0:UInt64 .. count) {
+        home <- exports[index:ExportRow].origin_module;
+        identity <- exports[index:ExportRow].identity;
+        if (exports[index:ExportRow].kind == record_export() && home != module) {
+            old <- no_node();
+            for (previous in 0:UInt64 .. index) {
+                if (exports[previous:ExportRow].kind == record_export() && exports[previous:ExportRow].origin_module == home &&
+                    exports[previous:ExportRow].identity == identity) { (old <- previous):void }
+            };
+            if (old < index) {
+                exports[index:ExportRow].owner_module <- exports[old:ExportRow].owner_module;
+                (exports[index:ExportRow].owner_identity <- exports[old:ExportRow].owner_identity):void
+            } else {
+                head <- next;
+                next <- next + 1:UInt64;
+                for (row in 0:UInt64 .. views.count) {
+                    method <- views.methods[row];
+                    if (record_method(published, method, home, identity)) {
+                        if (next >= rows.size) return no_node();
+                        append_link(rows, next, module, method);
+                        (next <- next + 1:UInt64):void
+                    }
+                };
+                for (row in first .. past) {
+                    if (record_method(rows, row:InterfaceRow, home, identity)) {
+                        if (next >= rows.size) return no_node();
+                        append_link(rows, next, module, (prefix + row):InterfaceRow);
+                        (next <- next + 1:UInt64):void
+                    }
+                };
+                if (next == head + 1:UInt64) { (next <- head):void }
+                else {
+                    write_interface_header(rows[head:InterfaceRow], module, no_node(), record_view_interface(),
+                        0:UInt8, next - head - 1:UInt64);
+                    rows[head:InterfaceRow].type_module <- home;
+                    rows[head:InterfaceRow].type_identity <- identity;
+                    exports[index:ExportRow].owner_module <- module;
+                    (exports[index:ExportRow].owner_identity <- prefix + head):void
+                }
+            }
+        }
+    };
+    return next
+}

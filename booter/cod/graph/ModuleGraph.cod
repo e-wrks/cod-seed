@@ -1,3 +1,5 @@
+using "./NamedRecordViews.cod" { RecordConflict, record_method_capacity, stage_record_methods, publish_record_views };
+using "./ModuleExportStorage.cod" { RecordMethodRows, RecordViews };
 using "./../semantics/GenericTypes.cod" { ActionRecipeShape, read_action_recipe };
 using "./StableActionSelections.cod" {
     RecordActionSelection, read_record_action_selection, is_action_print, action_receiver_record, action_receiver_field_type,
@@ -1838,7 +1840,7 @@ proc read_opened_syntax(handle opened:SourceRevision in S, handle diagnostic:Dia
     }
 }
 
-func bind_graph_names(source:const SourceBytes in S, nodes:const ExprNodes in V,
+func bind_graph_names(record_views:const RecordViews in RV, source:const SourceBytes in S, nodes:const ExprNodes in V,
                       spellings:const SourceBytes in G, spelling_size:UInt64,
                       checked_selections:const CheckedSelections in C, checked_used:UInt64,
                       interfaces:const ModuleInterfaces in G, interface_count:UInt64, selected:SelectedExports in V,
@@ -1846,7 +1848,7 @@ func bind_graph_names(source:const SourceBytes in S, nodes:const ExprNodes in V,
                       views:SuppliedViews in H,
                       result:ModuleBindingResult in R, native:bool, provider_layout:bool, allow_structural:bool,
                       reuse_module:UInt64, bundled_path:BundledPathModule, recovery:ProductTypeRecovery in P) -> bool
-    where {const owner S, owner V, owner W, const owner G, const owner C, owner F, owner H, owner R, owner P} {
+    where {const owner S, owner V, owner W, const owner G, const owner C, owner F, owner H, owner R, owner P, const owner RV} {
     ref members = make ExportResolutionResult { diagnostic <- 0:UInt8; node <- no_node(); };
     if (!resolve_enum_selections(source, nodes, result.frontend.tree.used, result.frontend.tree.revision,
                                  spellings, spelling_size, interfaces, interface_count, checked_selections, checked_used, selected, members)) {
@@ -1864,7 +1866,7 @@ func bind_graph_names(source:const SourceBytes in S, nodes:const ExprNodes in V,
         return false;
     };
     val used <- result.frontend.tree.used;
-    if (!bind_selected_module_recovering(source, nodes, checked_selections, checked_used, selected, names,
+    if (!bind_selected_module_recovering(record_views, source, nodes, checked_selections, checked_used, selected, names,
         work, spellings, interfaces, interface_count, facts, views, native, provider_layout, allow_structural, bundled_path, result, recovery))
         return false;
     ref expressions = make DeclaredExpressionResult { diagnostic <- 0:UInt8; node <- no_node(); };
@@ -3300,10 +3302,10 @@ proc report_product_type_failures(source:const SourceBytes in S, lines:const Sou
     return if (recovery.incomplete) { DiagnosticsIncomplete } else { Complete }
 }
 
-proc report_text_member_origin(handle diagnostic:DiagnosticDestination in D, finding:UInt64,
+proc report_member_origin(handle diagnostic:DiagnosticDestination in D, finding:UInt64,
     visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64,
-    keys:const SourceBytes in G, key_used:UInt64, interfaces:const ModuleInterfaces in G, member:InterfaceRow)
-    -> bool where {owner D, const owner G} {
+    keys:const SourceBytes in G, key_used:UInt64, interfaces:const ModuleInterfaces in G, member:InterfaceRow,
+    message:const String in T) -> bool where {owner D, const owner G, const owner T} {
     ref key = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 };
     if (!published_module_key(visits, visit_count, key_used, interfaces[member].defining_module, key)) return false;
     val line <- 0:UInt64;
@@ -3315,7 +3317,6 @@ proc report_text_member_origin(handle diagnostic:DiagnosticDestination in D, fin
         };
         _ -> { return false }
     };
-    const ref message = "conflicting String member defined here";
     ref bytes = make SourceBytes(utf8_size(message), 0:UInt8);
     for (i in 0:UInt64 .. bytes.size) { bytes[i] <- utf8_byte(message, i) };
     return report_text_note(diagnostic, finding, keys, key.first, key.past, bytes, line, column)
@@ -3957,7 +3958,27 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
     ref recovery = make ProductTypeRecovery {
         maximum <- maximum; count <- 0:UInt64; incomplete <- false; first_diagnostic <- 0:UInt8; first_site <- no_node()
     };
-    if (!bind_graph_names(source, nodes, spellings, spelling_size, checked_selections, checked_used,
+    val record_capacity <- record_method_capacity(checked_selections, checked_used, published_interfaces, interface_count);
+    if (record_capacity == no_node()) return ScratchFailed;
+    ref record_methods = make RecordMethodRows(record_capacity, no_node():InterfaceRow);
+    ref record_views = make RecordViews { count <- 0:UInt64; methods = record_methods };
+    ref record_conflict = make RecordConflict {
+        site <- no_node(); first <- no_node():InterfaceRow; second <- no_node():InterfaceRow; diagnostic <- 0:UInt8
+    };
+    if (!stage_record_methods(checked_selections, checked_used, published_interfaces, interface_count, record_views, record_conflict)) {
+        if (record_conflict.diagnostic == 0:UInt8 || record_conflict.site >= used) return ScratchFailed;
+        val record_finding <- run[0:UInt64].retained;
+        delivered <- report_graph_rejection(source, lines, diagnostic, module_selection_failed(), record_conflict.diagnostic,
+            syntax_first(nodes, used, record_conflict.site), syntax_past(nodes, used, record_conflict.site),
+            no_node(), keys, key_first, key_past, run);
+        if (delivered != Complete) return delivered;
+        if (!report_member_origin(diagnostic, record_finding, visits, visit_count, keys, key_used, published_interfaces,
+                record_conflict.first, "record member defined here") ||
+            !report_member_origin(diagnostic, record_finding, visits, visit_count, keys, key_used, published_interfaces,
+                record_conflict.second, "record member defined here")) return ScratchFailed;
+        return Rejected
+    };
+    if (!bind_graph_names(record_views, source, nodes, spellings, spelling_size, checked_selections, checked_used,
                           published_interfaces, interface_count, selected, names, work,
                           aggregate_facts, views, result, native, progress[0:UInt64].purpose == (ProviderDeclarations:GraphPurpose),
                           structural || formal != no_node(), workspace.reuse_module, bundled_path, recovery)) {
@@ -4121,10 +4142,10 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
             syntax_first(nodes, used, text_conflict.site), syntax_past(nodes, used, text_conflict.site),
             no_node(), keys, key_first, key_past, run);
         if (delivered != Complete) return delivered;
-        if (!report_text_member_origin(diagnostic, finding, visits, visit_count, keys, key_used,
-                published_interfaces, text_conflict.first) ||
-            !report_text_member_origin(diagnostic, finding, visits, visit_count, keys, key_used,
-                published_interfaces, text_conflict.second)) return ScratchFailed;
+        if (!report_member_origin(diagnostic, finding, visits, visit_count, keys, key_used,
+                published_interfaces, text_conflict.first, "conflicting String member defined here") ||
+            !report_member_origin(diagnostic, finding, visits, visit_count, keys, key_used,
+                published_interfaces, text_conflict.second, "conflicting String member defined here")) return ScratchFailed;
         return Rejected
     };
     ref members = make ConcreteMembers {
@@ -4133,6 +4154,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
         sum_count <- 0:UInt64; arm_count <- 0:UInt64;
         product_count <- 0:UInt64; field_count <- 0:UInt64; initializer_count <- 0:UInt64;
         text_member_count <- text_member_count; text_members = text_members;
+        record_method_count <- record_views.count; record_methods = record_methods;
         products = member_products; arrays = array_members; abstractions = abstract_members; sums = sum_members; arms = sum_arms;
         arguments = member_arguments; fields = member_fields; initializers = initializer_writes;
         imported_fields = imported_fields
@@ -4623,9 +4645,11 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
             (interfaces <- append_lexical_record_shapes(nodes, names, work, selected, facts, staged_interfaces,
                 interfaces, publication.module_identity, used, revision)):void
         };
+        val first_method <- interfaces;
+        ref extensions = make UInt64 { 0:UInt64 };
         if (public_members && interfaces != no_node()) {
             interfaces <- append_named_members(source, lines, nodes, names, work, selected, facts, staged_interfaces, operands,
-                interfaces, result.frontend.tree.root, publication.module_identity, string_view, object_base, used, revision);
+                interfaces, result.frontend.tree.root, publication.module_identity, string_view, object_base, used, revision, extensions);
             if (operands.diagnostic != 0:UInt8) {
                 binding_diagnostic(nodes, result, module_operands_failed(), operands.diagnostic, operands.node);
                 delivered <- report_graph_rejection(source, lines, diagnostic, result.stage, result.diagnostic,
@@ -4634,6 +4658,14 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
                 if (delivered != Complete) return delivered;
                 return Rejected
             }
+        };
+        if (interfaces != no_node() && (record_views.count != 0:UInt64 || extensions != 0:UInt64)) {
+            # Each link needs at most one distinct receiver header.
+            val links <- add_span(record_views.count, 0:UInt64, extensions, no_node());
+            if (links >= (no_node() - interfaces) / 2:UInt64) return ScratchFailed;
+            reserve_interfaces(staged_interfaces, interfaces, interfaces + links * 2:UInt64);
+            (interfaces <- publish_record_views(staged, named_count, publication.module_identity, record_views,
+                published_interfaces, interface_count, staged_interfaces, first_method, interfaces)):void
         }
     };
     if (interfaces != no_node()) {

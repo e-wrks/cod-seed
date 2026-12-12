@@ -21,6 +21,8 @@ enum {
     module_package_delivery_failed = 20,
     module_entry_dependency = 22,
     module_conflicting_string_members = 23,
+    module_conflicting_record_members = 24,
+    module_record_overloads_unsupported = 25,
 };
 
 typedef struct {

@@ -686,6 +686,10 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: an entry module cannot be selected as a dependency\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == module_conflicting_string_members)
         fputs(": error: selected String views define conflicting members\n", stderr);
+    else if (diagnostic->stage == 2 && diagnostic->code == module_conflicting_record_members)
+        fputs(": error: selected record views define conflicting members\n", stderr);
+    else if (diagnostic->stage == 2 && diagnostic->code == module_record_overloads_unsupported)
+        fputs(": error: overloaded record members are outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == module_graph_storage_failed)
         fputs(": error: could not allocate dependency graph storage\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == module_depth_unproved)
