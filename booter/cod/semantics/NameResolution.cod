@@ -168,7 +168,7 @@ using "./../object/NativeCommands.cod" { host_entry_module_path_selector, host_l
 using "./../graph/ModuleExportStorage.cod" {
     enum_type, sum_type, constructor_type, ModuleInterfaces, find_interface, array_length_family_interface,
     generic_callable_interface, source_text_family_interface, published_region_schema,
-    InterfacePayload { ExtensibleTextFamily },
+    generic_abstract_interface, InterfacePayload { ExtensibleTextFamily, GenericAbstract },
     FamilyMembership { UnprovedMembership, PromiseOnly, FixedMethods, VariadicMethod },
 };
 using "./../graph/ModuleExportStorage.cod" { generic_product_interface, InterfacePayload { GenericProduct } };
@@ -270,6 +270,7 @@ export data NameWorkSlot {
     default_argument:DefaultArgumentBinding,
     receiver_import:ReceiverImportCheck,
     # On a local abstract declaration only, for its own constrained uses.
+    applied_parent:InterfaceRow, applied_element:UInt8,
     string_conforms:bool, u32_conforms:bool, u64_conforms:bool,
     module_kind:UInt8,
     module_scalar:UInt8,
@@ -2263,6 +2264,8 @@ func link_entries(nodes:const ExprNodes in N, work:NameWork in W, revision:UInt6
     for (at in 0:UInt64 .. used) {
         work[at].next <- no_node();
         work[at].receiver_import <- NoReceiverCallables;
+        work[at].applied_parent <- no_node():InterfaceRow;
+        work[at].applied_element <- 0:UInt8;
         work[at].string_conforms <- false;
         work[at].u32_conforms <- false;
         work[at].u64_conforms <- false;
@@ -9277,20 +9280,64 @@ func bind_generic_product_fields(source:const SourceBytes in S, nodes:const Expr
 }
 
 func resolve_conformance(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
-    work:NameWork in W, state:NameState in R, declaration:const DeclarationSites in D) -> void
-    where {const owner S, const owner N, owner B, owner W, owner R, const owner D} {
+    work:NameWork in W, state:NameState in R, declaration:const DeclarationSites in D,
+    selected:const SelectedExports in E, selections:const CheckedSelections in C, selected_used:UInt64,
+    interfaces:const ModuleInterfaces in I, published:UInt64) -> void
+    where {const owner S, const owner N, owner B, owner W, owner R, const owner D,
+        const owner E, const owner C, const owner I} {
     # Neither endpoint declares a new nominal identity.
     resolve_type_name(source, nodes, bindings, work, state, declaration.name);
     if (state.diagnostic != 0:UInt8) return;
     val target <- bindings[declaration.name].kind;
-    if (!builtin_receiver(target)) {
-        reject_name(state, declaration.name, unsupported_module_declaration());
-        return
-    };
     resolve_type_name(source, nodes, bindings, work, state, declaration.parent_type);
     if (state.diagnostic != 0:UInt8) return;
     val parent <- bindings[declaration.parent_type].kind;
     val subject <- bindings[declaration.parent_type].declaration;
+    if (parent == abstract_application_binding()) {
+        val holder <- state.scope_node;
+        if (target == array_type()) {
+            (holder <- bindings[declaration.name].declaration):void
+        } else { if (target != builtin_string()) {
+            reject_name(state, declaration.name, unsupported_module_declaration());
+            return
+        } };
+        ref head = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+        ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+        if (!inspect_type_application(nodes, state.syntax_revision, state.syntax_used, declaration.parent_type, head) ||
+            type_list_count(nodes, head.arguments) != 1:UInt64 || type_item_modes(nodes, head.arguments, false) != 0:UInt8 ||
+            inspect_sequence_entry(nodes, state.syntax_revision, state.syntax_used, head.arguments, entry) != TypeSequence ||
+            bindings[head.name].kind != ordinary_selection()) {
+            reject_name(state, declaration.parent_type, unsupported_generic_type());
+            return
+        };
+        val element <- bindings[entry.item].kind;
+        val selection <- bindings[head.name].declaration;
+        val resource <- if (selection == head.name) { (work[head.name].module_selection) }
+            else { (selected[selection:AstRow].checked_resource) };
+        val contract <- no_node():InterfaceRow;
+        if (resource < selected_used) {
+            case selections[resource] of {
+                SelectedResource { val rev <- revision, val mode <-, val kind <- export_kind,
+                    val defining_module <-, val identity <-, } |
+                    rev == state.syntax_revision && mode != ReexportResource && kind == generic_abstract_export() ->
+                    { (contract <- find_interface(interfaces, published, defining_module, identity)):void };
+                _ -> {}
+            }
+        };
+        if (contract:UInt64 >= published || interfaces[contract].interface_kind != generic_abstract_interface() ||
+            !(case interfaces[contract].payload of { GenericAbstract { val parameters <-, } -> parameters == 1:UInt64; _ -> false }) ||
+            (element != builtin_rune() && element != builtin_u32()) || work[holder].applied_parent != no_node():InterfaceRow) {
+            reject_name(state, declaration.parent_type, unsupported_generic_type());
+            return
+        };
+        work[holder].applied_parent <- contract;
+        work[holder].applied_element <- element;
+        return
+    };
+    if (!builtin_receiver(target)) {
+        reject_name(state, declaration.name, unsupported_module_declaration());
+        return
+    };
     if (parent == abstract_type_binding()) {
         if (target == builtin_string()) { (work[subject].string_conforms <- true):void };
         if (target == builtin_u32()) { (work[subject].u32_conforms <- true):void };
@@ -9305,10 +9352,10 @@ func resolve_conformance(source:const SourceBytes in S, nodes:const ExprNodes in
 
 func resolve_module_types(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
                            work:NameWork in W, state:NameState in R, first:UInt64,
-                           selections:const CheckedSelections in C, selected_used:UInt64,
+                           selected:const SelectedExports in E, selections:const CheckedSelections in C, selected_used:UInt64,
                            interfaces:const ModuleInterfaces in I, published:UInt64,
                            recovery:ProductTypeRecovery in P) -> void
-    where {const owner S, const owner N, owner B, owner W, owner R, const owner C, const owner I, owner P} {
+    where {const owner S, const owner N, owner B, owner W, owner R, const owner E, const owner C, const owner I, owner P} {
     val item <- first;
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node(); };
     ref declaration = make DeclarationSites {
@@ -9372,7 +9419,8 @@ func resolve_module_types(source:const SourceBytes in S, nodes:const ExprNodes i
                 if (state.diagnostic != 0:UInt8) return
             };
             if (shape == ConformanceDeclaration) {
-                resolve_conformance(source, nodes, bindings, work, state, declaration);
+                resolve_conformance(source, nodes, bindings, work, state, declaration, selected, selections,
+                    selected_used, interfaces, published);
                 if (state.diagnostic != 0:UInt8) return
             };
             if (shape == NominalRecord || shape == NativeRecord || shape == AbstractTypeDeclaration) {
@@ -10155,7 +10203,7 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
     };
     if (state.diagnostic == 0:UInt8) { resolve_brand_heads(source, nodes, bindings, work, state) };
     if (state.diagnostic == 0:UInt8) {
-        resolve_module_types(source, nodes, bindings, work, state, first, selections, selected_used,
+        resolve_module_types(source, nodes, bindings, work, state, first, selected, selections, selected_used,
             interfaces, published, recovery);
         if (state.diagnostic == 0:UInt8 && recovery.count != 0:UInt64)
             { reject_name(state, recovery.first_site, recovery.first_diagnostic) };

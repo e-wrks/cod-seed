@@ -4,7 +4,7 @@ set -euo pipefail
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 booter=$(realpath -- "${1:?usage: check-view-declarations.sh /path/to/cod-booter}")
 stage=$(mktemp -d "${TMPDIR:-/tmp}/cod-view-declarations.XXXXXXXX")
-trap 'rm -f -- "$stage"/{Accepted,Rejected,Cursors,CursorFacade,MemberSource,FirstText,SecondText,RankFacade,ConflictingText}.cod;
+trap 'rm -f -- "$stage"/{Traits,Traversal,Text,Other,WrongHead,WrongElement,Warmed,Accepted,Rejected,Cursors,CursorFacade,MemberSource,FirstText,SecondText,RankFacade,ConflictingText}.cod;
       if [[ -d "$stage/worlds" ]]; then
           rm -f -- "$stage/worlds"/{Accepted,Rejected,CursorPairs,OffsetUtf8,First,Second,Missing,read}.cod
           rmdir -- "$stage/worlds"
@@ -53,6 +53,9 @@ for width in 32 64; do
     test "$output" = 41
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/MovingUtf8.cod")
     test "$output" = $'41\n41'
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/TraversalClient.cod"
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/TraversalClient.cod" -- 'a界')
+    test "$output" = $'41\n0\n1\n2\n2\n2'
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/TextPairClient.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/TextPairClient.cod" -- a)
     test "$output" = $'41\n41\n41'
@@ -124,6 +127,27 @@ check_accepted $'using "./CursorFacade.cod" PublicCursor as Cursor;\nusing "./Cu
 check_rejected 'using "./Cursors.cod" PrivateCursor;' 'module selection failed (code 2)'
 check_rejected $'using "./Cursors.cod" Coordinate;\nregion Scratch { ref cursor:Coordinate }' 'name binding failed (code 17)'
 check_rejected 'export view Broken { val source:String }' 'requires a fixed-size bits type'
+
+cp "$source_dir"/public-cursor/{Traits,Traversal,Text}.cod "$stage/"
+cp "$stage/Traits.cod" "$stage/Other.cod"
+sed 's/Traits.cod/Other.cod/' "$stage/Text.cod" >"$stage/WrongHead.cod"
+cat >"$stage/Warmed.cod" <<'COD'
+using "./Traversal.cod" admit
+using "./Text.cod" String
+export func warmed() -> UInt64 { return admit("a界") }
+COD
+sed 's/Collection\[Rune\]/Collection[UInt32]/' "$stage/Text.cod" >"$stage/WrongElement.cod"
+for mode in --check-declarations --run; do
+    for selection in '"string" String' '"./WrongElement.cod" String' '"./WrongHead.cod" String'; do
+        check_rejected "using \"./Warmed.cod\" warmed;
+using $selection;
+using \"./Traversal.cod\" admit;
+func run() -> UInt64 { return admit(\"a界\") }" 'required type Iterable[Rune]' "$mode"
+    done
+    check_rejected 'using "./Text.cod" String;
+using "./Traversal.cod" prefix_size;
+func run() -> UInt64 { return prefix_size("a界") }' "could not prove the generic method's field operations" "$mode"
+done
 
 cp "$source_dir/public-cursor/Allowed.cod" "$stage/MemberSource.cod"
 check_rejected 'using "./MemberSource.cod" current;' 'module selection failed (code 2)'
