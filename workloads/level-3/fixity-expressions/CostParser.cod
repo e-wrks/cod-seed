@@ -1,0 +1,91 @@
+using "pcl" {
+    Diagnostic, InfixTable, OperatorSpan, ParseSession, ResultSlot, SourceBytes, SourceLines, SourcePosition,
+    classify_operator, expression_arguments, expression_end, infix_expression, infix_expression_line, line_trivia_end,
+    locate_source_position, parenthesized_expression,
+};
+using "./Expressions.cod" { Argument, ArgumentDraft, Expr, append_argument, binary_node, group_node, write_call };
+using "./CostTokens.cod" { horizontal, skip_cost_trivia };
+using "./NamedTerm.cod" { NameHead, named_term };
+using "./QuotedText.cod" quoted_term;
+
+proc call_suffix(ref table:const InfixTable in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
+    ref output:ResultSlot[Expr] in N, first:UInt64, name_past:UInt64)
+    -> void where {const owner G, const owner S, owner P, owner N} {
+    const ref draft = make ArgumentDraft[Argument] in N { first = null; last = null };
+    skip_cost_trivia(input, run);
+    if (!expression_arguments(
+        (item, exit) => {{ parse_expression(table, input, run, issue, operator, item, exit) }},
+        (value) => {{ append_argument(draft, value) }},
+        () => {{ skip_cost_trivia(input, run) }},
+        input, run, issue, output, "closing parenthesis")) return;
+    val past <- run.state.offset;
+    skip_cost_trivia(input, run);
+    write_call(output, draft, first, past, name_past)
+}
+
+proc term(ref table:const InfixTable in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
+    ref output:ResultSlot[Expr] in N) -> void where {const owner G, const owner S, owner P, owner N} {
+    val first <- run.state.offset;
+    if (first < input.size) {
+        val opener <- input[first];
+        if (opener == 40:UInt8) {
+            parenthesized_expression(
+                () => {{ skip_cost_trivia(input, run) }},
+                (draft, exit) => {{ parse_expression(table, input, run, issue, operator, draft, exit) }},
+                (child, first, past, draft) => {{ group_node(draft, first, past, child) }},
+                input, run, issue, output, "closing parenthesis"):void;
+            return
+        };
+        if (opener == 34:UInt8) {
+            quoted_term(input, run, issue, output);
+            return
+        }
+    };
+    ref head = make NameHead { first <- first; past <- first };
+    if (named_term(input, run, issue, output, head)) {
+        call_suffix(table, input, run, issue, operator, output, head.first, head.past)
+    }
+}
+
+proc scan_cost_operator(ref input:const SourceBytes in S, ref token:OperatorSpan in P, ref table:const InfixTable in G)
+    -> void where {const owner S, owner P, const owner G} {
+    if (token.first >= token.limit || token.first >= input.size || input[token.first] == 10:UInt8) return;
+    token.past <- token.first + 1:UInt64;
+    classify_operator(input, table, token);
+    if (token.available) {
+        (token.next <- line_trivia_end(horizontal, input, token.past, token.limit, "#")):void
+    }
+}
+
+export proc parse_expression(ref table:const InfixTable in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
+    ref output:ResultSlot[Expr] in N, ref exit:Diagnostic in P) -> void where {const owner G, const owner S, owner P, owner N} {
+    infix_expression(
+        (draft) => {{ term(table, input, run, issue, operator, draft) }},
+        (token, operators) => {{ scan_cost_operator(input, token, operators) }},
+        (left, right, token, draft) => {{ binary_node(draft, input[token.first], left, right) }},
+        output, run, issue, operator, exit, table)
+}
+
+export proc finish_formula(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    ref exit:Diagnostic in P, ref output:ResultSlot[Expr] in N) -> bool where {const owner S, owner P, owner N} {
+    if (expression_end(input, run, issue, exit, "\n", "end of declaration", true)) return true;
+    output.node = null in N;
+    return false
+}
+
+export proc formula(ref table:const InfixTable in G, ref input:const SourceBytes in S, ref lines:const SourceLines in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
+    ref output:ResultSlot[Expr] in N) -> void where {const owner G, const owner S, owner P, owner N} {
+    ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
+    locate_source_position(input, lines, run.state.offset, position);
+    val line <- position.line;
+    val past <- if (line == 0:UInt64) { 0:UInt64 } else { lines[line - 1:UInt64].past };
+    infix_expression_line(
+        (draft) => {{ term(table, input, run, issue, operator, draft) }},
+        (token, operators) => {{ scan_cost_operator(input, token, operators) }},
+        (left, right, token, draft) => {{ binary_node(draft, input[token.first], left, right) }},
+        output, run, issue, operator, table, input, past, "end of declaration"):void
+}
