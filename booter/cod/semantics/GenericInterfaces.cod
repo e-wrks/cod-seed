@@ -26,7 +26,7 @@ using "./../syntax/ParserStorage.cod" {
     CompletionSyntax { ReturnCompletion }, syntax_first, syntax_past, SequenceEntry, inspect_sequence_entry, first_sequence_entry,
     KnowhowSites, inspect_knowhow, GenericProductSites, inspect_generic_product, TypeApplicationSites, inspect_type_application, type_list_count,
     type_parameter_default, type_parameter_bound, type_parameter_requires_bits, required_type_argument_count, type_item_modes, written_callable_kind,
-    DeclarationSites, inspect_declaration, DeclarationSyntax { GenericArrayDeclaration, GenericAbstractTypeDeclaration, GenericSumDeclaration, NamedRegion, NominalRecord },
+    DeclarationSites, inspect_declaration, DeclarationSyntax { ProcedureFamilySymbolDeclaration, GenericArrayDeclaration, GenericAbstractTypeDeclaration, GenericSumDeclaration, NamedRegion, NominalRecord },
     SumArmSites, inspect_sum_arm, SequenceSyntax { SumSequence },
     StructuralOwnerSites, inspect_product_owner,
     BindingSites, inspect_binding, inspect_type_annotation, FormalSites, inspect_formal, formal_binding_is_fixed, formal_raw_target, formal_variadic_at, formal_pack_marker,
@@ -70,7 +70,10 @@ using "./GenericTypes.cod" intrinsic_array_declaration;
 using "./../graph/ModuleExports.cod" {
     SelectedExports, record_export, enum_export, callable_export, knowhow_operation_export, generic_callable_export, procedure_symbol_shape, print_export_identity
 };
-using "./DeclarationTypes.cod" { type_module, type_identity, abstract_type_marker };
+using "./DeclarationTypes.cod" { type_module, type_identity, abstract_type_marker, direct_record_conformance, DeclaredType };
+using "./NameResolution.cod" abstract_type_binding;
+using "./../graph/ModuleExports.cod" { symbol_export, procedure_family_symbol_shape };
+using "./../graph/ModuleExportStorage.cod" { procedure_contract_interface, InterfacePayload { ProcedureContract } };
 using "./NativeDeclarations.cod" NativeDeclarationResult;
 using "./../syntax/ParserStorage.cod" labelled_yield_formal;
 using "./NameResolution.cod" source_call_scalar;
@@ -3290,6 +3293,130 @@ func matches_parameter(required:const ModuleInterfaces in R, at:UInt64, actual:c
     }
 }
 
+# A named contract contributes no method. Keep its ordinary signature
+# terms together in the defining module, even for an empty family.
+func stage_procedure_contract(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, work:const NameWork in L, rows:ModuleInterfaces in I,
+    writer:RecipeWriter in W, site:UInt64, signature:UInt64) -> bool
+    where {const owner N, const owner B, const owner E, const owner L, owner I, owner W} {
+    ref head = make UInt64 { no_node() };
+    ref syntax = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    val start <- writer.next;
+    if (!find_signature_clause(nodes, writer.revision, writer.used, signature, SignatureHead, head) ||
+        inspect_signature(nodes, writer.revision, site, head, syntax) != SignatureHead ||
+        !append_recipe(rows, writer, site, 0:UInt64, 0:UInt64, make NoInterfacePayload {})) return false;
+    val count <- append_callable_signature(nodes, names, selected, work, rows, writer, site, head, false, no_node());
+    if (count == no_node() || !append_members(nodes, names, selected, work, rows, writer, syntax.parameter_tail, false, false))
+        return false;
+    write_payload_row(rows, start, writer.module, site, procedure_contract_interface(), writer.next - start - 1:UInt64,
+        syntax_first(nodes, site, syntax.name), syntax_past(nodes, site, syntax.name), make ProcedureContract { parameters <- count });
+    rows[start:InterfaceRow].callable_kind <- CheckedProcedure;
+    return true
+}
+
+func nominal_contract_type(rows:const ModuleInterfaces in I, at:UInt64, module:UInt64,
+    kind:UInt8, target:DeclaredType in T) -> bool where {const owner I, owner T} {
+    case rows[at:InterfaceRow].payload of {
+        RecipeNominal { val defining_module <-, val declaration <-, val mode <-, } | mode == 0:UInt8 -> {
+            target.kind <- kind;
+            target.defining_module <- if (defining_module == module) { 0:UInt64 } else { defining_module };
+            target.identity <- declaration;
+            return true
+        };
+        _ -> { return false }
+    }
+}
+
+# One nominal manager and one independently specialized item, under
+# the same owner. Each signature identifies its own type and owner sites.
+func matches_symbol_contract(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, imported:const ModuleInterfaces in G, writer:const RecipeWriter in W,
+    required:const ModuleInterfaces in R, header:InterfaceRow, actual:const ModuleInterfaces in A,
+    written:UInt64) -> bool
+    where {const owner N, const owner B, const owner E, const owner G, const owner W, const owner R, const owner A} {
+    val count <- case required[header].payload of {
+        ProcedureContract { val parameters <-, } -> parameters;
+        _ -> no_node()
+    };
+    if (required[header].callable_kind != CheckedProcedure) return false;
+    if (count == 0:UInt64)
+        return matches_operation(required, no_node(), count, header, actual, no_node(), written, writer.next);
+    # The result marker and type precede two binders
+    # in either order, then one formal and one type row per loan.
+    if (count != 1:UInt64 || required[header].entry_count != 8:UInt64 || writer.next - written != 7:UInt64)
+        return false;
+    val start <- header:UInt64 + 1:UInt64;
+    val clauses <- start + 2:UInt64;
+    val parameter <- case required[clauses:InterfaceRow].payload of {
+        RecipeOwner -> clauses + 1:UInt64;
+        _ -> clauses
+    };
+    val pool <- start + 4:UInt64;
+    val method_pool <- written + 3:UInt64;
+    if (!matches_parameter(required, start, actual, written) ||
+        !matches_substituted_term(required, start + 1:UInt64, actual, written + 1:UInt64) ||
+        signature_role(required, start) != no_node() || signature_role(actual, written) != no_node() ||
+        !matches_parameter(required, pool, actual, method_pool) ||
+        !matches_parameter(required, pool + 2:UInt64, actual, method_pool + 2:UInt64)) return false;
+    val declared <- signature_role(required, pool);
+    val supplied <- signature_role(actual, method_pool);
+    val access <- owner_access(required, clauses, pool, declared);
+    if (access == 0:UInt8 || access != owner_access(actual, written + 2:UInt64, method_pool, supplied) ||
+        signature_role(required, pool + 2:UInt64) != declared ||
+        signature_role(actual, method_pool + 2:UInt64) != supplied) return false;
+    if (!(case required[parameter:InterfaceRow].payload of {
+        RecipeParameter { val modes <-, val bits_required <-, val formal_pack <-, } ->
+            modes == 0:UInt8 && !bits_required && !formal_pack;
+        _ -> false
+    })) return false;
+    # This single occurrence determines T. It must refer to the actual
+    # declared binder and the method must supply a concrete item type.
+    if (!(case required[(pool + 3:UInt64):InterfaceRow].payload of {
+        RecipeTypeParameter { val binder <-, val mode <-, } ->
+            binder == required[parameter:InterfaceRow].declaration && mode == 0:UInt8;
+        _ -> false
+    }) || !(case actual[(method_pool + 3:UInt64):InterfaceRow].payload of {
+        RecipeNominal { val mode <-, } -> mode == 0:UInt8;
+        _ -> false
+    })) return false;
+    ref bound = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
+    ref concrete = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
+    return nominal_contract_type(required, pool + 1:UInt64, writer.module, abstract_type_binding(), bound) &&
+        nominal_contract_type(actual, method_pool + 1:UInt64, writer.module, record_type(), concrete) &&
+        direct_record_conformance(nodes, names, selected, imported, writer.published,
+            concrete, bound, writer.used, writer.revision)
+}
+
+func check_symbol_method(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
+    work:const NameWork in L, imported:const ModuleInterfaces in G, contracts:const ModuleInterfaces in C,
+    header:InterfaceRow, actual:ModuleInterfaces in I, writer:RecipeWriter in W,
+    method:UInt64, report:NativeDeclarationResult in R) -> bool
+    where {const owner N, const owner B, const owner E, const owner L, const owner G, const owner C, owner I, owner W, owner R} {
+    if (method == no_node()) return true;
+    ref body = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    ref syntax = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    ref head = make UInt64 { no_node() };
+    val mark <- writer.next;
+    if (method >= writer.used || work[method].next_method != no_node() ||
+        inspect_callable(nodes, writer.revision, writer.used, method, body) != ModuleCallable ||
+        !find_signature_clause(nodes, writer.revision, writer.used, body.signature, SignatureHead, head) ||
+        inspect_signature(nodes, writer.revision, method, head, syntax) != SignatureHead) return false;
+    if (body.function_form ||
+        append_callable_signature(nodes, names, selected, work, actual, writer, method, head, false, no_node()) != 0:UInt64 ||
+        !append_members(nodes, names, selected, work, actual, writer, syntax.parameter_tail, false, false) ||
+        !matches_symbol_contract(nodes, names, selected, imported, writer, contracts, header, actual, mark)) {
+        report.node <- syntax.name;
+        report.diagnostic <- 194:UInt8;
+        return false
+    };
+    writer.next <- mark;
+    return true
+}
+
 func matches_operation(required:const ModuleInterfaces in R, parameters:UInt64, count:UInt64, signature:InterfaceRow,
     actual:const ModuleInterfaces in A, arguments:UInt64, written:UInt64, past:UInt64) -> bool
     where {const owner R, const owner A} {
@@ -3607,6 +3734,11 @@ export func stage_generic_interfaces(source:const SourceBytes in S, nodes:const 
     };
     val required_head <- no_node():InterfaceRow;
     ref requirement = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+    ref symbol_site = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    val contract <- no_node():InterfaceRow;
     for (site in 0:UInt64 .. used) {
         kind <- names[site].kind;
         family <- names[site].declaration;
@@ -3624,7 +3756,19 @@ export func stage_generic_interfaces(source:const SourceBytes in S, nodes:const 
             }
         };
         first <- writer.next;
-        ready <- if (kind == generic_product_binding() && inspect_generic_product(nodes, revision, used, site, product)) {
+        ready <- if (kind == procedure_symbol_binding() && family == site &&
+            inspect_declaration(nodes, revision, used, site, symbol_site) == ProcedureFamilySymbolDeclaration) {
+            stage_procedure_contract(nodes, names, selected, work, interfaces, writer, site, symbol_site.entries) &&
+                check_symbol_method(nodes, names, selected, work, imported, interfaces, first:InterfaceRow, interfaces,
+                    writer, work[site].next_method, report)
+        } else { if (names[site].imported_kind == symbol_export() && work[site].next_method != no_node() &&
+            selected[site:AstRow].shape == procedure_family_symbol_shape()) {
+            contract <- find_interface(imported, published, selected[site:AstRow].origin_module, selected[site:AstRow].identity);
+            contract < published && imported[contract].interface_kind == procedure_contract_interface() &&
+                imported[contract].entry_count < published - contract:UInt64 &&
+                check_symbol_method(nodes, names, selected, work, imported, imported, contract, interfaces,
+                    writer, work[site].next_method, report)
+        } else { if (kind == generic_product_binding() && inspect_generic_product(nodes, revision, used, site, product)) {
             if (family == site) {
                 stage_product_recipe(source, nodes, names, selected, work, interfaces, imported, spellings, published, writer, site)
             } else {
@@ -3671,7 +3815,7 @@ export func stage_generic_interfaces(source:const SourceBytes in S, nodes:const 
                     stage_closed_member_formal(nodes, names, selected, work, interfaces, writer, site)
                 } else { true }
             }
-        } } } } } } } } };
+        } } } } } } } } } } };
         if (!ready) {
             if (writer.exhausted || report.diagnostic != 0:UInt8) return no_node();
             if (kind == generic_method_binding() && names[site].object_body_deferred) {

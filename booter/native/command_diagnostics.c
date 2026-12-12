@@ -143,6 +143,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: a knowhow implementation requires an imported knowhow head\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 192)
         fputs(": error: supply a body for every required knowhow operation and no other operation\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 194)
+        fputs(": error: cannot verify this method against the symbolic procedure contract\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 193)
         fputs(": error: this method does not satisfy the required knowhow signature\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 245)
