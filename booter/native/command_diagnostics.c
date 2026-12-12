@@ -81,6 +81,7 @@ static const char *unsupported_source_form(uint32_t code) {
     case 65: return "selection of an imported here signature";
     case 71: return "unproved native here feedback type";
     case 111: return "type-qualified method";
+    case 126: return "cooperative type-qualified method";
     case 152: return "generic type instantiation";
     case 153: return "nullable pointer result checking";
     case 157: return "generic product constructor binding";
@@ -575,6 +576,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: inconsistent order of inherited types\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 107)
         fputs(": error: a direct place parameter requires writable val var String storage\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 120)
+        fputs(": error: no successor for this cooperative type-qualified call\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 114)
         fputs(": error: independent type-qualified method families conflict at this call\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 115)

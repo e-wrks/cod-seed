@@ -1,5 +1,5 @@
 using "./../graph/ModuleExportStorage.cod" RecordViews;
-using "./NameResolution.cod" { named_member_call_head, find_named_field, local_qualified_method, inherited_method_use };
+using "./NameResolution.cod" { named_member_call_head, find_named_field, local_qualified_method, inherited_method_use, cooperative_method_use, qualified_header };
 using "./../syntax/ParserStorage.cod" { inspect_region_binding, RegionBindingSites, type_list_count, SequenceSyntax { TypeSequence } };
 using "./../graph/ModuleExportStorage.cod" { published_region_schema, interface_product_loan };
 using "./DeclarationTypes.cod" { lookup_imported_member, MemberLookup { MemberLookupReady } };
@@ -191,6 +191,8 @@ func invalid_nominal_parent() -> UInt8 { return 105:UInt8; }
 func cyclic_nominal_parent() -> UInt8 { return 106:UInt8; }
 func duplicate_parent() -> UInt8 { return 108:UInt8 }
 func inconsistent_parent_order() -> UInt8 { return 109:UInt8 }
+func missing_successor() -> UInt8 { return 120:UInt8 }
+func unsupported_cooperative_call() -> UInt8 { return 126:UInt8 }
 func missing_qualified_method() -> UInt8 { return 113:UInt8 }
 func conflicting_qualified_families() -> UInt8 { return 114:UInt8 }
 func incompatible_qualified_method() -> UInt8 { return 115:UInt8 }
@@ -407,7 +409,7 @@ func scalar_failure(nodes:const ExprNodes in N, names:const NameBindings in B, s
 # qualified lookup. Order links are immutable once a head is complete.
 data AbstractHead {
     declaration:UInt64, first_parent:UInt64, count:UInt64,
-    pending:UInt64, visiting:bool, demanded:bool, order:UInt64, origin:UInt64,
+    pending:UInt64, visiting:bool, demanded:bool, order:UInt64, origin:UInt64, candidate:UInt64,
 }
 array AbstractHeads[UInt64]:AbstractHead
 data OrderLink { declaration:UInt64, next:UInt64, }
@@ -630,13 +632,135 @@ func qualified_result(nodes:const ExprNodes in N, names:const NameBindings in B,
     return if (kind == builtin_u64() || kind == builtin_void() || kind == builtin_bool()) { kind } else { 0:UInt8 }
 }
 
+# A cooperative body can have several different successors. Indices
+# survive growth, and each context stays in its defining interpretation.
+export data QualifiedContext {
+    start:UInt64, method:UInt64, site:UInt64, previous:UInt64,
+    successor:UInt64, continuation:UInt64,
+}
+export array QualifiedContexts[UInt64]:QualifiedContext
+
+func add_context(ref var contexts:QualifiedContexts in V, count:UInt64 in V, start:UInt64, method:UInt64,
+    site:UInt64, previous:UInt64) -> UInt64 where {owner V} {
+    val index <- count;
+    if (index == contexts.size) {
+        if (index > no_node() / 2:UInt64) return no_node();
+        val capacity <- if (index == 0:UInt64) { 8:UInt64 } else { index * 2:UInt64 };
+        const ref old = contexts;
+        ref grown = make QualifiedContexts(capacity, make QualifiedContext {
+            start <- no_node(); method <- no_node(); site <- no_node(); previous <- no_node();
+            successor <- no_node(); continuation <- no_node()
+        }) in V;
+        for (i in 0:UInt64 .. index) { grown[i] <- old[i] };
+        (contexts = grown):void
+    };
+    contexts[index].start <- start;
+    contexts[index].method <- method;
+    contexts[index].site <- site;
+    contexts[index].previous <- previous;
+    count <- index + 1:UInt64;
+    return index
+}
+
+func cooperative_site(views:const SuppliedViews in V, head:UInt64) -> UInt64 where {const owner V} {
+    if (head >= views.size) return no_node();
+    return case views[head] of {
+        QualifiedBody { val site <-, } -> site;
+        _ -> no_node()
+    }
+}
+
+export func first_context(views:const SuppliedViews in V, head:UInt64) -> UInt64 where {const owner V} {
+    if (head >= views.size) return no_node();
+    return case views[head] of {
+        QualifiedBody { val first <-, } -> first;
+        _ -> no_node()
+    }
+}
+
+func plan_cooperative_calls(nodes:const ExprNodes in N, names:NameBindings in B, heads:const AbstractHeads in H,
+    linearization:const Ancestry in A, length:UInt64, revision:UInt64, used:UInt64, at:UInt64, views:SuppliedViews in V,
+    ref var contexts:QualifiedContexts in V, count:UInt64 in V, report:NativeDeclarationResult in R) -> void
+    where {const owner N, owner B, const owner H, const owner A, owner V, owner R} {
+    val start <- names[at].declaration;
+    val method <- no_node();
+    val head <- no_node();
+    val site <- no_node();
+    val prior <- no_node();
+    val context <- no_node();
+    val first <- no_node();
+    val latest <- no_node();
+    val fresh <- false;
+    # Even a later default that is never entered can contribute a
+    # family requirement. Keep all participants for the solved check.
+    for (slot in 0:UInt64 .. length) {
+        method <- heads[linearization[slot]].candidate;
+        if (method != no_node()) {
+            head <- qualified_header(nodes, revision, used, method);
+            if (head >= used) { reject_declaration(report, at, unsupported_cooperative_call()); return };
+            if (case views[head] of { NoSuppliedView -> true; _ -> false }) {
+                (views[head] <- make QualifiedParticipant {}):void
+            }
+        }
+    };
+    for (i in 0:UInt64 .. length) {
+        method <- heads[linearization[i]].candidate;
+        if (method != no_node()) {
+            head <- qualified_header(nodes, revision, used, method);
+            site <- cooperative_site(views, head);
+            if (site == no_node() && prior == no_node()) return;
+            if (!is_function(nodes, method) || qualified_result(nodes, names, method, revision, used) != builtin_u64()) {
+                reject_declaration(report, at, unsupported_cooperative_call());
+                return
+            };
+            context <- no_node();
+            fresh <- false;
+            if (site != no_node()) {
+                first <- first_context(views, head);
+                latest <- case views[head] of {
+                    QualifiedBody { val current <- latest, } -> current;
+                    _ -> no_node()
+                };
+                context <- latest;
+                while (context != no_node() && contexts[context].start != start) {
+                    context <- contexts[context].previous
+                };
+                if (context == no_node()) {
+                    context <- add_context(contexts, count, start, method, site, latest);
+                    if (context == no_node()) { reject_declaration(report, at, unsupported_cooperative_call()); return };
+                    if (first == no_node()) { (first <- context):void };
+                    views[head] <- make QualifiedBody { site <- site; first <- first; latest <- context };
+                    (fresh <- true):void
+                }
+            };
+            if (prior == no_node()) {
+                (views[at] <- make QualifiedStart { context <- context }):void
+            } else {
+                contexts[prior].successor <- method;
+                contexts[prior].continuation <- context;
+                # Only the common niladic result and kind use a representative.
+                # Each actual call edge is retained for its own activation.
+                if (names[contexts[prior].site].kind == cooperative_method_use()) {
+                    names[contexts[prior].site].kind <- callable_binding();
+                    (names[contexts[prior].site].declaration <- method):void
+                }
+            };
+            if (!fresh) return;
+            (prior <- context):void
+        }
+    };
+    if (prior != no_node()) { reject_declaration(report, at, missing_successor()) }
+}
+
 # The defining qualifier of the selected method identifies one position
 # in this start's C3 order. Keep the written qualifier bound to the start.
 func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes in N,
     names:NameBindings in B, work:const NameWork in W, heads:AbstractHeads in H,
-    links:const OrderLinks in O, revision:UInt64, used:UInt64, first:UInt64, report:NativeDeclarationResult in R) -> void
-    where {const owner S, const owner N, owner B, const owner W, owner H, const owner O, owner R} {
-    ref reverse = make Ancestry(heads.size, no_node());
+    links:const OrderLinks in O, revision:UInt64, used:UInt64, first:UInt64, views:SuppliedViews in V,
+    ref var contexts:QualifiedContexts in V, count:UInt64 in V, report:NativeDeclarationResult in R) -> void
+    where {const owner S, const owner N, owner B, const owner W, owner H, const owner O, owner V, owner R} {
+    ref linearization = make Ancestry(heads.size, no_node());
+    val length <- 0:UInt64;
     val depth <- 0:UInt64;
     val index <- no_node();
     val origin <- no_node();
@@ -661,14 +785,15 @@ func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes i
         };
         depth <- 0:UInt64;
         while (position != no_node()) {
-            reverse[depth] <- work[links[position].declaration].active;
+            linearization[depth] <- work[links[position].declaration].active;
             depth <- depth + 1:UInt64;
             position <- links[position].next
         };
+        length <- depth;
         method <- no_node();
         while (depth != 0:UInt64) {
             depth <- depth - 1:UInt64;
-            index <- reverse[depth];
+            index <- linearization[depth];
             origin <- qualified_origin(nodes, names, work, heads, index, revision, used, at, report);
             if (report.diagnostic != 0:UInt8) return;
             candidate <- local_qualified_method(source, nodes, work, revision, used, heads[index].declaration, spelling);
@@ -685,11 +810,16 @@ func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes i
                 };
                 (method <- candidate):void
             };
+            heads[index].candidate <- candidate;
             heads[index].origin <- origin
         };
         if (method == no_node()) {
             reject_declaration(report, at, missing_qualified_method());
             return
+        };
+        if (cooperative_site(views, qualified_header(nodes, revision, used, method)) != no_node()) {
+            plan_cooperative_calls(nodes, names, heads, linearization, length, revision, used, at, views, contexts, count, report);
+            if (report.diagnostic != 0:UInt8) return
         };
         names[at].declaration <- method;
         names[at].kind <- callable_binding();
@@ -2348,6 +2478,9 @@ export data ScalarSymbolContract {
 
 export data SuppliedView =
     NoSuppliedView {} |
+    QualifiedBody { site:UInt64, first:UInt64, latest:UInt64, } |
+    QualifiedStart { context:UInt64, } |
+    QualifiedParticipant {} |
     BrandedArraySchema { element:DeclaredType, index:ArrayIndexDomain, } |
     PreparedGenericConstruction {
         owner_site:UInt64, member:UInt64, capture_root:bool, arguments:UInt64, argument:UInt64,
@@ -9966,8 +10099,8 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
                                       names:NameBindings in B, work:NameWork in W,
                                       selected:const SelectedExports in E, interfaces:const ModuleInterfaces in I, interface_used:UInt64,
                                       spellings:const SourceBytes in I,
-                                      facts:AggregateFacts in F, views:SuppliedViews in V, used:UInt64,
-                                          revision:UInt64, emit_object:bool, provider_layout:bool,
+                                      facts:AggregateFacts in F, views:SuppliedViews in V, ref var contexts:QualifiedContexts in V,
+                                      context_count:UInt64 in V, used:UInt64, revision:UInt64, emit_object:bool, provider_layout:bool,
                                       report:NativeDeclarationResult in R) -> bool
     where {const owner S, const owner N, owner B, owner W, const owner E, const owner I, owner F, owner V,
         owner R, const owner RV} {
@@ -9982,6 +10115,7 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
     };
     val rows <- if (emit_object) { no_node() } else { 0:UInt64 };
     val abstract_count <- 0:UInt64;
+    val cooperative <- no_node();
     val signature <- OtherSignatureSyntax;
     for (at in 0:UInt64 .. used) {
         signature <- inspect_signature(nodes, revision, used, at, clause);
@@ -9990,6 +10124,14 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
             names[at].declaration >= used) {
             reject_declaration(report, at, unsupported_owning_region_result());
             return false;
+        };
+        if (names[at].kind == cooperative_method_use()) {
+            cooperative <- qualified_header(nodes, revision, used, names[at].declaration);
+            if (cooperative >= used || !(case views[cooperative] of { NoSuppliedView -> true; _ -> false })) {
+                reject_declaration(report, at, unsupported_cooperative_call());
+                return false
+            };
+            (views[cooperative] <- make QualifiedBody { site <- at; first <- no_node(); latest <- no_node() }):void
         };
         work[at].active <- no_node();
         if (names[at].kind == abstract_type_binding() && names[at].declaration == at) {
@@ -10009,7 +10151,7 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
     val shape <- InvalidDeclaration;
     ref heads = make AbstractHeads(abstract_count, make AbstractHead {
         declaration <- no_node(); first_parent <- no_node(); count <- 0:UInt64;
-        pending <- no_node(); visiting <- false; demanded <- false; order <- no_node(); origin <- no_node()
+        pending <- no_node(); visiting <- false; demanded <- false; order <- no_node(); origin <- no_node(); candidate <- no_node()
     });
     ref checked = make DeclarationSites {
         name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
@@ -10078,7 +10220,7 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
         check_abstract_orders(nodes, names, work, heads, revision, used, links, linked, report);
         if (report.diagnostic != 0:UInt8) return false;
         if (first_use != no_node()) {
-            bind_inherited_calls(source, nodes, names, work, heads, links, revision, used, first_use, report)
+            bind_inherited_calls(source, nodes, names, work, heads, links, revision, used, first_use, views, contexts, context_count, report)
         };
         if (report.diagnostic != 0:UInt8) return false
     };
@@ -10095,6 +10237,10 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
     val formal_shape <- InvalidFormal;
     val kind <- 0:UInt8;
     for (at in 0:UInt64 .. used) {
+        if (names[at].kind == cooperative_method_use()) {
+            reject_declaration(report, at, unsupported_cooperative_call());
+            return false
+        };
         formal_shape <- inspect_formal(nodes, revision, used, at, formal);
         if (formal_shape == OrdinaryFormal && formal.mode == ViewFormal) {
             check_view_formal_values(nodes, names, selected, work, interfaces, interface_used,

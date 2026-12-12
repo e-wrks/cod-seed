@@ -21,6 +21,8 @@ cod-booter --ptr-bits 32 --run Inherited.cod
 | Diamond | 200. Peak supplies the method before the shared base, even though Handling comes first. |
 | Separate | 30, 2. A join with independent families can exist while the two branches are used directly. |
 | Departure | 41. The selected implementation fails its bounds check before the assignment completes. |
+| Tariff | 100, 130, 230, 260. Handling adds 30 and Peak doubles. Each cooperative call uses the original starting type. |
+| ChainDeparture | A bounds failure in the second chain leaves the first charge of 130 intact. |
 
 Cycle, Repeated, DirectOrder and Opposite reject invalid parent orders even
 when unused. Duplicate declares the same method through a synonym. Marker
@@ -33,3 +35,8 @@ EmptyCommon rejects the demand on line 9. The qualifier note resolves
 `Published` to this module's `Combined`. The two further notes refer to the
 introductions on lines 7 and 8. A shared ancestor without a method cannot
 supply a common family.
+
+MissingSuccessor demands a cooperative call on the root itself. BadSuccessor
+first demands Handling alone, which can call Standard. Starting at
+HolidayParcel instead would call Peak, a procedure, from that same function.
+Both programs must be rejected.
