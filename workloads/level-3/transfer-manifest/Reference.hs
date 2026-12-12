@@ -236,10 +236,29 @@ probeContinuation name parser =
         cursor <- getOffset
         pure (cursor, either (describeEntry . Recovered) id result)
 
+-- The declaration includes leading space. Only its empty failure lets
+-- this outer alternative start from the beginning of the line.
+probeIndentation :: Parser [String]
+probeIndentation = do
+    first <- probe
+    void (takeWhileP Nothing (ascii (/= '\n'))) <* lineEnd
+    second <- probe
+    pure [first, second]
+  where
+    probe = do
+        result <- observing (("declaration" <$ declaration) <|> ("fallback" <$ string (Bytes.pack "wrong")))
+        cursor <- getOffset
+        pure (show cursor ++ " " ++ either (describeEntry . Recovered) id result)
+
 main :: IO ()
 main = do
     arguments <- getArgs
     case arguments of
+        ["--indentation", path] -> do
+            input <- Bytes.readFile path
+            case runParser probeIndentation path input of
+                Left problem -> die (errorBundlePretty problem)
+                Right observations -> mapM_ putStrLn observations
         ["--continuations"] -> do
             let close = void (byte ']')
             probeContinuation "length" (payloadLength *> try (byte 'x' *> close))

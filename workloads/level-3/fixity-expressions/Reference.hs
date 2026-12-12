@@ -169,7 +169,6 @@ keyword underscores spelling =
 
 costHead :: Monad m => Bool -> Parser m (Int, ByteString)
 costHead underscores = do
-    horizontalSpace
     first <- getOffset
     keyword underscores (Bytes.pack "cost")
     name <- lexeme (label "declaration name" (identifier underscores))
@@ -178,6 +177,7 @@ costHead underscores = do
 
 declaration :: Monad m => Bool -> Parser m Expr -> Parser m Entry
 declaration underscores parseExpr = do
+    horizontalSpace
     (first, name) <- costHead underscores
     value <- parseExpr
     let Span _ past = exprSpan value

@@ -1,7 +1,7 @@
 using "pcl" {
     CustomMessage, Diagnostic, DiagnosticBundle, Expectation, ExpectedItem, Hints, ParseError, ParseOutcome, ParseSession, ParseState,
     ParseRun, SourceBytes, SourceLines, SourcePosition, fresh_run,
-    attempt, end_of_input, expect_chunk, label, locate_source_position, look_ahead, match_chunk, observing, restore_choice_entry,
+    attempt, end_of_input, expect_chunk, label, locate_source_position, look_ahead, match_chunk, observing, ordered_choice, restore_choice_entry,
     UnexpectedKind, finish_diagnostics, visit_diagnostics, render_diagnostic, repeat_to_end, run_in, sequence, recover_line, with_recovery,
 };
 using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
@@ -24,7 +24,7 @@ using symbol "std:io" @print;
 
 enum ManifestCase:UInt8 {
     Valid, Recover, Oversize, Boundaries, Names, NameAtEof, LengthAdjacent, LengthSpaced, CountedPayloads, PayloadAtEof,
-    MarkedPayload, PublicationBoundary, PayloadPolicies, TokenSpans, ColonAfterLength, SequenceBoundaries,
+    MarkedPayload, PublicationBoundary, PayloadPolicies, TokenSpans, ColonAfterLength, SequenceBoundaries, Leading,
 }
 region CursorRun { ref session:ParseSession }
 region FrameGrammar { ref frame:InlineFrameRule, ref alias:ReferenceRule, ref route:RouteRule }
@@ -252,6 +252,11 @@ func check_diagnostic(ref issue:const Diagnostic in P, source:const SourceBytes 
     mode:ManifestCase) -> bool where {const owner P, const owner S} {
     val offset <- issue.offset;
     val position <- position_at(source, lines, offset);
+    if (mode == (Leading:ManifestCase)) {
+        return ((offset == 0:UInt64 && position == 101:UInt64) || (offset == 13:UInt64 && position == 203:UInt64)) &&
+            issue.unexpected == (UnexpectedBytes:UnexpectedKind) && spelling_matches(source, offset, issue.unexpected_past, "wrong") &&
+            expected_tokens(issue, "frame", "route")
+    };
     if (mode == (SequenceBoundaries:ManifestCase)) {
         if (issue.unexpected != (UnexpectedBytes:UnexpectedKind)) return false;
         if (offset == 5:UInt64) return spelling_matches(source, offset, issue.unexpected_past, "[") &&
@@ -412,6 +417,8 @@ proc check_recovery_report(ref run:const ParseSession in P, ref bundle:const Dia
     if (run.outcome != (ConsumedSuccess:ParseOutcome) || run.state.offset != source.size) return false;
     val offsets <- check_bundle(bundle, source, lines, mode);
     val registered <- bundle.size;
+    if (mode == (Leading:ManifestCase))
+        return registered == 2:UInt64 && offsets == 13:UInt64 && run.state.published == 2:UInt64;
     if (mode == (SequenceBoundaries:ManifestCase))
         return registered == 4:UInt64 && offsets == 5213147:UInt64 && run.state.published == 3:UInt64;
     if (mode == (ColonAfterLength:ManifestCase)) {
@@ -692,6 +699,37 @@ proc check_counted_runs(inline:const InlineFrameRule in G, alias:const Reference
         counted_result(frame, route, source)
 }
 
+proc check_indentation(inline:const InlineFrameRule in G, reference:const ReferenceRule in G, routing:const RouteRule in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64,
+    frame:InlineFrame in N, alias:FrameReference in N, route:Route in N)
+    -> bool where {const owner G, const owner S, const owner N} {
+    # Only the unindented failure may fall back to the raw word at entry.
+    own region probe:ParseRun <- fresh_run(width);
+    const ref cursor = probe.session;
+    const ref failure = probe.issue;
+    val retries <- 0:UInt64;
+    for (row in 0:UInt64 .. 2:UInt64) {
+        restore_choice_entry(cursor, lines[row].first);
+        ordered_choice(
+            () => {{ parse_declaration(inline, reference, routing, source, lines,
+                cursor, failure, frame, alias, route) }},
+            () => {{
+                retries <- retries + 1:UInt64;
+                expect_chunk(cursor, source, failure, "wrong"):void
+            }},
+            cursor, failure
+        );
+        if (retries != 1:UInt64 || cursor.state.published != 0:UInt64) return false;
+        if (row == 0:UInt64) {
+            if (cursor.outcome != (ConsumedSuccess:ParseOutcome) || cursor.state.offset != 5:UInt64) return false
+        } else {
+            if (cursor.outcome != (ConsumedFailure:ParseOutcome) || cursor.state.offset != 13:UInt64 ||
+                cursor.error.offset != 13:UInt64 || !check_diagnostic(failure, source, lines, Leading:ManifestCase)) return false
+        }
+    };
+    return true
+}
+
 proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64, mode:ManifestCase,
     frame:InlineFrame in N, alias:FrameReference in N, route:Route in N)
     -> bool where {const owner S, const owner N} {
@@ -704,6 +742,8 @@ proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S,
         return check_counted_runs(grammar.frame, grammar.alias, grammar.route,
             source, lines, width, frame, alias, route)
     };
+    if (mode == (Leading:ManifestCase) && !check_indentation(grammar.frame, grammar.alias, grammar.route,
+        source, lines, width, frame, alias, route)) return false;
     if (mode == (SequenceBoundaries:ManifestCase)) {
         # Check commitment before the enclosing declaration and recovery can change it.
         own region boundary_run:ParseRun <- fresh_run(width);
@@ -817,6 +857,12 @@ proc check_frame_choices(source:const SourceBytes in S, lines:const SourceLines 
             result.frame.payload.first == 82:UInt64 && result.frame.payload.past == 87:UInt64 &&
             result.route.declaration.first == 88:UInt64 && result.route.declaration.past == 111:UInt64
     };
+    if (mode == (Leading:ManifestCase)) {
+        return result.frame.declaration.first == 26:UInt64 && result.frame.declaration.past == 39:UInt64 &&
+            result.frame.payload.first == 39:UInt64 && result.frame.payload.past == 39:UInt64 &&
+            result.route.declaration.first == 41:UInt64 && result.route.declaration.past == 57:UInt64 &&
+            spelling_matches(source, result.route.target.first, result.route.target.past, "ok")
+    };
     if (mode == (SequenceBoundaries:ManifestCase)) {
         return result.alias.declaration.first == 50:UInt64 && result.alias.declaration.past == 68:UInt64 &&
             spelling_matches(source, result.alias.name.first, result.alias.name.past, "alias") &&
@@ -886,6 +932,7 @@ proc observe_revision(source:const SourceBytes in S, lines:const SourceLines in 
                 PayloadAtEof -> 19:UInt64;
                 PublicationBoundary -> 37:UInt64;
                 ColonAfterLength -> 15:UInt64;
+                Leading -> 13:UInt64;
                 SequenceBoundaries -> 5213147:UInt64;
                 TokenSpans -> 31:UInt64;
                 MarkedPayload -> 1:UInt64;
@@ -936,3 +983,4 @@ behave @print(check_index("token-spans.manifest":CString, TokenSpans:ManifestCas
 
 behave @print(check_index("colon-after-length.manifest":CString, ColonAfterLength:ManifestCase));
 behave @print(check_index("sequence.manifest":CString, SequenceBoundaries:ManifestCase));
+behave @print(check_index("leading.manifest":CString, Leading:ManifestCase));
