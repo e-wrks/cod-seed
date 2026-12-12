@@ -2142,6 +2142,8 @@ class ModuleBinder {
         if (!module_names().symbols.emplace(form->alias, *print_symbol).second) fail(form->at, "duplicate print symbol binding");
         continue;
       }
+      if (form->kind == Form::Kind::here_symbol)
+        implementation_gap(form->at, "bottom-returning here symbols");
       if (form->kind == Form::Kind::symbol) {
         if (form->explicit_value_symbol && form->symbol_owner)
           fail(form->at, "a value symbol cannot name an external storage owner");

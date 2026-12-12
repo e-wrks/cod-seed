@@ -74,7 +74,7 @@ using "./../syntax/ParserStorage.cod" DeclarationSyntax {
     EnumTypeDeclaration, AbstractTypeDeclaration, TypeSynonymDeclaration, NumericBrandDeclaration,
     OpaqueBrandDeclaration, NativeSymbolDeclaration, ReferenceSymbolDeclaration, ValueSymbolDeclaration,
     LocalPublication, NominalSum, GenericProductDeclaration, GenericArrayDeclaration, GenericAbstractTypeDeclaration, GenericSumDeclaration,
-    ProcedureSymbolDeclaration, ProcedureFamilySymbolDeclaration, NamedRegion, LexicalRecordDeclaration,
+    ProcedureSymbolDeclaration, ProcedureFamilySymbolDeclaration, HereSymbolDeclaration, PositionalHereSymbolDeclaration, NamedRegion, LexicalRecordDeclaration,
 };
 using "./../syntax/ParserStorage.cod" {
     ProcedureTypeSites, inspect_procedure_type, FunctionValueTypeSites, inspect_function_value_type, module_item_publication,
@@ -157,7 +157,7 @@ using "./../graph/ModuleExports.cod" {
     SelectedExport, SelectedExports, record_export, enum_member_export, exception_type_export,
     builder_storage_export, lexical_builder_export, lexical_result_export, callable_export, generic_callable_export, ordinary_callable_shape,
     CheckedSelections, CheckedSelection { SelectedResource },
-    find_selected_name, checked_lexical_selection_kind, project_checked_resource, symbol_export, procedure_family_symbol_shape,
+    find_selected_name, checked_lexical_selection_kind, project_checked_resource, symbol_export, procedure_family_symbol_shape, here_symbol_shape,
     array_export, enum_export, sum_export, abstract_type_export, nominal_exception_export,
     native_handle_export, scalar_type_export, brand_export, permits_module_family_extension,
     generic_product_export, placement_only_product_shape, generic_array_export, generic_abstract_export, generic_sum_export, region_schema_export, host_arguments_export,
@@ -797,6 +797,7 @@ export func ancestor_method_use() -> UInt8 { return 104:UInt8 }
 export func qualified_requirement_binding() -> UInt8 { return 105:UInt8 }
 export func imported_qualified_use() -> UInt8 { return 106:UInt8 }
 export func generic_qualified_use() -> UInt8 { return 107:UInt8 }
+export func here_symbol_binding() -> UInt8 { return 108:UInt8 }
 
 export func receiver_callable_binding(kind:UInt8) -> bool {
     return kind == receiver_method_binding() || kind == nominal_receiver_method_binding()
@@ -868,9 +869,19 @@ export func text_type(kind:UInt8) -> bool {
     return kind == builtin_string() || kind == builtin_c_string();
 }
 
+func here_symbol_use(bindings:const NameBindings in B, work:const NameWork in W, at:UInt64)
+    -> bool where {const owner B, const owner W} {
+    val declaration <- bindings[at].declaration;
+    return bindings[at].kind == here_symbol_binding() ||
+        (bindings[at].kind == symbolic_selection() && declaration < work.size &&
+         work[declaration].module_kind == symbol_export() && here_symbol_shape(work[declaration].module_shape))
+}
+
+func invalid_here_symbol_use() -> UInt8 { return 144:UInt8 }
+
 func symbol_binding(kind:UInt8) -> bool {
     return kind == symbolic_selection() || kind == native_symbol_binding() || kind == reference_symbol_binding() ||
-        kind == procedure_symbol_binding() || kind == value_symbol_binding();
+        kind == procedure_symbol_binding() || kind == here_symbol_binding() || kind == value_symbol_binding();
 }
 
 export func native_scalar(kind:UInt8) -> bool {
@@ -5277,6 +5288,10 @@ func resolve_call_head(source:const SourceBytes in S, nodes:const ExprNodes in N
     work[callee].effect_prefix <- state.effect_prefix;
     resolve_value(source, nodes, bindings, work, state, callee, true, false);
     if (state.diagnostic != 0:UInt8) return;
+    if (here_symbol_use(bindings, work, callee)) {
+        reject_name(state, callee, invalid_here_symbol_use());
+        return
+    };
     val family <- bindings[callee].declaration;
     if (bindings[callee].kind != procedure_symbol_binding() &&
         !(bindings[callee].kind == symbolic_selection() && family < state.syntax_used &&
@@ -5629,6 +5644,10 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in 
                         return
                     };
                     resolve_value(source, nodes, bindings, work, state, name.index, true, false);
+                    if (state.diagnostic == 0:UInt8 && here_symbol_use(bindings, work, name.index)) {
+                        reject_name(state, name.index, invalid_here_symbol_use());
+                        return
+                    };
                     if (state.diagnostic == 0:UInt8) { (state.effect_prefix <- at):void };
                     return
                 };
@@ -5877,12 +5896,16 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in 
                 };
                 (SymbolReference) -> {
                     resolve_value(source, nodes, bindings, work, state, at, true, false);
+                    if (state.diagnostic == 0:UInt8 && here_symbol_use(bindings, work, at)) {
+                        reject_name(state, at, invalid_here_symbol_use());
+                        return
+                    };
                     if (state.diagnostic == 0:UInt8 && bindings[at].kind == procedure_symbol_binding()) {
                         reject_name(state, at, unsupported_scoped_procedure())
                     };
                     return;
                 };
-                (SymbolicInvocation { val target <- callee, val arguments <- arguments, }) -> {
+                (SymbolicInvocation { val target <- callee, val arguments <- arguments, val replay <-, }) -> {
                     if (!published_syntax_id(nodes, state.syntax_revision, state.syntax_used, target) ||
                         name_syntax(nodes, state.syntax_used, target.index) != SymbolicName) {
                         reject_name(state, at, invalid_module_tree());
@@ -5893,6 +5916,10 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in 
                     work[target.index].effect_prefix <- state.effect_prefix;
                     resolve_value(source, nodes, bindings, work, state, target.index, true, false);
                     if (state.diagnostic != 0:UInt8) return;
+                    if (replay && here_symbol_use(bindings, work, target.index)) {
+                        reject_name(state, target.index, invalid_here_symbol_use());
+                        return
+                    };
                     resolve_expression_links(source, nodes, bindings, work, state, arguments, at);
                     return;
                 };
@@ -6485,7 +6512,7 @@ func register_module(source:const SourceBytes in S, nodes:const ExprNodes in N, 
             } else {
                 declare_module_name(source, nodes, bindings, work, state, declaration.name, form, kind);
                 if (generic_type_binding(kind) || kind == abstract_type_binding() || kind == record_type() || kind == sum_type() || kind == lexical_record_type() ||
-                    kind == array_type() || kind == enum_type() || kind == numeric_brand_type()) {
+                    kind == array_type() || kind == enum_type() || kind == numeric_brand_type() || kind == here_symbol_binding()) {
                     remember(bindings, form, form, kind)
                 }
             }
@@ -6528,6 +6555,8 @@ func declaration_binding_kind(shape:DeclarationSyntax) -> UInt8 {
         (ReferenceSymbolDeclaration) -> { reference_symbol_binding() };
         ProcedureSymbolDeclaration -> procedure_symbol_binding();
         ProcedureFamilySymbolDeclaration -> procedure_symbol_binding();
+        HereSymbolDeclaration -> here_symbol_binding();
+        PositionalHereSymbolDeclaration -> here_symbol_binding();
         (_) -> { 0:UInt8 };
     };
 }
@@ -8851,8 +8880,8 @@ func resolve_callable(source:const SourceBytes in S, nodes:const ExprNodes in N,
     (state.used <- state.module_names):void;
 }
 
-func bind_procedure_family_signature(source:const SourceBytes in S, nodes:const ExprNodes in N,
-    bindings:NameBindings in B, work:NameWork in W, state:NameState in R, definition:UInt64, signature:UInt64) -> void
+func bind_callable_symbol_signature(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    bindings:NameBindings in B, work:NameWork in W, state:NameState in R, definition:UInt64, signature:UInt64, kind:UInt8) -> void
     where {const owner S, const owner N, owner B, owner W, owner R} {
     ref head = make UInt64 { no_node() };
     ref header = make SignatureSites {
@@ -8863,7 +8892,7 @@ func bind_procedure_family_signature(source:const SourceBytes in S, nodes:const 
         reject_name(state, definition, invalid_module_tree());
         return
     };
-    remember(bindings, definition, definition, procedure_symbol_binding());
+    remember(bindings, definition, definition, kind);
     val enclosing <- state.scope_node;
     state.scope_node <- definition;
     val generic <- register_constraints(source, nodes, bindings, work, state, head, false);
@@ -10104,12 +10133,13 @@ func resolve_module_form(source:const SourceBytes in S, nodes:const ExprNodes in
         resolve_type_name(source, nodes, bindings, work, state, declaration.value_type);
         return;
     };
-    if (shape == ProcedureSymbolDeclaration) {
+    if (shape == ProcedureSymbolDeclaration || shape == PositionalHereSymbolDeclaration) {
         resolve_procedure_symbol_signature(source, nodes, bindings, work, state, declaration.entries, declaration.value_type);
         return
     };
-    if (shape == ProcedureFamilySymbolDeclaration) {
-        bind_procedure_family_signature(source, nodes, bindings, work, state, form, declaration.entries);
+    if (shape == ProcedureFamilySymbolDeclaration || shape == HereSymbolDeclaration) {
+        bind_callable_symbol_signature(source, nodes, bindings, work, state, form, declaration.entries,
+            if (shape == HereSymbolDeclaration) { here_symbol_binding() } else { procedure_symbol_binding() });
         return
     };
     if (published && shape == NominalSum) {

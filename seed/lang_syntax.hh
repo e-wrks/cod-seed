@@ -694,7 +694,7 @@ inline uint8_t compiler_ptr_bits(const Expression &option) {
 }
 
 struct Form {
-  enum class Kind { symbol, symbol_from, function, procedure, data, sum_data, region_definition, lexical_record,
+  enum class Kind { symbol, here_symbol, symbol_from, function, procedure, data, sum_data, region_definition, lexical_record,
                     array, unit, using_units, global,
                     using_resource, import_resource, mixin_resource, export_resource, export_from_resource, default_exports,
                     expression, abstract_type, type_synonym, conformance, enumeration, native_handle_type, syntax_error,
@@ -1771,6 +1771,29 @@ class Parser {
       result_kind(signature.result_kind, signature.result_owner, at);
     }
   }
+  void here_symbol_contract(Form &form, bool kind_first) {
+    expect("(");
+    if (!take(")")) {
+      const size_t label = is("ref") || is("ptr") || is("val") || is("const") ? 1 : 0;
+      const bool named = is(":", label + 1) || is("::", label + 1);
+      if (kind_first && !named) fail(peek().at, "here symbol parameters require names");
+      do {
+        if (named) form.parameters.push_back(parameter_declaration());
+        else {
+          Parameter input{"", Type::void_type, peek().at, false, {}};
+          input.type = signature_type(input.read_only, input.declaration_kind);
+          if (take("in")) input.owner = ordinary_name().text;
+          form.parameters.push_back(std::move(input));
+        }
+      } while (take(","));
+      expect(")");
+    }
+    expect("->");
+    expect(bottom_result_token);
+    form.result_type = Type::never;
+    if (take("where")) generic_clause(form);
+  }
+
   Parameter here_parameter() {
     const ParseEntry entry(recursion_, peek().at, "a here signature");
     expect("here");
@@ -2100,13 +2123,16 @@ class Parser {
   bool value_symbol_head(size_t offset = 0) const {
     return is("val", offset) && is("symbol", offset + 1);
   }
+  bool here_symbol_head(size_t offset = 0) const {
+    return is("here", offset) && is("symbol", offset + 1);
+  }
   bool module_doclet_target(size_t head) const {
     if (is("default", head) && is("export", head + 1)) ++head;
     if (is("export", head)) ++head;
     if (cursor_ + head + 1 >= tokens_.size()) return false;
     const auto next = tokens_[cursor_ + head + 1].kind;
     if (is("handle", head)) return is("type", head + 1);
-    if (value_symbol_head(head)) return tokens_[cursor_ + head + 2].kind == TokenKind::symbol;
+    if (value_symbol_head(head) || here_symbol_head(head)) return tokens_[cursor_ + head + 2].kind == TokenKind::symbol;
     if (is("symbol", head)) return next == TokenKind::symbol ||
         (next == TokenKind::identifier &&
          !(is("from", head + 1) && tokens_[cursor_ + head + 2].kind == TokenKind::string));
@@ -3073,7 +3099,11 @@ class Parser {
         if (group->children.empty() && (is(";") || is("}"))) return expr;
         if (take("=")) expr->binding = "=";
         else { expect("<-"); expr->binding = "<-"; }
-        expr->children.push_back(expression());
+        if (expr->binding == "=" && here_header()) {
+          const auto start = peek();
+          auto header = read_here_header();
+          expr->children.push_back(read_here_body(std::move(header), start));
+        } else expr->children.push_back(expression());
         group->children.push_back(std::move(expr));
         if (!is(",") || tokens_[cursor_ + 1].kind != TokenKind::symbol ||
             (!is("=", 2) && !is("<-", 2))) break;
@@ -3878,7 +3908,7 @@ private:
     cursor_ = first;
     if (is("effect") && is("proc", 1) && tokens_[first + 2].kind == TokenKind::symbol) cursor_ += 2;
     const size_t definition = is("default") && is("export", 1) ? 2 : is("export") ? 1 : 0;
-    if (value_symbol_head(definition)) cursor_ += definition + 2;
+    if (value_symbol_head(definition) || here_symbol_head(definition)) cursor_ += definition + 2;
     while (peek().kind != TokenKind::end) {
       if (cursor_ != first && (module_doclet_target(0) || default_mark_head() || is("export") || is("using") ||
           is("import") || is("mixin"))) return;
@@ -4022,7 +4052,7 @@ public:
             ((is("type") || is("array") || is("enum")) && next == TokenKind::identifier);
         const bool named_callable = (is("func") || is("function") || is("proc") || is("procedure")) && !callable_binding();
         const bool named_definition = (is("symbol") && next == TokenKind::symbol) || value_symbol_head() ||
-            reference_symbol_head() || named_type || named_callable;
+            here_symbol_head() || reference_symbol_head() || named_type || named_callable;
         if (form->default_exporting && !named_definition) fail(start.at, "default export requires a named definition");
         if (is("import") || named_definition) {
           form->exporting = true;
@@ -4066,13 +4096,16 @@ public:
       }
       const bool region_symbol = is("region") && is("symbol", 1);
       const bool explicit_value_symbol = value_symbol_head();
+      const bool here_head = here_symbol_head();
       const bool procedure_head = is("proc") && is("symbol", 1);
       const auto head = cursor_;
+      if (here_head) expect("here");
       if (procedure_head) expect("proc");
       if (region_symbol) expect("region");
       if (explicit_value_symbol) expect("val");
       if (take("symbol")) {
         if (is("from") && tokens_[cursor_ + 1].kind == TokenKind::string) {
+          if (here_head) fail(peek().at, "expected a symbol name after 'here symbol'");
           if (procedure_head) fail(peek().at, "expected a symbol name after 'proc symbol'");
           if (explicit_value_symbol) fail(peek().at, "expected a symbol name after 'val symbol'");
           expect("from");
@@ -4089,7 +4122,7 @@ public:
           do {
             auto declaration = std::make_unique<Form>();
             declaration->kind = Form::Kind::symbol;
-            const auto token = procedure_head || explicit_value_symbol || peek().kind == TokenKind::symbol
+            const auto token = procedure_head || here_head || explicit_value_symbol || peek().kind == TokenKind::symbol
                 ? name(TokenKind::symbol) : ordinary_name();
             declaration->name = token.text;
             declaration->explicit_value_symbol = explicit_value_symbol;
@@ -4100,7 +4133,7 @@ public:
             if (region_symbol) {
               declaration->result_type = region_annotation(false);
             } else {
-              if (!procedure_head) {
+              if (!procedure_head && !here_head) {
                 if (!is("::") && !is(":")) fail(peek().at, "a symbol declaration requires an explicit type");
                 type_separator();
               }
@@ -4109,7 +4142,18 @@ public:
                   (declarations.empty() && !explicit_value_symbol && (is("proc") || is("procedure")) && is("(", 1));
               if (procedure_contract && !procedure_head) ++cursor_;
               const size_t label = is("ref", 1) || is("ptr", 1) || is("val", 1) || is("const", 1) ? 2 : 1;
-              if (procedure_contract && (is(":", label + 1) || is("::", label + 1))) {
+              const bool named = is(":", label + 1) || is("::", label + 1);
+              if (here_head || (declarations.empty() && !explicit_value_symbol && !procedure_contract &&
+                                is("here") && is("(", 1))) {
+                if (!here_head) expect("here");
+                declaration->kind = Form::Kind::here_symbol;
+                here_symbol_contract(*declaration, here_head);
+                expect(";");
+                append(std::move(declaration));
+                forms.back()->span.first = start.at.span.first;
+                return;
+              }
+              if (procedure_contract && named) {
                 // A named procedure contract has the same formals and owner
                 // binders as a method declaration on the symbol.
                 declaration->kind = Form::Kind::procedure;

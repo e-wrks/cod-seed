@@ -606,6 +606,10 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: fixed formal binding checking is outside the current compiler profile\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 123)
         fputs(": error: symbolic procedure declaration checking is outside the current compiler profile\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 144)
+        fputs(": error: a here symbol requires an inline installation or a behave invocation\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 128)
+        fputs(": error: this here symbol signature is outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 124)
         fputs(": error: scoped symbolic procedure checking is outside the current compiler profile\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 169)
