@@ -338,7 +338,7 @@ using "./NativeDeclarations.cod" SuppliedView {
     ObjectTextRelay, CheckedObjectTextRelay, CompletedFormattingMethod, BoundTextInvocation, ObjectTextInstallation,
     SuppliedArrayView, PreparedNativeLoanCall, PreparedNativeOperand, PreparedObjectAcquisition, BoundHandleLoan, NativeHereForward,
     OrdinaryHereBody, OrdinaryHereReceiver, OrdinaryHereCall, OrdinaryHereArgument, PreparedObjectNativeHere, BoundNativeHere,
-    ImportedOrdinaryHereCall, ImportedOrdinaryHereArgument, PositionalGenericHereReceiver,
+    ImportedOrdinaryHereCall, ImportedOrdinaryHereArgument, PositionalGenericHereReceiver, ForwardedGenericHere,
     OrdinaryHereArrayReceiver, OrdinaryHereRecordReceiver, OrdinaryHereProductReceiver,
     ImportedHereCall, ImportedHereArrayReceiver, ManagedHereArrayReceiver,
     PreparedArgumentLabel, OrdinaryHereWrapper, OrdinaryHereInvocation, OrdinaryHereRecordFormal, OrdinaryHereProductFormal,
@@ -8515,7 +8515,7 @@ func check_imported_ordinary_here_call(nodes:const ExprNodes in N, links:const N
                             if (pending_receiver >= operand || facts[pending_receiver].generic_operand != (GenericHereRecord:GenericOperand) ||
                                 !(case views[pending_receiver] of {
                                     PositionalGenericHereReceiver { val supplier <-, } ->
-                                        positional_generic_supplier(views, supplier) != no_node();
+                                        positional_generic_supplier(views, supplier, false) != no_node();
                                     _ -> false
                                 }) || facts[operand].owner != facts[pending_receiver].owner) return unproved_owner();
                             (actual_owner <- facts[operand].owner):void
@@ -19737,9 +19737,13 @@ data GenericCallWork {
 data DeferredHereSite { supplier:UInt64, count:UInt64 }
 array DeferredHereSites[UInt64]:DeferredHereSite;
 
-func positional_generic_supplier(views:const SuppliedViews in H, at:UInt64) -> UInt64 where {const owner H} {
+# Count written positions when scheduling a call. Only inline bodies need
+# receiver preparation or a deferred range of their own.
+func positional_generic_supplier(views:const SuppliedViews in H, at:UInt64, include_forward:bool)
+    -> UInt64 where {const owner H} {
     if (at >= views.size) return no_node();
     return case views[at] of {
+        ForwardedGenericHere { val call <-, } | include_forward && call > at && call < views.size -> call;
         OrdinaryHereBody { val call <-, } | call > at && call < views.size &&
             (case views[call] of { BoundGenericCall -> true; _ -> false }) -> call;
         _ -> no_node()
@@ -21324,11 +21328,81 @@ func check_action_call(nodes:const ExprNodes in N, names:const NameBindings in B
     return 0:UInt8
 }
 
-func prepare_generic_here_receivers(nodes:const ExprNodes in N, links:const NameWork in L, facts:OperandFacts in F,
+func generic_forward(views:const SuppliedViews in H, input:UInt64, call:UInt64) -> UInt64 where {const owner H} {
+    if (input >= views.size) return no_node();
+    return case views[input] of {
+        ForwardedGenericHere { val site <- call, val formal <-, } | site == call -> formal;
+        _ -> no_node()
+    }
+}
+
+# The recipe has already closed the offered reference type and owner from
+# ordinary arguments. Compare it with the enclosing supplier's own contract.
+func check_forwarded_offer(nodes:const ExprNodes in N, views:const SuppliedViews in H, parameter:UInt64,
+    key:const TypeKey in K, module:UInt64, actual:UInt64, readonly:bool) -> UInt8
+    where {const owner N, const owner H, const owner K} {
+    if (parameter >= views.size) return wrong_argument_count();
+    val role <- no_node();
+    val required_readonly <- false;
+    case views[parameter] of {
+        OrdinaryHereRecordFormal { val target <-, val owner_role <-, val receiver_readonly <- readonly, } -> {
+            if ((key.category != NonBitsNominal && key.category != BitsNominal) || key.type_kind != record_type() ||
+                key.identity != target.identity || key.module != (if (target.defining_module == 0:UInt64) {
+                    module
+                } else { (target.defining_module) })) return wrong_operand_type();
+            role <- owner_role;
+            (required_readonly <- receiver_readonly):void
+        };
+        OrdinaryHereProductFormal { val type_site <-, val owner_role <-, val receiver_readonly <- readonly, } -> {
+            if (type_site >= views.size || key.category != ConcreteProductType ||
+                !(case views[type_site] of {
+                    CompletedProductMember { val member <-, } -> member == key.identity;
+                    _ -> false
+                })) return wrong_operand_type();
+            role <- owner_role;
+            (required_readonly <- receiver_readonly):void
+        };
+        _ -> { return wrong_operand_type() }
+    };
+    if (role != actual) return owner_conflict(nodes, actual, role);
+    if (readonly != required_readonly) return wrong_operand_type();
+    return 0:UInt8
+}
+
+func prepare_inline_here_loan(facts:OperandFacts in F, receiver:UInt64, key:const TypeKey in K, module:UInt64,
+    owner:UInt64, readonly:bool) -> UInt8 where {owner F, const owner K} {
+    val record <- (key.category == NonBitsNominal || key.category == BitsNominal) && key.type_kind == record_type();
+    val product <- key.category == ConcreteProductType;
+    val sum <- (key.category == NonBitsNominal || key.category == BitsNominal) && key.type_kind == sum_type();
+    val kind <- if (key.category == ScalarType) { declared_scalar(key.type_kind) } else {
+        if (key.category == NonBitsNominal && key.type_kind == builtin_string() && readonly) { string_kind() }
+        else { if (record) { source_product_loan() } else {
+            if (product) { generic_member_loan() } else { if (sum) { source_sum_target() } else { 0:UInt8 } }
+        } }
+    };
+    if (kind == 0:UInt8) return unsupported_generic_type();
+    val bytes <- if (kind == string_kind() || record || product || sum) { 8:UInt64 } else { graph_scalar_size(key.type_kind) };
+    if (bytes == 0:UInt64) return unsupported_generic_type();
+    set_fact(facts, receiver, kind, borrowed_ref(), owner, key.identity, 0:UInt8);
+    mark_storage_locator_operand(facts, receiver);
+    if (record || product || sum) {
+        facts[receiver].selection <- receiver;
+        (facts[receiver].generic_operand <- GenericHereRecord:GenericOperand):void
+    };
+    if (kind != string_kind() && !record && !product && !sum) {
+        set_byte_place(facts, receiver, bytes == 1:UInt64);
+        set_region_scalar_bytes(facts, receiver, bytes)
+    };
+    facts[receiver].identity_module <- if (product || ((record || sum) && key.module == module)) { 0:UInt64 } else { (key.module) };
+    (facts[receiver].target_readonly <- if (readonly) { 1:UInt8 } else { 0:UInt8 }):void;
+    return 0:UInt8
+}
+
+func prepare_generic_here_receivers(nodes:const ExprNodes in N, links:const NameWork in L, views:const SuppliedViews in H, facts:OperandFacts in F,
     interfaces:const ModuleInterfaces in I, members:const ConcreteMembers in M, owners:const PreparedGenericOwners in O,
     header:UInt64, first:UInt64, past:UInt64, argument_first:UInt64, arity:UInt64,
-    supplier:UInt64, first_receiver:UInt64, used:UInt64, revision:UInt64, module:UInt64, published:UInt64) -> UInt8
-    where {const owner N, const owner L, owner F, const owner I, const owner M, const owner O} {
+    supplier:UInt64, first_receiver:UInt64, forwarded:bool, used:UInt64, revision:UInt64, module:UInt64, published:UInt64) -> UInt8
+    where {const owner N, const owner L, const owner H, owner F, const owner I, const owner M, const owner O} {
     val entries <- case interfaces[header:InterfaceRow].payload of {
         RecipeHereFormal { val entries <-, } -> entries;
         _ -> no_node()
@@ -21352,23 +21426,19 @@ func prepare_generic_here_receivers(nodes:const ExprNodes in N, links:const Name
     ref matched_past = make UInt64 { no_node() };
     val owner <- no_node();
     val role <- no_node();
-    val kind <- 0:UInt8;
-    val bytes <- 0:UInt64;
-    val record <- false;
-    val product <- false;
-    val sum <- false;
     val member <- no_node();
     val nominal <- 0:InterfaceRow;
     val here_past <- header + 1:UInt64 + entries;
+    val issue <- 0:UInt8;
     for (row in header + 1:UInt64 .. here_past) {
         case interfaces[row:InterfaceRow].payload of {
             RecipeHereOffer { val mode <-, val owner_role <-, val readonly <-, } -> {
-                if (receiver >= supplier ||
+                if (!forwarded && (receiver >= supplier ||
                     inspect_sequence_entry(nodes, revision, used, receiver, entry) != HereReceiverSequence ||
-                    inspect_binding(nodes, revision, used, entry.item, binding) != BareBinding)
+                    inspect_binding(nodes, revision, used, entry.item, binding) != BareBinding))
                     return unsupported_generic_type();
                 if (mode == ValueFormal) {
-                    if (owner_role != no_node() || row + 1:UInt64 >= here_past ||
+                    if (forwarded || owner_role != no_node() || row + 1:UInt64 >= here_past ||
                         !(case interfaces[(row + 1:UInt64):InterfaceRow].payload of {
                             RecipeBuiltin { val kind <-, } -> kind == builtin_u64();
                             _ -> false
@@ -21396,30 +21466,12 @@ func prepare_generic_here_receivers(nodes:const ExprNodes in N, links:const Name
                     if (role == no_node()) return unproved_owner();
                     owner <- owners[role - first].site;
                     if (owner == no_node()) return unproved_owner();
-                    record <- (key.category == NonBitsNominal || key.category == BitsNominal) && key.type_kind == record_type();
-                    product <- key.category == ConcreteProductType;
-                    sum <- (key.category == NonBitsNominal || key.category == BitsNominal) && key.type_kind == sum_type();
-                    kind <- if (key.category == ScalarType) { declared_scalar(key.type_kind) } else {
-                        if (key.category == NonBitsNominal && key.type_kind == builtin_string() && readonly) { string_kind() }
-                        else { if (record) { source_product_loan() } else {
-                            if (product) { generic_member_loan() } else { if (sum) { source_sum_target() } else { 0:UInt8 } }
-                        } }
+                    issue <- if (forwarded) {
+                        check_forwarded_offer(nodes, views, receiver, key, module, owner, readonly)
+                    } else {
+                        prepare_inline_here_loan(facts, receiver, key, module, owner, readonly)
                     };
-                    if (kind == 0:UInt8) return unsupported_generic_type();
-                    bytes <- if (kind == string_kind() || record || product || sum) { 8:UInt64 } else { graph_scalar_size(key.type_kind) };
-                    if (bytes == 0:UInt64) return unsupported_generic_type();
-                    set_fact(facts, receiver, kind, borrowed_ref(), owner, key.identity, 0:UInt8);
-                    mark_storage_locator_operand(facts, receiver);
-                    if (record || product || sum) {
-                        facts[receiver].selection <- receiver;
-                        (facts[receiver].generic_operand <- GenericHereRecord:GenericOperand):void
-                    };
-                    if (kind != string_kind() && !record && !product && !sum) {
-                        set_byte_place(facts, receiver, bytes == 1:UInt64);
-                        set_region_scalar_bytes(facts, receiver, bytes)
-                    };
-                    facts[receiver].identity_module <- if (product || ((record || sum) && key.module == module)) { 0:UInt64 } else { (key.module) };
-                    (facts[receiver].target_readonly <- if (readonly) { 1:UInt8 } else { 0:UInt8 }):void
+                    if (issue != 0:UInt8) return issue
                 };
                 (receiver <- links[receiver].next):void
             };
@@ -24137,25 +24189,25 @@ func all_generic_methods_take_action(rows:const ModuleInterfaces in I, header:UI
     return false
 }
 
-func skip_written_generic_suppliers(nodes:const ExprNodes in N, links:const NameWork in L,
-    ref argument:UInt64 in A, used:UInt64, revision:UInt64) -> UInt64
-    where {const owner N, const owner L, owner A} {
+func skip_written_generic_suppliers(nodes:const ExprNodes in N, links:const NameWork in L, views:const SuppliedViews in H,
+    ref argument:UInt64 in A, call:UInt64, used:UInt64, revision:UInt64) -> UInt64
+    where {const owner N, const owner L, const owner H, owner A} {
     val operand <- no_node();
     for (count in 0:UInt64 .. used) {
         if (argument == no_node()) return count;
         operand <- ordinary_argument_value(nodes, used, revision, argument);
-        if (here_supply_first_node(nodes, operand) == no_node()) return count;
+        if (here_supply_first_node(nodes, operand) == no_node() && generic_forward(views, operand, call) == no_node()) return count;
         (argument <- links[argument].next):void
     };
     return no_node()
 }
 
-func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, views:const SuppliedViews in H,
     selected:const SelectedExports in E, facts:OperandFacts in F, interfaces:const ModuleInterfaces in I, contracts:const ModuleInterfaces in C,
     contract_count:UInt64, local_interfaces:const ModuleInterfaces in J, local_count:UInt64,
     members:ConcreteMembers in M, schemas:const AggregateFacts in A, work:GenericCallWork in W, at:UInt64, used:UInt64, revision:UInt64,
     header:UInt64, published:UInt64, tail:UInt64, supplier:UInt64, context_owner:UInt64, object:bool, local:bool) -> UInt8
-    where {const owner N, const owner B, const owner L, const owner E, owner F, const owner I, const owner C, const owner J, owner M, const owner A, owner W} {
+    where {const owner N, const owner B, const owner L, const owner H, const owner E, owner F, const owner I, const owner C, const owner J, owner M, const owner A, owner W} {
     if (header >= published || published > interfaces.size) return invalid_operand_tree();
     const ref products = members.products;
     const ref arrays = members.arrays;
@@ -24163,7 +24215,7 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     ref argument = make UInt64 { no_node() };
     if (!first_sequence_entry(nodes, revision, used, tail, ArgumentSequence, argument)) return wrong_argument_count();
     val first_written <- argument;
-    val written_supplier_count <- skip_written_generic_suppliers(nodes, links, argument, used, revision);
+    val written_supplier_count <- skip_written_generic_suppliers(nodes, links, views, argument, at, used, revision);
     if (written_supplier_count == no_node()) return invalid_operand_tree();
     if (argument == no_node()) return wrong_argument_count();
     val first_argument <- argument;
@@ -24382,6 +24434,11 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     };
     if (argument != no_node()) return wrong_argument_count();
     if (abrupt) { set_result(facts, at, never_result()); return 0:UInt8 };
+    ref received = make HereContract {
+        first_parameter <- no_node(); result_kind <- 0:UInt8; result_module <- 0:UInt64;
+        result_identity <- no_node(); ordinary <- false; owner_role <- no_node()
+    };
+    val forwarded <- no_node();
     val written_supplier <- first_written;
     val trailing_supplier <- supplier;
     val supplied_body <- no_node();
@@ -24397,10 +24454,17 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
                 supplied_body <- ordinary_argument_value(nodes, used, revision, written_supplier);
                 (written_supplier <- links[written_supplier].next):void
             };
-            if (generic_supplier_receivers(nodes, links, supplied_body, used, revision, supplied_receiver) == no_node())
-                return invalid_operand_tree();
-            diagnostic <- prepare_generic_here_receivers(nodes, links, facts, interfaces, members, owners, row,
-                first, past, argument_first, arity, supplied_body, supplied_receiver, used, revision, work.module, published);
+            forwarded <- generic_forward(views, supplied_body, at);
+            if (forwarded != no_node()) {
+                if (!inspect_here_contract(views, forwarded, received) || !received.ordinary ||
+                    received.owner_role != no_node() || received.result_kind != builtin_void()) return wrong_operand_type();
+                (supplied_receiver <- received.first_parameter):void
+            } else {
+                if (generic_supplier_receivers(nodes, links, supplied_body, used, revision, supplied_receiver) == no_node())
+                    return invalid_operand_tree()
+            };
+            diagnostic <- prepare_generic_here_receivers(nodes, links, views, facts, interfaces, members, owners, row,
+                first, past, argument_first, arity, supplied_body, supplied_receiver, forwarded != no_node(), used, revision, work.module, published);
             if (diagnostic != 0:UInt8) return diagnostic
         }
     };
@@ -24462,20 +24526,20 @@ func select_extension_call(nodes:const ExprNodes in N, links:const NameWork in L
     return 0:UInt8
 }
 
-func check_bound_generic_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+func check_bound_generic_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, views:const SuppliedViews in H,
     selected:const SelectedExports in E, facts:OperandFacts in F, interfaces:const ModuleInterfaces in I, published:UInt64,
     local_interfaces:const ModuleInterfaces in J, local_count:UInt64, members:ConcreteMembers in M, schemas:const AggregateFacts in A,
     work:GenericCallWork in W, at:UInt64, used:UInt64, revision:UInt64,
     header:UInt64, local_definition:UInt64, tail:UInt64, supplier:UInt64, context_owner:UInt64, object:bool) -> UInt8
-    where {const owner N, const owner B, const owner L, const owner E, owner F, const owner I, const owner J, owner M, const owner A, owner W} {
+    where {const owner N, const owner B, const owner L, const owner H, const owner E, owner F, const owner I, const owner J, owner M, const owner A, owner W} {
     if (local_definition != no_node()) {
         val recipe <- find_interface(local_interfaces, local_count, work.module, local_definition);
         if (recipe == (no_node():InterfaceRow)) return unsupported_generic_type();
-        return check_generic_call(nodes, names, links, selected, facts, local_interfaces, interfaces, published,
+        return check_generic_call(nodes, names, links, views, selected, facts, local_interfaces, interfaces, published,
             local_interfaces, local_count, members, schemas, work, at, used, revision,
             recipe:UInt64, local_count, tail, supplier, context_owner, object, true)
     };
-    return check_generic_call(nodes, names, links, selected, facts, interfaces, interfaces, published,
+    return check_generic_call(nodes, names, links, views, selected, facts, interfaces, interfaces, published,
         local_interfaces, local_count, members, schemas, work, at, used, revision,
         header, published, tail, supplier, context_owner, object, false)
 }
@@ -24596,7 +24660,7 @@ func complete_forwarding_operand(nodes:const ExprNodes in N, names:const NameBin
         !live_forwarding_owner(nodes, names, owner_site, call, used, revision)) return unproved_owner();
     val diagnostic <- case views[call] of {
         BoundGenericCall { val inner <- header, val inner_tail <- arguments, } ->
-            check_bound_generic_call(nodes, names, links, selected, facts, rows, limit, local, local_count,
+            check_bound_generic_call(nodes, names, links, views, selected, facts, rows, limit, local, local_count,
                 members, schemas, work, call, used, revision, inner, no_node(), inner_tail, no_node(), owner_site, object);
         _ -> invalid_operand_tree()
     };
@@ -27914,7 +27978,7 @@ func check_composed_generic_call(source:const SourceBytes in S, nodes:const Expr
         ReceiverIndependentBody -> true;
         _ -> false
     })) return unsupported_generic_type();
-    return check_generic_call(nodes, names, links, selected, facts, interfaces, interfaces, published,
+    return check_generic_call(nodes, names, links, views, selected, facts, interfaces, interfaces, published,
         interfaces, 0:UInt64, members, schemas, generic, at, used,
         revision, header, published, tail, supplier, links[at].forwarding_context_owner, !source_only, false)
 }
@@ -28301,7 +28365,7 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                         local_interfaces, local_count, views, members, schemas, generic, at, header, tail, used, revision, !source_only);
                     if (forwarding != 0:UInt8) return forwarding
                 };
-                return check_bound_generic_call(nodes, names, links, selected, facts, interfaces, published, local_interfaces,
+                return check_bound_generic_call(nodes, names, links, views, selected, facts, interfaces, published, local_interfaces,
                     local_count, members, schemas, generic, at, used, revision, header, local_definition, tail, supplier,
                     links[at].forwarding_context_owner, !source_only)
             };
@@ -30125,20 +30189,23 @@ proc check_operand_range(source:const SourceBytes in S, nodes:const ExprNodes in
                         supplier_arguments <- case views[at] of { BoundGenericCall { val arguments <-, } -> arguments; _ -> no_node() };
                         if (!first_sequence_entry(nodes, revision, used, supplier_arguments, ArgumentSequence, argument))
                             return operand_problem(report, at, invalid_operand_tree());
+                        # Each forward occupies a slot but only inline bodies have extents.
                         for (unused in 0:UInt64 .. deferred_here[at].count) {
                             if (argument == no_node()) return operand_problem(report, at, invalid_operand_tree());
                             supplier <- ordinary_argument_value(nodes, used, revision, argument);
-                            if (positional_generic_supplier(views, supplier) != at)
-                                return operand_problem(report, argument, wrong_argument_count());
-                            supplier_start <- here_supply_first_node(nodes, supplier);
-                            if (supplier_start >= supplier || deferred_here[supplier_start].supplier != supplier)
-                                return operand_problem(report, supplier, invalid_operand_tree());
-                            if (!check_operand_range(source, nodes, names, links, selected, facts, interfaces,
-                                published, spellings, spelling_used, local_interfaces, local_count, owners, fields,
-                                views, members, schemas, cases, demand, generic, call_targets, report, recovery,
-                                alternatives, supplier_start, supplier + 1:UInt64, used, revision, context, sealed_scope, supplier))
-                                return false;
-                            if (recovery.budget_stopped) return true;
+                            if (generic_forward(views, supplier, at) == no_node()) {
+                                if (positional_generic_supplier(views, supplier, false) != at)
+                                    return operand_problem(report, argument, wrong_argument_count());
+                                supplier_start <- here_supply_first_node(nodes, supplier);
+                                if (supplier_start >= supplier || deferred_here[supplier_start].supplier != supplier)
+                                    return operand_problem(report, supplier, invalid_operand_tree());
+                                if (!check_operand_range(source, nodes, names, links, selected, facts, interfaces,
+                                    published, spellings, spelling_used, local_interfaces, local_count, owners, fields,
+                                    views, members, schemas, cases, demand, generic, call_targets, report, recovery,
+                                    alternatives, supplier_start, supplier + 1:UInt64, used, revision, context, sealed_scope, supplier))
+                                    return false;
+                                if (recovery.budget_stopped) return true;
+                            };
                             (argument <- links[argument].next):void
                         };
                     };
@@ -31059,7 +31126,7 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     val selected_by_arity <- false;
     val has_deferred_here <- false;
     for (at in 0:UInt64 .. tree.used) {
-        if (positional_generic_supplier(views, at) != no_node()) { (has_deferred_here <- true):void };
+        if (positional_generic_supplier(views, at, false) != no_node()) { (has_deferred_here <- true):void };
         fixed_signature <- has_fixed_value_signature(facts, at);
         selected_by_arity <- arity_selected_family(facts, at);
         (fixed_locator <- fixed_signature && storage_locator_operand(facts, at)):void;
@@ -31315,13 +31382,17 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     val start <- no_node();
     for (offset in 0:UInt64 .. tree.used) {
         at <- tree.used - 1:UInt64 - offset;
-        supplied_call <- if (has_deferred_here) { positional_generic_supplier(views, at) } else { no_node() };
-        if (supplied_call != no_node()) {
-            start <- here_supply_first_node(nodes, at);
-            if (start >= at || deferred_here[start].supplier != no_node())
-                return operand_problem(report, at, invalid_operand_tree());
-            deferred_here[start].supplier <- at;
-            (deferred_here[supplied_call].count <- deferred_here[supplied_call].count + 1:UInt64):void
+        if (has_deferred_here) {
+            supplied_call <- positional_generic_supplier(views, at, true);
+            if (supplied_call != no_node()) {
+                if (generic_forward(views, at, supplied_call) == no_node()) {
+                    start <- here_supply_first_node(nodes, at);
+                    if (start >= at || deferred_here[start].supplier != no_node())
+                        return operand_problem(report, at, invalid_operand_tree());
+                    (deferred_here[start].supplier <- at):void
+                };
+                (deferred_here[supplied_call].count <- deferred_here[supplied_call].count + 1:UInt64):void
+            }
         };
         if (links[at].next < tree.used &&
             inspect_sequence_entry(nodes, tree.revision, tree.used, at, entry) == BlockSequence) {
