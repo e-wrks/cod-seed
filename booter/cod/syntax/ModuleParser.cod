@@ -33,7 +33,7 @@ using "./ParserStorage.cod" AstSlot { Vacant, Occupied };
 using "./ParserStorage.cod" SyntaxRole { ModuleItemRole, ModuleSelectionItemRole };
 using "./ParserStorage.cod" ExprPayload {
     KnowhowBlock, CallableDefinition, GroupedModuleMethods, CEntryDefinition, ModulePathSyntax, ModuleSelection, AllMembers, ChosenMembers, ChosenMember,
-    HandleType, NominalParent, RecordDefinition, GenericRecordDefinition, LexicalRecordDefinition, LexicalRecordComponent,
+    HandleType, NominalParent, DataConformance, RecordDefinition, GenericRecordDefinition, LexicalRecordDefinition, LexicalRecordComponent,
     AbstractType, GenericAbstractType, TypeSynonym, ScalarBrand,
     HandleSymbol, ValueSymbol, ReferenceSymbol, Publication,
     ArrayDefinition, GenericArrayDefinition, EnumMember, EnumDefinition, SumDefinition, GenericSumDefinition, SumArm, RegionDefinition,
@@ -132,6 +132,23 @@ func selector_nature(source:const SourceBytes in S, tokens:const Tokens in T, at
     return OrdinaryResource
 }
 
+# An existing intrinsic can be selected or exported. Its reserved
+# spelling remains unavailable for a new declaration or a rename target.
+func integer_view_name(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64)
+    -> bool where {const owner S, const owner T} {
+    return at < past && tokens[at].kind == identifier() &&
+        (source_spelling_is(source, tokens[at].first, tokens[at].past, "UInt32") ||
+         source_spelling_is(source, tokens[at].first, tokens[at].past, "UInt64"))
+}
+
+func parse_existing_resource(source:const SourceBytes in S, tokens:const Tokens in T,
+    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> bool
+    where {const owner S, const owner T, owner A, owner R} {
+    if (integer_view_name(source, tokens, result.next, past))
+        return parse_identifier(source, tokens, nodes, result, past, expected_name());
+    return parse_resource_name(source, tokens, nodes, result, past)
+}
+
 func parse_selection(source:const SourceBytes in S, tokens:const Tokens in T,
                      nodes:ExprNodes in A, result:ParseResult in R,
                      past:UInt64, first:UInt64, path:UInt64, mode:ModuleSelectionMode, symbolic:bool) -> void
@@ -143,7 +160,7 @@ func parse_selection(source:const SourceBytes in S, tokens:const Tokens in T,
     if (selected_symbol) {
         if (!parse_symbol(tokens, nodes, result, past)) return;
     } else {
-        if (!parse_resource_name(source, tokens, nodes, result, past)) return;
+        if (!parse_existing_resource(source, tokens, nodes, result, past)) return;
     };
     val selection <- result.root;
     ref renamed = make NoLink {};
@@ -584,11 +601,15 @@ func parse_nominal_type(source:const SourceBytes in S, tokens:const Tokens in T,
         if (!c_linkage(source, tokens[result.next])) { result.diagnostic <- expected_c_linkage(); return; } else {};
         (result.next <- result.next + 1:UInt64):void;
     } else {};
-    if (!abstract && !native && parenthesized_action_operator(source, tokens, result.next, past)) {
+    val integer_view <- !abstract && !native && integer_view_name(source, tokens, result.next, past) &&
+        punct_pair_at(source, tokens, result.next + 1:UInt64, past, LESS_THAN, COLON);
+    if (integer_view) {
+        if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return
+    } else { if (!abstract && !native && parenthesized_action_operator(source, tokens, result.next, past)) {
         if (!parse_resource_name(source, tokens, nodes, result, past)) return
     } else {
         if (!parse_module_name(source, tokens, nodes, result, past)) return
-    };
+    } };
     val name <- result.root;
     val generic <- !native && punct_at(source, tokens, result.next, past) == LEFT_BRACKET;
     if (generic) {
@@ -669,6 +690,15 @@ func parse_nominal_type(source:const SourceBytes in S, tokens:const Tokens in T,
             heading <- make NodeId { revision <- result.revision; index <- descriptor; };
         });
         return;
+    };
+    if (has_parent && !native && !generic) {
+        if (selection_boundary(source, tokens, result.next, past)) {
+            append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, descriptor), make DataConformance {
+                heading <- make NodeId { revision <- result.revision; index <- descriptor }
+            });
+            return
+        };
+        if (integer_view) { result.diagnostic <- expected_name(); return }
     };
     if (!native && (!generic || !has_parent) && punct_at(source, tokens, result.next, past) == EQUAL) {
         parse_sum_declaration(source, tokens, nodes, result, first, past, descriptor,
@@ -808,7 +838,7 @@ func parse_publication(source:const SourceBytes in S, tokens:const Tokens in T,
     if (result.next < past && tokens[result.next].kind == symbol_name()) {
         if (!parse_symbol(tokens, nodes, result, past)) return;
     } else {
-        if (!parse_resource_name(source, tokens, nodes, result, past)) return;
+        if (!parse_existing_resource(source, tokens, nodes, result, past)) return;
     };
     val name <- result.root;
     append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, name), make Publication {
@@ -1102,12 +1132,13 @@ func module_doclet_target(source:const SourceBytes in S, tokens:const Tokens in 
          punct_at(source, tokens, at + 2:UInt64, past) == LEFT_BRACE)
 }
 
-func braced_callable_definition(nodes:const ExprNodes in N, used:UInt64, at:UInt64) -> bool where {const owner N} {
+func delimited_definition(nodes:const ExprNodes in N, used:UInt64, at:UInt64) -> bool where {const owner N} {
     if (at >= used) return false;
     return case nodes[at:AstRow] of {
         (Vacant) -> { false };
         (Occupied { val syntax <- node, }) -> {
             case syntax.payload of {
+                DataConformance -> true;
                 (CallableDefinition) -> { true };
                 (CEntryDefinition) -> { true };
                 (_) -> { false };
@@ -1444,7 +1475,7 @@ func parse_module_item(source:const SourceBytes in S, tokens:const Tokens in T,
             definition_start + 1:UInt64 < result.next && tokens[definition_start + 1:UInt64].kind == identifier() &&
             (starts_marks || selection_boundary(source, tokens, result.next, past));
         val delimited <- starts_postpon(source, tokens, result.next, past) ||
-            knowhow_word(source, tokens[definition_start]) || synonym || brand || named_array || braced_type || braced_callable_definition(nodes, result.used, form) ||
+            knowhow_word(source, tokens[definition_start]) || synonym || brand || named_array || braced_type || delimited_definition(nodes, result.used, form) ||
             braced_reference_group(nodes, result.revision, result.used, form) ||
             (export_prefix && !public_definition && (starts_marks || selection_boundary(source, tokens, result.next,
                 past)));

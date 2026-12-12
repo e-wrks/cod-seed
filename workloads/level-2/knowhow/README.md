@@ -269,3 +269,15 @@ weight-limit client first, then tries to forward with the base Service
 alone. Check the error at `forward(parcel, rule)` and its
 `required method .grams_allowed()` note. The base type satisfies
 Capacity, but the client's extension is absent from this module.
+
+## Declaring builtin conformances
+
+[BuiltinKeys](capabilities/BuiltinKeys.cod) names three existing builtin
+types before the import of the abstract type. None of these declarations
+introduces a record or a constructor. [BuiltinClient](capabilities/BuiltinClient.cod)
+selects String and renames UInt32 and UInt64. Check declarations and run
+at both widths. The text length and integer conversion print 2 and 7.
+This checks binding and selection. It does not demand a hash method.
+
+See [abstract types and data declarations](https://github.com/e-wrks/cod-lang/blob/v0.3.0/design/DomainLanguageDesign.md#abstract-types-and-data-declarations)
+and [Hashable keys](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#hashable-keys).
