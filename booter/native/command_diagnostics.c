@@ -88,6 +88,7 @@ static const char *unsupported_source_form(uint32_t code) {
     case 161: return "checking a generic constructor body";
     case 165: return "generic constructor placement";
     case 237: return "private workspace limit outside the sole region maximum";
+    case 242: return "imported parent order";
     case 243: return "lexical record";
     case 244: return "named dotted method definition";
     case 246: return "lexical record value component layout";
@@ -567,6 +568,10 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: invalid nominal parent type\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 106)
         fputs(": error: abstract parent declarations form a cycle\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 108)
+        fputs(": error: duplicate direct parent type\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 109)
+        fputs(": error: inconsistent order of inherited types\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 107)
         fputs(": error: a direct place parameter requires writable val var String storage\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 110)
