@@ -192,3 +192,26 @@ MissingExport tries to select a bare hash. Duplicate repeats a requirement
 and Concrete puts one on a record. Allocating asks for a writable owner.
 All four reject. This declaration profile covers a local abstract type
 and a readonly function with zero explicit arguments and a UInt64 result.
+
+## Demanding a member through a nominal bound
+
+Use the same commands on the clients in `capabilities/`. The rules for
+[calling a required method](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/Storage.md#named-library-capabilities)
+apply to the concrete type in the caller's selected interpretation.
+
+- BoundClient prints 41 and 42 at each width. The generic hash_of calls
+  the Label method. The constant admit accepts Unhashed because it
+  declares conformance and admit never calls hash.
+- LookalikeUse fails at admit even though its Label implements a method
+  named hash. The note gives the bound's written name Key and the full
+  defining path ending in `Hashable.cod::Hashable`.
+- SerialFirst and BatchFirst each print 41 and 43 at each width. They
+  use the same Stamp, field values and imported hash_of. Each user
+  selects one extension. Swapping preparation order preserves the result.
+- Both rejects the two incompatible extensions together before a call.
+  BaseAfter prepares the serial client before a client with just the base
+  type and a free hash. That second call still fails with a note naming
+  the required `.hash()` method.
+
+These examples check one direct bound on an imported record passed by
+readonly loan. They exercise selection independently of a hash table.

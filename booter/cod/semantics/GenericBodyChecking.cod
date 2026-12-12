@@ -18,7 +18,7 @@ using "./NameResolution.cod" { static_text_owner, action_signature_type };
 using "./NativeDeclarations.cod" { completed_array_index, ArrayIndexDomain };
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyStaticArray, RecipeStaticArrayInteger, RecipeStaticArrayDecimal, RecipeStaticArrayScalar, RecipeStaticArrayText };
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyYieldArgument };
-using "./../graph/ModuleExportStorage.cod" { interned_named_member, lexical_record_interface,
+using "./../graph/ModuleExportStorage.cod" { interned_named_member, lexical_record_interface, named_member_interface, named_requirement_interface, interface_product_loan,
     InterfacePayload { NamedMember, RecipeBodyMember } };
 using "./NameResolution.cod" abstract_type_binding;
 using "./NameResolution.cod" lexical_record_type;
@@ -229,6 +229,8 @@ data RecursiveArgument {
 array RecursiveArguments[UInt64]:RecursiveArgument;
 
 data BodyCursor {
+    record_bound:InterfaceRow,
+    missing_member:InterfaceRow,
     implementation:InterfaceRow,
     published:UInt64,
     type_interfaces_count:UInt64,
@@ -3849,6 +3851,7 @@ func read_body_control_word(rows:const ModuleInterfaces in I, type_interfaces:co
     };
     val operand <- no_node();
     case rows[term:InterfaceRow].payload of {
+        RecipeBodyMember -> read_member_word(builtin_u64(), rows, type_interfaces, members, values, cursor, operations, output);
         RecipeBodyArithmetic { val operation <-, val source_offset <-, } ->
             read_body_arithmetic(rows, type_interfaces, type_work, members, values, cursor, managed, operations,
                 input, output, operation, source_offset);
@@ -4329,6 +4332,50 @@ func read_body_not(rows:const ModuleInterfaces in I, type_interfaces:const Modul
     return true
 }
 
+# The bound establishes which operation is required. Its declaration
+# supplies no executable default. Look for one concrete OO implementation
+# in the receiving interpretation, using the graph's interned names.
+func required_record_method(rows:const ModuleInterfaces in I, members:const ConcreteMembers in M,
+    cursor:BodyCursor in C, module:UInt64, identity:UInt64, first:UInt64, past:UInt64)
+    -> InterfaceRow where {const owner I, const owner M, owner C} {
+    val absent <- no_node():InterfaceRow;
+    val limit <- cursor.type_interfaces_count;
+    val bound <- cursor.record_bound;
+    if (bound:UInt64 >= limit) return absent;
+    val required <- interned_named_member(rows, limit, rows[bound].defining_module, rows[bound].declaration,
+        first, past, named_requirement_interface());
+    if (required:UInt64 >= limit) return absent;
+    val method <- interned_named_member(rows, limit, module, identity, first, past, named_member_interface());
+    val candidate <- absent;
+    for (index in 0:UInt64 .. members.record_method_count) {
+        candidate <- members.record_methods[index];
+        if (candidate:UInt64 >= limit) return absent;
+        if (rows[candidate].name_first == first && rows[candidate].name_past == past &&
+            (case rows[candidate].payload of {
+                NamedMember { val home <- receiver_module, val type <- receiver_identity, } ->
+                    home == module && type == identity;
+                _ -> false
+            })) {
+            if (method != absent) return absent;
+            (method <- candidate):void
+        }
+    };
+    if (method == absent) {
+        cursor.missing_member <- required;
+        return absent
+    };
+    if (method:UInt64 >= limit || rows[method].interface_kind != named_member_interface() ||
+        rows[method].entry_count != rows[required].entry_count || rows[method].has_here != 0:UInt8 ||
+        rows[method].result_kind != rows[required].result_kind || rows[method].callable_kind != rows[required].callable_kind ||
+        rows[method].target_readonly != rows[required].target_readonly ||
+        rows[method].owner_readonly != rows[required].owner_readonly) return absent;
+    return case rows[method].payload of {
+        NamedMember { val kind <- receiver_kind, val home <- receiver_module, val type <- receiver_identity, }
+            | kind == interface_product_loan() && home == module && type == identity -> method;
+        _ -> absent
+    }
+}
+
 func read_body_member(rows:const ModuleInterfaces in I, imported:const ModuleInterfaces in J,
     members:const ConcreteMembers in M, values:BodyValues in V, cursor:BodyCursor in C, expected:UInt8,
     call:GenericMemberCall in P) -> bool where {const owner I, const owner J, const owner M, owner V, owner C, owner P} {
@@ -4351,7 +4398,8 @@ func read_body_member(rows:const ModuleInterfaces in I, imported:const ModuleInt
         (values[receiver].type_kind == builtin_string() || values[receiver].type_kind == builtin_c_string());
     val module <- values[receiver].module;
     val identity <- values[receiver].identity;
-    if (!lexical && !text) {
+    val record <- values[receiver].category == NonBitsNominal && values[receiver].type_kind == record_type();
+    if (!lexical && !text && !record) {
         if (values[receiver].category == ConcreteArrayType && identity < arrays.size && arrays[identity].complete) {
             module <- arrays[identity].module;
             (identity <- arrays[identity].declaration):void
@@ -4372,8 +4420,14 @@ func read_body_member(rows:const ModuleInterfaces in I, imported:const ModuleInt
             }
         }
     } else {
-        (method <- interned_named_member(imported, cursor.type_interfaces_count, module, identity,
-            rows[site:InterfaceRow].name_first, rows[site:InterfaceRow].name_past)):void
+        if (record) {
+            if (receiver != 0:UInt64 || cursor.formals != 1:UInt64 || !values[receiver].readonly) return false;
+            (method <- required_record_method(imported, members, cursor, module, identity,
+                rows[site:InterfaceRow].name_first, rows[site:InterfaceRow].name_past)):void
+        } else {
+            (method <- interned_named_member(imported, cursor.type_interfaces_count, module, identity,
+                rows[site:InterfaceRow].name_first, rows[site:InterfaceRow].name_past, named_member_interface())):void
+        }
     };
     if (method:UInt64 >= cursor.type_interfaces_count ||
         imported[method].callable_kind != CheckedFunction || imported[method].failure_identity != no_node() ||
@@ -4443,7 +4497,7 @@ func finish_member_statement(rows:const ModuleInterfaces in I, imported:const Mo
         append_member_invocation(operations, cursor, call, result)
 }
 
-func read_member_predicate(rows:const ModuleInterfaces in I, imported:const ModuleInterfaces in J,
+func read_member_word(expected:UInt8, rows:const ModuleInterfaces in I, imported:const ModuleInterfaces in J,
     members:const ConcreteMembers in M, values:BodyValues in V, cursor:BodyCursor in C,
     operations:GenericBodyOperations in P, output:GenericWord in R) -> bool
     where {const owner I, const owner J, const owner M, owner V, owner C, owner P, owner R} {
@@ -4451,7 +4505,7 @@ func read_member_predicate(rows:const ModuleInterfaces in I, imported:const Modu
         receiver <- no_node(); owner_formal <- no_node(); entry <- no_node(); result_words <- 0:UInt64;
         text <- false; passes_owner <- false;
     };
-    return read_body_member(rows, imported, members, values, cursor, builtin_bool(), call) &&
+    return read_body_member(rows, imported, members, values, cursor, expected, call) &&
         reserve_predicate_word(values, cursor, output) && append_member_invocation(operations, cursor, call, output.input)
 }
 
@@ -4463,7 +4517,7 @@ func read_body_predicate(rows:const ModuleInterfaces in I, type_interfaces:const
     if (site >= cursor.past) return false;
     val slot <- no_node();
     return case rows[site:InterfaceRow].payload of {
-        RecipeBodyMember -> read_member_predicate(rows, type_interfaces, members, values, cursor, operations, output);
+        RecipeBodyMember -> read_member_word(builtin_bool(), rows, type_interfaces, members, values, cursor, operations, output);
         RecipeBodyFamilyCall -> {
             if (!read_body_family_call(rows, type_interfaces, members, values, cursor, operations, input) ||
                 input.type_kind != builtin_bool() || input.mode != ValueFormal || input.role != no_node()) return false;
@@ -5612,6 +5666,7 @@ func finish_body_block(rows:const ModuleInterfaces in I, type_interfaces:const M
                 } else { if (result.mode == ValueFormal && result.type_kind == builtin_bool()) {
                     if (!finish_body_boolean_return(rows, cursor, operations, result)) return false
                 } else { if (case rows[cursor.next:InterfaceRow].payload of {
+                    RecipeBodyMember -> true;
                     RecipeBodyWord -> true;
                     RecipeBodyArithmetic -> true;
                     RecipeBodyConditionalWord -> true;
@@ -5703,6 +5758,7 @@ func finish_body_block(rows:const ModuleInterfaces in I, type_interfaces:const M
 }
 
 export data GenericBodyPlan {
+    missing_member:InterfaceRow,
     allocation:UInt64,
     may_use_incoming_policy:bool,
     array_read_completion:ArrayReadCompletion,
@@ -6035,6 +6091,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         callee_formal <- no_node(); caller_owner <- no_node(); caller_role <- no_node(); const_owner <- false; operation <- no_node()
     });
     const ref cursor = make BodyCursor {
+        record_bound <- no_node():InterfaceRow; missing_member <- no_node():InterfaceRow;
         implementation <- implementation;
         published <- published; type_interfaces_count <- type_count; local_module <- local_module; first <- first; next <- body; past <- past; argument_first <- argument_first; arity <- arity; local_recipe <- local_recipe; published_names <- published_names; values <- 0:UInt64; formals <- 0:UInt64; allocation <- no_node();
         may_use_incoming_policy <- false; array_read_closed <- true; array_read_bounds <- false;
@@ -6059,6 +6116,17 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
     ref matched_past = make UInt64 { no_node() };
     for (row in first .. body) {
         case rows[row:InterfaceRow].payload of {
+            RecipeUpperBound { val terms <-, } | terms == 1:UInt64 && arity == 1:UInt64 &&
+                arguments[argument_first].category == NonBitsNominal && arguments[argument_first].type_kind == record_type() -> {
+                if (row + 1:UInt64 >= body || cursor.record_bound != no_node():InterfaceRow) return false;
+                cursor.record_bound <- case rows[(row + 1:UInt64):InterfaceRow].payload of {
+                    RecipeNominal { val defining_module <-, val declaration <-, } ->
+                        find_interface(type_interfaces, type_count, defining_module, declaration);
+                    _ -> no_node():InterfaceRow
+                };
+                if (cursor.record_bound:UInt64 >= type_count ||
+                    type_interfaces[cursor.record_bound].interface_kind != abstract_type_binding()) return false
+            };
             RecipeHereFormal -> {
                 cursor.suppliers[cursor.supplier_count].formal <- rows[row:InterfaceRow].declaration;
                 cursor.suppliers[cursor.supplier_count].header <- row;
@@ -6143,7 +6211,10 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
     val returns_value <- result.mode != ValueFormal || result.type_kind != builtin_void();
     if (result.category == UnknownType ||
         !finish_body_block(rows, type_interfaces, type_work, members, values, cursor, managed, operations, result, 0:UInt64) ||
-        cursor.next != past || (cursor.normal && returns_value)) return false;
+        cursor.next != past || (cursor.normal && returns_value)) {
+        plan.missing_member <- cursor.missing_member;
+        return false
+    };
     if (cursor.recursive_used != 0:UInt64 &&
         (!close_recursive_requirements(values, cursor) ||
          (plan.emit_operations && !complete_recursive_arguments(values, cursor, operations)))) return false;
