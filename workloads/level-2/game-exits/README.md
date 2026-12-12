@@ -59,3 +59,17 @@ Both commands reject MissingAlias and WrongIdentity with the canonical
 WrongIdentity installs a separately declared symbol with the same name
 and shape. WrongReceiver requests a loan for a value offer. ReturnsNormally
 would complete a bottom-returning body locally.
+
+## Numeric game scores
+
+Game repeats Explicit with the numeric brand `Score.cod::GameResult`.
+Its two adapters forward to the live callbacks through the separately
+compiled GameInput. Both pointer widths must give the full trace above.
+Only the calls to print convert a score back to UInt64.
+
+StrictForward passes the original supplier between local procedures.
+Points and GameResult denote the same type. Receive accepts a score from
+Give with no sibling ordinary argument to supply its type. Both clients
+print 42. OtherForward changes the forwarded contract to a distinct
+brand on the same backing. WrongReceive annotates the imported offer
+with its plain backing. Both commands must reject both clients.
