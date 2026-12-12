@@ -17,6 +17,7 @@ using "./Route.cod" { Route, RouteRule, parse_route };
 using "./Manifest.cod" { choose_frame, parse_declaration };
 using "./RenderedBytes.cod" check_rendered_bytes;
 using "string" StringBuilder;
+using "std:exceptions" IndexOutOfBoundsError;
 using "std:text-storage" { utf8_byte, utf8_size };
 using symbol "std:io" @print;
 
@@ -27,6 +28,7 @@ enum ManifestCase:UInt8 {
 region CursorRun { ref session:ParseSession }
 region FrameGrammar { ref frame:InlineFrameRule, ref alias:ReferenceRule, ref route:RouteRule }
 region DeclarationArena { ref frame:InlineFrame, ref alias:FrameReference, ref route:Route }
+data DeliveryProbe { entered:UInt64, report_checked:bool, returned:bool, outer_completions:UInt64 }
 
 func fresh_declarations(width:UInt64) -> own region :DeclarationArena {
     return make region(width -> ptr_bits) {
@@ -417,6 +419,21 @@ proc recover_one(inline:const InlineFrameRule in G, alias:const ReferenceRule in
     )
 }
 
+proc recover_manifest(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, mode:ManifestCase)
+    -> bool where {const owner G, const owner S, owner P, const owner N} {
+    val payloads_match <- true;
+    repeat_to_end(() => {{
+        val entry <- run.state.offset;
+        recover_one(inline, alias, selected_route, source, lines, run, issue, frame, reference, route);
+        if (mode == (CountedPayloads:ManifestCase)) {
+            (payloads_match <- observed_payload(frame, source, entry) && payloads_match):void
+        }
+    }}, source, run, issue);
+    return payloads_match
+}
+
 proc check_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
     source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64,
     frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, mode:ManifestCase) -> bool
@@ -426,13 +443,8 @@ proc check_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule
     val passed <- false;
     run_in(
         (run, issue) => {{
-            repeat_to_end(() => {{
-                val entry <- run.state.offset;
-                recover_one(inline, alias, selected_route, source, lines, run, issue, frame, reference, route);
-                if (mode == (CountedPayloads:ManifestCase)) {
-                    (payloads_match <- observed_payload(frame, source, entry) && payloads_match):void
-                }
-            }}, source, run, issue)
+            (payloads_match <- recover_manifest(inline, alias, selected_route, source, lines, run, issue,
+                frame, reference, route, mode)):void
         }},
         (state, bundle) => {{
             (passed <- check_recovery_report(state, bundle, source, lines, route, mode, payloads_match)):void
@@ -460,6 +472,64 @@ proc run_counted(inline:const InlineFrameRule in G, alias:const ReferenceRule in
     return counted_result(result.frame, result.route, source)
 }
 
+proc fail_counted_observer(ref state:const ParseSession in P, ref bundle:const DiagnosticBundle in P,
+    source:const SourceBytes in S, lines:const SourceLines in S, frame:const InlineFrame in N, route:const Route in N,
+    payloads_match:bool, ref probe:DeliveryProbe in D) -> void
+    where {const owner P, const owner S, const owner N, const owner D} {
+    probe.entered <- probe.entered + 1:UInt64;
+    if (!check_recovery_report(state, bundle, source, lines, route, CountedPayloads:ManifestCase, payloads_match) ||
+        !counted_result(frame, route, source)) return;
+    val row <- 0:UInt64;
+    visit_diagnostics((saved) => {{ (row <- saved.offset):void }}, bundle);
+    if (row != 73:UInt64) return;
+    ref rows = make SourceBytes(2:UInt64, 0:UInt8);
+    probe.report_checked <- true;
+    rows[row]:void;
+    probe.returned <- true
+}
+
+proc run_faulty_report(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, ref probe:DeliveryProbe in D) -> void
+    where {const owner G, const owner S, const owner N, const owner D} {
+    own region scratch:ParseRun <- fresh_run(width);
+    val payloads_match <- false;
+    run_in(
+        (run, issue) => {{
+            (payloads_match <- recover_manifest(inline, alias, selected_route, source, lines, run, issue,
+                frame, reference, route, CountedPayloads:ManifestCase)):void
+        }},
+        (state, bundle) => {{
+            fail_counted_observer(state, bundle, source, lines, frame, route, payloads_match, probe)
+        }},
+        scratch.session, scratch.issue
+    );
+    probe.returned <- true
+}
+
+proc fail_counted_delivery(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64, ref probe:DeliveryProbe in D)
+    -> void where {const owner G, const owner S, const owner D} {
+    own region result:DeclarationArena <- fresh_declarations(width);
+    run_faulty_report(inline, alias, selected_route, source, lines, width,
+        result.frame, result.alias, result.route, probe)
+}
+
+func saw_failed_delivery(ref probe:const DeliveryProbe in D) -> bool where {const owner D} {
+    return probe.entered == 1:UInt64 && probe.report_checked && !probe.returned
+}
+
+proc catch_counted_delivery(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64, ref probe:DeliveryProbe in D)
+    -> bool where {const owner G, const owner S, const owner D} {
+    try {
+        fail_counted_delivery(inline, alias, selected_route, source, lines, width, probe);
+        return false
+    } catch (failure:const IndexOutOfBoundsError) {
+        return saw_failed_delivery(probe)
+    }
+}
+
 proc counted_checkpoint(ref run:ParseSession in P, ref issue:const Diagnostic in P,
     source:const SourceBytes in S, lines:const SourceLines in S, frame:const InlineFrame in N, route:const Route in N)
     -> bool where {owner P, const owner S, const owner N} {
@@ -473,8 +543,9 @@ proc counted_checkpoint(ref run:ParseSession in P, ref issue:const Diagnostic in
 
 proc check_nested_outer(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
     source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64,
-    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N) -> bool
-    where {const owner G, const owner S, const owner N} {
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N,
+    ref probe:DeliveryProbe in D, catch_delivery:bool) -> bool
+    where {const owner G, const owner S, const owner N, const owner D} {
     own region scratch:ParseRun <- fresh_run(width);
     val nested_width <- if (width == 32:UInt64) { 64:UInt64 } else { 32:UInt64 };
     val nested_ok <- false;
@@ -490,17 +561,57 @@ proc check_nested_outer(inline:const InlineFrameRule in G, alias:const Reference
                     # The inner result closes before this item reads the outer state again.
                     (nested_ok <- counted_checkpoint(run, issue, source, lines, frame, route) &&
                         run_counted(inline, alias, selected_route, source, lines, nested_width) &&
-                        counted_checkpoint(run, issue, source, lines, frame, route)):void
+                        counted_checkpoint(run, issue, source, lines, frame, route)):void;
+                    if (nested_ok) {
+                        if (catch_delivery) {
+                            (nested_ok <- catch_counted_delivery(inline, alias, selected_route, source, lines, nested_width, probe) &&
+                                counted_checkpoint(run, issue, source, lines, frame, route)):void
+                        } else {
+                            fail_counted_delivery(inline, alias, selected_route, source, lines, nested_width, probe)
+                        }
+                    }
                 }
             }}, source, run, issue)
         }},
         (state, bundle) => {{
+            (probe.outer_completions <- probe.outer_completions + 1:UInt64):void;
             (passed <- nested_ok && check_recovery_report(state, bundle, source, lines,
                 route, CountedPayloads:ManifestCase, payloads_match)):void
         }},
         scratch.session, scratch.issue
     );
     return passed
+}
+
+proc check_escaping_delivery(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64) -> bool where {const owner G, const owner S} {
+    ref probe = make DeliveryProbe {
+        entered <- 0:UInt64; report_checked <- false; returned <- false; outer_completions <- 0:UInt64
+    };
+    try {
+        {{
+            own region discarded:DeclarationArena <- fresh_declarations(width);
+            check_nested_outer(inline, alias, selected_route, source, lines, width,
+                discarded.frame, discarded.alias, discarded.route, probe, false):void
+        }};
+        return false
+    } catch (failure:const IndexOutOfBoundsError) {
+        return saw_failed_delivery(probe) && probe.outer_completions == 0:UInt64
+    }
+}
+
+proc check_counted_runs(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N) -> bool
+    where {const owner G, const owner S, const owner N} {
+    ref probe = make DeliveryProbe {
+        entered <- 0:UInt64; report_checked <- false; returned <- false; outer_completions <- 0:UInt64
+    };
+    if (!check_nested_outer(inline, alias, selected_route, source, lines, width, frame, reference, route, probe, true) ||
+        probe.outer_completions != 1:UInt64 || !counted_result(frame, route, source)) return false;
+    return run_counted(inline, alias, selected_route, source, lines, width) &&
+        check_escaping_delivery(inline, alias, selected_route, source, lines, width) &&
+        counted_result(frame, route, source)
 }
 
 proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64, mode:ManifestCase,
@@ -512,10 +623,8 @@ proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S,
         route = make RouteRule { arrow <- 45:UInt8 }
     };
     if (mode == (CountedPayloads:ManifestCase)) {
-        if (!check_nested_outer(grammar.frame, grammar.alias, grammar.route,
-            source, lines, width, frame, alias, route) || !counted_result(frame, route, source)) return false;
-        return run_counted(grammar.frame, grammar.alias, grammar.route, source, lines, width) &&
-            counted_result(frame, route, source)
+        return check_counted_runs(grammar.frame, grammar.alias, grammar.route,
+            source, lines, width, frame, alias, route)
     };
     if (mode != (Valid:ManifestCase)) {
         if (mode == (Recover:ManifestCase) || mode == (Oversize:ManifestCase) ||
