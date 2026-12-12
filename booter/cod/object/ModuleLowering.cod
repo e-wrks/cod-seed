@@ -45,7 +45,7 @@ using "./../semantics/GenericBodyChecking.cod" GenericBodyOperation { ReturnGene
 using "./../semantics/GenericBodyChecking.cod" GenericBodyOperation { GenericYieldArgument };
 using "./../semantics/GenericBodyChecking.cod" { GenericMemberCall,
     GenericBodyOperation { GenericYieldMember, InvokeGenericMember } };
-using "./../syntax/ParserStorage.cod" { ArrayLiteralSites, inspect_array_brackets, syntax_past };
+using "./../syntax/ParserStorage.cod" { ArrayLiteralSites, inspect_array_brackets, sole_array_element, literal_rune_count, syntax_past };
 using "./../semantics/NameResolution.cod" { builtin_f32, builtin_f64 };
 using "./../semantics/NameResolution.cod" { static_array_literal_binding, static_text_owner, host_arguments_owner };
 using "./../semantics/NameResolution.cod" here_receiver_binding;
@@ -206,7 +206,7 @@ using "./ExceptionObjectLayout.cod" {
 using "./../semantics/NameResolution.cod" LocalRuntimeState { GuardsInitialization, ObservesReturn, ObservesReturnValue };
 using "./../semantics/NameResolution.cod" {
     NameBindings, NameWork, qualified_header, exception_binding, formal_binding, local_binding, builtin_void, builtin_string, builtin_c_string, builtin_i64,
-    c_entry, c_handle_type, array_type, record_type, builtin_u8, return_pattern_binding, return_owner_pattern, function_value_reference
+    c_entry, c_handle_type, array_type, record_type, builtin_u8, builtin_rune, return_pattern_binding, return_owner_pattern, function_value_reference
 };
 using "./../semantics/NativeDeclarations.cod" { QualifiedContexts, first_context, SuppliedViews, object_native_width, has_object_native_call,
     SuppliedView { QualifiedStart, PreparedObjectNativeHere, BoundReferenceSymbol, ObjectTextInstallation,
@@ -9284,9 +9284,11 @@ func lower_generic_operations(operations:const GenericBodyOperations in O,
                 }
             };
             ReturnGenericStaticArray { val count <-, val element <-, } -> {
-                if (count > past - next) { plan.diagnostic <- invalid_native_module(); return };
-                packed <- if (element == builtin_u8()) { 1:UInt64 } else { 0:UInt64 };
-                command(code, plan, array_literal(), returned_word(), 0:UInt64, 0:UInt64, count * 2:UInt64 + packed);
+                if (count > past - next || count > no_node() / 4:UInt64) { plan.diagnostic <- invalid_native_module(); return };
+                packed <- if (element == builtin_u8()) { 1:UInt64 } else {
+                    if (element == builtin_rune()) { 2:UInt64 } else { 0:UInt64 }
+                };
+                command(code, plan, array_literal(), returned_word(), 0:UInt64, 0:UInt64, count * 4:UInt64 + packed);
                 for (entry in next .. next + count) {
                     case operations[entry] of {
                         GenericStaticArrayElement { val bits <-, } -> emit(code, plan, array_literal_element(), bits, 0:UInt64);
@@ -11517,8 +11519,24 @@ func lower_static_array(nodes:const ExprNodes in N, links:const NameWork in L, f
         plan.diagnostic <- invalid_native_module();
         return
     };
-    val packed <- if (facts[at].array_scalar == scalar_u8()) { 1:UInt64 } else { 0:UInt64 };
-    command(code, plan, array_literal(), slot(at), 0:UInt64, 0:UInt64, facts[at].value_bits * 2:UInt64 + packed);
+    val count <- facts[at].value_bits;
+    if (count > no_node() / 4:UInt64) { plan.diagnostic <- invalid_native_module(); return };
+    val layout <- if (facts[at].array_scalar == scalar_u8()) { 1:UInt64 } else {
+        if (facts[at].array_scalar == scalar_rune()) { 2:UInt64 } else { 0:UInt64 }
+    };
+    val shape <- count * 4:UInt64 + layout;
+    val spelling <- if (layout == 2:UInt64 && syntax.head != no_node()) {
+        sole_array_element(nodes, revision, at, syntax)
+    } else { no_node() };
+    if (spelling != no_node() && literal_rune_count(nodes, at, spelling) != no_node()) {
+        # The defining source is live during unit publication. Reserve exactly
+        # the checked scalar count and carry the literal's quoted byte range.
+        command(code, plan, array_literal(), slot(at), syntax_first(nodes, at, spelling),
+            syntax_past(nodes, at, spelling), shape);
+        for (i in 0:UInt64 .. count) { emit(code, plan, array_literal_element(), 0:UInt64, 0:UInt64) };
+        return
+    };
+    command(code, plan, array_literal(), slot(at), 0:UInt64, 0:UInt64, shape);
     if (syntax.single != no_node()) {
         lower_array_literal_element(nodes, facts, code, plan, syntax.single, at, revision);
         return
@@ -14728,6 +14746,19 @@ func lower_entry_procedure(code:NativeCommands in C, plan:NativePlan in P, state
         if (plan.here_outcomes) { pending_target() } else { 0:UInt64 })
 }
 
+# A single spelling can need more element commands than its syntax sites
+# account for. Include repeated emissions of a qualified body.
+func reserve_rune_elements(names:const NameBindings in B, facts:const OperandFacts in F,
+    first:UInt64, past:UInt64, extra:UInt64) -> UInt64 where {const owner B, const owner F} {
+    for (at in first .. past) {
+        if (names[at].kind == static_array_literal_binding() && facts[at].array_scalar == scalar_rune()) {
+            if (facts[at].value_bits > no_node() - extra) return no_node();
+            (extra <- extra + facts[at].value_bits):void
+        }
+    };
+    return extra
+}
+
 export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResult in T, names:const NameBindings in B,
                                 selected:const SelectedExports in SE,
                                 links:const NameWork in L, interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, call_targets:const CallTargets in F, sites:const CompletionSites in S,
@@ -14792,7 +14823,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
     # Place only additional copies in the private tail.
     ref entries = make QualifiedEntries(context_count, no_node());
     val next_entry <- bound_here_past;
-    val extra_commands <- 0:UInt64;
+    val extra_commands <- reserve_rune_elements(names, facts, 0:UInt64, tree.used, 0:UInt64);
     val definition <- no_node();
     val header <- no_node();
     for (i in 0:UInt64 .. context_count) {
@@ -14805,7 +14836,8 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
                 definition - header + 1:UInt64 > (no_node() - extra_commands) / 128:UInt64) return false;
             entries[i] <- next_entry;
             next_entry <- next_entry + 1:UInt64;
-            (extra_commands <- extra_commands + (definition - header + 1:UInt64) * 128:UInt64):void
+            (extra_commands <- reserve_rune_elements(names, facts, header, definition + 1:UInt64,
+                extra_commands + (definition - header + 1:UInt64) * 128:UInt64)):void
         }
     };
     ref starts = make QualifiedEntries(if (context_count == 0:UInt64) { 0:UInt64 } else { (tree.used) }, no_node());

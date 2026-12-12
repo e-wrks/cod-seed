@@ -11,3 +11,10 @@ At both pointer widths translate Spelling.cod with a C provider and
 link the object and generated provider with entry.c and the runtime.
 The observer prints 41 on success. Runtime.cod must reject at `s`
 because a String binding supplies no static Rune element.
+
+The same checks apply to the seed and the booter, including the
+single-element spelling with a trailing comma. Run Empty.cod with the
+booter. Its first indexed read must take the bounds handler and print
+41. To probe the axis boundary use a readonly `array[Rune, UInt8]`
+parameter. A literal containing 256 copies of 界 fits at indices 0
+through 255. One more must fail during checking.

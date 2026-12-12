@@ -107,8 +107,9 @@ typedef enum cod_llvm_command_kind {
    to slot a. The header holds count and the aligned offset of inline elements.
    A zero offset selects the original data pointer in the third word of a
    synchronous foreign view. ARRAY_LITERAL puts the immutable view in a.
-   b and c delimit the defining site. d is twice the element count plus one
-   for packed bytes. Each following ARRAY_LITERAL_ELEMENT supplies bits in a,
+   b and c delimit the defining site. d is four times the count plus the
+   element layout (0 word, 1 byte, 2 four bytes, 3 invalid).
+   Each following ARRAY_LITERAL_ELEMENT supplies bits in a,
    or ARRAY_LITERAL_TEXT delimits its text site in b and c, with the optional
    unit-local spelling index in d, as in TEXT_LITERAL. */
 

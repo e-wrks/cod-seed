@@ -213,22 +213,25 @@ static LLVMValueRef cod_llvm_text_literal(cod_llvm_construction *state, uint64_t
 
 static bool cod_llvm_array_literal(cod_llvm_construction *state, const cod_llvm_command_unit *unit,
     size_t first_element, cod_llvm_command literal) {
-  const uint64_t count = literal.d / 2;
-  const bool packed = literal.d % 2 != 0;
+  const uint64_t count = literal.d / 4;
+  const unsigned layout = (unsigned)(literal.d % 4);
+  if (layout == 3) return false;
   LLVMBasicBlockRef block = LLVMGetInsertBlock(state->session->builder);
   if (!block || LLVMGetBasicBlockTerminator(block) || literal.a >= unit->slots ||
       count > unit->count - first_element || count > SIZE_MAX / sizeof(LLVMValueRef)) return false;
   LLVMValueRef *elements = count ? malloc((size_t)count * sizeof(*elements)) : NULL;
   if (count && !elements) return false;
-  LLVMTypeRef element = packed ? LLVMInt8TypeInContext(state->session->context) : state->word;
+  LLVMTypeRef element = layout == 1 ? LLVMInt8TypeInContext(state->session->context) :
+                        layout == 2 ? LLVMInt32TypeInContext(state->session->context) : state->word;
+  const uint64_t maximum = layout == 1 ? UINT8_MAX : layout == 2 ? UINT32_MAX : UINT64_MAX;
   for (size_t i = 0; i < count; ++i) {
     const cod_llvm_command item = cod_llvm_word_record(unit->records, first_element + i);
     if (item.opcode == COD_LLVM_ARRAY_LITERAL_ELEMENT && !item.b && !item.c && !item.d &&
-        (!packed || item.a <= UINT8_MAX)) {
+        item.a <= maximum) {
       elements[i] = LLVMConstInt(element, item.a, false);
       continue;
     }
-    if (item.opcode == COD_LLVM_ARRAY_LITERAL_TEXT && !packed && !item.a) {
+    if (item.opcode == COD_LLVM_ARRAY_LITERAL_TEXT && layout == 0 && !item.a) {
       LLVMValueRef text = cod_llvm_text_literal(state, item.b, item.c, item.d);
       if (text) {
         elements[i] = LLVMConstPtrToInt(text, state->word);
@@ -2891,7 +2894,7 @@ static bool cod_llvm_build_unit(cod_llvm_construction *state) {
       i += (size_t)command.c;
     } else if (command.opcode == COD_LLVM_ARRAY_LITERAL) {
       if (!cod_llvm_array_literal(state, unit, i + 1, command)) return false;
-      i += (size_t)(command.d / 2);
+      i += (size_t)(command.d / 4);
     } else if (!cod_llvm_construct_command(state, command)) return false;
   }
   return state->argument_count == 0;

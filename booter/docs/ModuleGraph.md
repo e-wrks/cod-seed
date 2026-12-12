@@ -990,6 +990,14 @@ The seed emits readonly image arrays for the selected members. Its length stays 
 
 #### Checking readonly static array literals
 
+[Static Rune arrays](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Source.md#static-rune-arrays)
+use the ordinary readonly array and index checks. In `Rune["--run"]` the
+checked element count comes from decoding the literal. Unit publication
+uses the same reader on the original byte range to fill exactly that many
+element commands. The command header distinguishes a four-byte Rune
+from a packed byte or a word. [Spelling](../../workloads/level-2/booter-cli/spelling/README.md)
+compares every position against an explicit typed list at both widths.
+
 The checked booter accepts intrinsic array literals of supported fixed-width integers, `Float32`, `Float64`, Boolean values and quoted `String` values. A typed local reference or an ordinary readonly `in static` result can supply the array member, including a branded axis. `array[E]` selects the same member as `array[E, UInt32]`. Index numerals for a branded axis require an explicit type. The literal's highest index must fit that axis. The checker gathers typed elements and numeric fit evidence before applying the first eligible source-order default once for the whole list. A present empty array requires an element type and has length `0:UInt64`.
 
 A written decimal assertion rounds directly to its named format. The mixed list `[1:UInt32, 3.5:Float32]` selects `Float64` through whole-type lossless compatibility. A `Float32` element widens after its original rounding. A bare integer must fit exactly in a floating destination. For a bare decimal argument in an array literal, a finite rounded value can match either width, and neither defaults nor rounding precision break a method tie. The linked controls read signed zero and subnormal values after indexing. Floating scalar operator and parameter checks remain separate from this array profile. [Numeric literal typing](https://github.com/complyue/cod-project/blob/5989eb8864ab6f2341bbdd2f76903ae8298856ad/design/NumericLiterals.md#dispatch-before-literal-typing)
