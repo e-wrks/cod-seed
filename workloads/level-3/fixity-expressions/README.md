@@ -12,7 +12,7 @@ ghc -Wall -Werror -package megaparsec -package parser-combinators -package text 
     -outputdir "$stage/reference-objects" -o "$stage/reference" "$workload/Reference.hs"
 "$stage/reference" "$workload/precedence.cost" "$workload/valid.cost" "$workload/recover.cost" \
     "$workload/names.cost" "$workload/keyword.cost" "$workload/calls.cost" "$workload/call-conflict.cost" \
-    "$workload/trivia.cost" "$workload/comment-only.cost" "$workload/optional-call.cost"
+    "$workload/trivia.cost" "$workload/comment-only.cost" "$workload/optional-call.cost" "$workload/declaration-head.cost"
 "$stage/reference" --flipped "$workload/precedence.cost"
 "$stage/reference" "$workload/quoted.cost" "$workload/quoted-utf8.cost"
 ```
@@ -56,6 +56,8 @@ The Haskell identifier pairs `satisfy` with `takeWhileP`. The cost and manifest 
 
 The Haskell keyword composes `string` with `notFollowedBy` and `try`. Both CoD grammars use `pcl.match_keyword` with their identifier-continuation predicate. The cost fixture locates `l` in `costly` at `[4,5)` with an empty expected set, accepts the declaration at `[17,31)`, and reports the short `cos` at EOF with the literal `cost` expected. [Haskell declaration](Reference.hs#L155-L164) · [CoD declaration](CostFile.cod) · [Keyword fixture](keyword.cost)
 
+The reference sequences the `cost` keyword, the labelled name and the `=` byte. CoD uses `pcl.sequence` to carry the keyword's commitment and `pcl.expect_chunk` to report the missing literal. Both grammars expect only the `=` token on `?` at `[10,11)` and at EOF 46. Recovery preserves the declaration `[16,36)` with the tree `*(group(+(a,b)),c)`. [Input](declaration-head.cost) · [Haskell head](Reference.hs#L166-L173) · [CoD head](CostFile.cod#L11)
+
 The Haskell author supplies a term and the fixity table to `makeExprParser`. The CoD author supplies its term, scanner and binary constructor to `pcl.infix_expression` with the runtime fixity table. The shared parser owns precedence, associativity and the expected operators at each exit. The declaration terminator uses `pcl.expression_end`, and recovery uses `pcl.with_recovery`. [Numeric grammar comparison](../authored-operators/README.md#indexed-cod-formulas)
 
 The Haskell call uses `sepBy` inside its parentheses. Both grammars label the whole choice between parsing a call suffix and keeping the bare name. An absent opener leaves `call arguments` as a hint at the bare name's exit, alongside the eligible operator tokens in the next diagnostic. A completed call or a failure after a consumed comma uses its own expectations. After the opener, the CoD grammar supplies its recursive expression, trivia and typed argument receiver to `pcl.expression_arguments`. It builds the Call after the closer and keeps the arguments in source order. [CoD term](Expressions.cod#L157) · [Haskell call production](Reference.hs#L148-L158) · [Optional call input](optional-call.cost)
@@ -76,9 +78,9 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedCosts.cod "$stage/source-driver.a"
 ```
 
-Expect seventeen lines containing `1`. The first thirteen cover the ranks, recovery, valid, name-token, keyword, call, conflict, trivia, quoted and optional-call cases. The final four cover the tooling cases and one strict parse of the same input. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
+Expect eighteen lines containing `1`. The first fourteen cover the ranks, recovery, valid, name-token, keyword, call, conflict, trivia, quoted, optional-call and declaration-head cases. The final four cover the tooling cases and one strict parse of the same input. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
 
-On Linux, repeat the hosted run with the movement observer. The valid, call, quoted and missing-initializer cases grow the result region after the run owner closes. Expect two lines reading `result region moved` before the fourth, seventh, eleventh, twelfth and fourteenth `1`. The readonly observers then check the trees, nested lists, decoded text and spans at the new backing addresses. [Movement observer](observe_move.c)
+On Linux, repeat the hosted run with the movement observer. The valid, call, quoted and missing-initializer cases grow the result region after the run owner closes. Expect two lines reading `result region moved` before the fourth, seventh, eleventh, twelfth and fifteenth `1`. The readonly observers then check the trees, nested lists, decoded text and spans at the new backing addresses. [Movement observer](observe_move.c)
 
 ```sh
 "$PCL_WORKLOAD_CLANG" -c observe_move.c -o "$stage/observe_move.o"
