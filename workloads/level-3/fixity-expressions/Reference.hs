@@ -23,7 +23,7 @@ import System.Exit (die)
 import Text.Megaparsec
     ( ErrorItem (..), ParseError (..), ParsecT, bundleErrors, eof, errorBundlePretty, getInput, getOffset
     , hidden, label, lookAhead, manyTill, notFollowedBy, parseError, registerParseError, runParser, runParserT
-    , satisfy, sepBy, single, takeWhile1P, takeWhileP, try, withRecovery
+    , optional, satisfy, sepBy, single, takeWhile1P, takeWhileP, try, withRecovery
     )
 import Text.Megaparsec.Byte (string)
 import qualified Text.Megaparsec.Byte.Lexer as Lexer
@@ -149,7 +149,8 @@ expression rules underscores = expr
         (byte '"' <|> byte '\\' <|> (10 <$ byte 'n'))
     atom = do
         (nameSpan@(Span first _), name) <- lexeme (spanned (identifier underscores))
-        label "call arguments" (call first nameSpan name <|> pure (Name nameSpan name))
+        suffix <- label "call arguments" (optional (call first nameSpan name))
+        pure (maybe (Name nameSpan name) id suffix)
     call first nameSpan name = do
         void (lexeme (byte '('))
         arguments <- expr `sepBy` lexeme (byte ',')
