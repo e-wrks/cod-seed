@@ -280,6 +280,10 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: module cleanup registration from a startup catch is outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 212)
         fputs(": error: this value symbol type is outside the supported scalar symbol profile\n", stderr);
+    else if (diagnostic->stage == 5 && diagnostic->code == 228)
+        fputs(": error: this installation needs a root procedure scope and stable scalar captures in this profile\n", stderr);
+    else if (diagnostic->stage == 5 && diagnostic->code == 227)
+        fputs(": error: this call requires an installed here symbol\n", stderr);
     else if (diagnostic->stage == 5 && diagnostic->code == 213)
         fputs(": error: this scalar symbol supply is unproved at its use\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 214)
@@ -816,11 +820,14 @@ static void report_symbol(const cod_booter_symbol_diagnostic *diagnostic) {
     const bool missing_claim = diagnostic->location.code == 152;
     const bool missing_startup_procedure = diagnostic->location.code == 220;
     const bool missing_call_startup_procedure = diagnostic->location.code == 222;
+    const bool missing_exit = diagnostic->location.code == 227;
     const bool unsupported_infix_alias = diagnostic->location.code == 226;
     write_path_bytes(importer, diagnostic->importer_size);
     fprintf(stderr, ":%" PRIu64 ":%" PRIu64 ": error: ",
             diagnostic->location.first.line, diagnostic->location.first.column);
-    if (missing_startup_procedure)
+    if (missing_exit)
+        fputs("no installed here symbol for '", stderr);
+    else if (missing_startup_procedure)
         fputs("no proved active startup procedure for '", stderr);
     else if (missing_call_startup_procedure)
         fputs("call '", stderr);

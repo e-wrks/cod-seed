@@ -1,3 +1,4 @@
+using "./../graph/ModuleExportStorage.cod" { SymbolNeedKind, SymbolNeedKind { ScalarNeed, ProcedureNeed, HereNeed } };
 using "./../syntax/ParserStorage.cod" FormalMode { ValueFormal };
 using "./NameResolution.cod" qualified_header;
 using "./GenericTypes.cod" { TypeKeys, TypeCategory { IncomingSymbolSet } };
@@ -21,7 +22,7 @@ using "./../graph/ModuleExportStorage.cod" {
 using "./NameResolution.cod" { NameBindings, NameWork, enclosing_callable, shallow_spare_call, nominal_receiver_method_binding };
 using "./OperandChecking.cod" { OperandFacts, CallOwners, scopes_may_share_owner };
 using "./NativeDeclarations.cod" {
-    SuppliedViews, SuppliedView { QualifiedBody, QualifiedParameters, QualifiedParticipant, ScalarSymbolRead, ScalarSymbolInstallation, ImportedOrdinaryValueCall, LocalProcedureActivation, LocalProcedureCall, NamedProcedureActivation, NamedProcedureCall, IncomingProcedureCall, BoundGenericCall, ManagedClaimFamilies, PreparedFixedConstruction, PreparedArrayConstruction }, prepared_native_scalars_only,
+    SuppliedViews, SuppliedView { OrdinaryHereBody, DynamicHereCall, HereSymbolInstallation, QualifiedBody, QualifiedParameters, QualifiedParticipant, ScalarSymbolRead, ScalarSymbolInstallation, ImportedOrdinaryValueCall, LocalProcedureActivation, LocalProcedureCall, NamedProcedureActivation, NamedProcedureCall, IncomingProcedureCall, BoundGenericCall, ManagedClaimFamilies, PreparedFixedConstruction, PreparedArrayConstruction }, prepared_native_scalars_only,
 };
 using "./CompletionChecking.cod" {
     CompletionSites, no_user_nominal_exit, can_continue, checked_route, CheckedRoute { OpenCheckedRoute },
@@ -29,7 +30,7 @@ using "./CompletionChecking.cod" {
 };
 
 data SymbolNeed {
-    root:UInt64, revision:UInt64, module:UInt64, identity:UInt64, procedure_symbol:bool, point:UInt64,
+    root:UInt64, revision:UInt64, module:UInt64, identity:UInt64, need_kind:SymbolNeedKind, point:UInt64,
 }
 
 enum ScalarSupply:UInt8 { Unreached, Unsupplied, Supplied }
@@ -43,10 +44,12 @@ func merge_supply(left:ScalarSupply, right:ScalarSupply) -> ScalarSupply {
 func installation_of(views:const SuppliedViews in V, site:UInt64, need:const SymbolNeed in N) -> bool
     where {const owner V, const owner N} {
     return case views[site] of {
+        HereSymbolInstallation { val module <-, val identity <-, } ->
+            need.need_kind == HereNeed && module == need.module && identity == need.identity;
         ScalarSymbolInstallation { val contract <-, } ->
-            !need.procedure_symbol && contract.module == need.module && contract.identity == need.identity;
+            need.need_kind == ScalarNeed && contract.module == need.module && contract.identity == need.identity;
         NamedProcedureActivation { val module <-, val identity <-, } ->
-            need.procedure_symbol && module == need.module && identity == need.identity;
+            need.need_kind == ProcedureNeed && module == need.module && identity == need.identity;
         _ -> false
     }
 }
@@ -144,7 +147,7 @@ func handler_arrival(nodes:const ExprNodes in N, names:const NameBindings in B, 
     val result <- (Unreached:ScalarSupply);
     ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
     ref at_need = make SymbolNeed {
-        root <- need.root; revision <- need.revision; module <- need.module; identity <- need.identity; procedure_symbol <- need.procedure_symbol; point <- no_node()
+        root <- need.root; revision <- need.revision; module <- need.module; identity <- need.identity; need_kind <- need.need_kind; point <- no_node()
     };
     val failed <- false;
     val matched <- false;
@@ -308,7 +311,8 @@ export func discover_path_policy(work:const NameWork in W, views:const SuppliedV
             has_symbol_needs <- true;
             for (item in first .. first + length) {
                 case interfaces[item:InterfaceRow].payload of {
-                    IncomingSymbolNeed { val module <-, val identity <-, val command_default <-, } -> {
+                    IncomingSymbolNeed { val module <-, val identity <-, val command_default <-, val need_kind <-, } -> {
+                        if (command_default && need_kind != ScalarNeed) return false;
                         if (command_default && !select_path_policy(policy_module, policy_symbol, module, identity))
                             return false
                     };
@@ -317,6 +321,7 @@ export func discover_path_policy(work:const NameWork in W, views:const SuppliedV
             }
         };
         case views[at] of {
+            DynamicHereCall -> { (has_symbol_needs <- true):void };
             IncomingProcedureCall -> { (has_symbol_needs <- true):void };
             LocalProcedureActivation -> { (has_symbol_needs <- true):void };
             ScalarSymbolRead { val contract <-, } -> {
@@ -344,7 +349,23 @@ func scoped_symbol_supply(nodes:const ExprNodes in N, names:const NameBindings i
     views:const SuppliedViews in V, sites:const CompletionSites in X, need:SymbolNeed in K, at:UInt64,
     caller:UInt64, entry:bool, command_default:bool) -> bool
     where {const owner N, const owner B, const owner W, const owner V, const owner X, owner K} {
-    if (sites[at].supplied_body != no_node()) return false;
+    val outline <- sites[at].supplied_body;
+    if (outline != no_node()) {
+        # A completed installation earlier in this activation is still
+        # live whenever this exit runs. The invocation reads the current
+        # binding, including any intervening shadow in a helper.
+        if (outline >= views.size || sites[at].delayed_action != no_node() ||
+            sites[at].registration != no_node()) return false;
+        val opening <- case views[outline] of {
+            OrdinaryHereBody { val call <-, } -> call;
+            _ -> no_node()
+        };
+        if (opening >= need.root || names[opening].scope != caller ||
+            !(case views[opening] of { HereSymbolInstallation { val supplied <-, } -> supplied == outline; _ -> false }))
+            return false;
+        need.point <- opening;
+        return prefix_supplies(names, work, views, sites, need, caller)
+    };
     need.point <- at;
     val action <- sites[at].delayed_action;
     if (action != no_node()) {
@@ -356,7 +377,7 @@ func scoped_symbol_supply(nodes:const ExprNodes in N, names:const NameBindings i
     };
     val scope <- if (action == no_node()) { no_node() } else { names[action].scope };
     if (prefix_supplies(names, work, views, sites, need, scope)) return true;
-    if (need.procedure_symbol || caller != need.root) return false;
+    if (need.need_kind != ScalarNeed || caller != need.root) return false;
     # A published dependency prefix supplies the command and its shutdown.
     # The defining module still checks its own prefix in written order.
     return (command_default && need.module != 0:UInt64) || scheduled_supply(nodes, names, work, views, sites, need, entry)
@@ -393,7 +414,7 @@ func record_symbol_use(nodes:const ExprNodes in N, names:const NameBindings in B
 array UInt64Rows[UInt64]:UInt64;
 
 func propagate_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in B,
-    views:const SuppliedViews in V, procedure_symbol:bool, uses:const SymbolUses in U, mode_families:SymbolFamilies in F,
+    views:const SuppliedViews in V, need_kind:SymbolNeedKind, uses:const SymbolUses in U, mode_families:SymbolFamilies in F,
     queue:UInt64Rows in Q, count:UInt64 in C, startup:UInt64 in C, first:UInt64, root:UInt64, revision:UInt64)
     -> UInt64 where {const owner N, const owner B, const owner V, const owner U, owner F, owner Q, owner C} {
     val edge <- first;
@@ -404,7 +425,7 @@ func propagate_symbol_family(nodes:const ExprNodes in N, names:const NameBinding
         site <- if (edge < used) { edge } else { edge - used };
         # Named captures can replay scalar inputs only. Reject a required
         # handler on this edge even if the installation could supply it.
-        if (procedure_symbol && (case views[site] of { LocalProcedureActivation -> true; _ -> false })) return site;
+        if (need_kind != ScalarNeed && (case views[site] of { LocalProcedureActivation -> true; _ -> false })) return site;
         if (!record_symbol_use(nodes, names, uses, mode_families, queue, count, startup, site, root, revision)) return site;
         (edge <- if (edge < used) { (uses[site].next_call) } else { (uses[site].next_preparation) }):void
     };
@@ -418,14 +439,14 @@ func symbol_call_header(work:const NameWork in W, facts:const OperandFacts in F,
 }
 
 func requires_symbol(interfaces:const ModuleInterfaces in I, count:UInt64, header:UInt64, module:UInt64,
-    identity:UInt64, procedure_symbol:bool) -> bool where {const owner I} {
+    identity:UInt64, need_kind:SymbolNeedKind) -> bool where {const owner I} {
     val first <- interfaces[header:InterfaceRow].symbol_needs_first;
     val length <- interfaces[header:InterfaceRow].symbol_needs_count;
     if (first > count || length > count - first) return false;
     for (row in first .. first + length) {
         if (case interfaces[row:InterfaceRow].payload of {
-            IncomingSymbolNeed { val required_module <- module, val required <- identity, val is_procedure <- procedure_symbol, } ->
-                module == required_module && identity == required && procedure_symbol == is_procedure;
+            IncomingSymbolNeed { val required_module <- module, val required <- identity, val required_kind <- need_kind, } ->
+                module == required_module && identity == required && need_kind == required_kind;
             _ -> false
         }) return true
     };
@@ -567,14 +588,21 @@ func effect_call_definition(nodes:const ExprNodes in N, names:const NameBindings
 # Incoming symbol needs use the completed call relations and pass
 # through each selected local family once. Explicit installations satisfy
 # an edge before its caller receives any requirement.
+# The caller rejects unknown modes before decoding an incoming set.
+func action_need_kind(mode:UInt8) -> SymbolNeedKind {
+    if (mode == 0:UInt8) return ScalarNeed;
+    if (mode == 1:UInt8) return ProcedureNeed;
+    return HereNeed
+}
+
 func action_requires_symbol(arguments:const TypeKeys in T, count:UInt64, first:UInt64,
-    module:UInt64, identity:UInt64, procedure_symbol:bool) -> bool where {const owner T} {
+    module:UInt64, identity:UInt64, need_kind:SymbolNeedKind) -> bool where {const owner T} {
     if (first >= count || arguments[first].category != (IncomingSymbolSet:TypeCategory)) return false;
     val entries <- arguments[first].identity;
     if (entries >= count - first) return false;
     for (at in first + 1:UInt64 .. first + 1:UInt64 + entries) {
         if (arguments[at].module == module && arguments[at].identity == identity &&
-            (arguments[at].mode != 0:UInt8) == procedure_symbol) return true
+            arguments[at].mode <= 2:UInt8 && action_need_kind(arguments[at].mode) == need_kind) return true
     };
     return false
 }
@@ -583,7 +611,7 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
     work:const NameWork in W, views:const SuppliedViews in V, interfaces:const ModuleInterfaces in I,
     count:UInt64, facts:const OperandFacts in D, sites:const CompletionSites in X,
     scopes:const ManagedScopes in S, roles:const ManagedOwnerUses in R,
-    arguments:const TypeKeys in T, argument_count:UInt64, policy_module:UInt64, policy_symbol:UInt64, procedure_symbol:bool, mode_families:SymbolFamilies in F, home:UInt64,
+    arguments:const TypeKeys in T, argument_count:UInt64, policy_module:UInt64, policy_symbol:UInt64, need_kind:SymbolNeedKind, mode_families:SymbolFamilies in F, home:UInt64,
     root:UInt64, revision:UInt64, entry:bool, command_default:bool, startup:UInt64 in O) -> UInt64
     where {const owner N, const owner B, const owner W, const owner V, const owner I, const owner D,
         const owner X, const owner S, const owner R, const owner T, owner F, owner O} {
@@ -591,8 +619,8 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
     val used <- root + 1:UInt64;
     ref need = make SymbolNeed {
         root <- root; revision <- revision;
-        module <- if (!procedure_symbol && home == policy_module) { 0:UInt64 } else { policy_module };
-        identity <- policy_symbol; procedure_symbol <- procedure_symbol; point <- no_node()
+        module <- if (need_kind != ProcedureNeed && home == policy_module) { 0:UInt64 } else { policy_module };
+        identity <- policy_symbol; need_kind <- need_kind; point <- no_node()
     };
     ref uses = make SymbolUses(used, make SymbolUse {
         caller <- no_node(); next_call <- no_node(); next_preparation <- no_node();
@@ -609,15 +637,17 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
         if (facts[at].scalar_recipe_call || sites[at].event != skipped_operand()) {
             direct <- case views[at] of {
                 ScalarSymbolRead { val contract <-, } ->
-                    !procedure_symbol && same_path_policy(policy_module, policy_symbol, home, contract.module, contract.identity);
+                    need_kind == ScalarNeed && same_path_policy(policy_module, policy_symbol, home, contract.module, contract.identity);
+                DynamicHereCall { val module <-, val identity <-, } ->
+                    need_kind == HereNeed && same_path_policy(policy_module, policy_symbol, home, module, identity);
                 IncomingProcedureCall { val module <-, val identity <-, } ->
-                    procedure_symbol && module == policy_module && identity == policy_symbol;
+                    need_kind == ProcedureNeed && module == policy_module && identity == policy_symbol;
                 _ -> false
             };
             if (work[at].action_incoming < argument_count &&
                 invocation_reached(nodes, sites, at, used, revision) &&
                 action_requires_symbol(arguments, argument_count, work[at].action_incoming,
-                    policy_module, policy_symbol, procedure_symbol)) {
+                    policy_module, policy_symbol, need_kind)) {
                 (direct <- true):void
             };
             header <- symbol_call_header(work, facts, views, at);
@@ -630,7 +660,7 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
             };
             if ((family < root || definition < root || header < count) &&
                 (facts[at].scalar_recipe_call || invocation_reached(nodes, sites, at, used, revision))) {
-                if (header < count && requires_symbol(interfaces, count, header, policy_module, policy_symbol, procedure_symbol)) {
+                if (header < count && requires_symbol(interfaces, count, header, policy_module, policy_symbol, need_kind)) {
                     (direct <- true):void
                 };
                 if (definition < root) { (family <- symbol_family(names, definition)):void }
@@ -654,7 +684,7 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
                 caller <- enclosing_callable(nodes, names, names[at].scope);
                 uses[at].caller <- caller;
                 uses[at].direct <- direct;
-                uses[at].command_body <- procedure_symbol && caller == root &&
+                uses[at].command_body <- need_kind == ProcedureNeed && caller == root &&
                     sites[at].registration == no_node() && sites[at].supplied_body == no_node();
                 uses[at].supplied <- scoped_symbol_supply(nodes, names, work, views, sites, need, at, caller, entry, command_default);
                 # A borrowed requirement cannot enter the one-word
@@ -689,7 +719,7 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
             startup <- module_use;
             return no_node()
         };
-        problem <- propagate_symbol_family(nodes, names, views, procedure_symbol, uses, mode_families, queue, pending, module_use, callers[queue[index]],
+        problem <- propagate_symbol_family(nodes, names, views, need_kind, uses, mode_families, queue, pending, module_use, callers[queue[index]],
             root, revision);
         if (problem != no_node()) return problem
     };
@@ -698,14 +728,14 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
 }
 
 export data SymbolRequirement {
-    family:UInt64, module:UInt64, identity:UInt64, procedure_symbol:bool, startup_use:UInt64,
+    family:UInt64, module:UInt64, identity:UInt64, need_kind:SymbolNeedKind, startup_use:UInt64,
 }
 export type SymbolRequirementId =: UInt64
 export array SymbolRequirementRows[SymbolRequirementId]:SymbolRequirement;
 
 func receiver_declares_symbol(interfaces:const ModuleInterfaces in I, count:UInt64, header:UInt64,
-    module:UInt64, identity:UInt64) -> bool where {const owner I} {
-    if (header >= count) return false;
+    module:UInt64, identity:UInt64, kind:SymbolNeedKind) -> bool where {const owner I} {
+    if (header >= count || kind == HereNeed) return false;
     val entries <- interfaces[header:InterfaceRow].entry_count;
     val effects <- case interfaces[header:InterfaceRow].payload of {
         ReceiverCallMethod { val effects <-, } -> effects;
@@ -715,8 +745,8 @@ func receiver_declares_symbol(interfaces:const ModuleInterfaces in I, count:UInt
     val past <- header + 1:UInt64 + entries;
     for (row in past - effects .. past) {
         if (case interfaces[row:InterfaceRow].payload of {
-            RecipeActionSymbol { val defining_module <-, val declared <- identity, } ->
-                defining_module == module && declared == identity;
+            RecipeActionSymbol { val defining_module <-, val declared <- identity, val procedure_symbol <-, } ->
+                defining_module == module && declared == identity && procedure_symbol == (kind == ProcedureNeed);
             _ -> false
         }) return true
     };
@@ -742,14 +772,15 @@ export func first_uncovered_receiver_symbol(nodes:const ExprNodes in N, revision
             return method;
         if (names[method].kind == nominal_receiver_method_binding() &&
             !receiver_declares_symbol(local, count, find_interface(local, count, home, method):UInt64,
-                requirements[index:SymbolRequirementId].module, requirements[index:SymbolRequirementId].identity))
+                requirements[index:SymbolRequirementId].module, requirements[index:SymbolRequirementId].identity,
+                requirements[index:SymbolRequirementId].need_kind))
             return method
     };
     return no_node()
 }
 
 func push_requirement(ref var rows:SymbolRequirementRows in R, count:UInt64 in R,
-    family:UInt64, module:UInt64, identity:UInt64, procedure_symbol:bool, startup_use:UInt64) -> bool where {owner R} {
+    family:UInt64, module:UInt64, identity:UInt64, need_kind:SymbolNeedKind, startup_use:UInt64) -> bool where {owner R} {
     val used <- count;
     if (used == rows.size) {
         val next <- if (used == 0:UInt64) { 8:UInt64 } else {
@@ -758,25 +789,25 @@ func push_requirement(ref var rows:SymbolRequirementRows in R, count:UInt64 in R
         if (next == no_node()) return false;
         const ref previous = rows;
         ref replacement = make SymbolRequirementRows(next, make SymbolRequirement {
-            family <- no_node(); module <- 0:UInt64; identity <- no_node(); procedure_symbol <- false; startup_use <- no_node()
+            family <- no_node(); module <- 0:UInt64; identity <- no_node(); need_kind <- ScalarNeed; startup_use <- no_node()
         }) in R;
         for (i in 0:UInt64 .. used) { (replacement[i:SymbolRequirementId] <- previous[i:SymbolRequirementId]):void };
         (rows = replacement):void
     };
     rows[used:SymbolRequirementId] <- make SymbolRequirement {
-        family <- family; module <- module; identity <- identity; procedure_symbol <- procedure_symbol; startup_use <- startup_use
+        family <- family; module <- module; identity <- identity; need_kind <- need_kind; startup_use <- startup_use
     };
     (count <- used + 1:UInt64):void;
     return true
 }
 
 func note_required_symbol(ref var symbols:SymbolRequirementRows in R, count:UInt64 in R,
-    module:UInt64, identity:UInt64, procedure_symbol:bool) -> bool where {owner R} {
+    module:UInt64, identity:UInt64, need_kind:SymbolNeedKind) -> bool where {owner R} {
     for (i in 0:UInt64 .. count) {
         if (symbols[i:SymbolRequirementId].module == module && symbols[i:SymbolRequirementId].identity == identity &&
-            symbols[i:SymbolRequirementId].procedure_symbol == procedure_symbol) return true
+            symbols[i:SymbolRequirementId].need_kind == need_kind) return true
     };
-    return push_requirement(symbols, count, no_node(), module, identity, procedure_symbol, no_node())
+    return push_requirement(symbols, count, no_node(), module, identity, need_kind, no_node())
 }
 
 # Complete requirement sets before object emission. Each locally supplied
@@ -786,10 +817,10 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
     facts:const OperandFacts in D, owners:const CallOwners in D, sites:const CompletionSites in X,
     arguments:const TypeKeys in T, argument_count:UInt64, ref var requirements:SymbolRequirementRows in R, requirement_count:UInt64 in R,
     root:UInt64, revision:UInt64, entry:bool, home:UInt64, policy_module:UInt64, policy_symbol:UInt64,
-    missing_procedure:bool in P) -> UInt64
-    where {const owner N, const owner B, const owner W, const owner V, const owner I, const owner D, const owner X, const owner T, owner R, owner P} {
+    missing_procedure:bool in P, missing_module:UInt64 in J, missing_exit:UInt64 in J) -> UInt64
+    where {const owner N, const owner B, const owner W, const owner V, const owner I, const owner D, const owner X, const owner T, owner R, owner P, owner J} {
     ref symbols = make SymbolRequirementRows(0:UInt64, make SymbolRequirement {
-        family <- no_node(); module <- 0:UInt64; identity <- no_node(); procedure_symbol <- false; startup_use <- no_node()
+        family <- no_node(); module <- 0:UInt64; identity <- no_node(); need_kind <- ScalarNeed; startup_use <- no_node()
     });
     ref symbol_count = make UInt64 { 0:UInt64 };
     val used <- root + 1:UInt64;
@@ -811,10 +842,14 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
                 };
                 ScalarSymbolRead { val contract <-, } -> {
                     origin <- if (contract.module == 0:UInt64) { home } else { (contract.module) };
-                    if (!note_required_symbol(symbols, symbol_count, origin, contract.identity, false)) return at
+                    if (!note_required_symbol(symbols, symbol_count, origin, contract.identity, ScalarNeed)) return at
+                };
+                DynamicHereCall { val module <-, val identity <-, } -> {
+                    if (!note_required_symbol(symbols, symbol_count, if (module == 0:UInt64) { home } else { module },
+                        identity, HereNeed)) return at
                 };
                 IncomingProcedureCall { val module <-, val identity <-, } -> {
-                    if (!note_required_symbol(symbols, symbol_count, module, identity, true)) return at
+                    if (!note_required_symbol(symbols, symbol_count, module, identity, ProcedureNeed)) return at
                 };
                 _ -> {}
             };
@@ -824,8 +859,9 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
                 if (arguments[first].category != (IncomingSymbolSet:TypeCategory) || length >= argument_count - first)
                     return at;
                 for (item in first + 1:UInt64 .. first + 1:UInt64 + length) {
-                    if (!note_required_symbol(symbols, symbol_count, arguments[item].module,
-                        arguments[item].identity, arguments[item].mode != 0:UInt8)) return at
+                    if (arguments[item].mode > 2:UInt8 ||
+                        !note_required_symbol(symbols, symbol_count, arguments[item].module,
+                            arguments[item].identity, action_need_kind(arguments[item].mode))) return at
                 }
             };
             header <- symbol_call_header(work, facts, views, at);
@@ -836,8 +872,8 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
                 if (first >= count || length > count - first) return at;
                 for (item in first .. first + length) {
                     case interfaces[item:InterfaceRow].payload of {
-                        IncomingSymbolNeed { val module <-, val identity <-, val procedure_symbol <-, } -> {
-                            if (!note_required_symbol(symbols, symbol_count, module, identity, procedure_symbol)) return at
+                        IncomingSymbolNeed { val module <-, val identity <-, val need_kind <-, } -> {
+                            if (!note_required_symbol(symbols, symbol_count, module, identity, need_kind)) return at
                         };
                         _ -> { return at }
                     }
@@ -857,26 +893,30 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
     close_inherited_managers(nodes, facts, owners, sites, scopes, roles, used, revision);
     ref families = make SymbolFamilies(used, false);
     val problem <- no_node();
-    val procedure_symbol <- false;
+    val need_kind <- ScalarNeed;
     ref startup = make UInt64 { no_node() };
     for (i in 0:UInt64 .. symbol_count) {
         for (at in 0:UInt64 .. used) { (families[at] <- false):void };
         origin <- symbols[i:SymbolRequirementId].module;
         identity <- symbols[i:SymbolRequirementId].identity;
-        procedure_symbol <- symbols[i:SymbolRequirementId].procedure_symbol;
+        need_kind <- symbols[i:SymbolRequirementId].need_kind;
         startup <- no_node();
         problem <- check_symbol_family(nodes, names, work, views, interfaces, count, facts, sites, scopes, roles,
-            arguments, argument_count, origin, identity, procedure_symbol, families, home, root, revision, entry,
-            !procedure_symbol && origin == policy_module && identity == policy_symbol, startup);
+            arguments, argument_count, origin, identity, need_kind, families, home, root, revision, entry,
+            need_kind == ScalarNeed && origin == policy_module && identity == policy_symbol, startup);
         if (problem != no_node()) {
-            missing_procedure <- procedure_symbol;
+            missing_procedure <- need_kind == ProcedureNeed;
+            if (need_kind == HereNeed) {
+                missing_module <- origin;
+                (missing_exit <- identity):void
+            };
             return problem
         };
         if (startup != no_node() &&
-            !push_requirement(requirements, requirement_count, root, origin, identity, true, startup)) return startup;
+            !push_requirement(requirements, requirement_count, root, origin, identity, ProcedureNeed, startup)) return startup;
         for (family in 0:UInt64 .. root) {
             if (families[family] &&
-                !push_requirement(requirements, requirement_count, family, origin, identity, procedure_symbol, no_node())) return family
+                !push_requirement(requirements, requirement_count, family, origin, identity, need_kind, no_node())) return family
         }
     };
     return no_node()
