@@ -73,3 +73,20 @@ Give with no sibling ordinary argument to supply its type. Both clients
 print 42. OtherForward changes the forwarded contract to a distinct
 brand on the same backing. WrongReceive annotates the imported offer
 with its plain backing. Both commands must reject both clients.
+
+## Installed scores and argument labels
+
+ScoreGame uses the same GameResult and gives the full Game trace.
+ScoreExit names its argument `score`. ScoreInput selects that symbol as
+`@finish`, renames GameResult to Points and calls
+`behave @finish(points -> score)`. ScoreRelay forwards the incoming
+requirements without selecting any symbol. The installation receives
+`value`. BadLabel tries to use that receiver name as the argument label.
+BrandLabel keeps the correct label and passes another UInt64-backed
+brand. Both commands must reject each client.
+
+To check the type-oriented spelling, replace the first exit head with
+`export symbol @endGame:here (score:GameResult) -> ⊥`. The trace stays the
+same. Removing `score:` from that head requires the positional call
+`behave @finish(points)`. FaultInput also uses a labelled argument to
+distinguish a failure before entry from a failure in the installed body.
