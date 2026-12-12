@@ -105,3 +105,12 @@ Run the commands above from that directory with these entry names.
 * Unlisted has its own field and the Tariff conformance. It has no
   implementation of the required method. Its call must fail even though
   two neighboring types supply that name.
+* Counter prints 130, 90, 130, 90. Checkout infers the type from the policy
+  loan and calls T::minimum() through the Tariff bound. Changing the
+  region width and the stored month leaves each policy's minimum intact.
+* SellAbsent calls the same generic function on Unlisted. The diagnostic
+  should identify the required Tariff::minimum() from Catalog.
+* KeepCharge prints 41 under --run. The selected calculation reads past
+  the end of a one-byte string. The caller catches IndexOutOfBoundsError
+  before the assignment changes its previous charge. Standalone declaration
+  checking currently cannot import this bounds-fault summary.
