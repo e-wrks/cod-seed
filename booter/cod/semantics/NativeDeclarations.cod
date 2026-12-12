@@ -6782,7 +6782,7 @@ func bind_ordinary_here_body(nodes:const ExprNodes in N, names:const NameBinding
     return invalid_native_callback()
 }
 
-func bind_labelled_scalar_receiver(nodes:const ExprNodes in N, names:const NameBindings in B,
+func bind_scalar_here_receiver(nodes:const ExprNodes in N, names:const NameBindings in B,
     views:SuppliedViews in V, receiver:UInt64, spelling:UInt64, kind:UInt8, ordinal:UInt64, used:UInt64, revision:UInt64)
     -> bool where {const owner N, const owner B, owner V} {
     ref binding = make BindingSites {
@@ -6843,7 +6843,7 @@ func bind_labelled_yield_body(source:const SourceBytes in S, nodes:const ExprNod
             return false
         };
         kind <- independent_formal_kind(nodes, names, parameter, used, revision);
-        if (!bind_labelled_scalar_receiver(nodes, names, views, receiver, entry.item, kind, ordinal, used, revision)) {
+        if (!bind_scalar_here_receiver(nodes, names, views, receiver, entry.item, kind, ordinal, used, revision)) {
             reject_declaration(report, receiver, mismatched_here_receiver_type());
             return false
         };
@@ -7146,6 +7146,8 @@ func bind_imported_here_body(nodes:const ExprNodes in N, names:const NameBinding
     if (!inspect_here_actual(nodes, revision, used, supplied, actual) || generator_for_supply(nodes, supplied))
         return incompatible_forwarded_here();
     if (formal >= published) return invalid_native_callback();
+    val feedback <- interfaces[formal:InterfaceRow].result_kind;
+    if (feedback != builtin_void() && feedback != builtin_u64()) return mismatched_here_feedback();
     val entries <- no_node();
     val remaining <- 0:UInt64;
     case interfaces[formal:InterfaceRow].payload of {
@@ -7170,58 +7172,72 @@ func bind_imported_here_body(nodes:const ExprNodes in N, names:const NameBinding
     val shape <- InvalidBindingSyntax;
     val record <- (no_node()):InterfaceRow;
     val readonly <- false;
+    val mode <- ValueFormal;
+    val role <- no_node();
     val term_past <- no_node();
     val annotation <- no_node();
     for (unused in row .. past + 1:UInt64) {
         if (row == past) {
             if (receiver != no_node() || remaining != 0:UInt64) return mismatched_here_receivers();
             (views[supplied] <- make OrdinaryHereBody {
-                call <- call; result_kind <- builtin_void(); result_module <- 0:UInt64; result_identity <- no_node()
+                call <- call; result_kind <- feedback; result_module <- 0:UInt64; result_identity <- no_node()
             }):void;
             return 0:UInt8
         };
         if (receiver == no_node() || remaining == 0:UInt64 || row + 1:UInt64 >= past ||
             inspect_sequence_entry(nodes, revision, used, receiver, entry) != HereReceiverSequence) return mismatched_here_receivers();
         case interfaces[row:InterfaceRow].payload of {
-            RecipeHereOffer { val mode <-, val owner_role <-, val offered_readonly <- readonly, } | mode == ReferenceFormal -> {
-                owner_site <- imported_here_owner(interfaces, slots, count, owner_role);
+            RecipeHereOffer { val offered_mode <- mode, val owner_role <-, val offered_readonly <- readonly, } -> {
+                mode <- offered_mode;
+                role <- owner_role;
                 (readonly <- offered_readonly):void
             };
             _ -> { return mismatched_here_receiver_type() }
         };
-        if (owner_site == no_node()) return mismatched_actual_handle_owner();
         term_past <- type_recipe_past(interfaces, row + 1:UInt64, past);
         if (term_past == no_node()) return mismatched_here_receiver_type();
-        shape <- inspect_binding(nodes, revision, used, entry.item, binding);
-        if (shape == InvalidBindingSyntax ||
-            (shape == TypedBinding && ((readonly && !binding.readonly) || binding.target_type >= used ||
-                (binding.owner_name != no_node() && names[binding.owner_name].declaration != owner_site))))
-            return mismatched_here_receiver_type();
-        case interfaces[(row + 1:UInt64):InterfaceRow].payload of {
-            RecipeApplication -> {
-                annotation <- no_node();
-                if (shape == TypedBinding) {
-                    if (!product_application_binding(names[binding.target_type].kind)) return mismatched_here_receiver_type();
-                    (annotation <- binding.target_type):void
+        if (mode == ValueFormal) {
+            if (role != no_node() || reference_here_receiver(nodes, receiver) ||
+                !(case interfaces[(row + 1:UInt64):InterfaceRow].payload of {
+                    RecipeBuiltin { val kind <-, } -> kind == builtin_u64() &&
+                        bind_scalar_here_receiver(nodes, names, views, receiver, entry.item, kind, no_node(), used, revision);
+                    _ -> false
+                })) return mismatched_here_receiver_type()
+        } else {
+            if (mode != ReferenceFormal) return mismatched_here_receiver_type();
+            owner_site <- imported_here_owner(interfaces, slots, count, role);
+            if (owner_site == no_node()) return mismatched_actual_handle_owner();
+            shape <- inspect_binding(nodes, revision, used, entry.item, binding);
+            if (shape == InvalidBindingSyntax ||
+                (shape == TypedBinding && ((readonly && !binding.readonly) || binding.target_type >= used ||
+                    (binding.owner_name != no_node() && names[binding.owner_name].declaration != owner_site))))
+                return mismatched_here_receiver_type();
+            case interfaces[(row + 1:UInt64):InterfaceRow].payload of {
+                RecipeApplication -> {
+                    annotation <- no_node();
+                    if (shape == TypedBinding) {
+                        if (!product_application_binding(names[binding.target_type].kind)) return mismatched_here_receiver_type();
+                        (annotation <- binding.target_type):void
+                    };
+                    (views[receiver] <- make ImportedHereProductReceiver {
+                        first <- row + 1:UInt64; past <- term_past; annotation <- annotation; owner <- owner_site;
+                        call <- call; readonly <- readonly || binding.readonly
+                    }):void
                 };
-                (views[receiver] <- make ImportedHereProductReceiver {
-                    first <- row + 1:UInt64; past <- term_past; annotation <- annotation; owner <- owner_site;
-                    call <- call; readonly <- readonly || binding.readonly
-                }):void
-            };
-            RecipeNominal { val defining_module <-, val declaration <-, } -> {
-                record <- find_interface(interfaces, published, defining_module, declaration);
-                if (record >= (published:InterfaceRow) || interfaces[record].interface_kind != record_type() ||
-                    interfaces[record].declared_c) return mismatched_here_receiver_type();
-                target.defining_module <- defining_module;
-                target.identity <- declaration;
-                if (shape == TypedBinding && (type_module(names, selected, binding.target_type, 0:UInt64) != defining_module ||
-                    type_identity(names, selected, binding.target_type) != declaration)) return mismatched_here_receiver_type();
-                (views[receiver] <- make OrdinaryHereRecordReceiver {
-                    target <- target; owner <- owner_site; call <- call; readonly <- readonly || binding.readonly
-                }):void
-            };
-            _ -> { return mismatched_here_receiver_type() }
+                RecipeNominal { val defining_module <-, val declaration <-, } -> {
+                    record <- find_interface(interfaces, published, defining_module, declaration);
+                    if (record >= (published:InterfaceRow) || interfaces[record].interface_kind != record_type() ||
+                        interfaces[record].declared_c) return mismatched_here_receiver_type();
+                    target.defining_module <- defining_module;
+                    target.identity <- declaration;
+                    if (shape == TypedBinding && (type_module(names, selected, binding.target_type, 0:UInt64) != defining_module ||
+                        type_identity(names, selected, binding.target_type) != declaration)) return mismatched_here_receiver_type();
+                    (views[receiver] <- make OrdinaryHereRecordReceiver {
+                        target <- target; owner <- owner_site; call <- call; readonly <- readonly || binding.readonly
+                    }):void
+                };
+                _ -> { return mismatched_here_receiver_type() }
+            }
         };
         receiver <- work[receiver].next;
         remaining <- remaining - 1:UInt64;
@@ -7322,7 +7338,7 @@ func bind_imported_labelled_yield(source:const SourceBytes in S, nodes:const Exp
                 };
             _ -> 0:UInt8
         };
-        if (!bind_labelled_scalar_receiver(nodes, names, views, receiver, entry.item, kind, index, used, revision)) {
+        if (!bind_scalar_here_receiver(nodes, names, views, receiver, entry.item, kind, index, used, revision)) {
             reject_declaration(report, receiver, mismatched_here_receiver_type());
             return false
         };
@@ -9420,8 +9436,9 @@ export func check_native_declarations(source:const SourceBytes in S, nodes:const
             if (form == ModuleCallable && here_method_scope < used &&
                 (case views[at] of {
                     HereFormalContract { val first_parameter <-, val result_kind <-, val ordinary <-, } ->
-                        ordinary && (first_parameter == no_node() || labelled_yield_formal(nodes, at)) &&
-                            result_kind == builtin_void();
+                        ordinary && (first_parameter == no_node() || labelled_yield_formal(nodes, at) ||
+                            independent_formal_kind(nodes, names, first_parameter, used, revision) == builtin_u64()) &&
+                            (result_kind == builtin_void() || result_kind == builtin_u64());
                     _ -> false
                 })) { (work[here_method_scope].publishable_here_formals <- true):void };
             (ordinary_here_work <- true):void
