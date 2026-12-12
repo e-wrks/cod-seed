@@ -14,9 +14,9 @@ import Data.Word (Word8)
 import System.Environment (getArgs)
 import System.Exit (die)
 import Text.Megaparsec
-    ( ErrorItem (..), ParseError (..), Parsec, bundleErrors, count, eof, errorBundlePretty, getOffset
-    , label, lookAhead, notFollowedBy, observing, registerParseError, runParser, satisfy, single, takeWhile1P, takeWhileP, try
-    , withRecovery
+    ( ErrorItem (..), ParseError (..), Parsec, State (..), bundleErrors, count, eof, errorBundlePretty
+    , errorOffset, getOffset, getParserState, label, lookAhead, notFollowedBy, observing
+    , registerParseError, runParser, satisfy, setParserState, single, takeWhile1P, takeWhileP, try, withRecovery
     )
 import Text.Megaparsec.Byte (string)
 
@@ -122,6 +122,31 @@ manifest recover = many (notFollowedBy eof *> withRecovery recover declaration) 
 registerAndRecover :: ParseError ByteString Void -> Parser Entry
 registerAndRecover issue = registerParseError issue *> recoverDeclaration issue
 
+-- Drain the reference report at this test boundary so both AST values
+-- and registered errors can be inspected by the driver.
+collectReport :: Parser a -> Parser (a, [ParseError ByteString Void])
+collectReport parser = do
+    value <- parser
+    state <- getParserState
+    setParserState state { stateParseErrors = [] }
+    pure (value, reverse (stateParseErrors state))
+
+nestedManifest :: ByteString
+    -> Parser ((Int, [Int]), (Int, [Int]), [Entry], [Entry], [ParseError ByteString Void])
+nestedManifest input = do
+    prefix <- count 3 (withRecovery registerAndRecover declaration)
+    before <- checkpoint
+    (inner, innerErrors) <- case runParser (collectReport (manifest registerAndRecover)) "<inner>" input of
+        Left failure -> fail (errorBundlePretty failure)
+        Right result -> pure result
+    after <- checkpoint
+    suffix <- manifest registerAndRecover
+    pure (before, after, prefix ++ suffix, inner, innerErrors)
+  where
+    checkpoint = do
+        state <- getParserState
+        pure (stateOffset state, map errorOffset (reverse (stateParseErrors state)))
+
 previewAndReplay :: Parser (Int, Entry, Entry)
 previewAndReplay = do
     preview <- lookAhead (declaration *> declaration)
@@ -166,6 +191,19 @@ main = do
     arguments <- getArgs
     case arguments of
         ["--bundle", path] -> compareBundle path
+        ["--nested", path] -> do
+            input <- Bytes.readFile path
+            case runParser (collectReport (nestedManifest input)) path input of
+                Left failure -> die (errorBundlePretty failure)
+                Right ((before, after, outer, inner, innerErrors), outerErrors) -> do
+                    putStrLn ("before inner " ++ show before)
+                    putStrLn ("inner")
+                    mapM_ (putStrLn . describeEntry) inner
+                    putStrLn ("inner report " ++ show (map errorOffset innerErrors))
+                    putStrLn ("after inner " ++ show after)
+                    putStrLn ("outer")
+                    mapM_ (putStrLn . describeEntry) outer
+                    putStrLn ("outer report " ++ show (map errorOffset outerErrors))
         ["--lookahead", path] -> compareControl previewAndReplay path
         ["--backtrack", path] -> compareControl rewindAfterFailure path
         ["--recover-rewind", path] -> compareControl recoverAfterRewind path
