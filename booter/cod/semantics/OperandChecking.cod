@@ -339,8 +339,9 @@ using "./NativeDeclarations.cod" SuppliedView {
     SuppliedArrayView, PreparedNativeLoanCall, PreparedNativeOperand, PreparedObjectAcquisition, BoundHandleLoan, NativeHereForward,
     OrdinaryHereBody, OrdinaryHereReceiver, OrdinaryHereCall, OrdinaryHereArgument, PreparedObjectNativeHere, BoundNativeHere,
     ImportedOrdinaryHereCall, ImportedOrdinaryHereArgument,
-    OrdinaryHereArrayReceiver, OrdinaryHereRecordReceiver, ImportedHereCall, ImportedHereArrayReceiver, ManagedHereArrayReceiver,
-    PreparedArgumentLabel, OrdinaryHereWrapper, OrdinaryHereInvocation, OrdinaryHereRecordFormal,
+    OrdinaryHereArrayReceiver, OrdinaryHereRecordReceiver, OrdinaryHereProductReceiver,
+    ImportedHereCall, ImportedHereArrayReceiver, ManagedHereArrayReceiver,
+    PreparedArgumentLabel, OrdinaryHereWrapper, OrdinaryHereInvocation, OrdinaryHereRecordFormal, OrdinaryHereProductFormal,
     PreparedSumConstructor, PreparedSumField, PreparedSumFieldDestination, PreparedSumConstruction, PreparedSumArgument,
     ObjectScalarIndex, ReadonlyByteRead, PreparedArrayConstruction, PreparedGenericConstruction,
     BrandedArraySchema, CheckedArrayMember, CompletedProductMember, BoundGenericCall, ArraySlotFormal, IndexedArrayDestination,
@@ -7580,6 +7581,19 @@ func check_here_result(nodes:const ExprNodes in N, facts:OperandFacts in F, valu
     return require_typed_bits(nodes, facts, value, declared_scalar(expected))
 }
 
+func check_ordinary_here_product_offer(nodes:const ExprNodes in N, facts:const OperandFacts in F,
+    views:const SuppliedViews in H, type_site:UInt64, input:UInt64, owner_role:UInt64, readonly:bool)
+    -> UInt8 where {const owner N, const owner F, const owner H} {
+    val member <- case views[type_site] of { CompletedProductMember { val member <-, } -> member; _ -> no_node() };
+    if (member == no_node()) return unsupported_generic_type();
+    if (facts[input].kind != generic_member_loan() || facts[input].identity != member) return wrong_operand_type();
+    if (facts[input].reception != borrowed_ref() || facts[input].target_presence != present_target() ||
+        facts[input].reservation != no_node()) return unproved_nonnull_borrow();
+    if (!readonly && facts[input].target_readonly != 0:UInt8) return expected_writable_place();
+    if (facts[input].owner != owner_role) return owner_conflict(nodes, facts[input].owner, owner_role);
+    return 0:UInt8
+}
+
 func check_ordinary_here_offer(nodes:const ExprNodes in N, names:const NameBindings in B, facts:OperandFacts in F,
     views:const SuppliedViews in H, parameter:UInt64, input:UInt64, used:UInt64, revision:UInt64, source_only:bool) -> UInt8
     where {const owner N, const owner B, owner F, const owner H} {
@@ -7601,6 +7615,14 @@ func check_ordinary_here_offer(nodes:const ExprNodes in N, names:const NameBindi
             if (issue != 0:UInt8) return issue;
             if (facts[input].reservation != no_node()) return unproved_nonnull_borrow();
             if (!source_only && uses_c_record_storage(facts, input)) return unsupported_product_layout();
+            if (!source_only && owner_parameter(nodes, owner_role)) {
+                require_owner(facts, owner_role, OwnerPlacement:OwnerRequirement)
+            };
+            return 0:UInt8
+        };
+        OrdinaryHereProductFormal { val type_site <-, val owner_role <-, val readonly <-, } -> {
+            issue <- check_ordinary_here_product_offer(nodes, facts, views, type_site, input, owner_role, readonly);
+            if (issue != 0:UInt8) return issue;
             if (!source_only && owner_parameter(nodes, owner_role)) {
                 require_owner(facts, owner_role, OwnerPlacement:OwnerRequirement)
             };
@@ -7645,7 +7667,11 @@ func check_ordinary_here_invocation(nodes:const ExprNodes in N, names:const Name
         if (can_enter) {
             diagnostic <- check_ordinary_here_offer(nodes, names, facts, views, offer, input, used, revision, source_only);
             if (diagnostic != 0:UInt8) return diagnostic;
-            if (!source_only && (case views[offer] of { OrdinaryHereRecordFormal -> true; _ -> false })) {
+            if (!source_only && (case views[offer] of {
+                OrdinaryHereRecordFormal -> true;
+                OrdinaryHereProductFormal -> true;
+                _ -> false
+            })) {
                 copy_fact(facts, argument, input);
                 mark_storage_locator_operand(facts, argument)
             }
@@ -17270,10 +17296,28 @@ func record_here_loan(facts:OperandFacts in F, at:UInt64, target:const DeclaredT
     mark_storage_locator_operand(facts, at)
 }
 
+func record_here_product_loan(facts:OperandFacts in F, views:const SuppliedViews in H,
+    at:UInt64, type_site:UInt64, annotation:UInt64, owner_site:UInt64, readonly:bool)
+    -> UInt8 where {owner F, const owner H} {
+    val member <- case views[type_site] of { CompletedProductMember { val member <-, } -> member; _ -> no_node() };
+    if (member == no_node()) return unsupported_generic_type();
+    if (annotation != no_node() && !(case views[annotation] of {
+        CompletedProductMember { val written <- member, } -> written == member;
+        _ -> false
+    })) return wrong_operand_type();
+    set_fact(facts, at, generic_member_loan(), borrowed_ref(), owner_site, member, 0:UInt8);
+    facts[at].target_readonly <- if (readonly) { 1:UInt8 } else { 0:UInt8 };
+    facts[at].selection <- at;
+    facts[at].generic_operand <- GenericHereRecord:GenericOperand;
+    mark_storage_locator_operand(facts, at);
+    return 0:UInt8
+}
+
 func check_bound_name(names:const NameBindings in B, links:const NameWork in L,
                      facts:OperandFacts in F, views:const SuppliedViews in H, at:UInt64, used:UInt64, source_only:bool)
     -> UInt8 where {const owner B, const owner L, owner F, const owner H} {
     val binding <- names[at].kind;
+    val product_issue <- 0:UInt8;
     if (binding == implicit_receiver_binding()) {
         val method <- names[at].declaration;
         if (method >= used || (names[method].kind != nominal_receiver_method_binding() &&
@@ -17363,6 +17407,14 @@ func check_bound_name(names:const NameBindings in B, links:const NameWork in L,
                 };
                 OrdinaryHereRecordReceiver { val target <-, val owner <-, val readonly <-, } -> {
                     record_here_loan(facts, names[at].declaration, target, owner, readonly);
+                    copy_fact(facts, at, names[at].declaration)
+                };
+                OrdinaryHereProductReceiver { val type_site <-, val annotation <-, val owner <-, val readonly <-, } -> {
+                    if (facts[names[at].declaration].kind != generic_member_loan()) {
+                        product_issue <- record_here_product_loan(facts, views, names[at].declaration,
+                            type_site, annotation, owner, readonly);
+                        if (product_issue != 0:UInt8) return product_issue
+                    };
                     copy_fact(facts, at, names[at].declaration)
                 };
                 ManagedHereArrayReceiver { val argument <-, } -> {
@@ -27686,6 +27738,10 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
             if (owner >= used || call >= used) return unproved_owner();
             record_here_loan(facts, at, target, owner, readonly);
             return 0:UInt8
+        };
+        OrdinaryHereProductReceiver { val type_site <-, val annotation <-, val owner <-, val call <-, val readonly <-, } -> {
+            if (owner >= used || call >= used) return unproved_owner();
+            return record_here_product_loan(facts, views, at, type_site, annotation, owner, readonly)
         };
         _ -> {}
     } };
