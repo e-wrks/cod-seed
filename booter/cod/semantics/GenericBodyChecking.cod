@@ -114,7 +114,7 @@ export data GenericManagedProduct {
 }
 
 export data GenericCallArgument {
-    place:GenericPlace, locator:bool, pass_owner:bool, pass_allocator:bool, abstract_selection:bool,
+    place:GenericPlace, locator:bool, pass_owner:bool, pass_allocator:bool, abstract_selection:bool, temporary:bool,
 }
 
 export data GenericMemberCall {
@@ -2248,12 +2248,12 @@ func select_body_call(rows:const ModuleInterfaces in I, count:UInt64, first:UInt
 }
 
 func write_generic_family_argument(operations:GenericBodyOperations in P, index:UInt64, place:const GenericPlace in G,
-    locator:bool, pass_owner:bool, pass_allocator:bool, abstract_selection:bool)
+    locator:bool, pass_owner:bool, pass_allocator:bool, abstract_selection:bool, temporary:bool)
     -> void where {owner P, const owner G} {
     (operations[index] <- make GenericFamilyArgument {
         argument <- make GenericCallArgument {
             place <- place; locator <- locator; pass_owner <- pass_owner; pass_allocator <- pass_allocator;
-            abstract_selection <- abstract_selection
+            abstract_selection <- abstract_selection; temporary <- temporary
         }
     }):void
 }
@@ -2268,11 +2268,18 @@ func append_body_call_arguments(rows:const ModuleInterfaces in I, first:UInt64, 
     val formal <- (no_node()):InterfaceRow;
     val pass_owner <- false;
     val backed_record <- false;
+    val temporary <- false;
     for (at in 0:UInt64 .. actuals.size) {
         formal <- (first + at):InterfaceRow;
         controller <- actuals[at].owner_formal;
         pass_owner <- rows[formal].native_passes_owner != 0:UInt8;
-        if (rows[formal].native_reception != interface_local_place()) {
+        temporary <- controller == no_node() && actuals[at].mode == ReferenceFormal;
+        if (temporary) {
+            if (actuals[at].type_kind != builtin_rune() || !actuals[at].readonly ||
+                actuals[at].slot < cursor.formals || actuals[at].slot >= cursor.values ||
+                rows[formal].value_kind != interface_rune_word() || rows[formal].source_allocates ||
+                rows[formal].regional_owner_required || pass_owner) return false
+        } else { if (rows[formal].native_reception != interface_local_place()) {
             if (controller >= values.size) return false;
             if (rows[formal].source_allocates) {
                 if (rows[formal].owner_readonly != 0:UInt8 || actuals[at].role == no_node() ||
@@ -2284,12 +2291,12 @@ func append_body_call_arguments(rows:const ModuleInterfaces in I, first:UInt64, 
                 (values[controller].placement_owner <- true):void
             };
             if (rows[formal].regional_owner_required) { (values[controller].layout_owner <- true):void }
-        } else { if (rows[formal].source_allocates || pass_owner) return false };
+        } else { if (rows[formal].source_allocates || pass_owner) return false } };
         if (cursor.emit_operations) {
             backed_record <- actuals[at].type_kind == record_type() || actuals[at].category == ConcreteProductType;
             if (!record_generic_place(members.fields, actuals[at], place, false, backed_record)) return false;
             write_generic_family_argument(operations, start + at, place, rows[formal].storage_locator,
-                pass_owner, pass_owner && rows[formal].source_allocates, false)
+                pass_owner, pass_owner && rows[formal].source_allocates, false, temporary)
         }
     };
     return true
@@ -2388,7 +2395,7 @@ func prepare_body_here_operand(rows:const ModuleInterfaces in I, recipe:const Mo
             scalar_bytes <- 0:UInt64; owner_formal <- no_node(); indirect <- false; address <- false;
             nullable <- false; required_reference_extent <- 0:UInt64 };
         if (!record_generic_place(members.fields, actual, place, false, true)) return false;
-        write_generic_family_argument(operations, operation, place, rows[row:InterfaceRow].storage_locator, has_view, passes_allocator, false)
+        write_generic_family_argument(operations, operation, place, rows[row:InterfaceRow].storage_locator, has_view, passes_allocator, false, false)
     };
     return true
 }
@@ -2565,8 +2572,16 @@ func read_body_family_call(rows:const ModuleInterfaces in I, imported:const Modu
     val family <- no_node();
     val arity <- no_node();
     val suppliers <- 0:UInt64;
+    val pair <- false;
+    val block <- cursor.implementation;
     case rows[site:InterfaceRow].payload of {
-        RecipeBodyFamilyCall { val origin <- module, val identity <- family, val count <- arity, val supplied <- suppliers, } -> {
+        RecipeBodyFamilyCall { val origin <- module, val identity <- family, val count <- arity, val supplied <- suppliers,
+            val rune_pair <-, val implementation <-, } -> {
+            if (rune_pair) {
+                if (count != 2:UInt64 || supplied != 0:UInt64 || implementation >= cursor.type_interfaces_count) return false;
+                pair <- true;
+                (block <- implementation):void
+            };
             module <- origin;
             family <- identity;
             arity <- count;
@@ -2581,13 +2596,24 @@ func read_body_family_call(rows:const ModuleInterfaces in I, imported:const Modu
         mode <- ValueFormal; role <- no_node(); owner_formal <- no_node(); readonly <- false; can_rebind <- false; field_place <- false;
         slot <- no_node(); field <- no_node(); origin <- no_node(); managed_formal <- no_node(); lexical_fields <- false; raw_target <- (NotRaw:RawBodyTarget); layout_owner <- false; placement_owner <- false
     });
+    ref word = make GenericWord { input <- no_node(); extent_part <- (NoExtentPart:RecipeExtentPart); literal <- 0:UInt64 };
     for (at in 0:UInt64 .. arity) {
-        if (!read_body_operand(rows, members.products, members.fields, values, cursor, true, false, actuals[at])) return false;
-        if (!independent_nested_scalar(actuals[at]) &&
-            (actuals[at].mode != ReferenceFormal || actuals[at].owner_formal == no_node())) return false
+        if (pair) {
+            # Each member call reserves its own word until the pair has been lent.
+            if (!read_member_word(builtin_rune(), rows, imported, members, values, cursor, operations, word)) return false;
+            actuals[at].category <- ScalarType;
+            actuals[at].type_kind <- builtin_rune();
+            actuals[at].mode <- ReferenceFormal;
+            actuals[at].readonly <- true;
+            (actuals[at].slot <- word.input):void
+        } else {
+            if (!read_body_operand(rows, members.products, members.fields, values, cursor, true, false, actuals[at])) return false;
+            if (!independent_nested_scalar(actuals[at]) &&
+                (actuals[at].mode != ReferenceFormal || actuals[at].owner_formal == no_node())) return false
+        }
     };
     val local <- find_interface(rows, cursor.published, module, family);
-    if (local != (no_node()):InterfaceRow && rows[local].interface_kind != knowhow_operation_interface())
+    if (!pair && local != (no_node()):InterfaceRow && rows[local].interface_kind != knowhow_operation_interface())
         return prepare_body_call(rows, cursor.published, local,
             rows, members, values, cursor, operations, actuals, site + 1:UInt64, suppliers, result);
     # The evidence belongs to the common published graph. The concrete
@@ -2597,8 +2623,8 @@ func read_body_family_call(rows:const ModuleInterfaces in I, imported:const Modu
     };
     if (external >= cursor.type_interfaces_count) return false;
     if (imported[external].interface_kind == knowhow_operation_interface()) {
-        external <- fulfilled_entry(imported, cursor.type_interfaces_count, cursor.implementation, external)
-    };
+        (external <- fulfilled_entry(imported, cursor.type_interfaces_count, block, external)):void
+    } else { if (pair) return false };
     return external < cursor.type_interfaces_count && prepare_body_call(imported, cursor.type_interfaces_count, external,
         rows, members, values, cursor, operations, actuals, site + 1:UInt64, suppliers, result)
 }
@@ -2862,7 +2888,7 @@ func record_nested_arguments(rows:const ModuleInterfaces in I, signature:const M
                         actuals[formal].type_kind == record_type() || actuals[formal].category == ConcreteProductType)) return false;
                     if (explicit_null) { (place.owner_formal <- actual_owner):void };
                     write_generic_family_argument(operations, start + formal, place, locator,
-                        receives_view, pass_allocator, abstract)
+                        receives_view, pass_allocator, abstract, false)
                 };
                 if (site.self_call) {
                     if (cursor.recursive_used >= cursor.recursive.size) return false;
@@ -2964,7 +2990,7 @@ func complete_recursive_arguments(values:const BodyValues in V, cursor:const Bod
             GenericFamilyArgument { val old <- argument, } -> {
                 write_generic_family_argument(operations, operation, old.place, located && !old.abstract_selection,
                     receives_view, receives_view && values[formal].role == cursor.allocation && cursor.allocation != no_node(),
-                    old.abstract_selection)
+                    old.abstract_selection, old.temporary)
             };
             _ -> { return false }
         }
@@ -5172,12 +5198,15 @@ func finish_body_word_return(rows:const ModuleInterfaces in I, type_interfaces:c
 }
 
 func finish_body_scalar_return(fields:const MemberFields in F, values:BodyValues in B, cursor:BodyCursor in C,
-    operations:GenericBodyOperations in P, input:const BodyValue in V) -> bool
-    where {const owner F, owner B, const owner V, owner C, owner P} {
-    if (!independent_u64(input) && !(input.category == ScalarType && input.type_kind == builtin_u64() &&
+    operations:GenericBodyOperations in P, result:const BodyValue in R, input:const BodyValue in V) -> bool
+    where {const owner F, owner B, const owner R, const owner V, owner C, owner P} {
+    if (independent_enum(result)) {
+        if (!independent_enum(input) || !same_body_type(result, input) || input.field_place ||
+            input.slot < cursor.formals || input.slot >= cursor.values) return false
+    } else { if (!independent_u64(input) && !(input.category == ScalarType && input.type_kind == builtin_u64() &&
         (input.mode == ReferenceFormal || (input.field_place && (input.mode == ValueFormal || input.mode == ExplicitValueFormal))) &&
         input.owner_formal != no_node() && input.raw_target == (NotRaw:RawBodyTarget)))
-        return false;
+        return false };
     if (input.slot == no_node()) return false;
     if (input.field_place) { (values[input.owner_formal].placement_owner <- true):void };
     if (cursor.emit_operations) {
@@ -5405,7 +5434,7 @@ func finish_body_here_call(rows:const ModuleInterfaces in I, imported:const Modu
                 if (cursor.emit_operations) {
                     if (!record_generic_place(members.fields, input, place, false, false)) return false;
                     write_generic_family_argument(operations, start + 1:UInt64 + accepted, place,
-                        mode == ReferenceFormal, false, false, false)
+                        mode == ReferenceFormal, false, false, false, false)
                 };
                 (accepted <- accepted + 1:UInt64):void
             };
@@ -5809,8 +5838,8 @@ func finish_body_block(rows:const ModuleInterfaces in I, type_interfaces:const M
                             operations[cursor.operations] <- make ReturnGenericFit { input <- input.slot };
                             (cursor.operations <- cursor.operations + 1:UInt64):void
                         }
-                    } else { if (independent_u64(result)) {
-                        if (!finish_body_scalar_return(fields, values, cursor, operations, input)) return false
+                    } else { if (independent_u64(result) || independent_enum(result)) {
+                        if (!finish_body_scalar_return(fields, values, cursor, operations, result, input)) return false
                     } else {
                         if (!legal_body_return(result, input)) return false;
                         if (word_loan && input.category != UnknownType) {

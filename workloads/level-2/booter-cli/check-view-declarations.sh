@@ -56,6 +56,9 @@ for width in 32 64; do
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/TraversalClient.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/TraversalClient.cod" -- 'a界')
     test "$output" = $'41\n0\n3\n1\n2\n1000000\n1000000'
+    "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/ComparisonClient.cod"
+    output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/ComparisonClient.cod")
+    test "$output" = $'41\n41'
     "$booter" --ptr-bits "$width" --check-declarations "$source_dir/public-cursor/TextPairClient.cod"
     output=$("$booter" --ptr-bits "$width" --run "$source_dir/public-cursor/TextPairClient.cod" -- a)
     test "$output" = $'41\n41\n41'
