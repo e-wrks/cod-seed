@@ -263,3 +263,9 @@ The selected conditional block is identical. The public member
 `grams_allowed()` reads either the 3-gram limit or the 1 gram still
 available. A specialization reused across these two views would lose
 that distinction even in the outer function that only forwards.
+
+[WithoutCapacityMethod](WithoutCapacityMethod.cod) imports the
+weight-limit client first, then tries to forward with the base Service
+alone. Check the error at `forward(parcel, rule)` and its
+`required method .grams_allowed()` note. The base type satisfies
+Capacity, but the client's extension is absent from this module.
