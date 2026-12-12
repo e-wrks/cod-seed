@@ -24,7 +24,7 @@ using symbol "std:io" @print;
 
 enum ManifestCase:UInt8 {
     Valid, Recover, Oversize, Boundaries, Names, NameAtEof, LengthAdjacent, LengthSpaced, CountedPayloads, PayloadAtEof,
-    MarkedPayload, PublicationBoundary, PayloadPolicies,
+    MarkedPayload, PublicationBoundary, PayloadPolicies, TokenSpans,
 }
 region CursorRun { ref session:ParseSession }
 region FrameGrammar { ref frame:InlineFrameRule, ref alias:ReferenceRule, ref route:RouteRule }
@@ -266,6 +266,10 @@ func check_diagnostic(ref issue:const Diagnostic in P, source:const SourceBytes 
         return offset == 25:UInt64 && position == 207:UInt64 && issue.unexpected == (UnexpectedBytes:UnexpectedKind) &&
             spelling_matches(source, offset, issue.unexpected_past, "9") && labelled(issue, "frame name")
     };
+    if (mode == (TokenSpans:ManifestCase)) {
+        return offset == 31:UInt64 && position == 207:UInt64 && issue.unexpected == (UnexpectedBytes:UnexpectedKind) &&
+            spelling_matches(source, offset, issue.unexpected_past, "9") && labelled(issue, "route name")
+    };
     if (mode == (NameAtEof:ManifestCase)) {
         return offset == 6:UInt64 && position == 107:UInt64 && issue.unexpected == (UnexpectedEnd:UnexpectedKind) &&
             issue.unexpected_past == offset && labelled(issue, "frame name")
@@ -399,18 +403,20 @@ func retained_first_frame(frame:const InlineFrame in N, source:const SourceBytes
 
 proc check_recovery_report(ref run:const ParseSession in P, ref bundle:const DiagnosticBundle in P,
     ref source:const SourceBytes in S, ref lines:const SourceLines in S, route:const Route in N,
-    mode:ManifestCase, payloads_match:bool) -> bool where {const owner P, const owner S, const owner N} {
+    mode:ManifestCase, publications_match:bool) -> bool where {const owner P, const owner S, const owner N} {
     if (run.outcome != (ConsumedSuccess:ParseOutcome) || run.state.offset != source.size) return false;
     val offsets <- check_bundle(bundle, source, lines, mode);
     val registered <- bundle.size;
     if (mode == (Names:ManifestCase)) return registered == 1:UInt64 && offsets == 25:UInt64 && run.state.published == 2:UInt64;
+    if (mode == (TokenSpans:ManifestCase))
+        return publications_match && registered == 1:UInt64 && offsets == 31:UInt64 && run.state.published == 2:UInt64;
     if (mode == (NameAtEof:ManifestCase)) return registered == 1:UInt64 && offsets == 6:UInt64 && run.state.published == 0:UInt64;
     if (mode == (MarkedPayload:ManifestCase)) return registered == 0:UInt64 && run.state.published == 2:UInt64;
     if (mode == (PayloadAtEof:ManifestCase)) return registered == 1:UInt64 && offsets == 19:UInt64 && run.state.published == 0:UInt64;
     if (mode == (PublicationBoundary:ManifestCase))
-        return payloads_match && registered == 1:UInt64 && offsets == 37:UInt64 && run.state.published == 2:UInt64;
+        return publications_match && registered == 1:UInt64 && offsets == 37:UInt64 && run.state.published == 2:UInt64;
     if (mode == (CountedPayloads:ManifestCase))
-        return payloads_match && registered == 2:UInt64 && offsets == 5473:UInt64 && run.state.published == 4:UInt64;
+        return publications_match && registered == 2:UInt64 && offsets == 5473:UInt64 && run.state.published == 4:UInt64;
     if (run.state.published != 1:UInt64) return false;
     if (mode == (LengthAdjacent:ManifestCase) || mode == (LengthSpaced:ManifestCase)) {
         val expected <- if (mode == (LengthAdjacent:ManifestCase)) { 16:UInt64 } else { 17:UInt64 };
@@ -453,19 +459,24 @@ proc recover_manifest(inline:const InlineFrameRule in G, alias:const ReferenceRu
     source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
     frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, mode:ManifestCase)
     -> bool where {const owner G, const owner S, owner P, const owner N} {
-    val payloads_match <- true;
+    val publications_match <- true;
     repeat_to_end(() => {{
         val entry <- run.state.offset;
         recover_one(inline, alias, selected_route, source, lines, run, issue, frame, reference, route);
         if (mode == (CountedPayloads:ManifestCase)) {
-            (payloads_match <- observed_payload(frame, source, entry) && payloads_match):void
+            (publications_match <- observed_payload(frame, source, entry) && publications_match):void
         }
         if (mode == (PublicationBoundary:ManifestCase) && entry == 19:UInt64) {
-            (payloads_match <- retained_first_frame(frame, source) && run.state.offset == 42:UInt64 &&
+            (publications_match <- retained_first_frame(frame, source) && run.state.offset == 42:UInt64 &&
                 run.state.published == 1:UInt64 && run.state.registered == 1:UInt64 && issue.offset == 37:UInt64):void
         }
+        if (mode == (TokenSpans:ManifestCase) && entry < 42:UInt64) {
+            (publications_match <- publications_match && route.declaration.first == 2:UInt64 && route.declaration.past == 22:UInt64 &&
+                route.name.first == 8:UInt64 && route.name.past == 12:UInt64 &&
+                route.target.first == 17:UInt64 && route.target.past == 22:UInt64):void
+        }
     }}, source, run, issue);
-    return payloads_match
+    return publications_match
 }
 
 proc check_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G,
@@ -473,15 +484,15 @@ proc check_recovery(inline:const InlineFrameRule in G, alias:const ReferenceRule
     frame:InlineFrame in N, reference:FrameReference in N, route:Route in N, mode:ManifestCase) -> bool
     where {const owner G, const owner S, const owner N} {
     own region scratch:ParseRun <- fresh_run(width);
-    val payloads_match <- true;
+    val publications_match <- true;
     val passed <- false;
     run_in(
         (run, issue) => {{
-            (payloads_match <- recover_manifest(inline, alias, selected_route, source, lines, run, issue,
+            (publications_match <- recover_manifest(inline, alias, selected_route, source, lines, run, issue,
                 frame, reference, route, mode)):void
         }},
         (state, bundle) => {{
-            (passed <- check_recovery_report(state, bundle, source, lines, route, mode, payloads_match)):void
+            (passed <- check_recovery_report(state, bundle, source, lines, route, mode, publications_match)):void
         }},
         scratch.session, scratch.issue
     );
@@ -772,6 +783,11 @@ proc check_frame_choices(source:const SourceBytes in S, lines:const SourceLines 
         return retained_first_frame(result.frame, source) && result.route.declaration.first == 42:UInt64 &&
             result.route.declaration.past == 62:UInt64
     };
+    if (mode == (TokenSpans:ManifestCase)) {
+        return result.route.declaration.first == 42:UInt64 && result.route.declaration.past == 62:UInt64 &&
+            result.route.name.first == 48:UInt64 && result.route.name.past == 53:UInt64 &&
+            result.route.target.first == 57:UInt64 && result.route.target.past == 62:UInt64
+    };
     val start <- case mode of {
         Oversize -> 32:UInt64;
         Boundaries -> 34:UInt64;
@@ -802,6 +818,7 @@ proc observe_revision(source:const SourceBytes in S, lines:const SourceLines in 
                 CountedPayloads -> 5473:UInt64;
                 PayloadAtEof -> 19:UInt64;
                 PublicationBoundary -> 37:UInt64;
+                TokenSpans -> 31:UInt64;
                 MarkedPayload -> 1:UInt64;
                 _ -> 14395455:UInt64
             };
@@ -846,3 +863,4 @@ behave @print(check_index("marked-payload.manifest":CString, MarkedPayload:Manif
 behave @print(check_index("publication.manifest":CString, PublicationBoundary:ManifestCase));
 behave @print(check_index("payload-policies.manifest":CString, PayloadPolicies:ManifestCase));
 behave @print(if (check_rendered_bytes(32:UInt64) && check_rendered_bytes(64:UInt64)) { 1:UInt64 } else { 0:UInt64 });
+behave @print(check_index("token-spans.manifest":CString, TokenSpans:ManifestCase));
