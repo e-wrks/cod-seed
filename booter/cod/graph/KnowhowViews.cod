@@ -1,0 +1,236 @@
+using "containers/vector" vector;
+using "./ModuleIndex.cod" { VisitSlot, VisitId, contains_checked_interface, contains_checked_object_function }
+using "./ModuleExports.cod" { CheckedSelections, CheckedSelection { SelectedResource }, knowhow_export, knowhow_operation_export }
+using "./ModuleExportStorage.cod" {
+    ExportRow, ModuleExports, ModuleInterfaces, InterfaceRow, KnowhowContributions,
+    knowhow_view_interface, knowhow_implementation_interface, knowhow_operation_interface,
+    recipe_entry, write_payload_row, write_interface_header, find_interface,
+    InterfacePayload { KnowhowLink, KnowhowImplementationHead, KnowhowSignature, FulfilledFamily },
+}
+using "./../syntax/ParserStorage.cod" { no_node, ModuleSelectionMode { UseResource, ImportResource } }
+
+# The head selects evidence for its constraints. A selected operation can
+# also carry evidence, limited to direct calls of that particular family.
+func selected_view(selections:const CheckedSelections in C, at:UInt64,
+    rows:const ModuleInterfaces in I, published:UInt64) -> UInt64 where {const owner C, const owner I} {
+    return case selections[at] of {
+        SelectedResource { val mode <-, val kind <- export_kind, val module <- defining_module, val identity <-,
+            val publisher <- owner_module, val view <- owner_identity, } |
+            (mode == UseResource || mode == ImportResource) && publisher != 0:UInt64 &&
+            (kind == knowhow_export() || kind == knowhow_operation_export()) -> {
+                if (view >= published || rows[view:InterfaceRow].interface_kind != knowhow_view_interface() ||
+                    rows[view:InterfaceRow].defining_module != publisher || rows[view:InterfaceRow].type_module != module ||
+                    rows[view:InterfaceRow].type_identity != identity || rows[view:InterfaceRow].entry_count >= published - view)
+                    return published;
+                return view
+            };
+        _ -> no_node()
+    }
+}
+
+export func knowhow_capacity(selections:const CheckedSelections in C, count:UInt64,
+    rows:const ModuleInterfaces in I, published:UInt64) -> UInt64 where {const owner C, const owner I} {
+    val capacity <- 0:UInt64;
+    val view <- no_node();
+    for (at in 0:UInt64 .. count) {
+        view <- selected_view(selections, at, rows, published);
+        if (view == published) return no_node();
+        if (view < published) {
+            if (rows[view:InterfaceRow].entry_count >= no_node() - capacity) return no_node();
+            capacity <- capacity + rows[view:InterfaceRow].entry_count
+        }
+    };
+    return capacity
+}
+
+func contract_head(rows:const ModuleInterfaces in I, published:UInt64, module:UInt64,
+    identity:UInt64, kind:UInt8) -> UInt64 where {const owner I} {
+    if (kind == knowhow_export()) return identity;
+    val family <- find_interface(rows, published, module, identity);
+    if (family >= published || rows[family].interface_kind != knowhow_operation_interface()) return no_node();
+    return case rows[family].payload of { KnowhowSignature { val head <-, } -> head; _ -> no_node() }
+}
+
+export func implements_head(rows:const ModuleInterfaces in I, row:InterfaceRow, home:UInt64,
+    identity:UInt64) -> bool where {const owner I} {
+    return rows[row].interface_kind == knowhow_implementation_interface() && (case rows[row].payload of {
+        KnowhowImplementationHead { val origin <-, val head <-, } -> origin == home && head == identity;
+        _ -> false
+    })
+}
+
+# A body without an admitted ABI remains a declaration. It can never
+# be dispatched using the ordinal of a different definition or artifact.
+func checked_block(rows:const ModuleInterfaces in I, published:UInt64, block:InterfaceRow,
+    visits:const vector[VisitSlot, VisitId] in G, used:UInt64, native:bool)
+    -> bool where {const owner I, const owner G} {
+    val module <- rows[block].defining_module;
+    val count <- rows[block].entry_count;
+    val terms <- case rows[block].payload of {
+        KnowhowImplementationHead { val arguments <-, } -> arguments;
+        _ -> no_node()
+    };
+    if (terms >= count || !contains_checked_interface(visits, used, module, block:UInt64, published) ||
+        !contains_checked_interface(visits, used, module, block:UInt64 + count, published)) return false;
+    val row <- no_node():InterfaceRow;
+    for (i in terms .. count) {
+        row <- block + 1:UInt64 + i;
+        case rows[row].payload of {
+            FulfilledFamily { val entry <-, } -> {
+                if (entry != no_node():InterfaceRow &&
+                    (!contains_checked_interface(visits, used, module, entry:UInt64, published) ||
+                    rows[entry].defining_module != module || rows[entry].declaration != rows[row].declaration ||
+                    rows[entry].entry_count >= published - entry:UInt64 ||
+                    !contains_checked_interface(visits, used, module, entry:UInt64 + rows[entry].entry_count, published) ||
+                    (native && !contains_checked_object_function(visits, used, module, rows[row].declaration,
+                        rows[entry].native_function)))) return false
+            };
+            _ -> { return false }
+        }
+    };
+    return true
+}
+
+export func stage_knowhow(selections:const CheckedSelections in C, count:UInt64,
+    rows:const ModuleInterfaces in I, published:UInt64, choices:KnowhowContributions in V,
+    visits:const vector[VisitSlot, VisitId] in G, used:UInt64, native:bool)
+    -> UInt64 where {const owner C, const owner I, owner V, const owner G} {
+    val next <- 0:UInt64;
+    val view <- no_node();
+    val target <- no_node():InterfaceRow;
+    val operation <- no_node();
+    val head <- no_node();
+    val seen <- false;
+    val checked <- false;
+    for (at in 0:UInt64 .. count) {
+        view <- selected_view(selections, at, rows, published);
+        if (view < published) {
+            case selections[at] of {
+                SelectedResource { val kind <- export_kind, val module <- defining_module, val identity <-, } -> {
+                    head <- contract_head(rows, published, module, identity, kind);
+                    if (head == no_node()) return no_node();
+                    operation <- if (kind == knowhow_export()) { no_node() } else { identity };
+                    for (index in 0:UInt64 .. rows[view:InterfaceRow].entry_count) {
+                        target <- case rows[(view + 1:UInt64 + index):InterfaceRow].payload of {
+                            KnowhowLink { val implementation <-, } -> implementation;
+                            _ -> no_node():InterfaceRow
+                        };
+                        if (target >= published || !implements_head(rows, target, module, head) ||
+                            rows[target].entry_count >= published - target:UInt64) return no_node();
+                        seen <- false;
+                        checked <- false;
+                        for (prior in 0:UInt64 .. next) {
+                            if (choices[prior].implementation == target) {
+                                checked <- true;
+                                if (choices[prior].operation == operation) { (seen <- true):void }
+                            }
+                        };
+                        if (!seen) {
+                            if (!checked && !checked_block(rows, published, target, visits, used, native)) return no_node();
+                            choices[next].implementation <- target;
+                            choices[next].operation <- operation;
+                            next <- next + 1:UInt64
+                        }
+                    }
+                };
+                _ -> { return no_node() }
+            }
+        }
+    };
+    return next
+}
+
+# Complete graph-local entry references once, after ordinary ABI
+# publication. Only this unit's own blocks need their rows rebased.
+export func complete_blocks(rows:ModuleInterfaces in I, recipes:UInt64, past:UInt64,
+    module:UInt64, prefix:UInt64) -> UInt64 where {owner I} {
+    val block <- 0:UInt64;
+    val total <- 0:UInt64;
+    val row <- no_node():InterfaceRow;
+    val entry <- no_node():InterfaceRow;
+    while (block < recipes) {
+        case rows[block:InterfaceRow].payload of {
+            KnowhowImplementationHead { val arguments <-, } -> {
+                total <- total + 1:UInt64;
+                for (i in arguments .. rows[block:InterfaceRow].entry_count) {
+                    row <- (block + 1:UInt64 + i):InterfaceRow;
+                    entry <- find_interface(rows, past, module, rows[row].declaration);
+                    if (entry < past) {
+                        case rows[row].payload of {
+                            FulfilledFamily { val operation <-, } -> {
+                                (rows[row].payload <- make FulfilledFamily {
+                                    operation <- operation; entry <- entry + prefix
+                                }):void
+                            };
+                            _ -> { return no_node() }
+                        }
+                    }
+                }
+            };
+            _ -> {}
+        };
+        block <- block + 1:UInt64 + rows[block:InterfaceRow].entry_count
+    };
+    return total
+}
+
+func link(rows:ModuleInterfaces in I, first:UInt64, next:UInt64, module:UInt64, target:InterfaceRow)
+    -> UInt64 where {owner I} {
+    for (prior in first .. next) {
+        if (case rows[prior:InterfaceRow].payload of {
+            KnowhowLink { val implementation <-, } -> implementation == target;
+            _ -> false
+        }) return next
+    };
+    write_payload_row(rows, next, module, no_node(), 0:UInt8, 0:UInt64, 0:UInt64, 0:UInt64,
+        make KnowhowLink { implementation <- target });
+    rows[next:InterfaceRow].value_kind <- recipe_entry();
+    return next + 1:UInt64
+}
+
+# Only rebase local blocks. A transparent re-export can keep its
+# contributor's original view when there are no local selections.
+export func publish_knowhow(exports:ModuleExports in E, count:UInt64, module:UInt64,
+    choices:const KnowhowContributions in V, selected:UInt64, published:const ModuleInterfaces in P,
+    prefix:UInt64, rows:ModuleInterfaces in I, recipes:UInt64, past:UInt64)
+    -> UInt64 where {owner E, const owner V, const owner P, owner I} {
+    val next <- past;
+    val kind <- 0:UInt8;
+    val home <- no_node();
+    val identity <- no_node();
+    val head <- no_node();
+    val start <- no_node();
+    val row <- 0:UInt64;
+    for (at in 0:UInt64 .. count) {
+        kind <- exports[at:ExportRow].kind;
+        home <- exports[at:ExportRow].origin_module;
+        if (home != module && (kind == knowhow_export() || kind == knowhow_operation_export())) {
+            identity <- exports[at:ExportRow].identity;
+            head <- contract_head(published, prefix, home, identity, kind);
+            if (head == no_node()) return no_node();
+            start <- next;
+            next <- next + 1:UInt64;
+            for (i in 0:UInt64 .. selected) {
+                if ((choices[i].operation == no_node() || (kind == knowhow_operation_export() &&
+                    choices[i].operation == identity)) && implements_head(published, choices[i].implementation, home, head))
+                    { (next <- link(rows, start + 1:UInt64, next, module, choices[i].implementation)):void }
+            };
+            row <- 0:UInt64;
+            while (row < recipes) {
+                if (implements_head(rows, row:InterfaceRow, home, head))
+                    { (next <- link(rows, start + 1:UInt64, next, module, (prefix + row):InterfaceRow)):void };
+                row <- row + 1:UInt64 + rows[row:InterfaceRow].entry_count
+            };
+            if (next == start + 1:UInt64) { (next <- start):void }
+            else {
+                write_interface_header(rows[start:InterfaceRow], module, no_node(), knowhow_view_interface(),
+                    0:UInt8, next - start - 1:UInt64);
+                rows[start:InterfaceRow].type_module <- home;
+                rows[start:InterfaceRow].type_identity <- identity;
+                exports[at:ExportRow].owner_module <- module;
+                exports[at:ExportRow].owner_identity <- prefix + start
+            }
+        }
+    };
+    return next
+}

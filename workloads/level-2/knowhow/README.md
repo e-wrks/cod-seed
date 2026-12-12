@@ -50,3 +50,33 @@ Other rejections isolate each contract check.
 | BadFunc | The function body calls a procedure |
 
 These checks cover declaration, body checking and export. Selecting an implementation for an invocation is a separate check.
+
+## Direct operation calls
+
+Run the following entries with both `--check-declarations` and `--run`, at
+`--ptr-bits 32` and `--ptr-bits 64`. Each output number occupies one line.
+The [selected implementation](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Modules.md#selecting-knowhow-implementations)
+compares parcel grams with the warehouse limit. The case arms translate
+`LT`, `EQ` and `GT` to 41, 42 and 43.
+
+| Entry | Observation |
+| --- | --- |
+| Direct | A function uses the selected head and operation with separate 32-bit and 64-bit owners. Weights 2, 3 and 4 against 3 give 41, 42 and 43. |
+| NoHead | Selecting just the fulfilled operation gives the same answers. |
+| Together | The renamed façade and the original head select the same block. Both inputs share one owner. Equality gives 42 twice. |
+| Inverse | Several supplies both directions. Reading the limit first gives 43, 42 and 41. |
+| NoDemand | Two implementations coexist without a call. No output. |
+
+The following entries fail in both modes.
+
+| Entry | Reason |
+| --- | --- |
+| HeadOnly | Selecting only the head introduces no bare operation. |
+| Unfilled | The vocabulary operation has no implementation in this client. The private selections in NoDemand stay there. |
+| Backward | The selected block accepts only parcel first. |
+| Ambiguous, AmbiguousReverse | Both blocks match. Reversing the selection order or requiring a function cannot break the tie. |
+| ProcInFunc | The uniquely selected procedure cannot run in the calling function. |
+
+These are direct, positional calls with two nominal record inputs.
+The named constraint on a generic forwarder requires selection of a fulfilled
+head. A single fulfilled operation supplies evidence for its own direct calls.
