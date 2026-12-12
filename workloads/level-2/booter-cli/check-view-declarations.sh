@@ -4,7 +4,7 @@ set -euo pipefail
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 booter=$(realpath -- "${1:?usage: check-view-declarations.sh /path/to/cod-booter}")
 stage=$(mktemp -d "${TMPDIR:-/tmp}/cod-view-declarations.XXXXXXXX")
-trap 'rm -f -- "$stage"/{Accepted,Rejected,Cursors,CursorFacade,MemberSource,FirstText,SecondText,ConflictingText}.cod;
+trap 'rm -f -- "$stage"/{Accepted,Rejected,Cursors,CursorFacade,MemberSource,FirstText,SecondText,RankFacade,ConflictingText}.cod;
       if [[ -d "$stage/worlds" ]]; then
           rm -f -- "$stage/worlds"/{Accepted,Rejected,CursorPairs,OffsetUtf8,First,Second,Missing,read}.cod
           rmdir -- "$stage/worlds"
@@ -437,6 +437,10 @@ cat >"$stage/SecondText.cod" <<'COD'
 export String;
 export func (const String in O).weight() -> UInt64 where {const owner O} { return 7:UInt64 }
 COD
+cat >"$stage/RankFacade.cod" <<'COD'
+using "./FirstText.cod" String as Ranked;
+export Ranked;
+COD
 cat >"$stage/ConflictingText.cod" <<'COD'
 export String;
 export func (const String in O).rank() -> UInt64 where {const owner O} { return 9:UInt64 }
@@ -444,6 +448,7 @@ COD
 cat >"$stage/Accepted.cod" <<'COD'
 using "./FirstText.cod" String as First;
 using "./SecondText.cod" String as Second;
+using "./RankFacade.cod" Ranked;
 using symbol "std:io" @print;
 
 func (const CString in O).rank() -> UInt64 where {const owner O} { return 5:UInt64 }
@@ -456,11 +461,13 @@ func read(text:const CString in A, left:const First in B, right:const Second in 
 behave @print(read("a", "b", "c"));
 COD
 first_text='using "./FirstText.cod" String as First;'
-conflicting_text='using "./ConflictingText.cod" String as Second;'
+conflicting_text='using "./ConflictingText.cod" String as Other;'
+repeated_text='using "./SecondText.cod" String as Second;
+using "./RankFacade.cod" Ranked;'
 for width in 32 64; do
     output=$("$booter" --ptr-bits "$width" --run "$stage/Accepted.cod")
     test "$output" = 9173
-    for order in "$first_text"$'\n'"$conflicting_text" "$conflicting_text"$'\n'"$first_text"; do
+    for order in "$first_text"$'\n'"$repeated_text"$'\n'"$conflicting_text" "$conflicting_text"$'\n'"$first_text"; do
         printf '%s\n' "$order" >"$stage/Rejected.cod"
         if output=$("$booter" --ptr-bits "$width" --check-declarations "$stage/Rejected.cod" 2>&1); then
             printf 'Unexpected acceptance of conflicting String views\n%s\n' "$order" >&2
