@@ -1815,16 +1815,18 @@ func prepare_here_launch_arguments(nodes:const ExprNodes in N, names:const NameB
     return;
 }
 
-func emit_here_launch(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+func emit_here_launch(names:const NameBindings in B, facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:const LoweringState in R, at:UInt64, target:UInt64, receiver:UInt64, order:UInt64, trailing:UInt64) -> void
-    where {const owner F, owner C, owner P, const owner R} {
+    where {const owner B, const owner F, owner C, owner P, const owner R} {
     val argument <- order;
-    if (receiver != no_node()) {
+    if (receiver != no_node() && names[receiver].kind == named_member_call_head()) {
+        pass_prepared_operand(code, plan, slot(receiver), facts[receiver].owner_chain)
+    } else { if (receiver != no_node()) {
         val locator <- descriptor_load(code, plan, slot(receiver), 0:UInt64);
         val controller <- descriptor_load(code, plan, slot(receiver), 1:UInt64);
         emit(code, plan, pass_argument(), locator, 0:UInt64);
         emit(code, plan, pass_argument(), controller, 0:UInt64)
-    };
+    } };
     if (trailing != no_node()) { emit(code, plan, pass_argument(), slot(trailing), 0:UInt64); };
     for (unused in 0:UInt64 .. state.syntax_used) {
         if (argument == no_node()) {
@@ -1915,7 +1917,10 @@ func prepare_here_call(nodes:const ExprNodes in N, names:const NameBindings in B
     val locator <- no_node();
     case state.here[at].operation of {
         HereLaunch { val written <- written, val trailing <- trailing, val receiver <-, } -> {
-            if (receiver != no_node()) {
+            if (receiver != no_node() && names[receiver].kind == named_member_call_head()) {
+                prepare_named_receiver(nodes, names, links, interfaces, facts, sites, code, plan, state, receiver);
+                if (!state.live || plan.diagnostic != 0:UInt8) return no_node()
+            } else { if (receiver != no_node()) {
                 lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, receiver);
                 if (!state.live || plan.diagnostic != 0:UInt8) return no_node();
                 controller <- extent_region_controller(facts, code, plan, state, facts[receiver].owner);
@@ -1925,7 +1930,7 @@ func prepare_here_call(nodes:const ExprNodes in N, names:const NameBindings in B
                 emit(code, plan, allocate_words(), slot(receiver), 2:UInt64);
                 emit(code, plan, store_target(), slot(receiver), locator);
                 emit(code, plan, store_target(), descriptor_word(code, plan, slot(receiver), 1:UInt64), controller)
-            };
+            } };
             word <- new_destination(code, plan);
             prepare_here_launch_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, written, word);
             if (state.live && plan.diagnostic == 0:UInt8 && trailing != no_node()) {
@@ -1944,12 +1949,12 @@ func prepare_here_call(nodes:const ExprNodes in N, names:const NameBindings in B
     return no_node()
 }
 
-func emit_here_call(links:const NameWork in L, facts:const OperandFacts in F, code:NativeCommands in C,
+func emit_here_call(names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F, code:NativeCommands in C,
     plan:NativePlan in P, state:const LoweringState in R, at:UInt64) -> void
-    where {const owner L, const owner F, owner C, owner P, const owner R} {
+    where {const owner B, const owner L, const owner F, owner C, owner P, const owner R} {
     case state.here[at].operation of {
         HereLaunch { val target <-, val receiver <-, val order <- formal_order, val trailing <-, } -> {
-            emit_here_launch(facts, code, plan, state, at, target, receiver, order, trailing)
+            emit_here_launch(names, facts, code, plan, state, at, target, receiver, order, trailing)
         };
         HereEnter { val offers <- offers, val ordered <-, } -> { emit_here_entry(links, code, plan, state, at, offers, ordered) };
         _ -> { (plan.diagnostic <- invalid_native_module()):void }
@@ -2810,31 +2815,41 @@ func invoke_unary_function(interfaces:const ModuleInterfaces in EC, code:NativeC
     propagate_invocation_failure(code, plan, state, result, no_node())
 }
 
+func prepare_named_receiver(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
+                facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
+                plan:NativePlan in P, state:LoweringState in R, receiver:UInt64) -> void
+    where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
+    ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+    if (!inspect_field_selection(nodes, state.syntax_revision, state.syntax_used, receiver, field)) {
+        plan.diagnostic <- invalid_native_module();
+        return
+    };
+    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, field.receiver);
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    emit(code, plan, copy_word(), slot(receiver), slot(field.receiver));
+    if (facts[receiver].kind == source_array_loan() && storage_locator_operand(facts, receiver)) {
+        adapt_array_loan(facts, code, plan, state, facts[receiver].owner, slot(receiver), true)
+    };
+    if (facts[receiver].kind == product_kind() || facts[receiver].kind == source_product_loan()) {
+        retain_storage_address(facts, code, plan, state, facts[receiver].owner, slot(receiver))
+    };
+    if (facts[receiver].owner_chain != no_node()) {
+        prepare_call_owner(nodes, facts, code, plan, state, receiver)
+    }
+}
+
 func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
                 facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
                 plan:NativePlan in P, state:LoweringState in R, at:UInt64, arguments:UInt64, first:UInt64,
                 symbolic:bool, callee:UInt64) -> void
     where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
-    val receiver <- named_call_receiver(nodes, names, facts, callee, state.syntax_revision, state.syntax_used);
+    val here <- planned_here_call(state, at);
+    val receiver <- if (here == no_node()) {
+        named_call_receiver(nodes, names, facts, callee, state.syntax_revision, state.syntax_used)
+    } else { no_node() };
     if (receiver != no_node()) {
-        ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
-        if (!inspect_field_selection(nodes, state.syntax_revision, state.syntax_used, receiver, field)) {
-            plan.diagnostic <- invalid_native_module();
-            return
-        };
-        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, field.receiver);
-        if (!state.live || plan.diagnostic != 0:UInt8) return;
-        emit(code, plan, copy_word(), slot(receiver), slot(field.receiver));
-        if (facts[receiver].kind == source_array_loan() && storage_locator_operand(facts, receiver)) {
-            adapt_array_loan(facts, code, plan, state, facts[receiver].owner, slot(receiver), true)
-        };
-        if (facts[receiver].kind == product_kind() || facts[receiver].kind == source_product_loan()) {
-            retain_storage_address(facts, code, plan, state, facts[receiver].owner, slot(receiver))
-        };
-        if (facts[receiver].owner_chain != no_node()) {
-            prepare_call_owner(nodes, facts, code, plan, state, receiver)
-        };
-        if (plan.diagnostic != 0:UInt8) return
+        prepare_named_receiver(nodes, names, links, interfaces, facts, sites, code, plan, state, receiver);
+        if (!state.live || plan.diagnostic != 0:UInt8) return
     };
     case facts[at].function_value of {
         FunctionValueInvocation { val callee <-, val argument <-, } -> {
@@ -2894,11 +2909,10 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
             _ -> {}
         }
     };
-    val here <- planned_here_call(state, at);
     if (here != no_node()) {
         val destination <- prepare_here_call(nodes, names, links, interfaces, facts, sites, code, plan, state, here);
         if (state.live && plan.diagnostic == 0:UInt8) {
-            emit_here_call(links, facts, code, plan, state, here);
+            emit_here_call(names, links, facts, code, plan, state, here);
             propagate_invocation_failure(code, plan, state, slot(here), destination);
             if (product_loan_result(facts, at) && storage_locator_operand(facts, at)) {
                 receive_record_call_result(facts, code, plan, state, at)
@@ -13088,7 +13102,7 @@ func lower_deferred_action(nodes:const ExprNodes in N, names:const NameBindings 
             here <- planned_here_call(state, deferred.invocation);
             if (here != no_node()) {
                 protected_view <- observe_protected_return(code, plan, state, pending_category(), pending_target(), returned_word());
-                emit_here_call(links, facts, code, plan, state, here);
+                emit_here_call(names, links, facts, code, plan, state, here);
                 restore_return_view(code, plan, protected_view);
                 finish_deferred_invocation(code, plan, state, arrivals, slot(here), record, next)
             } else {
