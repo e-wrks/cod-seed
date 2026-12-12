@@ -2050,6 +2050,7 @@ export data SuppliedView =
     OrdinaryHereProductFormal { type_site:UInt64, owner_role:UInt64, readonly:bool, } |
     PreparedHereInvocation { formal:UInt64, } |
     OrdinaryHereBody { call:UInt64, result_kind:UInt8, result_module:UInt64, result_identity:UInt64, } |
+    PositionalGenericHereReceiver { supplier:UInt64, } |
     OrdinaryHereReceiver { kind:UInt8, parameter_index:UInt64, } |
     OrdinaryHereArrayReceiver { offer:UInt64, call:UInt64, } |
     OrdinaryHereRecordReceiver { target:DeclaredType, owner:UInt64, call:UInt64, readonly:bool, } |
@@ -2065,8 +2066,8 @@ export data SuppliedView =
     ImportedHereCall { header:UInt64, supplier:UInt64, actual_owner:UInt64, native_supplier_group:bool, } |
     OrdinaryHereCall { definition:UInt64, receiver:UInt64, first_ordinary:UInt64, owner_role:UInt64, } |
     OrdinaryHereArgument { formal:UInt64, operand:UInt64, owner:UInt64, } |
-    ImportedOrdinaryHereCall { header:UInt64, ordered:UInt64, trailing:UInt64, result:UInt64, result_owner:UInt64, } |
-    ImportedOrdinaryHereArgument { formal:UInt64, operand:UInt64, owner:UInt64, next:UInt64, descriptor:bool, } |
+    ImportedOrdinaryHereCall { header:UInt64, ordered:UInt64, trailing:UInt64, result:UInt64, result_owner:UInt64, pending_owners:bool, } |
+    ImportedOrdinaryHereArgument { formal:UInt64, operand:UInt64, owner:UInt64, pending_receiver:UInt64, next:UInt64, descriptor:bool, } |
     PreparedArgumentLabel { operand:UInt64, } |
     PreparedSumConstructor { arm:UInt64, first_parameter:UInt64, first_field:UInt64, owner_role:UInt64, words:UInt64, } |
     PreparedSumField { definition:UInt64, kind:UInt8, offset:UInt64, readonly:bool, initialization:UInt64, } |
@@ -6304,7 +6305,7 @@ array ArgumentSlots[UInt64]:UInt64;
 data HereOwnerBinding { call:UInt64, actual:UInt64 }
 array HereOwnerBindings[UInt64]:HereOwnerBinding;
 
-data ImportedHereSlot { formal:UInt64, input:UInt64, argument:UInt64, owner:UInt64, descriptor:bool }
+data ImportedHereSlot { formal:UInt64, input:UInt64, argument:UInt64, owner:UInt64, pending_receiver:UInt64, descriptor:bool }
 array ImportedHereSlots[UInt64]:ImportedHereSlot;
 
 func here_formal_name(nodes:const ExprNodes in N, formal:UInt64, used:UInt64, revision:UInt64)
@@ -6929,6 +6930,19 @@ func declared_here_actual_owner(nodes:const ExprNodes in N, names:const NameBind
     return names[construction.placement].declaration
 }
 
+func pending_here_receiver(nodes:const ExprNodes in N, names:const NameBindings in B,
+    views:const SuppliedViews in V, input:UInt64, used:UInt64, revision:UInt64)
+    -> UInt64 where {const owner N, const owner B, const owner V} {
+    val actual <- ungrouped(nodes, revision, used, input);
+    if (actual >= used || names[actual].kind != here_receiver_binding()) return no_node();
+    val receiver <- names[actual].declaration;
+    if (receiver >= actual || receiver >= views.size) return no_node();
+    return case views[receiver] of {
+        PositionalGenericHereReceiver { val supplier <-, } | supplier > receiver && supplier < views.size -> receiver;
+        _ -> no_node()
+    }
+}
+
 func projected_here_actual_owner(source:const SourceBytes in S, nodes:const ExprNodes in N,
     names:const NameBindings in B, selected:const SelectedExports in E, interfaces:const ModuleInterfaces in I,
     spellings:const SourceBytes in I, published:UInt64, input:UInt64, used:UInt64, revision:UInt64)
@@ -7166,10 +7180,10 @@ func declared_here_receiver_method(nodes:const ExprNodes in N, names:const NameB
 func imported_here_owner(interfaces:const ModuleInterfaces in I, slots:const ImportedHereSlots in S,
     count:UInt64, role:UInt64) -> UInt64 where {const owner I, const owner S} {
     for (index in 0:UInt64 .. count) {
-        if (case interfaces[slots[index].formal:InterfaceRow].payload of {
+        if (slots[index].owner != no_node() && (case interfaces[slots[index].formal:InterfaceRow].payload of {
             RecipeFormal { val owner_role <-, } -> owner_role == role;
             _ -> false
-        }) return slots[index].owner
+        })) return slots[index].owner
     };
     return no_node()
 }
@@ -7416,7 +7430,7 @@ func bind_imported_ordinary_here_call(source:const SourceBytes in S, nodes:const
     val entries <- interfaces[header:InterfaceRow].entry_count;
     if (entries >= published - header) { reject_declaration(report, call, invalid_native_callback()); return false };
     ref slots = make ImportedHereSlots(entries, make ImportedHereSlot {
-        formal <- no_node(); input <- no_node(); argument <- no_node(); owner <- no_node(); descriptor <- false
+        formal <- no_node(); input <- no_node(); argument <- no_node(); owner <- no_node(); pending_receiver <- no_node(); descriptor <- false
     });
     val row <- header + 1:UInt64;
     val past <- row + entries;
@@ -7506,16 +7520,22 @@ func bind_imported_ordinary_here_call(source:const SourceBytes in S, nodes:const
     };
     if (argument != no_node()) { reject_declaration(report, call, invalid_native_callback()); return false };
     # Validate every ordinary actual before publishing any receiver views.
+    val pending_owners <- false;
     for (index in 0:UInt64 .. count) {
         input <- slots[index].input;
         if (input == no_node()) { reject_declaration(report, call, missing_call_argument()); return false };
         case interfaces[slots[index].formal:InterfaceRow].payload of {
-            RecipeFormal { val owner_role <-, } | owner_role != no_node() -> {
-                if (slots[index].owner == no_node() ||
+            RecipeFormal { val owner_role <-, val mode <-, } | owner_role != no_node() -> {
+                if (slots[index].owner == no_node() && mode == ReferenceFormal) {
+                    slots[index].pending_receiver <- pending_here_receiver(nodes, names, views, input, used, revision);
+                };
+                if (slots[index].pending_receiver != no_node()) {
+                    (pending_owners <- true):void
+                } else { if (slots[index].owner == no_node() ||
                     imported_here_owner(interfaces, slots, count, owner_role) != slots[index].owner) {
                     reject_declaration(report, input, mismatched_actual_handle_owner());
                     return false
-                }
+                } }
             };
             _ -> {}
         }
@@ -7543,9 +7563,10 @@ func bind_imported_ordinary_here_call(source:const SourceBytes in S, nodes:const
             if (ordered == no_node()) { (ordered <- argument):void };
             if (previous != no_node()) {
                 case views[previous] of {
-                    ImportedOrdinaryHereArgument { val formal <-, val operand <-, val owner <-, val descriptor <-, } -> {
+                    ImportedOrdinaryHereArgument { val formal <-, val operand <-, val owner <-, val pending_receiver <-, val descriptor <-, } -> {
                         (views[previous] <- make ImportedOrdinaryHereArgument {
-                            formal <- formal; operand <- operand; owner <- owner; next <- argument; descriptor <- descriptor
+                            formal <- formal; operand <- operand; owner <- owner; pending_receiver <- pending_receiver;
+                            next <- argument; descriptor <- descriptor
                         }):void
                     };
                     _ -> { reject_declaration(report, call, invalid_native_callback()); return false }
@@ -7553,6 +7574,7 @@ func bind_imported_ordinary_here_call(source:const SourceBytes in S, nodes:const
             };
             views[argument] <- make ImportedOrdinaryHereArgument {
                 formal <- slots[index].formal; operand <- input; owner <- slots[index].owner;
+                pending_receiver <- slots[index].pending_receiver;
                 next <- no_node(); descriptor <- slots[index].descriptor
             };
             (previous <- argument):void
@@ -7566,10 +7588,29 @@ func bind_imported_ordinary_here_call(source:const SourceBytes in S, nodes:const
         return false
     };
     views[call] <- make ImportedOrdinaryHereCall {
-        header <- header; ordered <- ordered; trailing <- trailing; result <- result; result_owner <- result_owner
+        header <- header; ordered <- ordered; trailing <- trailing; result <- result; result_owner <- result_owner;
+        pending_owners <- pending_owners
     };
     if (attached != no_node()) { (views[attached] <- make OrdinaryHereWrapper {}):void };
     return true
+}
+
+func prepare_positional_generic_receiver_sites(nodes:const ExprNodes in N, work:const NameWork in W,
+    views:SuppliedViews in V, supplied:UInt64, used:UInt64, revision:UInt64) -> bool
+    where {const owner N, const owner W, owner V} {
+    if (generator_for_supply(nodes, supplied)) return true;
+    ref here = make HereSites { call <- no_node(); supplied <- no_node(); receivers <- no_node(); body <- no_node(); full_scope <- false };
+    if (!inspect_here_actual(nodes, revision, used, supplied, here)) return false;
+    val receiver <- here.receivers;
+    for (unused in 0:UInt64 .. supplied) {
+        if (receiver == no_node()) return true;
+        if (receiver >= supplied) return false;
+        if (case views[receiver] of { NoSuppliedView -> true; _ -> false }) {
+            (views[receiver] <- make PositionalGenericHereReceiver { supplier <- supplied }):void
+        };
+        (receiver <- work[receiver].next):void
+    };
+    return receiver == no_node()
 }
 
 func prepare_positional_generic_suppliers(nodes:const ExprNodes in N, work:const NameWork in W,
@@ -7585,6 +7626,7 @@ func prepare_positional_generic_suppliers(nodes:const ExprNodes in N, work:const
         views[item.item] <- make OrdinaryHereBody {
             call <- call; result_kind <- builtin_void(); result_module <- 0:UInt64; result_identity <- no_node()
         };
+        if (!prepare_positional_generic_receiver_sites(nodes, work, views, item.item, used, revision)) return false;
         argument <- work[argument].next
     };
     return false
