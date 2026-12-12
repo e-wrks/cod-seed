@@ -243,6 +243,7 @@ main = do
         ["--continuations"] -> do
             let close = void (byte ']')
             probeContinuation "length" (payloadLength *> try (byte 'x' *> close))
+            probeContinuation "choice" ((pure () <|> void (byte '1')) *> void (byte '2'))
             probeContinuation "recovery" (withRecovery (const (pure ())) (payloadLength *> close) *> close)
         ["--bundle", path] -> compareBundle path
         ["--payload-policies", path] -> do
