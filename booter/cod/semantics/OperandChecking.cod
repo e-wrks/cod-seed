@@ -8901,25 +8901,28 @@ func knowhow_parameter(rows:const ModuleInterfaces in I, first:UInt64, count:UIn
     return no_node()
 }
 
+func matches_record_bound(rows:const ModuleInterfaces in I, published:UInt64, actual:const TypeKey in T,
+    module:UInt64, identity:UInt64) -> bool where {const owner I, const owner T} {
+    if (actual.category != NonBitsNominal || actual.type_kind != record_type()) return false;
+    val header <- find_interface(rows, published, actual.module, actual.identity);
+    return header < published && rows[header].interface_kind == record_type() &&
+        (case rows[header].payload of {
+            RecordConformance { val parent_module <-, val parent <-, } ->
+                parent_module == module && parent == identity;
+            _ -> false
+        })
+}
+
 func matches_knowhow_input(rows:const ModuleInterfaces in I, published:UInt64, term:InterfaceRow,
     actual:const TypeKey in T) -> bool where {const owner I, const owner T} {
-    val header <- no_node():InterfaceRow;
     return case rows[term].payload of {
         RecipeNominal { val defining_module <-, val declaration <-, } ->
             actual.category == NonBitsNominal && actual.type_kind == record_type() &&
             actual.module == defining_module && actual.identity == declaration;
         RecipeBuiltin { val kind <-, val mode <-, } ->
             mode == 0:UInt8 && kind == builtin_rune() && actual.category == ScalarType && actual.type_kind == kind;
-        BoundedArgument { val bound_module <-, val bound_type <-, } -> {
-            if (actual.category != NonBitsNominal || actual.type_kind != record_type()) return false;
-            header <- find_interface(rows, published, actual.module, actual.identity);
-            header < published && rows[header].interface_kind == record_type() &&
-                (case rows[header].payload of {
-                    RecordConformance { val parent_module <-, val parent <-, } ->
-                        parent_module == bound_module && parent == bound_type;
-                    _ -> false
-                })
-        };
+        BoundedArgument { val bound_module <-, val bound_type <-, } ->
+            matches_record_bound(rows, published, actual, bound_module, bound_type);
         _ -> false
     }
 }
@@ -24602,7 +24605,7 @@ func skip_written_generic_suppliers(nodes:const ExprNodes in N, links:const Name
 # the specialized body reaches. The terms here use the method's binders.
 func matches_knowhow_requirement(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64,
     requirement:UInt64, arguments:const TypeKeys in M, begin:UInt64, arity:UInt64,
-    contracts:const ModuleInterfaces in C, candidate:InterfaceRow)
+    contracts:const ModuleInterfaces in C, published:UInt64, candidate:InterfaceRow)
     -> bool where {const owner I, const owner M, const owner C} {
     val count <- case rows[requirement:InterfaceRow].payload of {
         RecipeKnowhow { val origin <-, val head <-, val terms <-, } -> {
@@ -24622,33 +24625,39 @@ func matches_knowhow_requirement(rows:const ModuleInterfaces in I, first:UInt64,
         };
         if (ordinal >= arity) return false;
         slot <- begin + ordinal;
-        if (!(case contracts[candidate + 1:UInt64 + i].payload of {
-            RecipeNominal { val defining_module <-, val declaration <-, } ->
-                arguments[slot].category == NonBitsNominal && arguments[slot].type_kind == record_type() &&
-                arguments[slot].module == defining_module && arguments[slot].identity == declaration;
-            RecipeBuiltin { val kind <-, val mode <-, } ->
-                mode == 0:UInt8 && kind == builtin_rune() &&
-                arguments[slot].category == ScalarType && arguments[slot].type_kind == kind;
-            _ -> false
-        })) return false
+        if (!matches_knowhow_input(contracts, published, candidate + 1:UInt64 + i, arguments[slot])) return false
     };
     return true
 }
 
 func select_knowhow_requirement(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64,
     signature:GenericCallSignature in S, members:const ConcreteMembers in M, begin:UInt64,
-    contracts:const ModuleInterfaces in C) -> UInt8
+    contracts:const ModuleInterfaces in C, published:UInt64) -> UInt8
     where {const owner I, owner S, const owner M, const owner C} {
-    val candidate <- no_node():InterfaceRow;
-    for (index in 0:UInt64 .. members.knowhow_count) {
-        candidate <- members.knowhow[index].implementation;
-        if (members.knowhow[index].operation == no_node() && matches_knowhow_requirement(rows, first, past,
-            signature.requirement, members.arguments, begin, signature.count, contracts, candidate)) {
-            if (signature.implementation != no_node():InterfaceRow) return 229:UInt8;
-            signature.implementation <- candidate
-        }
+    val terms <- case rows[signature.requirement:InterfaceRow].payload of {
+        RecipeKnowhow { val terms <-, } -> terms;
+        _ -> no_node()
     };
-    return if (signature.implementation == no_node():InterfaceRow) { 228:UInt8 } else { 0:UInt8 }
+    val candidate <- no_node():InterfaceRow;
+    for (pass in 0:UInt64 .. 2:UInt64) {
+        for (index in 0:UInt64 .. members.knowhow_count) {
+            candidate <- members.knowhow[index].implementation;
+            if (candidate != signature.implementation && members.knowhow[index].operation == no_node() &&
+                matches_knowhow_requirement(rows, first, past, signature.requirement, members.arguments,
+                    begin, signature.count, contracts, published, candidate)) {
+                if (pass == 0:UInt64) {
+                    if (signature.implementation >= published ||
+                        narrower_knowhow(contracts, candidate, signature.implementation, terms)) {
+                        (signature.implementation <- candidate):void
+                    }
+                } else {
+                    if (!narrower_knowhow(contracts, signature.implementation, candidate, terms)) return 229:UInt8
+                }
+            }
+        };
+        if (signature.implementation >= published) return 228:UInt8
+    };
+    return 0:UInt8
 }
 
 func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, views:const SuppliedViews in H,
@@ -24880,7 +24889,7 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
         }
     };
     if (signature.requirement != no_node()) {
-        val selection <- select_knowhow_requirement(interfaces, first, past, signature, members, argument_first, contracts);
+        val selection <- select_knowhow_requirement(interfaces, first, past, signature, members, argument_first, contracts, contract_count);
         if (selection != 0:UInt8) return selection
     };
     val order <- invocation_argument_order(nodes, links, used, at);
@@ -25458,7 +25467,60 @@ func forwarded_pair_arguments(rows:const ModuleInterfaces in I, count:UInt64,
             inferred, true, false, 0:UInt64) == child.second_formal + 2:UInt64 &&
         matching_receiver_arguments(members.arguments, parent.argument_first, parent.arity, inferred) == parent.argument_first &&
         matches_knowhow_requirement(rows, first, child.body, child.requirement, members.arguments,
-            parent.argument_first, child.count, rows, parent.implementation)
+            parent.argument_first, child.count, rows, count, parent.implementation)
+}
+
+# The required family was already bound in the definition. A selected
+# conditional operation has one parameter, which may come from either
+# loan in this call. Keep that exact parent substitution for the child.
+func conditional_argument(rows:const ModuleInterfaces in I, count:UInt64, members:const ConcreteMembers in M,
+    parent:const GenericBodyRequest in Q, site:UInt64, first:UInt64, signature:const GenericCallSignature in S)
+    -> UInt64 where {const owner I, const owner M, const owner Q, const owner S} {
+    if (signature.count != 1:UInt64 || signature.formal_count != 2:UInt64 ||
+        signature.requirement != no_node() || parent.past - site <= 2:UInt64) return no_node();
+    val bound <- generic_bound_row(rows, first, signature.body);
+    if (bound >= signature.body) return no_node();
+    val formal <- no_node();
+    val binding <- no_node();
+    val term <- no_node();
+    val ordinal <- no_node();
+    val selected <- no_node();
+    val slot <- no_node();
+    for (index in 0:UInt64 .. 2:UInt64) {
+        formal <- if (index == 0:UInt64) { (signature.first_formal) } else { (signature.second_formal) };
+        binding <- case rows[(site + 1:UInt64 + index):InterfaceRow].payload of {
+            RecipeBodyOperand { val binding <-, val field <-, } | field == no_node() -> binding;
+            _ -> no_node()
+        };
+        if (binding == no_node() || formal >= signature.body - 1:UInt64) return no_node();
+        term <- find_nested_receiver(rows, parent.first, parent.body, binding);
+        if (term >= parent.body) return no_node();
+        ordinal <- case rows[term:InterfaceRow].payload of {
+            RecipeTypeParameter { val binder <-, val mode <-, } | mode == 0:UInt8 ->
+                type_argument_ordinal(rows, parent.first, parent.body, binder);
+            _ -> no_node()
+        };
+        if (ordinal >= parent.arity) return no_node();
+        slot <- parent.argument_first + ordinal;
+        if (slot >= members.argument_count) return no_node();
+        case rows[(formal + 1:UInt64):InterfaceRow].payload of {
+            RecipeTypeParameter { val binder <-, val mode <-, }
+                | binder == rows[bound:InterfaceRow].declaration && mode == 0:UInt8 && selected == no_node() -> {
+                if (bound + 1:UInt64 >= signature.body || !(case rows[(bound + 1:UInt64):InterfaceRow].payload of {
+                    RecipeNominal { val defining_module <-, val declaration <-, } ->
+                        matches_record_bound(rows, count, members.arguments[slot], defining_module, declaration);
+                    _ -> false
+                })) return no_node();
+                (selected <- slot):void
+            };
+            RecipeNominal -> {
+                if (!matches_knowhow_input(rows, count, (formal + 1:UInt64):InterfaceRow, members.arguments[slot]))
+                    return no_node()
+            };
+            _ -> { return no_node() }
+        }
+    };
+    return selected
 }
 
 func stage_selected_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64, header:InterfaceRow,
@@ -25516,10 +25578,13 @@ func stage_selected_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64
         signature.exit != FieldOperationsBody || signature.body == no_node() || signature.formal_count == 0:UInt64 ||
         recipe_argument_bit(signature.formal_count - 1:UInt64) == 0:UInt64 ||
         signature.body - first >= no_node() - capacity) return false;
-    if (forward) {
+    if (forward && (case rows[site:InterfaceRow].payload of { RecipeBodyFamilyCall -> true; _ -> false })) {
+        argument_first <- conditional_argument(rows, count, members, parent, site, first, signature);
+        if (argument_first == no_node()) return false
+    } else { if (forward) {
         if (!forwarded_pair_arguments(rows, count, members, parent, site, actual, first, signature)) return false;
-        signature.implementation <- parent.implementation
-    };
+        (signature.implementation <- parent.implementation):void
+    } };
     val promise_origin <- rows[header].defining_module;
     val promise_identity <- case rows[header].payload of {
         GenericCallable { val first_promise <-, } -> first_promise;
@@ -25557,12 +25622,34 @@ func stage_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64, importe
     parent:const GenericBodyRequest in Q, requests:GenericBodyRequests in P, dependencies:GenericRecipeSites in P,
     next:UInt64 in R, used:UInt64 in R, capacity:UInt64 in R, site:UInt64) -> bool
     where {const owner I, const owner J, const owner M, const owner Q, owner P, owner R} {
+    val operation <- no_node():InterfaceRow;
+    val selected <- no_node():InterfaceRow;
+    case rows[site:InterfaceRow].payload of {
+        RecipeBodyFamilyCall { val module <-, val family <-, val arity <-, val suppliers <-, } -> {
+            operation <- find_interface(rows, count, module, family);
+            if (operation >= count || rows[operation].interface_kind != knowhow_operation_interface()) return true;
+            selected <- fulfilled_entry(rows, count, parent.implementation, operation);
+            if (selected >= count) return false;
+            if (rows[selected].interface_kind != generic_callable_interface()) return true;
+            if (arity != 2:UInt64 || suppliers != 0:UInt64 || parent.local || parent.past - site <= 2:UInt64)
+                return false
+        };
+        _ -> {}
+    };
     if (next >= dependencies.size || used >= requests.size || site + 1:UInt64 >= parent.past) return false;
     val module <- no_node();
     val family <- no_node();
     val receiver <- no_node();
     val count_supplied <- no_node();
     case rows[site:InterfaceRow].payload of {
+        RecipeBodyFamilyCall -> {
+            count_supplied <- 0:UInt64;
+            (receiver <- case rows[(site + 1:UInt64):InterfaceRow].payload of {
+                RecipeBodyOperand { val binding <-, val field <-, } | field == no_node() ->
+                    find_nested_receiver(rows, parent.first, parent.body, binding);
+                _ -> no_node()
+            }):void
+        };
         RecipeBodyNestedCall { val origin <- module, val name <- family, val binding <- receiver, val suppliers <-, } -> {
             module <- origin;
             family <- name;
@@ -25591,6 +25678,10 @@ func stage_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64, importe
     val offers <- if (count_supplied == 1:UInt64) {
         case rows[(site + 1:UInt64):InterfaceRow].payload of { RecipeBodyHereForward { val offers <-, } -> offers; _ -> no_node() }
     } else { no_node() };
+    if (selected < count) {
+        return stage_selected_nested_recipe(rows, count, selected, members, actual, parent, requests, dependencies,
+            next, used, capacity, site, false, 0:UInt64, no_node(), false)
+    };
     val header <- find_interface(rows, count, module, family);
     if (header != (no_node()):InterfaceRow)
         return stage_selected_nested_recipe(rows, count, header, members, actual, parent, requests, dependencies,
@@ -25629,7 +25720,11 @@ func collect_body_dependencies(rows:const ModuleInterfaces in I, published:UInt6
     val target_arguments <- no_node();
     ref matched_past = make UInt64 { no_node() };
     for (row in parent.body .. past) {
-        nested <- case rows[row:InterfaceRow].payload of { RecipeBodyNestedCall -> true; _ -> false };
+        nested <- case rows[row:InterfaceRow].payload of {
+            RecipeBodyNestedCall -> true;
+            RecipeBodyFamilyCall -> !parent.local && parent.implementation < published;
+            _ -> false
+        };
         if (nested) {
             if (!stage_nested_recipe(rows, published, imported, imported_count, members, parent, requests, managed, next, used, capacity, row)) return false
         };
@@ -26019,10 +26114,13 @@ func prepare_object_generic_keys(rows:const ModuleInterfaces in I, published:UIn
                 if (!append_specialization_term(members, arguments[argument], staged_arguments, encoded_past, 0:UInt64))
                     return no_node()
             };
-            if (arity == 1:UInt64 && arguments[argument_first].category == NonBitsNominal &&
-                arguments[argument_first].type_kind == record_type() &&
-                !append_specialization_record_context(rows, published, members, arguments[argument_first],
-                    staged_arguments, encoded_past)) return no_node();
+            # A forwarding body depends on the receiver views used by
+            # its children. Keep their contexts in type argument order.
+            for (argument in argument_first .. argument_first + arity) {
+                if (arguments[argument].category == NonBitsNominal && arguments[argument].type_kind == record_type() &&
+                    !append_specialization_record_context(rows, published, members, arguments[argument],
+                        staged_arguments, encoded_past)) return no_node()
+            };
             # A body or nested call can select a text member even when String
             # does not appear in the generic argument list.
             if (!append_specialization_knowhow(requests[call].implementation, staged_arguments, encoded_past) ||

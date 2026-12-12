@@ -247,3 +247,19 @@ the same inputs as RankOwners. Its module has no direct generic call
 to establish the private implementation's type arguments. Selecting a
 fulfilled operation retains its implementation for direct calls under
 [the module selection rules](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Modules.md#selecting-knowhow-implementations).
+
+## Forwarding the conditional comparison
+
+[WeightLimitFirst](WeightLimitFirst.cod) and
+[RemainingCapacityFirst](RemainingCapacityFirst.cod) import the same
+clients in opposite orders. Both should print 41, 43, 41, 43. Each pair
+uses opposite owner widths for the parcel and the service. The second
+pair exchanges those widths.
+
+Both clients select only the renamed head from RuleView. They pass
+the same 2-gram parcel weight and the same [Service](capabilities/Service.cod)
+type through [forward](ForwardConstraint.cod) and [compare_pair](Compare.cod).
+The selected conditional block is identical. The public member
+`grams_allowed()` reads either the 3-gram limit or the 1 gram still
+available. A specialization reused across these two views would lose
+that distinction even in the outer function that only forwards.
