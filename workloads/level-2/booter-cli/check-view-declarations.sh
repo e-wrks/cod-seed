@@ -6,7 +6,7 @@ booter=$(realpath -- "${1:?usage: check-view-declarations.sh /path/to/cod-booter
 stage=$(mktemp -d "${TMPDIR:-/tmp}/cod-view-declarations.XXXXXXXX")
 trap 'rm -f -- "$stage"/{Traits,Traversal,Text,Other,WrongHead,WrongElement,Warmed,Accepted,Rejected,Cursors,CursorFacade,MemberSource,FirstText,SecondText,RankFacade,ConflictingText}.cod;
       if [[ -d "$stage/worlds" ]]; then
-          rm -f -- "$stage/worlds"/{Accepted,Rejected,CursorPairs,OffsetUtf8,First,Second,Missing,read}.cod
+          rm -f -- "$stage/worlds"/{Accepted,Rejected,CursorPairs,OffsetUtf8,First,Second,Missing,read,Traits,Text,Start,Unselected}.cod
           rmdir -- "$stage/worlds"
       fi
       rmdir -- "$stage"' EXIT
@@ -504,7 +504,7 @@ done
 
 worlds="$stage/worlds"
 mkdir -- "$worlds"
-cp -- "$source_dir"/public-cursor/{CursorPairs,OffsetUtf8}.cod "$worlds/"
+cp -- "$source_dir"/public-cursor/{CursorPairs,OffsetUtf8,Start,Text,Traits}.cod "$worlds/"
 
 cat >"$worlds/read.cod" <<'COD'
 using "./CursorPairs.cod" pairs;
@@ -539,27 +539,54 @@ using symbol "std:io" @print;
 behave @print(read());
 COD
 
-for order in First Second; do
-    other=Second
-    expected=$'41\n42'
-    if [[ "$order" == Second ]]; then other=First; expected=$'42\n41'; fi
-    cat >"$worlds/Accepted.cod" <<COD
+check_world_orders() {
+    local order other expected output width
+    for order in First Second; do
+        other=Second
+        expected=$'41\n42'
+        if [[ "$order" == Second ]]; then other=First; expected=$'42\n41'; fi
+        cat >"$worlds/Accepted.cod" <<COD
 using "./$order.cod" read as first;
 using "./$other.cod" read as second;
 using symbol "std:io" @print;
 behave @print(first());
 behave @print(second());
 COD
-    for width in 32 64; do
-        output=$("$booter" --ptr-bits "$width" --run "$worlds/Accepted.cod")
-        test "$output" = "$expected"
+        for width in 32 64; do
+            "$booter" --ptr-bits "$width" --check-declarations "$worlds/Accepted.cod"
+            output=$("$booter" --ptr-bits "$width" --run "$worlds/Accepted.cod")
+            test "$output" = "$expected"
+        done
     done
-done
+}
+check_world_orders
 for width in 32 64; do
     if output=$("$booter" --ptr-bits "$width" --run "$worlds/Rejected.cod" 2>&1); then
         printf 'A private String member satisfied generic lookup after cache reuse\n' >&2
         exit 1
     fi
     [[ "$output" == *'/Missing.cod:'* && "$output" == *"could not prove the generic method's field operations"* ]]
+done
+# Reuse the two worlds above. The offset view starts at the end of "a".
+# The fixed left cursor must still have a current element in both worlds.
+for view in First Second; do
+    text='"string"'
+    if [[ "$view" == Second ]]; then text='"./OffsetUtf8.cod"'; fi
+    cat >"$worlds/$view.cod" <<COD
+using "./Start.cod" start
+using "./Text.cod" String as TraversableText
+using $text String
+export func read() -> UInt64 { return start("a", "a") }
+COD
+done
+sed '/using "string" String/d' "$worlds/Start.cod" >"$worlds/Unselected.cod"
+sed 's/Start.cod/Unselected.cod/' "$worlds/First.cod" >"$worlds/Rejected.cod"
+check_world_orders
+for width in 32 64; do
+    if output=$("$booter" --ptr-bits "$width" --run "$worlds/Rejected.cod" 2>&1); then
+        printf 'The caller supplied a missing definition-side member\n' >&2
+        exit 1
+    fi
+    [[ "$output" == *"could not prove the generic method's field operations"* ]]
 done
 printf 'Lexical records and named text receiver calls checked\n'
