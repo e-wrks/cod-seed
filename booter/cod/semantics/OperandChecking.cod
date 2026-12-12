@@ -28,6 +28,7 @@ using "./../syntax/ParserStorage.cod" { FunctionLocalSites, inspect_function_loc
 using "./../syntax/ParserStorage.cod" forwarding_callable_definition;
 using "./../graph/ModuleExportStorage.cod" {
     lexical_record_interface, named_member_interface, named_requirement_interface, intrinsic_type_view_interface, BuiltinViews, member_receiver_kind, BuiltinMembers, write_payload_row,
+    member_uses_writer, member_writer_interface, checked_member_writer,
     InterfacePayload { LexicalRecordShape, LexicalRecordParameter, LexicalRecordComponent, NamedMember }
 };
 using "./../syntax/ParserStorage.cod" generator_for_supply;
@@ -1794,8 +1795,8 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
     nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, selected:const SelectedExports in E,
     facts:const OperandFacts in F, rows:ModuleInterfaces in I, next:UInt64, definition:UInt64,
     module:UInt64, builtin_view:UInt64, object_base:UInt64, used:UInt64, revision:UInt64,
-    extensions:UInt64 in X) -> bool
-    where {owner X, const owner S, const owner N, const owner B, const owner L, const owner E, const owner F, owner I} {
+    routines:const ScopedRoutineContracts in T, extensions:UInt64 in X) -> bool
+    where {owner X, const owner T, const owner S, const owner N, const owner B, const owner L, const owner E, const owner F, owner I} {
     ref first = make UInt64 { no_node() };
     if (!callable_formals(nodes, revision, used, definition, first) ||
         operand_has_omitted_result(facts, definition) || facts[definition].checked_exception != 0:UInt8)
@@ -1824,13 +1825,17 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
         owner_constraint_syntax(nodes, receiver_owner) == ReadonlyOwnerConstraint;
     if ((intrinsic && !owner_readonly) || ((intrinsic || record) && facts[receiver].target_readonly == 0:UInt8)) return false;
     val result <- facts[definition].kind;
-    if ((integer_receiver(kind) || (text && receiver_owner == no_node())) &&
+    val procedure_form <- !is_function(nodes, definition);
+    if (procedure_form && !record && (!intrinsic || result != void_result())) return false;
+    if ((integer_receiver(kind) || (text && receiver_owner == no_node())) && result != void_result() &&
         (!scalar_kind(result) || facts[definition].reception != independent_value())) return false;
     val loan <- record && product_loan_result(facts, definition) &&
         facts[definition].reception == borrowed_ref() && facts[definition].target_readonly != 0:UInt8 &&
         facts[definition].owner == receiver_owner && !caller_owned_aggregate_result(facts, definition);
     val arity <- 0:UInt64;
-    val visitor <- !is_function(nodes, definition);
+    val writer <- definition < routines.size && (case routines[definition] of { CheckedTextReceiver -> true; _ -> false });
+    if (writer && (!procedure_form || !intrinsic || next + 1:UInt64 >= rows.size)) return false;
+    val visitor <- procedure_form && record;
     if (visitor) {
         if (!record || !owner_readonly || result != void_result() || first >= used ||
             links[first].next != no_node() || !is_here_formal(nodes, used, first)) return false;
@@ -1895,7 +1900,7 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
             next <- if (extension) { no_node() } else { (rows[header].named_member_head) };
             receiver_kind <- kind; receiver_module <- home; receiver_identity <- identity;
             result_builtin <- if (result == void_result()) { builtin_void() } else { interface_scalar(result) };
-            line <- origin.line; column <- origin.column;
+            line <- origin.line; column <- origin.column; writer <- writer
         });
     val member <- next:InterfaceRow;
     rows[member].target_readonly <- facts[receiver].target_readonly;
@@ -1904,7 +1909,7 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
         (rows[member].native_passes_owner <- owner_requirement_code(facts[receiver_owner].owner_requirement)):void
     };
     rows[member].storage_locator <- storage_locator_operand(facts, receiver);
-    rows[member].callable_kind <- if (visitor) { CheckedProcedure:InterfaceCallableKind } else { CheckedFunction:InterfaceCallableKind };
+    rows[member].callable_kind <- if (procedure_form) { CheckedProcedure:InterfaceCallableKind } else { CheckedFunction:InterfaceCallableKind };
     if (visitor) {
         rows[member].has_here <- 1:UInt8;
         (rows[member].owner_role <- receiver_owner):void
@@ -1921,6 +1926,11 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
     };
     rows[member].object_words <- words;
     rows[member].native_function <- if (object_base == no_node()) { no_node() } else { object_base + definition };
+    if (writer) {
+        write_payload_row(rows, next + 1:UInt64, module, definition, member_writer_interface(), 0:UInt64,
+            0:UInt64, 0:UInt64, make NoInterfacePayload {});
+        (rows[member + 1:UInt64].payload <- routines[definition]):void
+    };
     if (extension) { (extensions <- extensions + 1:UInt64):void }
     else { (rows[header].named_member_head <- next - header:UInt64):void };
     return true
@@ -1930,6 +1940,8 @@ func append_named_requirement(source:const SourceBytes in S, lines:const SourceL
     nodes:const ExprNodes in N, rows:ModuleInterfaces in I, next:UInt64, definition:UInt64,
     module:UInt64, subject:UInt64, used:UInt64, revision:UInt64) -> bool
     where {const owner S, const owner N, owner I} {
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    if (inspect_callable(nodes, revision, used, definition, callable) != ModuleCallablePromise) return false;
     val header <- find_interface(rows, next, module, subject);
     if (header >= next || rows[header].interface_kind != abstract_type_binding()) return false;
     val name <- definition_name(nodes, revision, used, definition);
@@ -1939,13 +1951,14 @@ func append_named_requirement(source:const SourceBytes in S, lines:const SourceL
         syntax_first(nodes, used, name), syntax_past(nodes, used, name), make NamedMember {
             next <- rows[header].named_member_head;
             receiver_kind <- abstract_type_binding(); receiver_module <- module; receiver_identity <- subject;
-            result_builtin <- builtin_u64(); line <- origin.line; column <- origin.column
+            result_builtin <- if (callable.function_form) { builtin_u64() } else { builtin_void() };
+            line <- origin.line; column <- origin.column; writer <- false
         });
     val member <- next:InterfaceRow;
     rows[member].target_readonly <- 1:UInt8;
     rows[member].owner_readonly <- 1:UInt8;
-    rows[member].callable_kind <- (CheckedFunction:InterfaceCallableKind);
-    rows[member].result_kind <- scalar_u64();
+    rows[member].callable_kind <- if (callable.function_form) { CheckedFunction:InterfaceCallableKind } else { CheckedProcedure:InterfaceCallableKind };
+    rows[member].result_kind <- if (callable.function_form) { scalar_u64() } else { void_result() };
     rows[member].failure_identity <- no_node();
     rows[header].named_member_head <- next - header:UInt64;
     return true
@@ -1953,11 +1966,11 @@ func append_named_requirement(source:const SourceBytes in S, lines:const SourceL
 
 export func append_named_members(source:const SourceBytes in S, lines:const SourceLines in S,
     nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, selected:const SelectedExports in E,
-    facts:const OperandFacts in F, rows:ModuleInterfaces in I, report:OperandCheckResult in R,
+    facts:const OperandFacts in F, routines:const ScopedRoutineContracts in T, rows:ModuleInterfaces in I, report:OperandCheckResult in R,
     start:UInt64, root:UInt64, module:UInt64, views:const BuiltinViews in V, object_base:UInt64, used:UInt64, revision:UInt64,
     extensions:UInt64 in X) -> UInt64
     where {owner X, const owner S, const owner N, const owner B, const owner L, const owner E, const owner F, owner I, owner R,
-        const owner V} {
+        const owner V, const owner T} {
     val next <- start;
     val method <- links[root].first_receiver_method;
     val kind <- 0:UInt8;
@@ -1980,12 +1993,13 @@ export func append_named_members(source:const SourceBytes in S, lines:const Sour
                 return no_node()
             };
             if (next >= rows.size || !append_named_member(source, lines, nodes, names, links, selected, facts, rows, next, method,
-                module, builtin_view, object_base, used, revision, extensions)) {
+                module, builtin_view, object_base, used, revision, routines, extensions)) {
                 report.node <- method;
                 report.diagnostic <- unsupported_lexical_record_layout();
                 return no_node()
             };
-            (next <- next + 1:UInt64 + rows[next:InterfaceRow].entry_count):void
+            (next <- next + 1:UInt64 + rows[next:InterfaceRow].entry_count +
+                (if (member_uses_writer(rows[next:InterfaceRow])) { 1:UInt64 } else { 0:UInt64 })):void
         };
         (method <- links[method].first_receiver_method):void
     };
@@ -8860,7 +8874,14 @@ func check_named_member_call(source:const SourceBytes in S, nodes:const ExprNode
     };
     if (imported != no_node()) {
         if (method != no_node()) return ambiguous_value_call();
-        return check_imported_named_member(nodes, links, facts, interfaces, imported:InterfaceRow, at, callee, used, source_only)
+        if (interfaces[imported:InterfaceRow].callable_kind == CheckedProcedure &&
+            is_function(nodes, enclosing_callable(nodes, names, names[at].scope))) return procedure_call_in_function();
+        val member_issue <- check_imported_named_member(nodes, links, facts, interfaces, imported:InterfaceRow, at, callee, used, source_only);
+        if (member_issue == 0:UInt8 && member_uses_writer(interfaces[imported:InterfaceRow])) {
+            facts[at].text_method <- checked_member_writer(interfaces, published, imported:InterfaceRow);
+            if (!links[at].possible_member_writer || facts[at].text_method == no_node()) return unproved_text_receiver()
+        };
+        return member_issue
     };
     val formal <- no_node();
     val array_receiver <- facts[callee].kind == source_array_loan();
@@ -8896,7 +8917,8 @@ func check_named_member_call(source:const SourceBytes in S, nodes:const ExprNode
             return unproved_nonnull_borrow();
         if (facts[formal].reception != borrowed_ref() || facts[formal].target_readonly == 0:UInt8 ||
             (facts[formal].owner != no_node() && owner_constraint_syntax(nodes, facts[formal].owner) != ReadonlyOwnerConstraint) ||
-            !scalar_kind(facts[method].kind) || facts[method].reception != independent_value())
+            operand_has_omitted_result(facts, method) || (facts[method].kind != void_result() &&
+            (!scalar_kind(facts[method].kind) || facts[method].reception != independent_value())))
             return unproved_call_target();
         copy_fact(facts, at, method);
         facts[at].call_definition <- method;
@@ -12941,12 +12963,17 @@ export func prepare_imported_calls(nodes:const ExprNodes in N, names:const NameB
                                   supplied:SuppliedViews in H, aggregate:const AggregateFacts in A, cases:ConstructorCaseFacts in F,
                                   visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64,
                                   products:const Products in M, arrays:const ArrayMembers in M, type_keys:const TypeKeys in M,
+                                  builtin_members:const BuiltinMembers in M, builtin_count:UInt64,
                                   used:UInt64, revision:UInt64, source_only:bool, required:UInt64 in D,
                                   report:OperandCheckResult in R) -> bool
     where {const owner N, const owner B, const owner E, owner L, const owner I, const owner C, const owner V,
         const owner G, const owner M, owner H, const owner A, owner F, owner D, owner R} {
     required <- no_node();
     report.actor_use <- false;
+    val writer_view <- false;
+    for (i in 0:UInt64 .. builtin_count) {
+        if (member_uses_writer(contracts[builtin_members[i]])) { (writer_view <- true):void }
+    };
     mark_named_value_exports(nodes, names, selected, links, used, revision);
     ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node(); };
     ref family_facts = make ImportedValueFamilyFacts(views.size, make ImportedValueFamilyFact {
@@ -12983,6 +13010,18 @@ export func prepare_imported_calls(nodes:const ExprNodes in N, names:const NameB
                     catalog, views, supplied, aggregate, cases, visits, visit_count, products, arrays, type_keys,
                     used, revision, source_only, required, at, call, report, family_facts))
                 return false;
+            if (invocation == OrdinaryInvocation && ((writer_view && names[call.callee].kind == named_member_call_head()) ||
+                (at < supplied.size && (case supplied[at] of {
+                    BoundGenericCall { val header <-, } | header < interface_count ->
+                        case contracts[header:InterfaceRow].payload of {
+                            GenericCallable { val function_form <-, val calls_member <-, } -> !function_form && calls_member;
+                            _ -> false
+                        };
+                    _ -> false
+                })))) {
+                links[at].possible_member_writer <- true;
+                if (required == no_node()) { (required <- at):void }
+            };
             if (bound_runtime_actor_done(supplied, at)) { (report.actor_use <- true):void }
         }
     };
@@ -20136,7 +20175,7 @@ data GenericBodyRequest {
 array GenericBodyRequests[UInt64]:GenericBodyRequest;
 
 data GenericBodyContract {
-    missing_member:InterfaceRow,
+    missing_member:InterfaceRow, writer_contract:UInt64,
     valid:bool,
     allocation_role:UInt64,
     may_use_incoming_policy:bool,
@@ -25405,6 +25444,10 @@ func apply_generic_allocations(nodes:const ExprNodes in N, links:const NameWork 
                     bodies[body].fields_first, bodies[body].fields_past))
                     return operand_problem(report, site, unsupported_generic_type())
             };
+            if (bodies[body].writer_contract != no_node()) {
+                if (!links[site].possible_member_writer) return operand_problem(report, site, unproved_text_receiver());
+                (facts[site].text_method <- bodies[body].writer_contract):void
+            };
             facts[site].may_use_incoming_policy <- bodies[body].may_use_incoming_policy;
             facts[site].generic_array_read <- bodies[body].array_read_completion;
             role <- bodies[body].allocation_role;
@@ -26029,6 +26072,7 @@ func plan_requested_generic_body(rows:const ModuleInterfaces in I, published:UIn
     operations:GenericBodyOperations in P, start:UInt64, plan:GenericBodyPlan in R) -> bool
     where {const owner I, const owner J, const owner L, const owner M, const owner Q, const owner D, owner P, owner R} {
     plan.missing_member <- no_node():InterfaceRow;
+    plan.writer_contract <- no_node();
     if (request.receiver != no_node()) {
         if (request.local) {
             return plan_checked_receiver_body(local, local_count, members, request.receiver,
@@ -26086,7 +26130,7 @@ func complete_generic_bodies(rows:const ModuleInterfaces in I, published:UInt64,
     val valid <- false;
     ref plan = make GenericBodyPlan {
         missing_member <- no_node():InterfaceRow;
-        allocation <- no_node(); may_use_incoming_policy <- true; array_read_completion <- NoArrayRead; first_operation <- 0:UInt64; past_operation <- 0:UInt64;
+        allocation <- no_node(); writer_contract <- no_node(); may_use_incoming_policy <- true; array_read_completion <- NoArrayRead; first_operation <- 0:UInt64; past_operation <- 0:UInt64;
         formals <- 0:UInt64; slots <- 0:UInt64; placements <- 0:UInt64; fields_past <- 0:UInt64; storage_role <- no_node();
         emit_operations <- false; fitted_result <- false; supplier_count <- 0:UInt64; action_entry <- false; action_result <- false
     };
@@ -26096,7 +26140,7 @@ func complete_generic_bodies(rows:const ModuleInterfaces in I, published:UInt64,
             if (managed[edge].request != no_node()) {
                 choice <- requests[managed[edge].request].representative;
                 managed[edge].self_call <- choice == site && managed[edge].nested_first != no_node();
-                valid <- managed[edge].self_call || contracts[choice].valid;
+                valid <- managed[edge].self_call || (contracts[choice].valid && contracts[choice].writer_contract == no_node());
                 if (!valid && managed[edge].nested_first != no_node()) {
                     (managed[edge].missing_member <- contracts[choice].missing_member):void
                 };
@@ -26112,6 +26156,7 @@ func complete_generic_bodies(rows:const ModuleInterfaces in I, published:UInt64,
         contracts[site].missing_member <- plan.missing_member;
         contracts[site].valid <- valid;
         contracts[site].allocation_role <- plan.allocation;
+        contracts[site].writer_contract <- plan.writer_contract;
         contracts[site].may_use_incoming_policy <- plan.may_use_incoming_policy;
         contracts[site].array_read_completion <- plan.array_read_completion;
         contracts[site].fields_first <- fields_first;
@@ -26130,7 +26175,7 @@ func finish_generic_calls(nodes:const ExprNodes in N, links:const NameWork in L,
     if (work.calls == 0:UInt64 && work.inherited_used == 0:UInt64) return true;
     ref bodies = make GenericBodyContracts(used, make GenericBodyContract {
         missing_member <- no_node():InterfaceRow;
-        valid <- false; allocation_role <- no_node(); may_use_incoming_policy <- true;
+        valid <- false; allocation_role <- no_node(); writer_contract <- no_node(); may_use_incoming_policy <- true;
         array_read_completion <- NoArrayRead;
         fields_first <- 0:UInt64; fields_past <- 0:UInt64
     });
@@ -26243,12 +26288,12 @@ proc finish_object_generic_calls(nodes:const ExprNodes in N, names:const NameBin
             key <- make GenericMethodKey {
                 interface_row <- no_node(); argument_first <- 0:UInt64; argument_past <- 0:UInt64
             };
-            ordinal <- no_node(); allocation <- no_node(); may_use_incoming_policy <- true; fields_first <- 0:UInt64; fields_past <- 0:UInt64;
+            ordinal <- no_node(); allocation <- no_node(); writer_contract <- no_node(); may_use_incoming_policy <- true; fields_first <- 0:UInt64; fields_past <- 0:UInt64;
             claims_first <- 0:UInt64; claims_past <- 0:UInt64
         };
         body <- make GenericBodyPlan {
             missing_member <- no_node():InterfaceRow;
-            allocation <- no_node(); may_use_incoming_policy <- true; array_read_completion <- NoArrayRead; first_operation <- 0:UInt64; past_operation <- 0:UInt64;
+            allocation <- no_node(); writer_contract <- no_node(); may_use_incoming_policy <- true; array_read_completion <- NoArrayRead; first_operation <- 0:UInt64; past_operation <- 0:UInt64;
             formals <- 0:UInt64; slots <- 0:UInt64; placements <- 0:UInt64; fields_past <- 0:UInt64; storage_role <- no_node(); emit_operations <- true; fitted_result <- false; supplier_count <- 0:UInt64; action_entry <- false; action_result <- false
         };
         valid <- false
@@ -26323,7 +26368,7 @@ func complete_object_generic_bodies(rows:const ModuleInterfaces in I, published:
     -> void where {const owner I, const owner J, const owner L, const owner M, const owner Q, const owner S, const owner K, owner D, const owner G, owner P} {
     ref completed = make GenericBodyPlan {
         missing_member <- no_node():InterfaceRow;
-        allocation <- no_node(); may_use_incoming_policy <- true; array_read_completion <- NoArrayRead; first_operation <- 0:UInt64; past_operation <- 0:UInt64;
+        allocation <- no_node(); writer_contract <- no_node(); may_use_incoming_policy <- true; array_read_completion <- NoArrayRead; first_operation <- 0:UInt64; past_operation <- 0:UInt64;
         formals <- 0:UInt64; slots <- 0:UInt64; placements <- 0:UInt64; fields_past <- 0:UInt64; storage_role <- no_node(); emit_operations <- true; fitted_result <- false; supplier_count <- 0:UInt64; action_entry <- false; action_result <- false
     };
     val request <- no_node();
@@ -26342,16 +26387,17 @@ func complete_object_generic_bodies(rows:const ModuleInterfaces in I, published:
                     if (managed[site].request != no_node()) {
                         choice <- selected[managed[site].request];
                         if (choice < method_count) {
-                            ready <- managed[site].nested_first == no_node() ||
+                            ready <- entries[choice].writer_contract == no_node() && (managed[site].nested_first == no_node() ||
                                 complete_nested_placements(published_fields, entries[choice].fields_first,
-                                    entries[choice].fields_past, entries[choice].allocation, managed[site]);
+                                    entries[choice].fields_past, entries[choice].allocation, managed[site]));
                             managed[site].ready <- ready;
                             (managed[site].ordinal <- entries[choice].ordinal):void
                         } else {
                             selected_group <- choice - method_count;
                             managed[site].self_call <- requests[managed[site].request].representative == request &&
                                 managed[site].nested_first != no_node();
-                            ready <- managed[site].self_call || bodies[selected_group].valid;
+                            ready <- managed[site].self_call || (bodies[selected_group].valid &&
+                                bodies[selected_group].method.writer_contract == no_node());
                             if (!ready && managed[site].nested_first != no_node()) {
                                 (managed[site].missing_member <- bodies[selected_group].body.missing_member):void
                             };
@@ -26370,6 +26416,7 @@ func complete_object_generic_bodies(rows:const ModuleInterfaces in I, published:
                 if (ready) {
                     counts.used <- completed.fields_past;
                     bodies[group].method.allocation <- completed.allocation;
+                    bodies[group].method.writer_contract <- completed.writer_contract;
                     bodies[group].method.may_use_incoming_policy <- completed.may_use_incoming_policy;
                     bodies[group].method.fields_first <- completed.past_operation;
                     bodies[group].method.fields_past <- completed.fields_past;
@@ -26706,6 +26753,7 @@ func apply_prepared_generic_calls(nodes:const ExprNodes in N, links:const NameWo
         if (!work.requests[call].inherited) {
             if (choice < method_count) {
                 facts[site].object_callee <- entries[choice].ordinal;
+                facts[site].text_method <- entries[choice].writer_contract;
                 facts[site].may_use_incoming_policy <- entries[choice].may_use_incoming_policy;
                 role <- entries[choice].allocation;
                 if ((!work.requests[call].local || !work.requests[call].fitted) && entries[choice].fields_first != entries[choice].fields_past) {
@@ -26718,6 +26766,7 @@ func apply_prepared_generic_calls(nodes:const ExprNodes in N, links:const NameWo
                 choice <- choice - method_count;
                 if (!bodies[choice].valid) return rejected_generic_body(report, site, bodies[choice].body.missing_member);
                 facts[site].object_callee <- bodies[choice].method.ordinal;
+                facts[site].text_method <- bodies[choice].method.writer_contract;
                 facts[site].may_use_incoming_policy <- bodies[choice].method.may_use_incoming_policy;
                 role <- bodies[choice].method.allocation;
                 if ((!work.requests[call].local || !work.requests[call].fitted) && bodies[choice].method.fields_first != bodies[choice].method.fields_past) {
@@ -26727,6 +26776,8 @@ func apply_prepared_generic_calls(nodes:const ExprNodes in N, links:const NameWo
                         return operand_problem(report, site, unsupported_generic_type())
                 }
             };
+            if (facts[site].text_method != no_node() && !links[site].possible_member_writer)
+                return operand_problem(report, site, unproved_text_receiver());
             if (role != no_node()) {
                 actual <- prepared_generic_owner(work.owners, work.requests[call].owners_first,
                     work.requests[call].owners_past, role);

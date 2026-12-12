@@ -328,3 +328,19 @@ This compiler profile reads builtin relations and public receiver views
 from the module defining the abstraction. The trial implements the
 [Hashable selection rule](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#selecting-key-operations)
 in independent modules.
+
+## Readonly procedures and the current writer
+
+The [rendering rules](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/String.md#building-and-rendering) give display and diagnostic output separate nominal requirements. The modules under `rendering/` exercise the member declarations before the bundled API migration. Their methods call the installed free renderers. Each constrained helper invokes one readonly method and returns void.
+
+Use `--check-declarations` and `--run` with both `--ptr-bits 32` and `--ptr-bits 64`.
+
+| Entry | Observation |
+| --- | --- |
+| Kinds | The concrete procedure prints 7. A function calls the effect-free implementation under the same procedure ceiling and returns 41. |
+| Compare | The direct calls then the constrained calls each write decimal bytes 34, 10, 34, 92, 34, 92, 110, 34, 55. Each group contains the quote and LF, their quoted representation, then 7 without a newline. |
+| Warm | Outer and inner writers receive 3 and 2 bytes. Both last bytes are 55. The inner call through Relay inherits the current writer. |
+| Reuse | After Warm, print 41 and read length 1 and byte 55 from a fresh writer using the same specialization. |
+| Unwind | An invalid indexed read after writing x leaves x in the inner writer. The catch and finally write c and f to the restored outer writer. Expect 2, 1, 99, 102, 120. |
+
+Both modes reject `DirectInFunc` and `ProcInFunc` for attempting to use the concrete procedure inside a function. `UnrelatedUse` lacks the second nominal conformance despite an identical method spelling and an installed writer. `MissingDirect`, `Unsupplied` and `Across` leave the required writer unsupplied at the entry. The last case selects an implementation already used under an installation in another module.

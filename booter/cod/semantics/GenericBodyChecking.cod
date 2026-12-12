@@ -18,7 +18,7 @@ using "./NameResolution.cod" { static_text_owner, action_signature_type };
 using "./NativeDeclarations.cod" { completed_array_index, ArrayIndexDomain };
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyStaticArray, RecipeStaticArrayInteger, RecipeStaticArrayDecimal, RecipeStaticArrayScalar, RecipeStaticArrayText };
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyYieldArgument };
-using "./../graph/ModuleExportStorage.cod" { interned_named_member, lexical_record_interface, named_member_interface, named_requirement_interface, interface_product_loan,
+using "./../graph/ModuleExportStorage.cod" { interned_named_member, lexical_record_interface, member_uses_writer, checked_member_writer, named_member_interface, named_requirement_interface, interface_product_loan,
     InterfacePayload { NamedMember, RecipeBodyMember } };
 using "./NameResolution.cod" abstract_type_binding;
 using "./../graph/BuiltinMemberViews.cod" builtin_receiver_operand;
@@ -233,7 +233,7 @@ array RecursiveArguments[UInt64]:RecursiveArgument;
 data BodyCursor {
     nominal_bound:InterfaceRow,
     bounded_formal:UInt64,
-    missing_member:InterfaceRow,
+    missing_member:InterfaceRow, writer_contract:UInt64,
     implementation:InterfaceRow,
     published:UInt64,
     type_interfaces_count:UInt64,
@@ -4415,7 +4415,8 @@ func required_method(rows:const ModuleInterfaces in I, members:const ConcreteMem
     };
     if (method:UInt64 >= limit || rows[method].interface_kind != named_member_interface() ||
         rows[method].entry_count != rows[required].entry_count || rows[method].has_here != 0:UInt8 ||
-        rows[method].result_kind != rows[required].result_kind || rows[method].callable_kind != rows[required].callable_kind ||
+        rows[method].result_kind != rows[required].result_kind || (rows[required].callable_kind == CheckedFunction &&
+            rows[method].callable_kind != CheckedFunction) ||
         rows[method].target_readonly != rows[required].target_readonly ||
         rows[method].owner_readonly != rows[required].owner_readonly) return absent;
     return case rows[method].payload of {
@@ -4490,10 +4491,19 @@ func read_body_member(rows:const ModuleInterfaces in I, imported:const ModuleInt
             rows[site:InterfaceRow].name_first, rows[site:InterfaceRow].name_past, named_member_interface())):void
     } };
     if (method:UInt64 >= cursor.type_interfaces_count ||
-        imported[method].callable_kind != CheckedFunction || imported[method].failure_identity != no_node() ||
+        (imported[method].callable_kind != CheckedFunction && (!constrained || cursor.function_form ||
+            imported[method].callable_kind != CheckedProcedure || expected != builtin_void())) ||
+        imported[method].failure_identity != no_node() ||
         imported[method].symbol_needs_count != 0:UInt64 ||
         (values[receiver].readonly && imported[method].target_readonly == 0:UInt8) ||
         (cursor.emit_operations && imported[method].native_function == no_node())) return false;
+    if (member_uses_writer(imported[method])) {
+        # Retain the selected contract, never the caller's installation.
+        # The bounded recipe supports a single writer call.
+        if (cursor.writer_contract != no_node() || !constrained || cursor.function_form) return false;
+        cursor.writer_contract <- checked_member_writer(imported, cursor.type_interfaces_count, method);
+        if (cursor.writer_contract == no_node()) return false
+    };
     val builtin <- case imported[method].payload of {
         NamedMember { val result_builtin <-, } -> result_builtin;
         _ -> 0:UInt8
@@ -5826,7 +5836,7 @@ func finish_body_block(rows:const ModuleInterfaces in I, type_interfaces:const M
 }
 
 export data GenericBodyPlan {
-    missing_member:InterfaceRow,
+    missing_member:InterfaceRow, writer_contract:UInt64,
     allocation:UInt64,
     may_use_incoming_policy:bool,
     array_read_completion:ArrayReadCompletion,
@@ -6159,7 +6169,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         callee_formal <- no_node(); caller_owner <- no_node(); caller_role <- no_node(); const_owner <- false; operation <- no_node()
     });
     const ref cursor = make BodyCursor {
-        nominal_bound <- no_node():InterfaceRow; bounded_formal <- no_node(); missing_member <- no_node():InterfaceRow;
+        nominal_bound <- no_node():InterfaceRow; bounded_formal <- no_node(); missing_member <- no_node():InterfaceRow; writer_contract <- no_node();
         implementation <- implementation;
         published <- published; type_interfaces_count <- type_count; local_module <- local_module; first <- first; next <- body; past <- past; argument_first <- argument_first; arity <- arity; local_recipe <- local_recipe; published_names <- published_names; values <- 0:UInt64; formals <- 0:UInt64; allocation <- no_node();
         may_use_incoming_policy <- false; array_read_closed <- true; array_read_bounds <- false;
@@ -6290,6 +6300,15 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         plan.missing_member <- cursor.missing_member;
         return false
     };
+    # Only a single member statement, with an optional void return, can
+    # transfer that operation's exit summary unchanged to the caller.
+    if (cursor.writer_contract != no_node() && (returns_value ||
+        !(case rows[body:InterfaceRow].payload of { RecipeBodyMember -> true; _ -> false }) ||
+        (past - body != 2:UInt64 && (past - body != 3:UInt64 ||
+            !(case rows[(body + 1:UInt64):InterfaceRow].payload of {
+                RecipeBodyReturn { val has_value <-, } -> !has_value;
+                _ -> false
+            }))))) return false;
     if (cursor.recursive_used != 0:UInt64 &&
         (!close_recursive_requirements(values, cursor) ||
          (plan.emit_operations && !complete_recursive_arguments(values, cursor, operations)))) return false;
@@ -6329,6 +6348,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
     plan.fields_past <- fields_past;
     plan.storage_role <- storage_role;
     plan.allocation <- cursor.allocation;
+    plan.writer_contract <- cursor.writer_contract;
     plan.may_use_incoming_policy <- cursor.may_use_incoming_policy;
     plan.array_read_completion <- if (cursor.array_read_closed) {
         if (cursor.array_read_bounds) { ArrayReadMayFailBounds } else { CheckedArrayRead }
