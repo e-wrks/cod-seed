@@ -2344,11 +2344,48 @@ func trace_installed_handle(nodes:const ExprNodes in N, names:const NameBindings
     return false
 }
 
+export func selected_scalar_loan(selected:const SelectedExports in E, site:UInt64) -> bool where {const owner E} {
+    const ref link = selected[site:AstRow];
+    return link.kind == symbol_export() && link.shape >= reference_symbol_shape(false, false) &&
+        link.shape <= reference_symbol_shape(true, true) && link.owner_module == 0:UInt64 &&
+        link.owner_identity == builtin_u64():UInt64
+}
+
 func scalar_symbol_contract(nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, name:UInt64, used:UInt64, revision:UInt64,
     contract:ScalarSymbolContract in R) -> bool where {const owner N, const owner B, const owner E, owner R} {
     val definition <- names[name].declaration;
     if (definition >= used) return false;
+    contract.mode <- ValueFormal;
+    contract.readonly <- false;
+    if (reference_symbol(names, selected, name)) {
+        ref target = make DeclarationSites {
+            name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+            index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+        };
+        if (names[name].kind == reference_symbol_binding()) {
+            if (inspect_declaration(nodes, revision, used, definition, target) != ReferenceSymbolDeclaration ||
+                names[target.value_type].kind != builtin_u64()) return false;
+            contract.module <- 0:UInt64;
+            contract.identity <- definition;
+            contract.mode <- if (target.nullable) { PointerFormal } else { ReferenceFormal };
+            (contract.readonly <- target.readonly):void
+        } else {
+            const ref link = selected[definition:AstRow];
+            if (!selected_scalar_loan(selected, definition)) return false;
+            contract.module <- link.origin_module;
+            contract.identity <- link.identity;
+            contract.mode <- if (link.shape == reference_symbol_shape(true, false) ||
+                link.shape == reference_symbol_shape(true, true)) { PointerFormal } else { ReferenceFormal };
+            (contract.readonly <- link.shape == reference_symbol_shape(false, true) ||
+                link.shape == reference_symbol_shape(true, true)):void
+        };
+        contract.command_default <- false;
+        contract.payload.kind <- builtin_u64();
+        contract.payload.defining_module <- 0:UInt64;
+        contract.payload.identity <- 0:UInt64;
+        return true
+    };
     if (names[name].kind == value_symbol_binding()) {
         ref declaration = make DeclarationSites {
             name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
@@ -2393,6 +2430,9 @@ func check_effect_installation(nodes:const ExprNodes in N, names:const NameBindi
                         reject_declaration(report, at, mismatched_symbol_installation());
                         return false;
                     };
+                    if (scalar_symbol_contract(nodes, names, selected, name.index, used, revision, contract)) {
+                        (views[at] <- make ScalarSymbolInstallation { contract <- contract; input <- input.index }):void
+                    };
                     true
                 };
                 (InstallSymbolEffect { val name <- name, val acquisition <- acquisition, }) -> {
@@ -2425,6 +2465,7 @@ func check_handle_expressions(nodes:const ExprNodes in N, names:const NameBindin
     where {const owner N, const owner B, const owner E, owner W, owner V, owner R} {
     ref local = make BoundHandleSites { binding <- no_node(); initializer <- no_node(); readonly <- false; };
     ref contract = make ScalarSymbolContract {
+        mode <- ValueFormal; readonly <- false;
         module <- 0:UInt64; identity <- 0:UInt64; command_default <- false;
         payload <- make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- 0:UInt64 }
     };
@@ -2619,6 +2660,8 @@ export data NamedArraySchema {
 export data ManagedClaimRecipe { first:UInt64, body:UInt64, past:UInt64, owner_role:UInt64, }
 
 export data ScalarSymbolContract {
+    mode:FormalMode,
+    readonly:bool,
     module:UInt64,
     identity:UInt64,
     command_default:bool,
@@ -10143,10 +10186,12 @@ func prepare_text_writer_family(nodes:const ExprNodes in N, names:const NameBind
 func bind_reference_symbol(nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, views:SuppliedViews in V, site:UInt64,
     used:UInt64, revision:UInt64) -> void where {const owner N, const owner B, const owner E, owner V} {
-    if (!reference_symbol(names, selected, site) || name_syntax(nodes, used, site) != SymbolicName) return;
+    if (!reference_symbol(names, selected, site) || name_syntax(nodes, used, site) != SymbolicName ||
+        (case views[site] of { ScalarSymbolRead -> true; _ -> false })) return;
     val definition <- names[site].declaration;
     if (names[site].kind == symbolic_selection()) {
         val shape <- selected[definition:AstRow].shape;
+        if (selected_scalar_loan(selected, definition)) return;
         views[site] <- make BoundReferenceSymbol {
             symbol_module <- selected[definition:AstRow].origin_module; symbol_identity <- selected[definition:AstRow].identity;
             target_module <- selected[definition:AstRow].owner_module; target_identity <- selected[definition:AstRow].owner_identity;
@@ -10159,8 +10204,8 @@ func bind_reference_symbol(nodes:const ExprNodes in N, names:const NameBindings 
         name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
         index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false;
     };
-    if (inspect_declaration(nodes, revision, used, definition, declared) != ReferenceSymbolDeclaration)
-        return;
+    if (inspect_declaration(nodes, revision, used, definition, declared) != ReferenceSymbolDeclaration ||
+        names[declared.value_type].kind == builtin_u64()) return;
     views[site] <- make BoundReferenceSymbol {
         symbol_module <- 0:UInt64; symbol_identity <- definition;
         target_module <- type_module(names, selected, declared.value_type, 0:UInt64);
@@ -12158,6 +12203,12 @@ func publish_declaration(nodes:const ExprNodes in N, names:const NameBindings in
         val type <- declaration.value_type;
         exports[at:ExportRow].kind <- symbol_export();
         exports[at:ExportRow].shape <- reference_symbol_shape(declaration.nullable, declaration.readonly);
+        if (names[type].kind == builtin_u64()) {
+            # Module zero carries an intrinsic identity, never a local syntax index.
+            exports[at:ExportRow].owner_module <- 0:UInt64;
+            exports[at:ExportRow].owner_identity <- builtin_u64():UInt64;
+            return true
+        };
         exports[at:ExportRow].owner_module <- type_module(names, selected, type, publication.module_identity);
         exports[at:ExportRow].owner_identity <- type_identity(names, selected, type);
         return true;

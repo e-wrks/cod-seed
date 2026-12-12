@@ -22,3 +22,20 @@ method but passes an item from another Store, so it fails at the call.
 
 Adjustment checks an exact nongeneric signature through an attached,
 type-oriented export. The local method adds 2 and the client prints 42.
+
+Private reads a saved value of 7 after a write of 9 through the installed
+reference. Its null pointer selects 41. Pointer selects only the exported
+pointer. It prints 41, 0, 43, 0 for an installed null, a present zero,
+a nested null and the restored zero.
+
+Scoped installs a loan through a rebindable reference. The first 8 shows
+that the write still reached the original target after the reference
+changed. The inner scope installs two more targets through two names for
+the same symbol. The trace on normal exit is 8, 7, 11, 11, 12, 13.
+On a bounds failure the catch first sees the restored 11, giving
+8, 11, 7, 11, 11, 12, 13. Both runs preserve the referent writes.
+
+Missing reads a pointer without an installation. BareNull omits the
+actual owner on a second installation. Absent requires a present
+reference from a nullable read. Readonly tries to write through a
+readonly loan. Both compiler modes must reject each client.
