@@ -23,17 +23,20 @@ expect_error() {
 
 "$booter" --ptr-bits 32 --check-declarations "$probe"
 "$booter" --ptr-bits 64 --graph-capacity 32m --string-table-cap 8K --check-declarations "$probe"
+"$booter" --ptr-bits 0032 --graph-capacity 32M --string-table-cap 8k \
+    --max-diagnostics 18446744073709551615 --check-declarations "$probe"
 expect_error 64 'write --ptr-bits followed by 32 or 64 as a separate argument' --ptr-bits=32 --check-declarations "$probe"
 expect_error 7 '--ru: error: source open failed' --check-declarations --ru
 expect_error 7 '--check-declarations-extra: error: source open failed' --check-declarations --check-declarations-extra
 
-for value in '' 0 1K １２ 18446744073709551616; do
+for value in '' 0 1K １２ 18446744073709551616 18446744073709551617; do
     expect_error 64 '--max-diagnostics requires one positive integer' --max-diagnostics "$value" --check-declarations "$probe"
 done
-for value in 1B 32Mi 9223372036854775808 9007199254740992K; do
+for value in 0K 1B 32Mi 32m1 32ｍ 9223372036854775808 9007199254740992K; do
     expect_error 64 '--graph-capacity requires one positive byte count' --graph-capacity "$value" --check-declarations "$probe"
 done
 expect_error 64 '--string-table-cap requires one positive entry count' --string-table-cap 1G --check-declarations "$probe"
+expect_error 64 '--string-table-cap requires one positive entry count' --string-table-cap 18446744073709552K --check-declarations "$probe"
 expect_error 64 '--ptr-bits requires one width of 32 or 64' --ptr-bits 33 --check-declarations "$probe"
 
 tail_output=$("$booter" --run "$probe" -- --ptr-bits=96 --ru)
