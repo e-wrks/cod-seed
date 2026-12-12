@@ -1,5 +1,6 @@
 using "pcl" {
-    Diagnostic, ParseOutcome, ParseRun, ParseSession, ResultSlot, SourceBytes, fresh_run, label,
+    Diagnostic, Expectation, ParseOutcome, ParseRun, ParseSession, ResultSlot, SourceBytes, UnexpectedKind,
+    fresh_run, label,
 };
 using "std:text-storage" { utf8_byte, utf8_size };
 using "./Expressions.cod" { Expr, Expr { Name, Quoted } };
@@ -7,14 +8,14 @@ using "./CostGrammar.cod" { CostGrammar, fresh_cost_grammar };
 using "./CostTokens.cod" IdentifierRule;
 using "./NamedTerm.cod" named_term;
 using "./QuotedText.cod" { QuotedRule, quoted_term };
-using "./Observations.cod" has_error;
+using "./Observations.cod" { expects_quoted_piece_or_close, has_error };
 using "./reusable-rule/Pair.cod" Pair;
 using "./reusable-rule/PairChoice.cod" paired_choice;
 using symbol "std:io" @print;
 
 region Input { ref bytes:SourceBytes }
 region Result {}
-enum Trial:UInt8 { BareName, QuotedText, BadEscape, BadStart }
+enum Trial:UInt8 { BareName, QuotedText, BadEscape, BadStart, OpenAtEnd, EscapeAtEnd }
 array GrowthBytes[UInt64]:UInt8;
 
 proc grow_result(ref draft:ResultSlot[Expr] in N) -> void where {owner N} {
@@ -38,6 +39,11 @@ proc parse_term(ref rule:const Pair[QuotedRule,IdentifierRule] in G, ref input:c
             rule, run, issue)
     }}, run, issue, "term");
     if (parsed_argument) return false;
+    if (trial == (OpenAtEnd:Trial) || trial == (EscapeAtEnd:Trial)) {
+        if (named != 0:UInt64 || run.outcome != (ConsumedFailure:ParseOutcome) || run.state.offset != input.size ||
+            run.error.offset != input.size || issue.offset != input.size ||
+            issue.unexpected != (UnexpectedEnd:UnexpectedKind) || issue.unexpected_past != input.size) return false
+    };
     case trial of {
         BareName -> { return named == 1:UInt64 && run.outcome == (ConsumedSuccess:ParseOutcome) &&
             run.state.offset == 4:UInt64 };
@@ -45,6 +51,8 @@ proc parse_term(ref rule:const Pair[QuotedRule,IdentifierRule] in G, ref input:c
             run.state.offset == 58:UInt64 };
         BadEscape -> { return named == 0:UInt64 && run.outcome == (ConsumedFailure:ParseOutcome) &&
             run.state.offset == 2:UInt64 && has_error(issue, input, 2:UInt64, 113:UInt8, "escape code", "") };
+        OpenAtEnd -> { return expects_quoted_piece_or_close(issue) };
+        EscapeAtEnd -> { return issue.expects_only(Label:Expectation, "escape code") };
         BadStart -> { return named == 1:UInt64 && run.outcome == (EmptyFailure:ParseOutcome) &&
             run.state.offset == 0:UInt64 && has_error(issue, input, 0:UInt64, 63:UInt8, "term", "") }
     }
@@ -65,7 +73,7 @@ proc check(ref rule:const Pair[QuotedRule,IdentifierRule] in G, ref draft:Result
 
 func retained_term(ref draft:const ResultSlot[Expr] in N, trial:Trial) -> bool where {const owner N} {
     return case draft.node of {
-        null -> trial == (BadEscape:Trial) || trial == (BadStart:Trial);
+        null -> trial != (BareName:Trial) && trial != (QuotedText:Trial);
         ref value:const Expr in N -> completed_term(value, trial)
     }
 }
@@ -105,6 +113,8 @@ proc verify(width:UInt64) -> UInt64 {
         const ref failed = make ResultSlot[Expr] in other { node = null };
         if (!check(rule, name, width, "rate", BareName:Trial)) return 0:UInt64;
         if (!check(rule, failed, width, "\"\\q\"", BadEscape:Trial)) return 0:UInt64;
+        if (!check(rule, failed, width, "\"", OpenAtEnd:Trial)) return 0:UInt64;
+        if (!check(rule, failed, width, "\"\\", EscapeAtEnd:Trial)) return 0:UInt64;
         if (!check(rule, failed, width, "?", BadStart:Trial)) return 0:UInt64
     };
     return if (retained_term(quote, QuotedText:Trial)) { 1:UInt64 } else { 0:UInt64 }

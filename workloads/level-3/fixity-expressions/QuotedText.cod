@@ -1,7 +1,7 @@
 using "pcl" {
-    Diagnostic, Expectation, ParseOutcome, ParseSession, ResultSlot, SourceBytes,
-    RuneRead { Decoded }, read_rune,
-    custom_failure, expect_chunk, expected_failure, match_chunk, move_cursor, repeat_until,
+    ByteSpan, Diagnostic, Expectation, ParseOutcome, ParseSession, ResultSlot, SourceBytes,
+    RuneRead { Decoded }, continue_with, custom_failure, expect_chunk, look_ahead, match_chunk,
+    move_cursor, read_rune, reject_token, repeat_until, take_byte_run,
 };
 using "std:text-storage" try_append_utf8_span;
 using "string" { StringBuilder, append };
@@ -12,13 +12,6 @@ export data QuotedRule { escape_error_bytes:UInt64 }
 
 func raw_character(byte:UInt8) -> bool {
     return byte >= 32:UInt8 && byte != 34:UInt8 && byte != 92:UInt8
-}
-
-func raw_end(ref source:const SourceBytes in S, first:UInt64) -> UInt64 where {const owner S} {
-    for (at in first .. source.size) {
-        if (!raw_character(source[at])) return at
-    };
-    return source.size
 }
 
 # The bulk append rejected this run. Locate the bad scalar without
@@ -41,9 +34,7 @@ func malformed_offset(ref source:const SourceBytes in S, first:UInt64, past:UInt
 proc close_quote(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P)
     -> void where {const owner S, owner P} {
     if (match_chunk(run, source, "\"")) return;
-    val at <- run.state.offset;
-    expected_failure(issue, source, at, 1:UInt64, Label:Expectation, "closing quote");
-    (run.error.offset <- at):void
+    reject_token(run, source, issue, 1:UInt64, Label:Expectation, "closing quote")
 }
 
 proc escaped(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
@@ -51,25 +42,23 @@ proc escaped(ref source:const SourceBytes in S, ref run:ParseSession in P, ref i
     if (match_chunk(run, source, "\"")) { append(out, "\""); return };
     if (match_chunk(run, source, "\\")) { append(out, "\\"); return };
     if (match_chunk(run, source, "n")) { append(out, "\n"); return };
-    val at <- run.state.offset;
-    expected_failure(issue, source, at, error_bytes, Label:Expectation, "escape code");
-    run.error.offset <- at;
-    (run.outcome <- ConsumedFailure:ParseOutcome):void
+    reject_token(run, source, issue, error_bytes, Label:Expectation, "escape code")
 }
 
 proc quoted_piece(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
     ref out:StringBuilder in B, error_bytes:UInt64) -> void where {const owner S, owner P, owner B} {
     if (match_chunk(run, source, "\\")) {
-        escaped(source, run, issue, out, error_bytes);
+        continue_with(() => {{ escaped(source, run, issue, out, error_bytes) }}, run, issue):void;
         return
     };
-    val first <- run.state.offset;
-    val past <- raw_end(source, first);
-    if (past == first) {
-        expected_failure(issue, source, first, 1:UInt64, Label:Expectation, "quoted character");
-        run.error.offset <- first;
-        return
-    };
+    # Commit the run only after its bytes have been validated and copied.
+    const ref raw = make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 };
+    look_ahead(() => {{
+        take_byte_run(raw_character, raw_character, run, source, issue, raw, "quoted character"):void
+    }}, run);
+    if (run.outcome == (EmptyFailure:ParseOutcome)) return;
+    val first <- raw.first;
+    val past <- raw.past;
     if (!try_append_utf8_span(out, source, first, past)) {
         val invalid <- malformed_offset(source, first, past);
         move_cursor(run, invalid);
@@ -89,14 +78,12 @@ export proc quoted_term(ref rule:const QuotedRule in G, ref input:const SourceBy
     if (!expect_chunk(run, input, issue, "\"")) return;
     const ref draft = make StringBuilder();
     val error_bytes <- rule.escape_error_bytes;
-    repeat_until(
-        () => {{ close_quote(input, run, issue) }},
-        () => {{ quoted_piece(input, run, issue, draft, error_bytes) }},
-        input, run, issue);
-    if (run.outcome == (EmptyFailure:ParseOutcome) || run.outcome == (ConsumedFailure:ParseOutcome)) {
-        (run.outcome <- ConsumedFailure:ParseOutcome):void;
-        return
-    };
+    if (!continue_with(() => {{
+        repeat_until(
+            () => {{ close_quote(input, run, issue) }},
+            () => {{ quoted_piece(input, run, issue, draft, error_bytes) }},
+            input, run, issue)
+    }}, run, issue)) return;
     val past <- run.state.offset;
     write_quoted(output, draft, first, past);
     skip_cost_trivia(input, run)
