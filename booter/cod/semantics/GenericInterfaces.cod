@@ -80,7 +80,7 @@ using "./../graph/ModuleExportStorage.cod" {
     RecipeResultMode { ValueRecipe, ReferenceRecipe, PointerRecipe, FittedRecipe },
     GenericMethodExit { UnprovedMethodBody, EmptyMethodBody, NullMethodResult, FieldOperationsBody },
     FamilyMembership { PromiseOnly }, InterfaceCallableKind { CheckedFunction, CheckedProcedure },
-    InterfacePayload { KnowhowImplementationHead, FulfilledFamily, KnowhowHead, RequiredFamily, KnowhowSignature, NoInterfacePayload, GenericProduct, ProductSpecialization, GenericArray, GenericAbstract, GenericSum, RecipeSumArm, GenericCallable,
+    InterfacePayload { KnowhowImplementationHead, BoundedArgument, FulfilledFamily, KnowhowHead, RequiredFamily, KnowhowSignature, NoInterfacePayload, GenericProduct, ProductSpecialization, GenericArray, GenericAbstract, GenericSum, RecipeSumArm, GenericCallable,
         ReceiverCallMethod, RecipeReceiver, RecipeReceiverInvoke, RecipeReceiverInvokeField, RecipeReceiverPackedArguments,
         RecipeActionType, RecipeActionSlot, RecipeActionPack, RecipeActionException, RecipeActionSymbol,
         RecipeActionEffectParameter, CallablePromise, ClosedMemberTerm, RecipeParameter, RecipeOwner, RecipeUpperBound, RecipeKnowhow,
@@ -3153,10 +3153,15 @@ func append_callable_signature(nodes:const ExprNodes in N, names:const NameBindi
 }
 
 # The actuals and the substituted signature use the existing type terms.
-# This first concrete profile admits one nominal or builtin row per type.
-func same_concrete_term(required:const ModuleInterfaces in R, a:UInt64, actual:const ModuleInterfaces in A,
+# The block uses one row per argument. Only the substituted term inside
+# this block may match its binder, independently of the bound's identity.
+func matches_substituted_term(required:const ModuleInterfaces in R, a:UInt64, actual:const ModuleInterfaces in A,
     b:UInt64) -> bool where {const owner R, const owner A} {
     return case required[a:InterfaceRow].payload of {
+        BoundedArgument { val binder <-, } -> case actual[b:InterfaceRow].payload of {
+            RecipeTypeParameter { val slot <- binder, val mode <-, } -> binder == slot && mode == 0:UInt8;
+            _ -> false
+        };
         RecipeBuiltin { val kind <-, val mode <-, } -> case actual[b:InterfaceRow].payload of {
             RecipeBuiltin { val selected <- kind, val written <- mode, } -> selected == kind && mode == written;
             _ -> false
@@ -3178,11 +3183,11 @@ func matches_term(required:const ModuleInterfaces in R, parameters:UInt64, count
             if (mode != 0:UInt8) return false;
             for (index in 0:UInt64 .. count) {
                 if (required[(parameters + index):InterfaceRow].declaration == binder)
-                    return same_concrete_term(actual, arguments + index, actual, term)
+                    return matches_substituted_term(actual, arguments + index, actual, term)
             };
             return false
         };
-        _ -> { return same_concrete_term(required, at, actual, term) }
+        _ -> { return matches_substituted_term(required, at, actual, term) }
     }
 }
 
@@ -3273,6 +3278,13 @@ func append_fulfilled_family(actual:ModuleInterfaces in I, writer:RecipeWriter i
     })
 }
 
+func append_bounded_argument(actual:ModuleInterfaces in I, writer:RecipeWriter in W,
+    site:UInt64, binder:UInt64, module:UInt64, bound:UInt64) -> bool where {owner I, owner W} {
+    return append_recipe(actual, writer, site, 0:UInt64, 0:UInt64, make BoundedArgument {
+        binder <- binder; bound_module <- module; bound_type <- bound
+    })
+}
+
 func stage_fulfillment(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
     work:const NameWork in L, required:const ModuleInterfaces in G, actual:ModuleInterfaces in I,
     writer:RecipeWriter in W, site:UInt64, report:NativeDeclarationResult in R) -> bool
@@ -3294,9 +3306,17 @@ func stage_fulfillment(nodes:const ExprNodes in N, names:const NameBindings in B
     val args <- start + 1:UInt64;
     val count <- type_list_count(nodes, head.arguments);
     if (!append_recipe(actual, writer, site, 0:UInt64, 0:UInt64, make NoInterfacePayload {})) return false;
+    val conditional <- block.constraints != block.application;
+    val upper <- type_parameter_bound(nodes, writer.revision, block.constraints);
     while (item != no_node()) {
-        if (inspect_sequence_entry(nodes, writer.revision, site, item, entry) != TypeSequence ||
-            !append_type_recipe(nodes, names, selected, work, actual, writer, entry.item)) return false;
+        if (inspect_sequence_entry(nodes, writer.revision, site, item, entry) != TypeSequence) return false;
+        if (names[entry.item].kind == type_parameter_binding()) {
+            if (!conditional || names[entry.item].declaration != block.constraints || upper >= site ||
+                !append_bounded_argument(actual, writer, entry.item, block.constraints,
+                    type_module(names, selected, upper, writer.module), type_identity(names, selected, upper))) return false
+        } else {
+            if (!append_type_recipe(nodes, names, selected, work, actual, writer, entry.item)) return false
+        };
         item <- work[item].next
     };
     if (writer.next - args != count ||
@@ -3306,7 +3326,8 @@ func stage_fulfillment(nodes:const ExprNodes in N, names:const NameBindings in B
     val mark <- no_node();
     while (item != no_node()) {
         if (inspect_sequence_entry(nodes, writer.revision, site, item, entry) != ModuleSequence ||
-            names[entry.item].scope != site || names[entry.item].kind != callable_binding() ||
+            names[entry.item].scope != site ||
+            names[entry.item].kind != (if (conditional) { generic_method_binding() } else { callable_binding() }) ||
             inspect_source_callable(nodes, writer.revision, site, entry.item, method) != KnowhowImplementation ||
             !find_signature_clause(nodes, writer.revision, site, method.signature, SignatureHead, signature) ||
             inspect_signature(nodes, writer.revision, site, signature, syntax) != SignatureHead) return false;
@@ -3359,10 +3380,29 @@ func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes 
     val formals <- syntax.parameter_tail;
     val start <- writer.next;
     if (!append_recipe(interfaces, writer, site, 0:UInt64, 0:UInt64, make NoInterfacePayload {})) return false;
+    # Private conditional bodies precede their block in syntax order.
+    # Reuse the checked outer parameter before the ordinary signature.
+    val outer <- names[site].scope;
+    val inherited <- names[site].kind == generic_method_binding() && outer < writer.used &&
+        names[outer].kind == knowhow_binding();
+    if (inherited) {
+        ref block = make KnowhowSites { application <- no_node(); constraints <- no_node(); operations <- no_node() };
+        ref clause = make SignatureSites {
+            previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+        };
+        if (!inspect_knowhow(nodes, writer.revision, writer.used, outer, block) ||
+            inspect_signature(nodes, writer.revision, outer, block.constraints, clause) != TypeSignatureClause ||
+            !append_callable_parameter(nodes, names, selected, work, interfaces, writer, block.constraints, clause.annotation))
+            return false
+    };
     val count <- append_callable_signature(nodes, names, selected, work, interfaces, writer, site,
         head, managed_claim, constructor_of);
     if (count == no_node() || (count == 0:UInt64 && constructor_of != no_node()) ||
         !append_members(nodes, names, selected, work, interfaces, writer, formals, false, false)) return false;
+    if (inherited) {
+        if (count != 0:UInt64) return false;
+        (count <- 1:UInt64):void
+    };
     if (form == KnowhowRequirement) {
         if (count != 0:UInt64 || family >= writer.used || names[family].kind != knowhow_binding()) return false;
         write_payload_row(interfaces, start, writer.module, site, knowhow_operation_interface(), writer.next - start - 1:UInt64,

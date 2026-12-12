@@ -228,3 +228,15 @@ vocabulary's [Ordering](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5
   41, 42 and 43 for LT, EQ and GT with a 32-bit shipping region and a
   64-bit warehouse, then repeats with the widths exchanged. Two regional
   links precede the parcel's weight so its offset depends on the owner.
+
+## Declaring a conditional comparison
+
+[Conditional](Conditional.cod) implements the vocabulary for a Parcel
+and any rule satisfying Capacity. The block declares R once. Both its
+head and the operation's second formal use that same parameter. The
+operation uses Rank's ordinary comparison body. [RuleView](RuleView.cod)
+re-exports the head and the operation under different names.
+
+[NarrowRule](NarrowRule.cod) must fail at the operation. A body that
+only accepts Limit cannot fulfill a promise for every conforming R.
+See [knowhow constraints and free operations](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Calls.md#knowhow-constraints-and-free-operations).

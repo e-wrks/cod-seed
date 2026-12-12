@@ -2075,7 +2075,9 @@ func resolve_type_reference(source:const SourceBytes in S, nodes:const ExprNodes
     if (written_callable_kind(nodes, name) != 0:UInt8) return;
     val scope <- bindings[state.scope_node].kind;
     val template_scope <- generic_type_binding(scope) || scope == lexical_record_type() ||
-        scope == knowhow_operation_binding();
+        scope == knowhow_operation_binding() || scope == knowhow_binding() ||
+        (scope == generic_method_binding() && bindings[state.scope_node].scope < state.syntax_used &&
+         bindings[bindings[state.scope_node].scope].kind == knowhow_binding());
     if (name_syntax(nodes, state.syntax_used, name) != OrdinaryName) {
         ref application = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
         if (inspect_type_application(nodes, state.syntax_revision, state.syntax_used, name, application)) {
@@ -6252,7 +6254,6 @@ func register_knowhow(source:const SourceBytes in S, nodes:const ExprNodes in N,
         return
     };
     val prior <- lookup(source, nodes, work, head.name, 0:UInt64, state.used);
-    if (block.constraints != block.application) { reject_name(state, head.name, unsupported_module_declaration()); return };
     remember(bindings, block.application, site, knowhow_binding());
     if (prior != no_node() && bindings[prior].kind == ordinary_selection()) {
         remember(bindings, head.name, bindings[prior].declaration, ordinary_selection())
@@ -6263,6 +6264,7 @@ func register_knowhow(source:const SourceBytes in S, nodes:const ExprNodes in N,
             site, selections, selected_used, head, item);
         return
     };
+    if (block.constraints != block.application) { reject_name(state, head.name, unsupported_module_declaration()); return };
     if (prior != no_node() || builtin_type_name(source, nodes, head.name) != 0:UInt8) {
         reject_name(state, head.name, unsupported_module_declaration());
         return
@@ -8536,10 +8538,12 @@ func resolve_callable_body(source:const SourceBytes in S, nodes:const ExprNodes 
         reject_name(state, header.name, unsupported_named_dotted_method());
         return
     };
+    val conditional <- bindings[definition].kind == generic_method_binding() && bindings[definition].scope < state.syntax_used &&
+        bindings[bindings[definition].scope].kind == knowhow_binding();
     val type_parameters <- register_constraints(source, nodes, bindings, work, state, head,
         mode == ModuleCallable && !constructor && !sum_constructor);
     if (state.diagnostic != 0:UInt8) return;
-    if (mode == KnowhowRequirement) {
+    if (mode == KnowhowRequirement || conditional) {
         if (type_parameters) { reject_name(state, definition, unsupported_generic_type()); return };
         bindings[definition].template_body <- true;
         (state.generic_method <- definition):void
@@ -8555,7 +8559,7 @@ func resolve_callable_body(source:const SourceBytes in S, nodes:const ExprNodes 
         (bindings[definition].kind <- nominal_receiver_method_binding()):void
     };
     if (type_parameters) { bindings[definition].template_body <- true };
-    if ((receiver_method && !named_member) || (type_parameters && (mode == ModuleCallable || mode == ModuleCallablePromise))) {
+    if (conditional || (receiver_method && !named_member) || (type_parameters && (mode == ModuleCallable || mode == ModuleCallablePromise))) {
         state.generic_method <- definition;
         if (!state.source_only && mode == ModuleCallable && bindings[definition].kind != nominal_receiver_method_binding()) {
             bindings[definition].object_body_deferred <- true;
@@ -9601,6 +9605,34 @@ func resolve_knowhow_operations(source:const SourceBytes in S, nodes:const ExprN
     if (bindings[site].declaration == site) {
         if (!bind_generic_parameters(source, nodes, bindings, work, state, site, head.arguments)) return
     } else {
+        # A fulfillment's outer clause introduces the binder. The head
+        # arguments and each private operation use the same declaration.
+        val conditional <- block.constraints != block.application;
+        if (conditional) {
+            ref clause = make SignatureSites {
+                previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+            };
+            val upper <- type_parameter_bound(nodes, revision, block.constraints);
+            if (inspect_signature(nodes, revision, site, block.constraints, clause) != TypeSignatureClause ||
+                clause.previous != block.application || upper == no_node() ||
+                type_parameter_requires_bits(nodes, block.constraints) || name_syntax(nodes, site, upper) != OrdinaryName) {
+                reject_name(state, block.constraints, unsupported_generic_type());
+                return
+            };
+            state.scope_node <- site;
+            resolve_type_name(source, nodes, bindings, work, state, upper);
+            if (state.diagnostic != 0:UInt8) return;
+            if (bindings[upper].kind != ordinary_selection() ||
+                work[bindings[upper].declaration].module_kind != abstract_type_export()) {
+                reject_name(state, upper, expected_type_binding());
+                return
+            };
+            declare_name(source, nodes, bindings, work, state, clause.annotation, block.constraints,
+                type_parameter_binding(), duplicate_binding());
+            if (state.diagnostic != 0:UInt8) return;
+            (state.first <- state.used):void
+        };
+        val applied <- false;
         val argument <- no_node();
         if (!first_sequence_entry(nodes, revision, site, head.arguments, TypeSequence, argument)) {
             reject_name(state, site, invalid_module_tree());
@@ -9614,8 +9646,16 @@ func resolve_knowhow_operations(source:const SourceBytes in S, nodes:const ExprN
             };
             resolve_type_name(source, nodes, bindings, work, state, entry.item);
             if (state.diagnostic != 0:UInt8) return;
+            if (bindings[entry.item].kind == type_parameter_binding()) {
+                if (!conditional || applied || bindings[entry.item].declaration != block.constraints) {
+                    reject_name(state, entry.item, unsupported_generic_type());
+                    return
+                };
+                (applied <- true):void
+            };
             argument <- work[argument].next
-        }
+        };
+        if (conditional && !applied) { reject_name(state, block.constraints, unsupported_generic_type()); return }
     };
     # Keep head type binders live across signatures. Formal and owner names
     # have a separate scope for each free operation.
@@ -9626,6 +9666,9 @@ func resolve_knowhow_operations(source:const SourceBytes in S, nodes:const ExprN
             return
         };
         state.used <- parameters;
+        if (block.constraints != block.application) {
+            (bindings[entry.item].kind <- generic_method_binding()):void
+        };
         resolve_callable(source, nodes, bindings, work, state, entry.item);
         item <- work[item].next
     };
