@@ -240,3 +240,10 @@ re-exports the head and the operation under different names.
 [NarrowRule](NarrowRule.cod) must fail at the operation. A body that
 only accepts Limit cannot fulfill a promise for every conforming R.
 See [knowhow constraints and free operations](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Calls.md#knowhow-constraints-and-free-operations).
+
+[ConditionalOwners](ConditionalOwners.cod) imports only the operation
+as `compare_weight` via RuleView. It prints 41, 42 and 43 twice with
+the same inputs as RankOwners. Its module has no direct generic call
+to establish the private implementation's type arguments. Selecting a
+fulfilled operation retains its implementation for direct calls under
+[the module selection rules](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Modules.md#selecting-knowhow-implementations).
