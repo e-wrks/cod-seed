@@ -281,3 +281,23 @@ This checks binding and selection. It does not demand a hash method.
 
 See [abstract types and data declarations](https://github.com/e-wrks/cod-lang/blob/v0.3.0/design/DomainLanguageDesign.md#abstract-types-and-data-declarations)
 and [Hashable keys](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#hashable-keys).
+
+### Direct builtin members
+
+[HashClient](capabilities/HashClient.cod) selects the three public views
+from [BuiltinHash](capabilities/BuiltinHash.cod). The client borrows the
+two integers and uses immutable text literals. At both widths it prints
+4294967295, 9223372036854775809, 8696 and 1132807. The last two are the
+trial byte hashes of `A1` and `A\u{0}1`. The final 10 and 99 show that
+the receiver expression runs once before its method reads the temporary.
+These hash values describe the fixture's implementation.
+
+[WidthClient](capabilities/WidthClient.cod) selects the same UInt32 view
+directly and through a rename. For the integer 7, the two deliberately
+different methods print 64 then 32. The visible free function would
+return 87. [MissingView](capabilities/MissingView.cod) selects UInt32
+alone and must fail at the UInt64 call. [Conflict](capabilities/Conflict.cod)
+must reject two different UInt32 methods at composition, with both
+origins, even without a call. Check declarations and hosted execution.
+
+See [named dotted calls](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/Calls.md#named-dotted-calls).

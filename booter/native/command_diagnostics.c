@@ -120,8 +120,10 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fprintf(stderr, ": error: %s is outside the supported compiler profile\n", unsupported);
     else if (diagnostic->stage == 4 && diagnostic->code == 255)
         fputs(": error: lexical record is outside the supported compiler profile\n", stderr);
-    else if (diagnostic->stage == 4 && diagnostic->code == 244)
+    else if (diagnostic->stage == 4 && diagnostic->code == 233)
         fputs(": error: public String method requires a published String type view\n", stderr);
+    else if (diagnostic->stage == 4 && diagnostic->code == 236)
+        fputs(": error: public integer method requires a published view of its receiver type\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 228)
         fputs(": error: expected a selected knowhow head in this constraint\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 228)
@@ -703,6 +705,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: an entry module cannot be selected as a dependency\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == module_conflicting_string_members)
         fputs(": error: selected String views define conflicting members\n", stderr);
+    else if (diagnostic->stage == 2 && diagnostic->code == module_conflicting_integer_members)
+        fputs(": error: selected integer views define conflicting members\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == module_conflicting_record_members)
         fputs(": error: selected record views define conflicting members\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == module_record_overloads_unsupported)

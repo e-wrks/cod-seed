@@ -23,6 +23,7 @@ enum {
     module_conflicting_string_members = 23,
     module_conflicting_record_members = 24,
     module_record_overloads_unsupported = 25,
+    module_conflicting_integer_members = 26,
 };
 
 typedef struct {

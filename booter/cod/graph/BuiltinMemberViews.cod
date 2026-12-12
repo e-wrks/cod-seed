@@ -1,23 +1,31 @@
 using "./ModuleExports.cod" { CheckedSelections, CheckedSelection { SelectedResource }, scalar_type_export };
 using "./ModuleExportStorage.cod" {
-    ModuleInterfaces, NamedTextMembers, InterfaceRow, find_interface, intrinsic_type_view_interface,
-    named_member_interface, interface_string_loan, InterfacePayload { NamedMember },
+    ModuleInterfaces, BuiltinMembers, InterfaceRow, find_interface, intrinsic_type_view_interface,
+    named_member_interface, member_receiver_kind, interface_string_loan, interface_u32_word, interface_u64_word, InterfacePayload { NamedMember },
 };
 using "./../syntax/ParserStorage.cod" { no_node, ModuleSelectionMode { UseResource, ImportResource } };
-using "./../semantics/NameResolution.cod" builtin_string;
+using "./../semantics/NameResolution.cod" { builtin_string, builtin_u32, builtin_u64 };
 
-export data TextViewConflict {
+func receiver_operand(builtin:UInt8) -> UInt8 {
+    if (builtin == builtin_string()) return interface_string_loan();
+    if (builtin == builtin_u32()) return interface_u32_word();
+    if (builtin == builtin_u64()) return interface_u64_word();
+    return 0:UInt8
+}
+
+export data BuiltinViewConflict {
     site:UInt64, first:InterfaceRow, second:InterfaceRow,
 }
 
-func selected_string_view(selections:const CheckedSelections in C, at:UInt64,
+func selected_builtin_view(selections:const CheckedSelections in C, at:UInt64,
     interfaces:const ModuleInterfaces in I, published:UInt64) -> InterfaceRow
     where {const owner C, const owner I} {
     return case selections[at] of {
         SelectedResource { val mode <-, val kind <- export_kind, val identity <-,
             val module <- owner_module, val declaration <- owner_identity, } |
             (mode == UseResource || mode == ImportResource) && kind == scalar_type_export() &&
-            identity == builtin_string():UInt64 && module != 0:UInt64 ->
+            (identity == builtin_string():UInt64 || identity == builtin_u32():UInt64 ||
+             identity == builtin_u64():UInt64) && module != 0:UInt64 ->
             find_interface(interfaces, published, module, declaration);
         _ -> no_node():InterfaceRow
     }
@@ -25,15 +33,19 @@ func selected_string_view(selections:const CheckedSelections in C, at:UInt64,
 
 # Each link strictly decreases its positive offset from the view header.
 # The first link therefore bounds the number of contracts in that contribution.
-export func named_text_member_capacity(selections:const CheckedSelections in C, used:UInt64,
+export func builtin_member_capacity(selections:const CheckedSelections in C, used:UInt64,
     interfaces:const ModuleInterfaces in I, published:UInt64) -> UInt64 where {const owner C, const owner I} {
     val capacity <- 0:UInt64;
     val head <- no_node():InterfaceRow;
     val offset <- no_node();
     for (at in 0:UInt64 .. used) {
-        head <- selected_string_view(selections, at, interfaces, published);
+        head <- selected_builtin_view(selections, at, interfaces, published);
         if (head:UInt64 < published) {
-            if (interfaces[head].interface_kind != intrinsic_type_view_interface()) return no_node();
+            if (interfaces[head].interface_kind != intrinsic_type_view_interface() ||
+                !(case selections[at] of {
+                    SelectedResource { val identity <-, } -> interfaces[head].result_kind:UInt64 == identity;
+                    _ -> false
+                })) return no_node();
             offset <- interfaces[head].named_member_head;
             if (offset != no_node()) {
                 if (offset == 0:UInt64 || offset >= published - head:UInt64 ||
@@ -45,9 +57,11 @@ export func named_text_member_capacity(selections:const CheckedSelections in C, 
     return capacity
 }
 
-func merge_string_view(interfaces:const ModuleInterfaces in I, published:UInt64, head:InterfaceRow,
-    members:NamedTextMembers in M, count:UInt64 in C, conflict:TextViewConflict in R) -> bool
+func merge_builtin_view(interfaces:const ModuleInterfaces in I, published:UInt64, head:InterfaceRow,
+    members:BuiltinMembers in M, count:UInt64 in C, conflict:BuiltinViewConflict in R) -> bool
     where {const owner I, owner M, owner C, owner R} {
+    val kind <- receiver_operand(interfaces[head].result_kind);
+    if (kind == 0:UInt8) return false;
     val offset <- interfaces[head].named_member_head;
     val next <- no_node();
     val method <- no_node():InterfaceRow;
@@ -60,10 +74,13 @@ func merge_string_view(interfaces:const ModuleInterfaces in I, published:UInt64,
         if (offset == 0:UInt64 || offset >= published - head:UInt64) return false;
         method <- (head:UInt64 + offset):InterfaceRow;
         if (interfaces[method].interface_kind != named_member_interface() ||
-            interfaces[method].defining_module != interfaces[head].defining_module) return false;
+            interfaces[method].defining_module != interfaces[head].defining_module ||
+            interfaces[method].entry_count != 0:UInt64 || interfaces[method].target_readonly == 0:UInt8 ||
+            interfaces[method].owner_readonly == 0:UInt8) return false;
         case interfaces[method].payload of {
-            NamedMember { val following <- next, val receiver_kind <-, } |
-                receiver_kind == interface_string_loan() -> { (next <- following):void };
+            NamedMember { val following <- next, val receiver_kind <-, val receiver_module <-, val receiver_identity <-, } |
+                receiver_kind == kind && receiver_module == interfaces[head].defining_module &&
+                receiver_identity == interfaces[head].declaration -> { (next <- following):void };
             _ -> { return false }
         };
         index <- 0:UInt64;
@@ -74,7 +91,8 @@ func merge_string_view(interfaces:const ModuleInterfaces in I, published:UInt64,
             previous <- members[index];
             if (previous == method) { break };
             if (insertion == count && previous:UInt64 > method:UInt64) { (insertion <- index):void };
-            if (interfaces[previous].name_first == interfaces[method].name_first &&
+            if (member_receiver_kind(interfaces[previous]) == kind &&
+                interfaces[previous].name_first == interfaces[method].name_first &&
                 interfaces[previous].name_past == interfaces[method].name_past) {
                 conflict.first <- previous;
                 conflict.second <- method;
@@ -97,14 +115,14 @@ func merge_string_view(interfaces:const ModuleInterfaces in I, published:UInt64,
     return false
 }
 
-export func stage_named_text_members(selections:const CheckedSelections in C, used:UInt64,
-    interfaces:const ModuleInterfaces in I, published:UInt64, members:NamedTextMembers in M,
-    count:UInt64 in R, conflict:TextViewConflict in R) -> bool where {const owner C, const owner I, owner M, owner R} {
+export func stage_builtin_members(selections:const CheckedSelections in C, used:UInt64,
+    interfaces:const ModuleInterfaces in I, published:UInt64, members:BuiltinMembers in M,
+    count:UInt64 in R, conflict:BuiltinViewConflict in R) -> bool where {const owner C, const owner I, owner M, owner R} {
     if (members.size == 0:UInt64) return true;
     val head <- no_node():InterfaceRow;
     for (at in 0:UInt64 .. used) {
-        head <- selected_string_view(selections, at, interfaces, published);
-        if (head:UInt64 < published && !merge_string_view(interfaces, published, head, members, count, conflict)) {
+        head <- selected_builtin_view(selections, at, interfaces, published);
+        if (head:UInt64 < published && !merge_builtin_view(interfaces, published, head, members, count, conflict)) {
             (conflict.site <- case selections[at] of {
                 SelectedResource { val site <-, } -> site:UInt64;
                 _ -> no_node()
