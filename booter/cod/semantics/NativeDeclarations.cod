@@ -1,5 +1,5 @@
 using "./../graph/ModuleExportStorage.cod" RecordViews;
-using "./NameResolution.cod" { named_member_call_head, find_named_field };
+using "./NameResolution.cod" { named_member_call_head, find_named_field, local_qualified_method, inherited_method_use };
 using "./../syntax/ParserStorage.cod" { inspect_region_binding, RegionBindingSites, type_list_count, SequenceSyntax { TypeSequence } };
 using "./../graph/ModuleExportStorage.cod" { published_region_schema, interface_product_loan };
 using "./DeclarationTypes.cod" { lookup_imported_member, MemberLookup { MemberLookupReady } };
@@ -93,7 +93,7 @@ using "./../syntax/ParserStorage.cod" OwnerConstraintSyntax { NotOwnerConstraint
 using "./../syntax/ParserStorage.cod" ExprPayload { HereSupply, NamedArgument };
 using "./../syntax/ParserStorage.cod" AstSlot { Vacant, Occupied };
 using "./../syntax/ParserStorage.cod" ExprPayload {
-    IntegerLiteral, BooleanLiteral, BindSymbolEffect, InstallSymbolEffect, ScopedProcedureDefinition, ArrayDefinition, NameReference,
+    IntegerLiteral, BooleanLiteral, QualifiedTarget, BindSymbolEffect, InstallSymbolEffect, ScopedProcedureDefinition, ArrayDefinition, NameReference,
     ComparisonExpression, Conjunction, Disjunction, Negation, Conditional, ArithmeticExpression, CaseExpression, CheckedTypeAssertion, Call
 };
 using "./../syntax/ParserStorage.cod" NameSyntax { OrdinaryName, SymbolicName };
@@ -168,6 +168,7 @@ using "./AggregateSchemas.cod" {
 };
 
 export data NativeDeclarationResult {
+    first_origin:UInt64, second_origin:UInt64,
     diagnostic:UInt8,
     node:UInt64,
     source_interface_rows:UInt64,
@@ -190,6 +191,9 @@ func invalid_nominal_parent() -> UInt8 { return 105:UInt8; }
 func cyclic_nominal_parent() -> UInt8 { return 106:UInt8; }
 func duplicate_parent() -> UInt8 { return 108:UInt8 }
 func inconsistent_parent_order() -> UInt8 { return 109:UInt8 }
+func missing_qualified_method() -> UInt8 { return 113:UInt8 }
+func conflicting_qualified_families() -> UInt8 { return 114:UInt8 }
+func incompatible_qualified_method() -> UInt8 { return 115:UInt8 }
 func unavailable_parent_order() -> UInt8 { return 242:UInt8 }
 func invalid_array_shape() -> UInt8 { return 27:UInt8; }
 func lexical_value_requires_bits() -> UInt8 { return 245:UInt8 }
@@ -249,7 +253,18 @@ func checked_callable_kind(function_form:bool) -> InterfaceCallableKind {
 export func native_declaration_first(nodes:const ExprNodes in N, used:UInt64,
                                      report:const NativeDeclarationResult in R) -> UInt64 where {const owner N, const owner R} {
     val first <- syntax_first(nodes, used, report.node);
-    if (first == no_node() || report.diagnostic != invalid_array_shape()) return first;
+    if (first == no_node()) return first;
+    if (report.diagnostic == conflicting_qualified_families() || report.diagnostic == missing_qualified_method() ||
+        report.diagnostic == incompatible_qualified_method()) {
+        return case nodes[report.node:AstRow] of {
+            Occupied { val syntax <- node, } -> case syntax.payload of {
+                QualifiedTarget { val name <-, } -> syntax_first(nodes, used, name.index);
+                _ -> first
+            };
+            Vacant -> first
+        }
+    };
+    if (report.diagnostic != invalid_array_shape()) return first;
     case nodes[report.node:AstRow] of {
         (Vacant) -> {};
         (Occupied { val syntax <- node, }) -> {
@@ -392,7 +407,7 @@ func scalar_failure(nodes:const ExprNodes in N, names:const NameBindings in B, s
 # qualified lookup. Order links are immutable once a head is complete.
 data AbstractHead {
     declaration:UInt64, first_parent:UInt64, count:UInt64,
-    pending:UInt64, visiting:bool, order:UInt64,
+    pending:UInt64, visiting:bool, demanded:bool, order:UInt64, origin:UInt64,
 }
 array AbstractHeads[UInt64]:AbstractHead
 data OrderLink { declaration:UInt64, next:UInt64, }
@@ -526,7 +541,7 @@ func check_abstract_orders(nodes:const ExprNodes in N, names:const NameBindings 
     val site <- no_node();
     val parent <- no_node();
     for (root in 0:UInt64 .. heads.size) {
-        if (heads[root].count > 1:UInt64 && heads[root].order == no_node()) {
+        if ((heads[root].count > 1:UInt64 || heads[root].demanded) && heads[root].order == no_node()) {
             stack[0:UInt64] <- root;
             heads[root].visiting <- true;
             (depth <- 1:UInt64):void
@@ -565,6 +580,120 @@ func check_abstract_orders(nodes:const ExprNodes in N, names:const NameBindings 
                 }
             }
         }
+    }
+}
+
+# Walk the completed order backwards. Parents already have their origin
+# for this spelling when a child combines its actual direct edges.
+func qualified_origin(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    heads:const AbstractHeads in H, index:UInt64, revision:UInt64, used:UInt64, target:UInt64,
+    report:NativeDeclarationResult in R) -> UInt64
+    where {const owner N, const owner B, const owner W, const owner H, owner R} {
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    val origin <- no_node();
+    val edge <- heads[index].first_parent;
+    val parent <- no_node();
+    val prior <- no_node();
+    for (i in 0:UInt64 .. heads[index].count) {
+        parent <- edge;
+        if (heads[index].count > 1:UInt64) {
+            if (inspect_sequence_entry(nodes, revision, used, edge, entry) != TypeSequence) {
+                reject_declaration(report, target, invalid_nominal_parent());
+                return no_node()
+            };
+            parent <- entry.item;
+            (edge <- work[edge].next):void
+        };
+        prior <- heads[work[names[parent].declaration].active].origin;
+        if (prior != no_node()) {
+            if (origin != no_node() && origin != prior) {
+                report.first_origin <- definition_name(nodes, revision, used, origin);
+                report.second_origin <- definition_name(nodes, revision, used, prior);
+                reject_declaration(report, target, conflicting_qualified_families());
+                return no_node()
+            };
+            (origin <- prior):void
+        }
+    };
+    return origin
+}
+
+func qualified_result(nodes:const ExprNodes in N, names:const NameBindings in B,
+    method:UInt64, revision:UInt64, used:UInt64) -> UInt8 where {const owner N, const owner B} {
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    ref result = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    if (inspect_callable(nodes, revision, used, method, callable) != ModuleCallable ||
+        inspect_signature(nodes, revision, used, callable.signature, result) != ValueResultClause) return 0:UInt8;
+    val kind <- names[result.annotation].kind;
+    return if (kind == builtin_u64() || kind == builtin_void() || kind == builtin_bool()) { kind } else { 0:UInt8 }
+}
+
+# The defining qualifier of the selected method identifies one position
+# in this start's C3 order. Keep the written qualifier bound to the start.
+func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:NameBindings in B, work:const NameWork in W, heads:AbstractHeads in H,
+    links:const OrderLinks in O, revision:UInt64, used:UInt64, first:UInt64, report:NativeDeclarationResult in R) -> void
+    where {const owner S, const owner N, owner B, const owner W, owner H, const owner O, owner R} {
+    ref reverse = make Ancestry(heads.size, no_node());
+    val depth <- 0:UInt64;
+    val index <- no_node();
+    val origin <- no_node();
+    val candidate <- no_node();
+    val result <- 0:UInt8;
+    val at <- first;
+    val position <- no_node();
+    val method <- no_node();
+    val spelling <- no_node();
+    while (at != no_node()) {
+        spelling <- case nodes[at:AstRow] of {
+            Occupied { val syntax <- node, } -> case syntax.payload of {
+                QualifiedTarget { val name <-, } -> name.index;
+                _ -> no_node()
+            };
+            Vacant -> no_node()
+        };
+        position <- heads[work[names[at].declaration].active].order;
+        if (position == no_node() || spelling >= at) {
+            reject_declaration(report, at, invalid_nominal_parent());
+            return
+        };
+        depth <- 0:UInt64;
+        while (position != no_node()) {
+            reverse[depth] <- work[links[position].declaration].active;
+            depth <- depth + 1:UInt64;
+            position <- links[position].next
+        };
+        method <- no_node();
+        while (depth != 0:UInt64) {
+            depth <- depth - 1:UInt64;
+            index <- reverse[depth];
+            origin <- qualified_origin(nodes, names, work, heads, index, revision, used, at, report);
+            if (report.diagnostic != 0:UInt8) return;
+            candidate <- local_qualified_method(source, nodes, work, revision, used, heads[index].declaration, spelling);
+            if (candidate != no_node()) {
+                if (origin == no_node()) {
+                    (origin <- candidate):void
+                } else {
+                    result <- qualified_result(nodes, names, candidate, revision, used);
+                    if (result == 0:UInt8 || result != qualified_result(nodes, names, origin, revision, used) ||
+                        (is_function(nodes, origin) && !is_function(nodes, candidate))) {
+                        reject_declaration(report, at, incompatible_qualified_method());
+                        return
+                    }
+                };
+                (method <- candidate):void
+            };
+            heads[index].origin <- origin
+        };
+        if (method == no_node()) {
+            reject_declaration(report, at, missing_qualified_method());
+            return
+        };
+        names[at].declaration <- method;
+        names[at].kind <- callable_binding();
+        at <- work[at].next
     }
 }
 
@@ -5748,6 +5877,7 @@ func prepare_ordinary_here_offers(nodes:const ExprNodes in N, names:const NameBi
         name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
     };
     ref report = make NativeDeclarationResult {
+        first_origin <- no_node(); second_origin <- no_node();
         node <- no_node(); diagnostic <- 0:UInt8; source_interface_rows <- no_node(); has_imported_here_products <- false
     };
     ref target = make DeclaredType { kind <- record_type(); defining_module <- 0:UInt64; identity <- no_node() };
@@ -9879,13 +10009,15 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
     val shape <- InvalidDeclaration;
     ref heads = make AbstractHeads(abstract_count, make AbstractHead {
         declaration <- no_node(); first_parent <- no_node(); count <- 0:UInt64;
-        pending <- no_node(); visiting <- false; order <- no_node()
+        pending <- no_node(); visiting <- false; demanded <- false; order <- no_node(); origin <- no_node()
     });
     ref checked = make DeclarationSites {
         name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
         index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
     };
     val ordered <- false;
+    val first_use <- no_node();
+    val last_use <- no_node();
     val index <- no_node();
     val first_parent <- no_node();
     val parents <- 0:UInt64;
@@ -9893,6 +10025,17 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
         shape <- check_type_declaration(nodes, names, selected, work, interfaces, interface_used,
             facts, at, used, revision, checked, report);
         if (report.diagnostic != 0:UInt8) return false;
+        if (names[at].kind == inherited_method_use()) {
+            index <- work[names[at].declaration].active;
+            if (index >= abstract_count) {
+                reject_declaration(report, at, invalid_nominal_parent());
+                return false
+            };
+            heads[index].demanded <- true;
+            # These links belong only to qualified targets, in written order.
+            if (last_use == no_node()) { (first_use <- at):void } else { (work[last_use].next <- at):void };
+            (last_use <- at):void
+        };
         if (shape == AbstractTypeDeclaration) {
             index <- work[at].active;
             first_parent <- checked.parent_type;
@@ -9929,10 +10072,14 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
             }
         };
     };
-    if (ordered) {
+    if (ordered || first_use != no_node()) {
         ref links = make OrderLinks(0:UInt64, make OrderLink { declaration <- no_node(); next <- no_node() });
         ref linked = make UInt64 { 0:UInt64 };
         check_abstract_orders(nodes, names, work, heads, revision, used, links, linked, report);
+        if (report.diagnostic != 0:UInt8) return false;
+        if (first_use != no_node()) {
+            bind_inherited_calls(source, nodes, names, work, heads, links, revision, used, first_use, report)
+        };
         if (report.diagnostic != 0:UInt8) return false
     };
     ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false; };

@@ -575,6 +575,12 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: inconsistent order of inherited types\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 107)
         fputs(": error: a direct place parameter requires writable val var String storage\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 114)
+        fputs(": error: independent type-qualified method families conflict at this call\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 115)
+        fputs(": error: incompatible or unsupported type-qualified override contract\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 113)
+        fputs(": error: no implementation of this type-qualified method\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 112)
         fputs(": error: duplicate type-qualified method\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 110)
