@@ -223,10 +223,27 @@ describeEntry (Recovered (TrivialError offset unexpected expected)) =
 describeEntry (Recovered (FancyError offset issues)) =
     unwords ["invalid", show offset, show (Set.toAscList issues)]
 
+-- A successful fallback reveals an empty failure. A consumed failure
+-- reaches observing, which lets us inspect the cursor and error separately.
+probeContinuation :: String -> Parser () -> IO ()
+probeContinuation name parser =
+    case runParser probe name (Bytes.pack "12xy") of
+        Left problem -> die (errorBundlePretty problem)
+        Right (cursor, outcome) -> putStrLn (name ++ " at " ++ show cursor ++ " " ++ outcome)
+  where
+    probe = do
+        result <- observing (("matched" <$ parser) <|> pure "fallback")
+        cursor <- getOffset
+        pure (cursor, either (describeEntry . Recovered) id result)
+
 main :: IO ()
 main = do
     arguments <- getArgs
     case arguments of
+        ["--continuations"] -> do
+            let close = void (byte ']')
+            probeContinuation "length" (payloadLength *> try (byte 'x' *> close))
+            probeContinuation "recovery" (withRecovery (const (pure ())) (payloadLength *> close) *> close)
         ["--bundle", path] -> compareBundle path
         ["--payload-policies", path] -> do
             input <- Bytes.readFile path

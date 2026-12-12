@@ -1,8 +1,10 @@
 using "pcl" {
     Diagnostic, Expectation, ExpectedItem, Hints, ParseError, ParseOutcome, ParseSession, ParseState, SourceBytes,
-    UnexpectedKind, attempt, expect_chunk, expected_failure, look_ahead, match_chunk, read_bounded_decimal_with_hint, restore_choice_entry, sequence, sequence_with_diagnostics,
+    UnexpectedKind, attempt, continue_with, expect_chunk, expected_failure, look_ahead, match_chunk,
+    read_bounded_decimal_with_hint, register_diagnostic, restore_choice_entry, sequence, sequence_with_diagnostics, with_recovery,
 };
 using "./ManifestTokens.cod" length_then;
+using "std:exceptions" AssertionFailedError;
 using "std:text-storage" { utf8_byte, utf8_size };
 using symbol "std:io" @print;
 
@@ -84,6 +86,54 @@ proc empty_with_hint(ref source:const SourceBytes in S, ref session:ParseSession
     session.outcome <- EmptySuccess:ParseOutcome
 }
 
+proc check_continuations(ref source:const SourceBytes in S, ref session:ParseSession in P,
+    ref issue:Diagnostic in P) -> bool where {const owner S, owner P} {
+    val calls <- 0:UInt64;
+    # The failed attempt inside length_then left the cursor at 2 and the error at 3.
+    if (continue_with(() => {{ (calls <- calls + 1:UInt64):void }}, session, issue)) return false;
+    if (calls != 0:UInt64 || session.outcome != (ConsumedFailure:ParseOutcome) ||
+        session.state.offset != 2:UInt64 || session.error.offset != 3:UInt64 || !carries(issue, 3:UInt64, false)) return false;
+
+    # Recovery returns empty success at 2 even though the prefix began at 0.
+    restore_choice_entry(session, 0:UInt64);
+    with_recovery(
+        () => {{
+            expect_chunk(session, source, issue, "12"):void;
+            continue_with(() => {{ expect_chunk(session, source, issue, "]"):void }}, session, issue):void
+        }},
+        (original) => {{
+            register_diagnostic(session, original);
+            expect_chunk(session, source, issue, ""):void
+        }},
+        session, issue
+    );
+    if (session.state.offset != 2:UInt64 || session.outcome != (EmptySuccess:ParseOutcome)) return false;
+    if (continue_with(() => {{
+        calls <- calls + 1:UInt64;
+        expect_chunk(session, source, issue, "]"):void
+    }}, session, issue)) return false;
+    if (continue_with(() => {{ (calls <- calls + 1:UInt64):void }}, session, issue)) return false;
+    if (calls != 1:UInt64 || session.outcome != (EmptyFailure:ParseOutcome) || session.state.offset != 2:UInt64 ||
+        session.state.registered != 1:UInt64 || session.error.offset != 2:UInt64 ||
+        !issue.expects_only(Token:Expectation, "]")) return false;
+
+    if (!expect_chunk(session, source, issue, "x")) return false;
+    if (!continue_with(() => {{
+        calls <- calls + 1:UInt64;
+        expect_chunk(session, source, issue, ""):void
+    }}, session, issue)) return false;
+    if (calls != 2:UInt64 || session.outcome != (ConsumedSuccess:ParseOutcome)) return false;
+    try {
+        continue_with(() => {{
+            calls <- calls + 1:UInt64;
+            assert session.state.offset == 0:UInt64
+        }}, session, issue):void
+    } catch (failure:const AssertionFailedError) {
+        return calls == 3:UInt64 && session.state.offset == 3:UInt64
+    };
+    return false
+}
+
 proc observe(width:UInt64) -> UInt64 {
     own region input:Input <- make region(width -> ptr_bits) {
         bytes = make SourceBytes(4:UInt64, 49:UInt8)
@@ -139,6 +189,7 @@ proc observe(width:UInt64) -> UInt64 {
     );
     if (delivered != 12:UInt64 || session.outcome != (ConsumedFailure:ParseOutcome) || session.state.offset != 2:UInt64 ||
         session.error.offset != 3:UInt64 || !carries(issue, 3:UInt64, false)) return 5:UInt64;
+    if (!check_continuations(source, session, issue)) return 11:UInt64;
     restore_choice_entry(session, 0:UInt64);
     sequence_with_diagnostics(
         () => {{ read_number(source, session, issue) }},
