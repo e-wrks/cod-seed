@@ -12,7 +12,8 @@ ghc -Wall -Werror -package megaparsec -package parser-combinators -package text 
     -outputdir "$stage/reference-objects" -o "$stage/reference" "$workload/Reference.hs"
 "$stage/reference" "$workload/precedence.cost" "$workload/valid.cost" "$workload/recover.cost" \
     "$workload/names.cost" "$workload/keyword.cost" "$workload/calls.cost" "$workload/call-conflict.cost" \
-    "$workload/trivia.cost" "$workload/comment-only.cost" "$workload/optional-call.cost" "$workload/declaration-head.cost"
+    "$workload/trivia.cost" "$workload/comment-only.cost" "$workload/optional-call.cost" \
+    "$workload/declaration-head.cost" "$workload/missing-close.cost"
 "$stage/reference" --flipped "$workload/precedence.cost"
 "$stage/reference" "$workload/quoted.cost" "$workload/quoted-utf8.cost"
 ```
@@ -33,6 +34,8 @@ In `recover.cost`, these are the original error offsets and structured items. Th
 | 16 | `<` | `*`, `+`, `^` | call arguments, end of declaration |
 | 36 | `)` | | term |
 | 54 | LF | `*`, `+`, `<`, `^` | call arguments, closing parenthesis |
+
+In [missing-close.cost](missing-close.cost), a group lacks `)` at LF 15 and another at EOF 53. Both errors expect `*`, `+`, `<`, `^`, `call arguments` and `closing parenthesis`. Recovery retains `cost later = (a+b)*c` at `[16,36)`.
 
 The reference parses `min(base, fee) + tax` as a call on the left of `+`, accepts `rate()`, and preserves both the nested call and the grouped product in `min(rate(), (a+b)*c)`. The argument rule applies `sepBy` to the same recursive expression parser. [Haskell term](Reference.hs#L113-L150) · [Call input](calls.cost)
 
@@ -58,7 +61,7 @@ The Haskell keyword composes `string` with `notFollowedBy` and `try`. Both CoD g
 
 The reference sequences the `cost` keyword, the labelled name and the `=` byte. CoD uses `pcl.sequence` to carry the keyword's commitment and `pcl.expect_chunk` to report the missing literal. Both grammars expect only the `=` token on `?` at `[10,11)` and at EOF 46. Recovery preserves the declaration `[16,36)` with the tree `*(group(+(a,b)),c)`. [Input](declaration-head.cost) · [Haskell head](Reference.hs#L166-L173) · [CoD head](CostFile.cod#L11)
 
-The Haskell author supplies a term and the fixity table to `makeExprParser`. The CoD author supplies its term, scanner and binary constructor to `pcl.infix_expression` with the runtime fixity table. The shared parser owns precedence, associativity and the expected operators at each exit. The declaration terminator uses `pcl.expression_end`, and recovery uses `pcl.with_recovery`. [Numeric grammar comparison](../authored-operators/README.md#indexed-cod-formulas)
+The Haskell author supplies a term and the fixity table to `makeExprParser`, and finishes the declaration with `lineEnd`. The CoD declaration and tooling `return` supply their term, scanner and binary constructor to `pcl.infix_expression_line` with the runtime fixity table and the indexed row's end. The shared parser handles precedence, associativity, diagnostics and LF or EOF. The scanner leaves LF for that boundary. Groups and argument lists use `pcl.infix_expression` to diagnose their nearer delimiters. The tooling initializer uses that same entry to recover a missing expression before checking the line. [CoD expression entry](Expressions.cod#L221) · [Numeric grammar comparison](../authored-operators/README.md#indexed-cod-formulas)
 
 The Haskell call uses `sepBy` inside its parentheses. Both grammars label the whole choice between parsing a call suffix and keeping the bare name. An absent opener leaves `call arguments` as a hint at the bare name's exit, alongside the eligible operator tokens in the next diagnostic. A completed call or a failure after a consumed comma uses its own expectations. After the opener, the CoD grammar supplies its recursive expression, trivia and typed argument receiver to `pcl.expression_arguments`. It builds the Call after the closer and keeps the arguments in source order. [CoD term](Expressions.cod#L157) · [Haskell call production](Reference.hs#L148-L158) · [Optional call input](optional-call.cost)
 
@@ -78,9 +81,9 @@ CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedCosts.cod "$stage/source-driver.a"
 ```
 
-Expect eighteen lines containing `1`. The first fourteen cover the ranks, recovery, valid, name-token, keyword, call, conflict, trivia, quoted, optional-call and declaration-head cases. The final four cover the tooling cases and one strict parse of the same input. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
+Expect nineteen lines containing `1`. The first fifteen cover the ranks, recovery, valid, name-token, keyword, call, conflict, trivia, quoted, optional-call, declaration-head and missing-close cases. The final four cover the tooling cases and one strict parse of the same input. Each result checks both 32-bit and 64-bit owner widths. The observers compare accepted trees after the run owner has closed and compare the recovery diagnostics while the run remains live. The name-token file accepts `item_2` at `[14,20)` and `fee_3` at `[23,28)`, reports `term` on `9` at byte 43, and recovers to the declaration at `[49,67)` ending at EOF. [Name-token input](names.cost) · [Observers](Observations.cod)
 
-On Linux, repeat the hosted run with the movement observer. The valid, call, quoted and missing-initializer cases grow the result region after the run owner closes. Expect two lines reading `result region moved` before the fourth, seventh, eleventh, twelfth and fifteenth `1`. The readonly observers then check the trees, nested lists, decoded text and spans at the new backing addresses. [Movement observer](observe_move.c)
+On Linux, repeat the hosted run with the movement observer. The valid, call, quoted and missing-initializer cases grow the result region after the run owner closes. Expect two lines reading `result region moved` before the fourth, seventh, eleventh, twelfth and sixteenth `1`. The readonly observers then check the trees, nested lists, decoded text and spans at the new backing addresses. [Movement observer](observe_move.c)
 
 ```sh
 "$PCL_WORKLOAD_CLANG" -c observe_move.c -o "$stage/observe_move.o"
