@@ -21,10 +21,10 @@ using "./../graph/ModuleExportStorage.cod" {
 using "./NameResolution.cod" { NameBindings, NameWork, enclosing_callable, shallow_spare_call, nominal_receiver_method_binding };
 using "./OperandChecking.cod" { OperandFacts, CallOwners, scopes_may_share_owner };
 using "./NativeDeclarations.cod" {
-    SuppliedViews, SuppliedView { QualifiedBody, QualifiedParameters, QualifiedParticipant, ScalarSymbolRead, ScalarSymbolInstallation, ImportedOrdinaryValueCall, NamedProcedureActivation, NamedProcedureCall, IncomingProcedureCall, BoundGenericCall, ManagedClaimFamilies, PreparedFixedConstruction, PreparedArrayConstruction }, prepared_native_scalars_only,
+    SuppliedViews, SuppliedView { QualifiedBody, QualifiedParameters, QualifiedParticipant, ScalarSymbolRead, ScalarSymbolInstallation, ImportedOrdinaryValueCall, LocalProcedureActivation, LocalProcedureCall, NamedProcedureActivation, NamedProcedureCall, IncomingProcedureCall, BoundGenericCall, ManagedClaimFamilies, PreparedFixedConstruction, PreparedArrayConstruction }, prepared_native_scalars_only,
 };
 using "./CompletionChecking.cod" {
-    CompletionSites, can_continue, checked_route, CheckedRoute { OpenCheckedRoute },
+    CompletionSites, no_user_nominal_exit, can_continue, checked_route, CheckedRoute { OpenCheckedRoute },
     skipped_operand, possible_failure, definite_failure, invocation_reached,
 };
 
@@ -318,6 +318,7 @@ export func discover_path_policy(work:const NameWork in W, views:const SuppliedV
         };
         case views[at] of {
             IncomingProcedureCall -> { (has_symbol_needs <- true):void };
+            LocalProcedureActivation -> { (has_symbol_needs <- true):void };
             ScalarSymbolRead { val contract <-, } -> {
                 if (contract.command_default &&
                     !select_path_policy(policy_module, policy_symbol, contract.module, contract.identity))
@@ -392,15 +393,18 @@ func record_symbol_use(nodes:const ExprNodes in N, names:const NameBindings in B
 array UInt64Rows[UInt64]:UInt64;
 
 func propagate_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in B,
-    uses:const SymbolUses in U, mode_families:SymbolFamilies in F,
+    views:const SuppliedViews in V, procedure_symbol:bool, uses:const SymbolUses in U, mode_families:SymbolFamilies in F,
     queue:UInt64Rows in Q, count:UInt64 in C, startup:UInt64 in C, first:UInt64, root:UInt64, revision:UInt64)
-    -> UInt64 where {const owner N, const owner B, const owner U, owner F, owner Q, owner C} {
+    -> UInt64 where {const owner N, const owner B, const owner V, const owner U, owner F, owner Q, owner C} {
     val edge <- first;
     val site <- no_node();
     val used <- uses.size;
     for (step in 0:UInt64 .. used * 2:UInt64) {
         if (edge == no_node()) return no_node();
         site <- if (edge < used) { edge } else { edge - used };
+        # Named captures can replay scalar inputs only. Reject a required
+        # handler on this edge even if the installation could supply it.
+        if (procedure_symbol && (case views[site] of { LocalProcedureActivation -> true; _ -> false })) return site;
         if (!record_symbol_use(nodes, names, uses, mode_families, queue, count, startup, site, root, revision)) return site;
         (edge <- if (edge < used) { (uses[site].next_call) } else { (uses[site].next_preparation) }):void
     };
@@ -631,6 +635,13 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
                 };
                 if (definition < root) { (family <- symbol_family(names, definition)):void }
             } else { (family <- no_node()):void };
+            # Capture reads the selected method's current inputs. Replay
+            # supplies the saved inputs but still executes that method.
+            case views[at] of {
+                LocalProcedureActivation { val method <-, } -> (family <- symbol_family(names, method)):void;
+                LocalProcedureCall { val replay <-, } | replay -> (family <- no_node()):void;
+                _ -> {}
+            };
             preparation <- no_node();
             if (facts[at].first_call_target < facts[at].past_call_target &&
                 invocation_reached(nodes, sites, at, used, revision)) {
@@ -678,7 +689,7 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
             startup <- module_use;
             return no_node()
         };
-        problem <- propagate_symbol_family(nodes, names, uses, mode_families, queue, pending, module_use, callers[queue[index]],
+        problem <- propagate_symbol_family(nodes, names, views, procedure_symbol, uses, mode_families, queue, pending, module_use, callers[queue[index]],
             root, revision);
         if (problem != no_node()) return problem
     };
@@ -795,6 +806,9 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
                 (activated <- activated + 1:UInt64):void
             };
             case views[at] of {
+                LocalProcedureActivation { val method <-, } -> {
+                    if (method >= root || !no_user_nominal_exit(sites, method)) return at
+                };
                 ScalarSymbolRead { val contract <-, } -> {
                     origin <- if (contract.module == 0:UInt64) { home } else { (contract.module) };
                     if (!note_required_symbol(symbols, symbol_count, origin, contract.identity, false)) return at

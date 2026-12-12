@@ -41,3 +41,17 @@ Missing reads a pointer without an installation. BareNull omits the
 actual owner on a second installation. Absent requires a present
 reference from a nullable read. Readonly tries to write through a
 readonly loan. Both compiler modes must reject each client.
+
+NestedQuote installs the same local family twice. The inner replay uses
+a captured zero and raises a bounds error. Its catch sees the restored
+140 and rethrows. The outer catch sees the current 120 and replays 100.
+All five lines are 100, 140, 140, 120, 100. InlineInside keeps a lexical
+call at 120 while an inline handler returns 80. Leaving that scope
+restores the named handler, giving 100 then 120.
+
+TwoInputs captures rate and fee together. Current, replayed and restored
+values give 127, 105, 120, 7. ReplayOverflow installs at maximum UInt64
+and 1. Its finally prints 120 and 7 before the fatal addition overflow
+exits with status 70. LocallyDischarged supplies the method's own rate
+and prints 44 twice. OnlyCapture must fail at installation because the
+indirect rate read needs a supply even when no invocation follows.

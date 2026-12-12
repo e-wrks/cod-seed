@@ -1,3 +1,4 @@
+using "./../semantics/SymbolicBindingChecking.cod" SymbolRequirementRows;
 using "./../graph/ModuleExportStorage.cod" BackedLayout;
 using "./../semantics/OperandChecking.cod" { CallTarget, CallTargets };
 using "./../semantics/OperandChecking.cod" {
@@ -232,7 +233,7 @@ using "./../semantics/CompletionChecking.cod" {
     publishes_deferred_failures, caught_holder_retained, caught_operand_forwarded,
 };
 using "./ScopedObjectPlan.cod" {
-    ScopedObjectSites, ScopedCaptures, ScopedObjectSite, ScopedCapture,
+    ScopedObjectSites, ScopedCaptures, ScopedObjectSite, ScopedCapture, ScalarInput, ScalarInputs,
     ScopedObjectOperation { NoScopedOperation, GuardedScopedCaptureUse, ScopedHandler, ScopedBehave, IncomingProcedureInvocation, NamedProcedureCapture, NamedProcedureInvocation, LexicalProcedure },
     prepare_scoped_objects,
 };
@@ -423,6 +424,7 @@ data LoweringState {
     const ref exceptions:const ObjectExceptionSites,
     const ref references:const ReferenceSites,
     const ref scoped:const ScopedObjectSites,
+    const ref scalar_inputs:const ScalarInputs,
     const ref captures:const ScopedCaptures,
     const ref inherited_claims:const GenericBodyOperations,
     const ref call_targets:const CallTargets,
@@ -11189,8 +11191,10 @@ func symbol_cell(code:NativeCommands in C, plan:NativePlan in P, module:UInt64, 
 }
 
 func scalar_capture_cell(interfaces:const ModuleInterfaces in I, code:NativeCommands in C,
-    plan:NativePlan in P, row:InterfaceRow) -> UInt64 where {const owner I, owner C, owner P} {
-    case interfaces[row].payload of {
+    plan:NativePlan in P, state:const LoweringState in R, local:bool, row:UInt64)
+    -> UInt64 where {const owner I, owner C, owner P, const owner R} {
+    if (local) return symbol_cell(code, plan, state.scalar_inputs[row].module, state.scalar_inputs[row].identity);
+    case interfaces[row:InterfaceRow].payload of {
         IncomingSymbolNeed { val module <-, val identity <-, val procedure_symbol <-, } | !procedure_symbol -> {
             return symbol_cell(code, plan, module, identity)
         };
@@ -11202,13 +11206,12 @@ func scalar_capture_cell(interfaces:const ModuleInterfaces in I, code:NativeComm
 }
 
 func snapshot_procedure_scalars(interfaces:const ModuleInterfaces in I, code:NativeCommands in C,
-    plan:NativePlan in P, family:InterfaceRow, snapshot:UInt64) -> void where {const owner I, owner C, owner P} {
-    val count <- interfaces[family].symbol_needs_count;
-    val first <- interfaces[family].symbol_needs_first;
+    plan:NativePlan in P, state:const LoweringState in R, local:bool, first:UInt64, count:UInt64, snapshot:UInt64)
+    -> void where {const owner I, owner C, owner P, const owner R} {
     val value <- new_slot(plan);
     val cell <- no_node();
     for (offset in 0:UInt64 .. count) {
-        cell <- scalar_capture_cell(interfaces, code, plan, (first + offset):InterfaceRow);
+        cell <- scalar_capture_cell(interfaces, code, plan, state, local, first + offset);
         if (cell == no_node()) return;
         emit(code, plan, load_target(), value, cell);
         emit(code, plan, store_target(), descriptor_word(code, plan, snapshot, offset), value)
@@ -11216,12 +11219,11 @@ func snapshot_procedure_scalars(interfaces:const ModuleInterfaces in I, code:Nat
 }
 
 func install_procedure_scalars(interfaces:const ModuleInterfaces in I, code:NativeCommands in C,
-    plan:NativePlan in P, family:InterfaceRow, snapshot:UInt64) -> void where {const owner I, owner C, owner P} {
-    val first <- interfaces[family].symbol_needs_first;
-    val count <- interfaces[family].symbol_needs_count;
+    plan:NativePlan in P, state:const LoweringState in R, local:bool, first:UInt64, count:UInt64, snapshot:UInt64)
+    -> void where {const owner I, owner C, owner P, const owner R} {
     val cell <- no_node();
     for (offset in 0:UInt64 .. count) {
-        cell <- scalar_capture_cell(interfaces, code, plan, (first + offset):InterfaceRow);
+        cell <- scalar_capture_cell(interfaces, code, plan, state, local, first + offset);
         if (cell == no_node()) return;
         emit(code, plan, store_target(), cell, descriptor_load(code, plan, snapshot, offset))
     }
@@ -11232,11 +11234,10 @@ func install_procedure_scalars(interfaces:const ModuleInterfaces in I, code:Nati
 func procedure_snapshot_word() -> UInt64 { return 2:UInt64 }
 
 func establish_named_procedure(interfaces:const ModuleInterfaces in I, code:NativeCommands in C,
-    plan:NativePlan in P, at:UInt64, module:UInt64, identity:UInt64, family:InterfaceRow)
-    -> void where {const owner I, owner C, owner P} {
+    plan:NativePlan in P, state:const LoweringState in R, at:UInt64, module:UInt64, identity:UInt64, local:bool, first:UInt64, count:UInt64)
+    -> void where {const owner I, owner C, owner P, const owner R} {
     val frame <- slot(at);
-    val cells <- interfaces[family].symbol_needs_count;
-    emit(code, plan, allocate_words(), frame, procedure_snapshot_word() + cells);
+    emit(code, plan, allocate_words(), frame, procedure_snapshot_word() + count);
     val entry <- new_slot(plan);
     emit(code, plan, here_entry(), entry, plan.function_base + at);
     emit(code, plan, store_target(), descriptor_word(code, plan, frame, 0:UInt64), entry);
@@ -11244,25 +11245,23 @@ func establish_named_procedure(interfaces:const ModuleInterfaces in I, code:Nati
     val previous <- new_slot(plan);
     emit(code, plan, load_target(), previous, cell);
     emit(code, plan, store_target(), descriptor_word(code, plan, frame, 1:UInt64), previous);
-    snapshot_procedure_scalars(interfaces, code, plan, family, descriptor_word(code, plan, frame, procedure_snapshot_word()));
+    snapshot_procedure_scalars(interfaces, code, plan, state, local, first, count, descriptor_word(code, plan, frame, procedure_snapshot_word()));
     emit(code, plan, store_target(), cell, frame)
 }
 
 func invoke_captured_procedure(interfaces:const ModuleInterfaces in I, code:NativeCommands in C,
-    plan:NativePlan in P, state:LoweringState in R, family:InterfaceRow, method:InterfaceRow,
+    plan:NativePlan in P, state:LoweringState in R, local:bool, first:UInt64, count:UInt64, target:UInt64,
     frame:UInt64, result:UInt64, replay:bool) -> void where {const owner I, owner C, owner P, owner R} {
-    val target <- interfaces[method].native_function;
     if (target == no_node()) { plan.diagnostic <- invalid_native_module(); return };
-    val count <- interfaces[family].symbol_needs_count;
     val saved <- no_node();
     if (replay && count != 0:UInt64) {
         saved <- new_slot(plan);
         emit(code, plan, allocate_words(), saved, count);
-        snapshot_procedure_scalars(interfaces, code, plan, family, saved);
-        install_procedure_scalars(interfaces, code, plan, family, descriptor_word(code, plan, frame, procedure_snapshot_word()))
+        snapshot_procedure_scalars(interfaces, code, plan, state, local, first, count, saved);
+        install_procedure_scalars(interfaces, code, plan, state, local, first, count, descriptor_word(code, plan, frame, procedure_snapshot_word()))
     };
     command(code, plan, invoke_function(), target, result, call_category(), call_site());
-    if (saved != no_node()) { install_procedure_scalars(interfaces, code, plan, family, saved) };
+    if (saved != no_node()) { install_procedure_scalars(interfaces, code, plan, state, local, first, count, saved) };
     propagate_invocation_failure(code, plan, state, result, no_node())
 }
 
@@ -11270,8 +11269,8 @@ func invoke_selected_procedure(interfaces:const ModuleInterfaces in I, code:Nati
     plan:NativePlan in P, state:LoweringState in R, installation:UInt64, at:UInt64, replay:bool)
     -> void where {const owner I, owner C, owner P, owner R} {
     case state.scoped[installation].operation of {
-        NamedProcedureCapture { val family <-, val method <-, } -> {
-            invoke_captured_procedure(interfaces, code, plan, state, family:InterfaceRow, method:InterfaceRow,
+        NamedProcedureCapture { val local <-, val input_first <- first, val input_count <- count, val target <-, } -> {
+            invoke_captured_procedure(interfaces, code, plan, state, local, input_first, input_count, target,
                 slot(installation), slot(at), replay)
         };
         _ -> { (plan.diagnostic <- invalid_native_module()):void }
@@ -11571,8 +11570,8 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                 lower_scoped_behave(nodes, names, links, interfaces, facts, sites, code, plan, state, at, handler, first);
                 return
             };
-            NamedProcedureCapture { val module <-, val identity <-, val family <-, } -> {
-                establish_named_procedure(interfaces, code, plan, at, module, identity, family:InterfaceRow);
+            NamedProcedureCapture { val module <-, val identity <-, val local <-, val input_first <- first, val input_count <- count, } -> {
+                establish_named_procedure(interfaces, code, plan, state, at, module, identity, local, input_first, input_count);
                 return
             };
             NamedProcedureInvocation { val activation <-, val replay <-, } -> {
@@ -14681,7 +14680,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
                                 selected:const SelectedExports in SE,
                                 links:const NameWork in L, interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, call_targets:const CallTargets in F, sites:const CompletionSites in S,
                                 views:const SuppliedViews in V, contexts:const QualifiedContexts in V, context_count:UInt64,
-                                cases:const ConstructorCaseFacts in V,
+                                needs:const SymbolRequirementRows in V, need_count:UInt64, cases:const ConstructorCaseFacts in V,
                                 layouts:const AggregateFacts in V, members:const ConcreteMembers in V, c_layouts:const ABIStorageRows in Q,
                                 constructions:const ExceptionConstructionFacts in E, fields:const CaughtFieldUses in E,
                                 published:UInt64, local_types:const ModuleInterfaces in K,
@@ -15019,8 +15018,11 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
     ref captures = make ScopedCaptures(scoped_used * 2:UInt64, make ScopedCapture {
         word <- 0:UInt64; binding <- no_node(); use <- no_node(); next <- no_node()
     });
+    ref scalar_inputs = make ScalarInputs(if (scoped_used == 0:UInt64) { 0:UInt64 } else { need_count },
+        make ScalarInput { module <- 0:UInt64; identity <- no_node() });
     if (first_scoped != no_node()) {
-        val scoped_problem <- prepare_scoped_objects(nodes, tree, names, links, facts, sites, views, scoped, captures);
+        val scoped_problem <- prepare_scoped_objects(nodes, tree, names, links, facts, sites, views,
+            interfaces, needs, need_count, module, base, scoped, captures, scalar_inputs);
         if (scoped_problem != no_node()) {
             plan.node <- scoped_problem;
             plan.diagnostic <- native_unsupported();
@@ -15050,6 +15052,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         exceptions = exceptions;
         references = references;
         scoped = scoped;
+        scalar_inputs = scalar_inputs;
         captures = captures;
         inherited_claims = inherited_choices;
         inherited_claims_base <- inherited_base;
@@ -15276,7 +15279,7 @@ func write_entry_bridge(links:const NameWork in W, facts:const OperandFacts in F
 }
 
 func lower_named_procedure_entry(interfaces:const ModuleInterfaces in I, code:NativeCommands in C,
-    plan:NativePlan in P, state:LoweringState in R, at:UInt64, family:InterfaceRow, method:InterfaceRow)
+    plan:NativePlan in P, state:LoweringState in R, at:UInt64, local:bool, first:UInt64, count:UInt64, target:UInt64)
     -> void where {const owner I, owner C, owner P, owner R} {
     val entry <- new_block(plan);
     val done <- new_block(plan);
@@ -15290,10 +15293,10 @@ func lower_named_procedure_entry(interfaces:const ModuleInterfaces in I, code:Na
     emit(code, plan, receive_parameter(), mode, 1:UInt64);
     command(code, plan, branch_equal(), mode, 0:UInt64, current, replay);
     position(code, plan, state, current);
-    invoke_captured_procedure(interfaces, code, plan, state, family, method, frame, returned_word(), false);
+    invoke_captured_procedure(interfaces, code, plan, state, local, first, count, target, frame, returned_word(), false);
     finish_block(code, plan, state, done);
     position(code, plan, state, replay);
-    invoke_captured_procedure(interfaces, code, plan, state, family, method, frame, returned_word(), true);
+    invoke_captured_procedure(interfaces, code, plan, state, local, first, count, target, frame, returned_word(), true);
     finish_block(code, plan, state, done);
     position(code, plan, state, done);
     command(code, plan, return_outcome(), returned_word(), pending_category(), pending_site(),
@@ -15454,9 +15457,9 @@ func write_checked_activations(nodes:const ExprNodes in N, tree:const ParseResul
         };
         if (at < state.scoped.size) {
             case state.scoped[at].operation of {
-                NamedProcedureCapture { val family <-, val method <-, } -> {
+                NamedProcedureCapture { val local <-, val input_first <- first, val input_count <- count, val target <-, } -> {
                     plan.node <- at;
-                    lower_named_procedure_entry(interfaces, code, plan, state, at, family:InterfaceRow, method:InterfaceRow)
+                    lower_named_procedure_entry(interfaces, code, plan, state, at, local, input_first, input_count, target)
                 };
                 _ -> {}
             };

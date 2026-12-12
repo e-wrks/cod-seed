@@ -1,3 +1,6 @@
+using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, SymbolRequirementId };
+using "./../graph/ModuleExportStorage.cod" { InterfaceRow, ModuleInterfaces };
+using "./../semantics/NativeDeclarations.cod" SuppliedView { LocalProcedureActivation, LocalProcedureCall };
 using "./../semantics/OperandChecking.cod" { operand_has_omitted_result };
 using "./../syntax/ParserInput.cod" ParseResult;
 using "./../syntax/ParserStorage.cod" {
@@ -22,6 +25,11 @@ using "./../semantics/CompletionChecking.cod" { CompletionSites, skipped_operand
 using "./NativeCommands.cod" slot;
 using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { IncomingProcedureCall, NamedProcedureActivation, NamedProcedureCall } };
 
+# The incoming scalar range lives either in the producer's published
+# interface or in this unit's packed requirements for a local method.
+export data ScalarInput { module:UInt64, identity:UInt64, }
+export array ScalarInputs[UInt64]:ScalarInput;
+
 export data ScopedObjectOperation
     = NoScopedOperation {}
     | GuardedScopedCaptureUse {}
@@ -31,7 +39,8 @@ export data ScopedObjectOperation
       }
     | ScopedBehave { handler:UInt64, first_argument:UInt64, }
     | IncomingProcedureInvocation { module:UInt64, identity:UInt64, replay:bool, }
-    | NamedProcedureCapture { module:UInt64, identity:UInt64, family:UInt64, method:UInt64, }
+    | LocalInputRange { first:UInt64, count:UInt64, }
+    | NamedProcedureCapture { module:UInt64, identity:UInt64, target:UInt64, local:bool, first:UInt64, count:UInt64, }
     | NamedProcedureInvocation { activation:UInt64, replay:bool, }
     | LexicalProcedure { parent:UInt64, arity:UInt64, };
 
@@ -133,8 +142,10 @@ func capture_lexical_handle(rows:ScopedObjectSites in R, captures:ScopedCaptures
 export func prepare_scoped_objects(nodes:const ExprNodes in N, tree:const ParseResult in T,
     names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
     sites:const CompletionSites in X, views:const SuppliedViews in V,
-    rows:ScopedObjectSites in R, captures:ScopedCaptures in R) -> UInt64
-    where {const owner N, const owner T, const owner B, const owner L, const owner F, const owner X, const owner V, owner R} {
+    interfaces:const ModuleInterfaces in I, needs:const SymbolRequirementRows in V, need_count:UInt64,
+    home:UInt64, base:UInt64, rows:ScopedObjectSites in R, captures:ScopedCaptures in R, inputs:ScalarInputs in R) -> UInt64
+    where {const owner N, const owner T, const owner B, const owner L, const owner F, const owner X, const owner V,
+        const owner I, owner R} {
     val used <- tree.used;
     val revision <- tree.revision;
     ref handler = make ScopedProcedureSites { head <- no_node(); signature <- no_node(); body <- no_node() };
@@ -172,8 +183,6 @@ export func prepare_scoped_objects(nodes:const ExprNodes in N, tree:const ParseR
             if (identity >= used || scope >= used || arity == no_node() ||
                 (!scalar_kind(result) && result != void_result() && result != never_result()) || rows[identity].installation != no_node()) return site;
             rows[identity].installation <- site;
-            rows[site].next_restore <- rows[scope].first_restore;
-            rows[scope].first_restore <- site;
             (rows[site].operation <- make ScopedHandler {
                 symbol_site <- identity; body <- handler.body; first_parameter <- first;
                 arity <- arity; result <- result; installed <- slot(handler.head)
@@ -186,6 +195,8 @@ export func prepare_scoped_objects(nodes:const ExprNodes in N, tree:const ParseR
     val place <- no_node();
     val kind <- 0:UInt8;
     val actual_owner <- no_node();
+    val packed <- 0:UInt64;
+    val start <- 0:UInt64;
     for (site in 0:UInt64 .. used) {
         if (sites[site].event != skipped_operand() && site < views.size) {
             case views[site] of {
@@ -194,14 +205,48 @@ export func prepare_scoped_objects(nodes:const ExprNodes in N, tree:const ParseR
                         module <- module; identity <- identity; replay <- replay
                     }):void
                 };
+                LocalProcedureActivation { val declared <- identity, val method <-, } -> {
+                    # One checked method per local symbol in this profile.
+                    # All its activations share identities, never their values.
+                    if (method >= used || method >= no_node() - base) return site;
+                    if (case rows[method].operation of { NoScopedOperation -> true; _ -> false }) {
+                        start <- packed;
+                        for (i in 0:UInt64 .. need_count) {
+                            if (needs[i:SymbolRequirementId].family == method) {
+                                if (packed >= inputs.size || needs[i:SymbolRequirementId].procedure_symbol ||
+                                    needs[i:SymbolRequirementId].startup_use != no_node()) return site;
+                                inputs[packed] <- make ScalarInput {
+                                    module <- needs[i:SymbolRequirementId].module;
+                                    identity <- needs[i:SymbolRequirementId].identity
+                                };
+                                (packed <- packed + 1:UInt64):void
+                            }
+                        };
+                        (rows[method].operation <- make LocalInputRange {
+                            first <- start; count <- packed - start
+                        }):void
+                    };
+                    case rows[method].operation of {
+                        LocalInputRange { val begin <- first, val length <- count, } ->
+                            (rows[site].operation <- make NamedProcedureCapture {
+                                module <- home; identity <- declared; target <- base + method;
+                                local <- true; first <- begin; count <- length
+                            }):void;
+                        _ -> { return site }
+                    }
+                };
                 NamedProcedureActivation { val module <-, val identity <-, val family <-, val method <-, } -> {
-                    scope <- names[site].scope;
-                    if (scope >= used) return site;
-                    rows[site].next_restore <- rows[scope].first_restore;
-                    rows[scope].first_restore <- site;
                     (rows[site].operation <- make NamedProcedureCapture {
-                        module <- module; identity <- identity; family <- family; method <- method
+                        module <- module; identity <- identity; target <- interfaces[method:InterfaceRow].native_function;
+                        local <- false; first <- interfaces[family:InterfaceRow].symbol_needs_first;
+                        count <- interfaces[family:InterfaceRow].symbol_needs_count
                     }):void
+                };
+                LocalProcedureCall { val activation <-, val replay <-, } -> {
+                    if (activation >= site || !(case rows[activation].operation of {
+                        NamedProcedureCapture -> true; _ -> false
+                    })) return site;
+                    (rows[site].operation <- make NamedProcedureInvocation { activation <- activation; replay <- replay }):void
                 };
                 NamedProcedureCall { val activation <-, val replay <-, } -> {
                     (rows[site].operation <- make NamedProcedureInvocation { activation <- activation; replay <- replay }):void
@@ -209,7 +254,15 @@ export func prepare_scoped_objects(nodes:const ExprNodes in N, tree:const ParseR
                 _ -> {}
             }
         };
+        # Restore mixed inline and named installations in reverse lexical order.
+        if (case rows[site].operation of { ScopedHandler -> true; NamedProcedureCapture -> true; _ -> false }) {
+            scope <- names[site].scope;
+            if (scope >= used) return site;
+            rows[site].next_restore <- rows[scope].first_restore;
+            (rows[scope].first_restore <- site):void
+        };
         if (sites[site].event != skipped_operand() &&
+            !(case rows[site].operation of { NamedProcedureInvocation -> true; _ -> false }) &&
             inspect_invocation(nodes, revision, used, site, invocation) == EffectfulInvocation &&
             names[invocation.callee].kind == procedure_symbol_binding()) {
             identity <- names[invocation.callee].declaration;
