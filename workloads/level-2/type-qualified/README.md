@@ -118,3 +118,15 @@ Run the commands above from that directory with these entry names.
   its abstract contract under new names with compact export import
   declarations. The field, direct type call and generic call all use
   their original definitions. ViaLocal keeps the separate export form.
+
+The public directory checks qualified calls through imported abstract
+types. Run each client from there with the same commands.
+
+* CheckPrices prints 130 and 200 through two re-exported types with
+  opposite parent order. Delayed prints 200 because Peak precedes the
+  shared BaseRate in the complete order. Solo also prints 200.
+* CheckSolo prints 100 through two single-parent links. Its provider
+  contains neither a join nor a call to the method.
+* Branches prints 130 and 200. In this provider the parents introduced
+  separate families. Conflict must diagnose both introductions at the
+  demand through Special, even with a 300 implementation on the join.

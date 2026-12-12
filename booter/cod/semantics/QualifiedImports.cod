@@ -1,0 +1,161 @@
+using "./../SourceStorage.cod" SourceBytes;
+using "./../SourceAccess.cod" same_bytes;
+using "./../syntax/ParserStorage.cod" no_node;
+using "./NameResolution.cod" { record_type, abstract_type_binding };
+using "./../graph/ModuleExportStorage.cod" {
+    InterfaceRow, ModuleInterfaces, qualified_member_interface,
+    AncestorHeaders, InterfacePayload { AbstractView, QualifiedMember }
+};
+
+export data QualifiedConflict { qualifier:UInt64, subject:InterfaceRow, left:InterfaceRow, right:InterfaceRow }
+# Path positions and producer ordinals are independent indices. Only the
+# reached ordinals are read, after their parent-before-child assignment.
+export data FamilyStep { path:InterfaceRow, origin:InterfaceRow }
+export array FamilySteps[UInt64]:FamilyStep
+
+func ordinal_of(rows:const ModuleInterfaces in I, published:UInt64, header:InterfaceRow,
+    home:UInt64, population:UInt64) -> UInt64 where {const owner I} {
+    if (header >= published || rows[header].defining_module != home ||
+        rows[header].interface_kind != abstract_type_binding()) return no_node();
+    return case rows[header].payload of {
+        AbstractView { val ordinal <-, val extent <- population, } | extent == population && ordinal < extent -> ordinal;
+        _ -> no_node()
+    }
+}
+
+# Follow shared singleton tails up to the first join. Its published
+# suffix already includes every reachable ancestor in C3 order.
+func read_order(rows:const ModuleInterfaces in I, published:UInt64, head:InterfaceRow,
+    headers:const AncestorHeaders in G, used:UInt64, steps:FamilySteps in W, home:UInt64, population:UInt64)
+    -> UInt64 where {const owner I, const owner G, owner W} {
+    val current <- head;
+    val depth <- 0:UInt64;
+    while (depth < population && ordinal_of(rows, published, current, home, population) < population) {
+        steps[depth].path <- current;
+        depth <- depth + 1:UInt64;
+        case rows[current].payload of {
+            AbstractView { val first <-, val count <-, val past <-, } -> {
+                if (count == 0:UInt64) return depth;
+                if (count == 1:UInt64) {
+                    (current <- first:InterfaceRow):void
+                } else {
+                    if (first >= past || past > used || count >= past - first ||
+                        past - first - count > population - depth) return 0:UInt64;
+                    for (i in first + count .. past) {
+                        if (ordinal_of(rows, published, headers[i], home, population) >= population) return 0:UInt64;
+                        steps[depth].path <- headers[i];
+                        depth <- depth + 1:UInt64
+                    };
+                    return depth
+                }
+            };
+            _ -> { return 0:UInt64 }
+        }
+    };
+    return 0:UInt64
+}
+
+# A direct member cannot settle two independent introductions. Combine
+# the identities carried by the actual direct edges, including empty paths.
+func merge_origins(rows:const ModuleInterfaces in I, published:UInt64, header:InterfaceRow,
+    headers:const AncestorHeaders in G, used:UInt64, steps:FamilySteps in W, home:UInt64, population:UInt64,
+    local:InterfaceRow, conflict:QualifiedConflict in C) -> bool
+    where {const owner I, const owner G, owner W, owner C} {
+    val index <- ordinal_of(rows, published, header, home, population);
+    if (index >= population) return false;
+    val origin <- no_node():InterfaceRow;
+    val parent <- no_node():InterfaceRow;
+    val slot <- no_node();
+    val prior <- no_node():InterfaceRow;
+    case rows[header].payload of {
+        AbstractView { val first <-, val count <-, } -> {
+            if (count > 1:UInt64 && (first >= used || count > used - first)) return false;
+            for (i in 0:UInt64 .. count) {
+                parent <- if (count == 1:UInt64) { first:InterfaceRow } else { (headers[first + i]) };
+                slot <- ordinal_of(rows, published, parent, home, population);
+                if (slot >= population) return false;
+                prior <- steps[slot].origin;
+                if (prior != no_node():InterfaceRow) {
+                    if (origin != no_node():InterfaceRow && origin != prior) {
+                        conflict.left <- origin;
+                        conflict.right <- prior;
+                        return false
+                    };
+                    (origin <- prior):void
+                }
+            }
+        };
+        _ -> { return false }
+    };
+    steps[index].origin <- if (origin == no_node():InterfaceRow) { local } else { origin };
+    return true
+}
+
+export func select_qualified(source:const SourceBytes in S, first:UInt64, past:UInt64,
+    spellings:const SourceBytes in G, rows:const ModuleInterfaces in I, published:UInt64,
+    head:InterfaceRow, headers:const AncestorHeaders in G, used:UInt64, steps:FamilySteps in W,
+    conflict:QualifiedConflict in C) -> InterfaceRow
+    where {const owner S, const owner G, const owner I, owner W, owner C} {
+    val absent <- no_node():InterfaceRow;
+    if (head >= published) return absent;
+    val home <- rows[head].defining_module;
+    if (rows[head].interface_kind == record_type())
+        return written_qualified_member(source, first, past, spellings, rows, published, head);
+    val population <- case rows[head].payload of {
+        AbstractView { val extent <- population, } -> extent;
+        _ -> 0:UInt64
+    };
+    if (population == 0:UInt64 || population > published) return absent;
+    if (steps.size < population) return absent;
+    val depth <- read_order(rows, published, head, headers, used, steps, home, population);
+    val current <- absent;
+    val local <- absent;
+    val selected <- absent;
+    while (depth != 0:UInt64) {
+        depth <- depth - 1:UInt64;
+        current <- steps[depth].path;
+        local <- written_qualified_member(source, first, past, spellings, rows, published, current);
+        if (!merge_origins(rows, published, current, headers, used, steps, home, population, local, conflict)) {
+            conflict.subject <- head;
+            return absent
+        };
+        # All published bodies in this profile are niladic UInt64 functions.
+        # A promise contributes its family and permits an inherited body.
+        if (local < published && (case rows[local].payload of {
+            QualifiedMember { val definition <-, } -> definition != no_node();
+            _ -> false
+        })) { (selected <- local):void }
+    };
+    return selected
+}
+
+# The selected type header belongs to the original declaration even
+# through an alias. Its field extent excludes the following methods.
+func written_qualified_member(source:const SourceBytes in S, first:UInt64, past:UInt64,
+    spellings:const SourceBytes in G, rows:const ModuleInterfaces in I, published:UInt64,
+    head:InterfaceRow) -> InterfaceRow
+    where {const owner S, const owner G, const owner I} {
+    val absent <- no_node():InterfaceRow;
+    val home <- rows[head].defining_module;
+    val subject <- rows[head].declaration;
+    if (head >= published || (rows[head].interface_kind != record_type() &&
+        rows[head].interface_kind != abstract_type_binding()) ||
+        rows[head].entry_count >= published - head:UInt64) return absent;
+    val index <- head:UInt64 + 1:UInt64 + rows[head].entry_count;
+    while (index < published && rows[index:InterfaceRow].interface_kind == qualified_member_interface()) {
+        if (rows[index:InterfaceRow].defining_module != home || rows[index:InterfaceRow].entry_count != 0:UInt64)
+            return absent;
+        case rows[index:InterfaceRow].payload of {
+            QualifiedMember { val owner_type <- subject, } -> {
+                if (owner_type != subject) return absent;
+                if (same_bytes(source, first, past, spellings, rows[index:InterfaceRow].name_first,
+                    rows[index:InterfaceRow].name_past)) {
+                    return index:InterfaceRow
+                }
+            };
+            _ -> { return absent }
+        };
+        index <- index + 1:UInt64
+    };
+    return absent
+}
