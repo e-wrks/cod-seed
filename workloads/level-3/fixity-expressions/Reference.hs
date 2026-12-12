@@ -147,9 +147,9 @@ expression rules = expr
         (byte '"' <|> byte '\\' <|> (10 <$ byte 'n'))
     atom = do
         (nameSpan@(Span first _), name) <- lexeme (spanned identifier)
-        call first nameSpan name <|> pure (Name nameSpan name)
+        label "call arguments" (call first nameSpan name <|> pure (Name nameSpan name))
     call first nameSpan name = do
-        void (lexeme (label "call arguments" (byte '(')))
+        void (lexeme (byte '('))
         arguments <- expr `sepBy` lexeme (byte ',')
         void (label "closing parenthesis" (byte ')'))
         past <- getOffset

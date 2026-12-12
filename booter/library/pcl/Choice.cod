@@ -1,7 +1,7 @@
 using "std:text-storage" utf8_size;
 using "./Diagnostics.cod" {
-    Diagnostic, Expectation, ExpectedItem, add_missing, copy_failure, custom_failure, diagnostic_scratch, expect, expected_failure,
-    merge_choice_failure, snapshot_failure,
+    Diagnostic, Expectation, ExpectedItem, add_missing, continuation_label, copy_failure, custom_failure,
+    diagnostic_scratch, expect, expected_failure, merge_choice_failure, snapshot_failure,
 };
 using "./IndexedSource.cod" SourceBytes;
 using "./Session.cod" { ParseOutcome, ParseSession, RegisteredDiagnostic, finish_error };
@@ -68,10 +68,21 @@ export proc sequence_with_diagnostics(here first() -> void, here next() -> void,
     first();
     val previous <- session.outcome;
     if (previous == (ConsumedFailure:ParseOutcome) || previous == (EmptyFailure:ParseOutcome)) return;
+    resume_with_hints(next, session, diagnostic, "", false);
+    if (previous == (ConsumedSuccess:ParseOutcome)) { retain_consumption(session) }
+}
+
+# The child can refresh its own hints before the earlier ones are applied.
+proc resume_with_hints(here parser() -> void, ref session:ParseSession in P,
+    ref diagnostic:Diagnostic in P, ref spelling:const String in T, relabel:bool)
+    -> void where {owner P, const owner T} {
     val hint_offset <- session.hints.offset;
+    val live_hint <- hint_offset == session.state.offset;
     ptr hints:const ExpectedItem in P = session.continuation;
     session.continuation = null;
-    next();
+    parser();
+    if (relabel) { refresh_label(session, diagnostic, spelling) };
+    if (!live_hint) return;
     case hints of {
         null -> {};
         ref earlier:const ExpectedItem in P -> {
@@ -96,8 +107,7 @@ export proc sequence_with_diagnostics(here first() -> void, here next() -> void,
                 }
             }
         }
-    };
-    if (previous == (ConsumedSuccess:ParseOutcome)) { retain_consumption(session) }
+    }
 }
 
 proc retain_consumption(ref session:ParseSession in P) -> void where {const owner P} {
@@ -124,16 +134,32 @@ export proc end_of_input(ref session:ParseSession in P, ref diagnostic:Diagnosti
 
 export proc label(here parser() -> void, ref session:ParseSession in P,
     ref diagnostic:Diagnostic in P, ref spelling:const String in T) -> void where {owner P, const owner T} {
-    parser();
-    if (session.outcome != (EmptyFailure:ParseOutcome)) return;
-    case diagnostic.custom of {
-        null -> {
-            diagnostic.expected = null;
-            if (utf8_size(spelling) != 0:UInt64) {
-                expect(diagnostic, Label:Expectation, spelling)
-            }
-        };
-        _ -> {}
+    resume_with_hints(parser, session, diagnostic, spelling, true)
+}
+
+proc refresh_label(ref session:ParseSession in P, ref diagnostic:Diagnostic in P,
+    ref spelling:const String in T) -> void where {owner P, const owner T} {
+    val outcome <- session.outcome;
+    if (outcome == (ConsumedFailure:ParseOutcome)) return;
+    val named <- utf8_size(spelling) != 0:UInt64;
+    if (outcome == (EmptyFailure:ParseOutcome)) {
+        case diagnostic.custom of {
+            null -> {
+                diagnostic.expected = null;
+                if (named) { expect(diagnostic, Label:Expectation, spelling) }
+            };
+            _ -> {}
+        }
+    } else {
+        if (!named) {
+            (session.continuation = null):void
+        } else {
+            if (outcome == (EmptySuccess:ParseOutcome) &&
+                (case session.continuation of { null -> false; _ -> true })) {{
+                const ref renamed = continuation_label(diagnostic, spelling);
+                (session.continuation = renamed):void
+            }}
+        }
     }
 }
 
