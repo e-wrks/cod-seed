@@ -130,3 +130,26 @@ generic function cannot call this implementation. SwapPair instantiates
 Swapped, which sends the limit first to the selected parcel-first block.
 Both reject at the generic call. The current diagnostic reports failure
 to prove the generic body.
+
+## Forwarding across module worlds
+
+Check and run Worlds and WorldsReverse at both widths. Each prints 43
+once. WorldsReverse prepares Pack first. Both policies use the same
+ForwardConstraint and Compare definitions, the same two record types
+and the same 2 g parcel and 3 g limit.
+
+- Weigh selects the net policy through a renamed head. Its private
+  cross_cmp would return EQ. The forwarded comparison must produce LT
+  or the driver returns 1.
+- Pack selects OtherPolicy. It reserves 2 g of the allowance for
+  packaging. The parcel exceeds the remaining 1 g, so GT yields 43.
+
+ForwardOnly selects just the operation. It fails to supply the declared
+head. SwappedUse and ReverseUse select Several, which offers both
+directions. SwappedForward exchanges the operands. ReverseForward keeps
+the operands in order but calls a child requiring the reverse direction.
+Both fail at specialization. The forwarder must carry the implementation
+it received through its constraint.
+
+The checked path covers one requirement and two nominal loans forwarded
+between published generic definitions with the same ordered substitution.
