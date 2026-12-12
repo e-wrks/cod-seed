@@ -99,7 +99,10 @@ Run [CheckRecoveryHints.cod](CheckRecoveryHints.cod) with the same booter. It pr
 
 Run `CheckBoundedDecimal.cod` with the same booter. It needs no source-driver archive and prints `1` at both widths. It checks a caller-selected bound, the unchanged result on failure, the cursor before a delimiter, and a zero bound. [Public decimal reader check](CheckBoundedDecimal.cod)
 
-Run `--check-declarations CheckRepeatToEnd.cod` and `--run CheckRepeatToEnd.cod` with the same booter. The run prints `1` at each owner width. It checks zero calls at EOF, two one-byte items in `ab`, one located failure for an item that succeeds without advancing, and preservation of the original item error after a failed recovery. An unrecovered empty failure before EOF fails the whole repetition. A general `many` can use an empty failure to stop successfully. [Public repetition check](CheckRepeatToEnd.cod)
+Run `--check-declarations CheckRepeatToEnd.cod` and `--run CheckRepeatToEnd.cod` with the same booter. The [repetition check](CheckRepeatToEnd.cod) prints `1` at each owner width. Both operations reject a nonadvancing item.
+
+- `repeat_to_end` calls no item on empty input and consumes `ab` in two one-byte steps. An unrecovered empty failure before EOF fails the repetition and preserves the original error. A general `many` can stop successfully there.
+- `repeat_until` tries the closer first. An EOF closer runs once on empty input and three times on `ab`. A consumed closer failure skips the item. If the second closer raises an exception, the caller catches it at byte 1 and runs cleanup once.
 
 [CheckExpressionBoundary.cod](CheckExpressionBoundary.cod) checks the writable exit loan independently of the generic parser. It receives the exit from `pcl.expression_exit` and passes it to `pcl.expression_end` alongside a source in another owner. Check it with `--check-declarations` and then `--run`. The run prints `1` at each owner width.
 
