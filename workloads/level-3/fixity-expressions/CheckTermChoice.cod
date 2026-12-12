@@ -1,55 +1,42 @@
 using "pcl" {
-    Diagnostic, Expectation, ExpectedItem, ParseOutcome, ParseRun, ResultSlot, SourceBytes, UnexpectedKind,
-    fresh_run, label, ordered_choice,
+    Diagnostic, ParseOutcome, ParseRun, ParseSession, ResultSlot, SourceBytes, fresh_run,
 };
 using "std:text-storage" { utf8_byte, utf8_size };
 using "./Expressions.cod" { Expr, Expr { Name, Quoted } };
-using "./CostGrammar.cod" { CostGrammar, CostRule, fresh_cost_grammar };
+using "./CostGrammar.cod" { CostGrammar, fresh_cost_grammar };
+using "./CostTokens.cod" IdentifierRule;
 using "./NamedTerm.cod" named_term;
-using "./QuotedText.cod" quoted_term;
+using "./QuotedText.cod" { QuotedRule, quoted_term };
+using "./Observations.cod" has_error;
+using "./reusable-rule/Pair.cod" Pair;
+using "./reusable-rule/PairChoice.cod" paired_choice;
 using symbol "std:io" @print;
 
 region Input { ref bytes:SourceBytes }
 region Result {}
 enum Trial:UInt8 { BareName, QuotedText, BadEscape, BadStart }
 
-func expects_only(ref issue:const Diagnostic in P, offset:UInt64, spelling:const String in T)
-    -> bool where {const owner P, const owner T} {
-    if (issue.offset != offset || issue.unexpected != (UnexpectedBytes:UnexpectedKind) ||
-        issue.unexpected_past != offset + 1:UInt64) return false;
-    case issue.expected of {
-        null -> { return false };
-        ref item:const ExpectedItem in P -> {{
-            val size <- utf8_size(spelling);
-            if (item.kind != (Label:Expectation) || item.bytes.size != size ||
-                (case item.next of { null -> false; _ -> true })) return false;
-            for (at in 0:UInt64 .. size) {
-                if (item.bytes[at] != utf8_byte(spelling, at)) return false
-            };
-            return true
-        }}
-    }
+proc named_from_rule(ref rule:const IdentifierRule in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref destination:ResultSlot[Expr] in N)
+    -> bool where {const owner G, const owner S, owner P, owner N} {
+    val entered <- false;
+    named_term((item, exit) => {{ (entered <- true):void }}, rule, input, run, issue, destination);
+    return entered
 }
 
-proc parse_term(ref rule:const CostRule in G, ref input:const SourceBytes in S, ref draft:ResultSlot[Expr] in N,
-    width:UInt64, trial:Trial) -> bool where {const owner G, const owner S, owner N} {
-    own region parse:ParseRun <- fresh_run(width);
-    const ref run = parse.session;
-    const ref issue = parse.issue;
+proc parse_term(ref rule:const Pair[QuotedRule,IdentifierRule] in G, ref input:const SourceBytes in S,
+    ref draft:ResultSlot[Expr] in N, ref run:ParseSession in P, ref issue:Diagnostic in P, trial:Trial)
+    -> bool where {const owner G, const owner S, owner N, owner P} {
     const ref destination = draft;
-    const ref identifiers = rule.identifiers;
-    const ref quotes = rule.quotes;
     val named <- 0:UInt64;
     val parsed_argument <- false;
-    label(() => {{
-        ordered_choice(
-            () => {{ quoted_term(quotes, input, run, issue, destination) }},
-            () => {{
-                named <- named + 1:UInt64;
-                named_term((item, exit) => {{ (parsed_argument <- true):void }}, identifiers, input, run, issue, destination)
-            }},
-            run, issue)
-    }}, run, issue, "term");
+    paired_choice(
+        (quotes) => {{ quoted_term(quotes, input, run, issue, destination) }},
+        (identifiers) => {{
+            named <- named + 1:UInt64;
+            (parsed_argument <- named_from_rule(identifiers, input, run, issue, destination)):void
+        }},
+        rule, run, issue);
     if (parsed_argument) return false;
     case trial of {
         BareName -> { return named == 1:UInt64 && run.outcome == (ConsumedSuccess:ParseOutcome) &&
@@ -57,19 +44,23 @@ proc parse_term(ref rule:const CostRule in G, ref input:const SourceBytes in S, 
         QuotedText -> { return named == 0:UInt64 && run.outcome == (ConsumedSuccess:ParseOutcome) &&
             run.state.offset == 13:UInt64 };
         BadEscape -> { return named == 0:UInt64 && run.outcome == (ConsumedFailure:ParseOutcome) &&
-            run.state.offset == 2:UInt64 && input[2:UInt64] == 113:UInt8 && expects_only(issue, 2:UInt64, "escape code") };
+            run.state.offset == 2:UInt64 && has_error(issue, input, 2:UInt64, 113:UInt8, "escape code", "") };
         BadStart -> { return named == 1:UInt64 && run.outcome == (EmptyFailure:ParseOutcome) &&
-            run.state.offset == 0:UInt64 && input[0:UInt64] == 63:UInt8 && expects_only(issue, 0:UInt64, "term") }
+            run.state.offset == 0:UInt64 && has_error(issue, input, 0:UInt64, 63:UInt8, "term", "\"") }
     }
 }
 
-proc check(ref rule:const CostRule in G, ref draft:ResultSlot[Expr] in N, width:UInt64,
+proc check(ref rule:const Pair[QuotedRule,IdentifierRule] in G, ref draft:ResultSlot[Expr] in N, width:UInt64,
     text:const String in T, trial:Trial) -> bool where {const owner G, owner N, const owner T} {
     own region input:Input <- make region(width -> ptr_bits) { bytes = make SourceBytes(utf8_size(text), 0:UInt8) };
     for (at in 0:UInt64 .. input.bytes.size) {
         input.bytes[at] <- utf8_byte(text, at)
     };
-    return parse_term(rule, input.bytes, draft, width, trial) && retained_term(draft, trial)
+    {
+        own region parse:ParseRun <- fresh_run(width);
+        if (!parse_term(rule, input.bytes, draft, parse.session, parse.issue, trial)) return false
+    };
+    return retained_term(draft, trial)
 }
 
 func retained_term(ref draft:const ResultSlot[Expr] in N, trial:Trial) -> bool where {const owner N} {
@@ -99,7 +90,10 @@ func completed_term(ref value:const Expr in N, trial:Trial) -> bool where {const
 
 proc verify(width:UInt64) -> UInt64 {
     own region grammar:CostGrammar <- fresh_cost_grammar(width, false, true);
-    const ref rule = grammar.entry;
+    const ref entry = grammar.entry;
+    const ref quotes = entry.quotes;
+    const ref identifiers = entry.identifiers;
+    const ref rule = make Pair[QuotedRule,IdentifierRule] in grammar { left = quotes; right = identifiers };
     own region retained:Result <- make region(width -> ptr_bits) {};
     const ref quote = make ResultSlot[Expr] in retained { node = null };
     if (!check(rule, quote, width, "\"north depot\"", QuotedText:Trial)) return 0:UInt64;

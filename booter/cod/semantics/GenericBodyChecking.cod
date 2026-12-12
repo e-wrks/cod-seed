@@ -5,8 +5,8 @@ using "./GenericTypes.cod" {
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { GenericProduct, RecipeUpperBound, RecipeArgumentInitializer, RecipeWordInitializer, RecipeNullInitializer, RecipeBodyConstructProduct };
 using "./GenericTypes.cod" { ConcreteMembers, ClosedTypeScope, compare_closed_type, closed_product_match, unrepresented_promise_term,
     generic_owner_row, check_family_promises, check_family_promise_call, PromiseValue, PromiseValues, PromiseCheck { PromiseSatisfied } };
-using "./../graph/ModuleExportStorage.cod" { ordinary_value_family_interface, interface_u64_word, interface_bool_word, interface_enum_word, enum_type, interface_string_loan, interface_independent_value, interface_reference_mode, interface_pointer_mode, find_interface, InterfaceCallableKind { CheckedFunction },
-    InterfacePayload { GenericCallable, RecipeBodyFamilyCall, RecipeBodyNestedCall, RecipeBodyHereForward, OrdinaryValueFamily } };
+using "./../graph/ModuleExportStorage.cod" { ordinary_here_interface, ordinary_value_family_interface, interface_u64_word, interface_bool_word, interface_enum_word, enum_type, interface_string_loan, interface_independent_value, interface_reference_mode, interface_pointer_mode, find_interface, InterfaceCallableKind { CheckedFunction },
+    InterfacePayload { GenericCallable, RecipeBodyFamilyCall, RecipeBodyBoundSupplier, RecipeBodyNestedCall, RecipeBodyHereForward, OrdinaryValueFamily } };
 using "./CaseSchemas.cod" published_erased_offer_field;
 using "./DeclarationTypes.cod" { brand_backing, positive_integer_fits, integer_literal_fits, integer_literal_bits,
     integer_fits_binary, static_literal_accepts };
@@ -162,6 +162,7 @@ export data GenericBodyOperation =
     } |
     InvokeGenericFamily { callee:UInt64, arguments:UInt64, result:UInt64, suppliers:UInt64, } |
     ForwardGenericHere { supplier:UInt64, } |
+    BindGenericHere { supplier:UInt64, locator:UInt64, full_scope:bool, } |
     GenericFamilyArgument { argument:GenericCallArgument, } |
     GenericYieldArgument { place:GenericPlace, position:UInt64, } |
     GenericYieldMember { call:GenericMemberCall, position:UInt64, } |
@@ -2281,11 +2282,169 @@ func append_body_call_arguments(rows:const ModuleInterfaces in I, first:UInt64, 
     return true
 }
 
+func prepare_bound_supplier(recipe:const ModuleInterfaces in I, members:const ConcreteMembers in M,
+    values:BodyValues in V, cursor:BodyCursor in C, operations:GenericBodyOperations in P,
+    row:UInt64, operation:UInt64, input:BodyValue in B, realized:PromiseValue in R) -> bool
+    where {const owner I, const owner M, owner V, const owner C, owner P, owner B, owner R} {
+    val supplier <- no_node();
+    val full_scope <- false;
+    case recipe[row:InterfaceRow].payload of {
+        RecipeBodyBoundSupplier { val formal <-, val binding <-, val scope <- full_scope, } -> {
+            supplier <- body_supplier_index(cursor, formal);
+            full_scope <- scope;
+            if (!read_body_place(members.products, members.fields, values, cursor.values, binding, no_node(), true, false, input))
+                return false
+        };
+        _ -> { return false }
+    };
+    if (supplier == no_node() || input.slot == no_node() || input.mode != ReferenceFormal || input.type_kind != record_type() ||
+        input.owner_formal >= cursor.formals || input.can_rebind || input.raw_target != (NotRaw:RawBodyTarget)) return false;
+    val header <- cursor.suppliers[supplier].header;
+    if (header >= cursor.past || cursor.past - header <= 2:UInt64 ||
+        !(case recipe[header:InterfaceRow].payload of {
+            RecipeHereFormal { val entries <-, val offers <-, val labelled_yield <-, } ->
+                !labelled_yield && entries == 2:UInt64 && offers == 1:UInt64;
+            _ -> false
+        }) || !(case recipe[(header + 1:UInt64):InterfaceRow].payload of {
+            RecipeHereOffer { val mode <-, val owner_role <-, val readonly <-, } ->
+                mode == ReferenceFormal && owner_role == input.role && (!input.readonly || readonly);
+            _ -> false
+        })) return false;
+    const ref scope = make ClosedTypeScope {
+        published <- cursor.published; parameters <- cursor.first; arguments <- cursor.argument_first; arity <- cursor.arity
+    };
+    body_promise_value(recipe, cursor, input, realized);
+    val end <- header + 3:UInt64;
+    if (compare_closed_type(recipe, end, members.products, members.arrays, members.arguments,
+        realized.target, header + 2:UInt64, 0:UInt64, scope) != end) return false;
+    values[input.owner_formal].placement_owner <- true;
+    if (cursor.emit_operations) {
+        (operations[operation] <- make BindGenericHere { supplier <- supplier; locator <- input.slot; full_scope <- full_scope }):void
+    };
+    return true
+}
+
+func prepare_body_here_operand(rows:const ModuleInterfaces in I, recipe:const ModuleInterfaces in J,
+    members:const ConcreteMembers in M, values:BodyValues in V, cursor:BodyCursor in C, operations:GenericBodyOperations in P,
+    scope:const ClosedTypeScope in S, roles:BodyCallOwners in O, actual:const BodyValue in A, realized:PromiseValue in R,
+    row:UInt64, past:UInt64, operation:UInt64) -> bool
+    where {const owner I, const owner J, const owner M, owner V, owner C, owner P, const owner S, owner O, const owner A, owner R} {
+    val role <- no_node();
+    val readonly <- false;
+    const ref parameter = rows[row:InterfaceRow];
+    case parameter.payload of {
+        RecipeFormal { val mode <-, val owner_role <-, val access <- readonly, val raw_target <-, }
+            | mode == ReferenceFormal && !raw_target -> {
+                role <- owner_role;
+                (readonly <- access):void
+            };
+        _ -> { return false }
+    };
+    val first <- scope.parameters;
+    val owner <- generic_owner_row(rows, first, past, role);
+    body_promise_value(recipe, cursor, actual, realized);
+    if (owner == no_node() || row + 1:UInt64 >= past || actual.mode != ReferenceFormal ||
+        actual.owner_formal >= cursor.formals || actual.type_kind != record_type() ||
+        actual.raw_target != (NotRaw:RawBodyTarget) || (actual.readonly && !readonly) ||
+        (realized.const_owner && writable_body_role(rows, first, past, role)) ||
+        compare_closed_type(rows, past, members.products, members.arrays, members.arguments,
+            realized.target, row + 1:UInt64, 0:UInt64, scope) == no_node()) return false;
+    if (roles[owner - first] != no_node() && roles[owner - first] != actual.role) return false;
+    roles[owner - first] <- actual.role;
+    # Ordinary here signatures encode the owner view as 1 and the managed
+    # allocator as 2. This path has no lexical allocator to forward.
+    if (parameter.native_passes_owner > 2:UInt8) return false;
+    val has_view <- parameter.native_passes_owner != 0:UInt8;
+    val passes_allocator <- parameter.native_passes_owner == 2:UInt8;
+    if (passes_allocator) {
+        if (realized.const_owner || (cursor.allocation != no_node() && cursor.allocation != actual.role))
+            return false;
+        (cursor.allocation <- actual.role):void
+    };
+    if (parameter.storage_locator || has_view || actual.field != no_node()) { (values[actual.owner_formal].placement_owner <- true):void };
+    if (parameter.regional_owner_required) { (values[actual.owner_formal].layout_owner <- true):void };
+    if (cursor.emit_operations) {
+        ref place = make GenericPlace { slot <- no_node(); offset <- no_node(); offset32 <- no_node(); offset64 <- no_node();
+            scalar_bytes <- 0:UInt64; owner_formal <- no_node(); indirect <- false; address <- false;
+            nullable <- false; required_reference_extent <- 0:UInt64 };
+        if (!record_generic_place(members.fields, actual, place, false, true)) return false;
+        write_generic_family_argument(operations, operation, place, parameter.storage_locator, has_view, passes_allocator, false)
+    };
+    return true
+}
+
+func prepare_body_here_family(rows:const ModuleInterfaces in I, count:UInt64, head:InterfaceRow,
+    recipe:const ModuleInterfaces in J, members:const ConcreteMembers in M, values:BodyValues in V,
+    cursor:BodyCursor in C, operations:GenericBodyOperations in P, actuals:const BodyValues in A,
+    supplier_first:UInt64, supplier_count:UInt64, result:BodyValue in R) -> bool
+    where {const owner I, const owner J, const owner M, owner V, owner C, owner P, const owner A, owner R} {
+    if (head:UInt64 >= count || rows[head].entry_count >= count - head:UInt64 ||
+        rows[head].interface_kind != ordinary_here_interface() ||
+        (cursor.function_form && rows[head].callable_kind != CheckedFunction)) return false;
+    val first <- head:UInt64 + 1:UInt64;
+    val past <- first + rows[head].entry_count;
+    val start <- cursor.operations;
+    if (cursor.emit_operations && (rows[head].native_function == no_node() || start >= operations.size ||
+        supplier_count >= operations.size - start || actuals.size >= operations.size - start - supplier_count)) return false;
+    const ref scope = make ClosedTypeScope { published <- count; parameters <- first; arguments <- 0:UInt64; arity <- 0:UInt64 };
+    const ref roles = make BodyCallOwners(past - first, no_node());
+    ref realized = make PromiseValue {
+        target <- make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
+        mode <- ValueFormal; owner <- no_node(); readonly <- false; const_owner <- false;
+        string_literal <- false; unsigned_rank <- 0:UInt8
+    };
+    val supplied <- 0:UInt64;
+    val argument <- 0:UInt64;
+    val has_void_result <- false;
+    for (row in first .. past) {
+        case rows[row:InterfaceRow].payload of {
+            RecipeHereFormal { val entries <-, val offers <-, val labelled_yield <-, } -> {
+                if (argument != 0:UInt64 || supplied >= supplier_count || entries != 0:UInt64 ||
+                    offers != 0:UInt64 || labelled_yield || rows[row:InterfaceRow].result_kind != builtin_void() ||
+                    !prepare_bound_supplier(recipe, members, values, cursor, operations,
+                        supplier_first + supplied, start + 1:UInt64 + supplied, result, realized)) return false;
+                (supplied <- supplied + 1:UInt64):void
+            };
+            RecipeFormal -> {
+                if (supplied != supplier_count || argument >= actuals.size ||
+                    !prepare_body_here_operand(rows, recipe, members, values, cursor, operations, scope, roles,
+                        actuals[argument], realized, row, past, start + 1:UInt64 + supplier_count + argument)) return false;
+                (argument <- argument + 1:UInt64):void
+            };
+            RecipeResult { val mode <-, val owner_role <-, } -> {
+                if (has_void_result || row + 1:UInt64 >= past || mode != ValueRecipe || owner_role != no_node()) return false;
+                has_void_result <- case rows[(row + 1:UInt64):InterfaceRow].payload of {
+                    RecipeBuiltin { val kind <-, } -> kind == builtin_void();
+                    _ -> false
+                };
+                if (!has_void_result) return false
+            };
+            _ -> {}
+        }
+    };
+    if (!has_void_result || supplied != supplier_count || argument != actuals.size) return false;
+    val slot <- cursor.values;
+    if (slot >= values.size) return false;
+    if (cursor.slots <= slot) { (cursor.slots <- slot + 1:UInt64):void };
+    store_scalar_body_value(result, builtin_void(), ValueFormal, no_node(), no_node(), false, slot, no_node());
+    if (cursor.emit_operations) {
+        operations[start] <- make InvokeGenericFamily {
+            callee <- rows[head].native_function; arguments <- actuals.size; result <- slot; suppliers <- supplier_count
+        };
+        (cursor.operations <- start + 1:UInt64 + supplier_count + actuals.size):void
+    };
+    return true
+}
+
 func prepare_body_call(rows:const ModuleInterfaces in I, count:UInt64, head:InterfaceRow,
     recipe:const ModuleInterfaces in J, members:const ConcreteMembers in M, values:BodyValues in V,
-    cursor:BodyCursor in C, operations:GenericBodyOperations in P, actuals:const BodyValues in A, result:BodyValue in R) -> bool
+    cursor:BodyCursor in C, operations:GenericBodyOperations in P, actuals:const BodyValues in A,
+    supplier_first:UInt64, supplier_count:UInt64, result:BodyValue in R) -> bool
     where {const owner I, const owner J, const owner M, owner V, owner C, owner P, const owner A, owner R} {
     (cursor.may_use_incoming_policy <- true):void;
+    if (supplier_count != 0:UInt64)
+        return prepare_body_here_family(rows, count, head, recipe, members, values, cursor, operations, actuals,
+            supplier_first, supplier_count, result);
     if (head:UInt64 >= count || rows[head].entry_count >= count - head:UInt64) return false;
     val kind <- rows[head].interface_kind;
     if (kind != ordinary_value_family_interface() && kind != callable_binding()) return false;
@@ -2385,16 +2544,18 @@ func read_body_family_call(rows:const ModuleInterfaces in I, imported:const Modu
     val module <- 0:UInt64;
     val family <- no_node();
     val arity <- no_node();
+    val suppliers <- 0:UInt64;
     case rows[site:InterfaceRow].payload of {
-        RecipeBodyFamilyCall { val origin <- module, val identity <- family, val count <- arity, } -> {
+        RecipeBodyFamilyCall { val origin <- module, val identity <- family, val count <- arity, val supplied <- suppliers, } -> {
             module <- origin;
             family <- identity;
-            (arity <- count):void
+            arity <- count;
+            (suppliers <- supplied):void
         };
         _ -> { return false }
     };
-    if (arity >= cursor.past - site) return false;
-    cursor.next <- site + 1:UInt64;
+    if (suppliers >= cursor.past - site || arity >= cursor.past - site - suppliers) return false;
+    cursor.next <- site + 1:UInt64 + suppliers;
     ref actuals = make BodyValues(arity, make BodyValue {
         binding <- no_node(); category <- UnknownType; type_kind <- 0:UInt8; element_mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node();
         mode <- ValueFormal; role <- no_node(); owner_formal <- no_node(); readonly <- false; can_rebind <- false; field_place <- false;
@@ -2407,10 +2568,10 @@ func read_body_family_call(rows:const ModuleInterfaces in I, imported:const Modu
     };
     val local <- find_interface(rows, cursor.published, module, family);
     if (local != (no_node()):InterfaceRow) return prepare_body_call(rows, cursor.published, local,
-        rows, members, values, cursor, operations, actuals, result);
+        rows, members, values, cursor, operations, actuals, site + 1:UInt64, suppliers, result);
     val external <- find_interface(imported, cursor.type_interfaces_count, module, family);
     return external != (no_node()):InterfaceRow && prepare_body_call(imported, cursor.type_interfaces_count, external,
-        rows, members, values, cursor, operations, actuals, result)
+        rows, members, values, cursor, operations, actuals, site + 1:UInt64, suppliers, result)
 }
 
 export func recipe_argument_bit(formal:UInt64) -> UInt64 {

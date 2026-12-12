@@ -116,7 +116,7 @@ using "./../semantics/GenericBodyChecking.cod" {
     GenericPlace, GenericWord, GenericIndexedPlace, GenericElementSource,
     GenericElementSource { IndexedElementSource, BorrowedElementSource },
     GenericObjectBodies, GenericBodyOperations, GenericManagedProduct, GenericBodyOperation { NoGenericOperation, InvokeGenericHere,
-        AllocateGenericProduct, CopyGenericRegionString, AllocateGenericRecord, TransferGenericOffer, EraseGenericArray, EraseGenericProduct, LoadGenericRecordPointer, StoreGenericRecordPointer, RetainGenericLoan, ConstructGenericManagedArray, ConstructGenericManagedProduct, ManagedClaimChoice, BindGenericPointer, BindGenericAction, CaptureGenericReceiverAction, InvokeGenericReceiverAction, ProjectGenericActionResult, InvokeGenericLoanCall, InvokeGenericFamily, ForwardGenericHere, GenericFamilyArgument, TransferGenericValue, AccessGenericOffer, ReadGenericControlWord, SaveGenericWord, CompareGenericWords, ComputeGenericWord, RaiseGenericBounds, RunGenericRange, WriteGenericElement, ReturnGenericElement, ReadGenericReferenceElement, SelectGenericComparison, SelectGenericPointer, SelectGenericFit, ReturnGenericPointer, ReturnGenericFit, ReturnGenericScalar, ReturnGenericWord, ReturnGenericAction, ReturnGenericExtentBytes, MeasureGenericLayout, MeasureGenericArrayLayout, GenericFormalPlacement,
+        AllocateGenericProduct, CopyGenericRegionString, AllocateGenericRecord, TransferGenericOffer, EraseGenericArray, EraseGenericProduct, LoadGenericRecordPointer, StoreGenericRecordPointer, RetainGenericLoan, ConstructGenericManagedArray, ConstructGenericManagedProduct, ManagedClaimChoice, BindGenericPointer, BindGenericAction, CaptureGenericReceiverAction, InvokeGenericReceiverAction, ProjectGenericActionResult, InvokeGenericLoanCall, InvokeGenericFamily, ForwardGenericHere, BindGenericHere, GenericFamilyArgument, TransferGenericValue, AccessGenericOffer, ReadGenericControlWord, SaveGenericWord, CompareGenericWords, ComputeGenericWord, RaiseGenericBounds, RunGenericRange, WriteGenericElement, ReturnGenericElement, ReadGenericReferenceElement, SelectGenericComparison, SelectGenericPointer, SelectGenericFit, ReturnGenericPointer, ReturnGenericFit, ReturnGenericScalar, ReturnGenericWord, ReturnGenericAction, ReturnGenericExtentBytes, MeasureGenericLayout, MeasureGenericArrayLayout, GenericFormalPlacement,
     },
 };
 using "./../semantics/CaseSchemas.cod" ConstructorCaseFacts;
@@ -7869,9 +7869,13 @@ func lower_region_acquisition(nodes:const ExprNodes in N, names:const NameBindin
     if (complete != no_node()) { position(code, plan, state, complete) }
 }
 
+data BoundHereEntries { block:UInt64, scope:UInt64, }
+array GenericBoundHereEntries[UInt64]:BoundHereEntries;
+
 data GenericFrame {
     base:UInt64, owners:UInt64, owner_views:UInt64, allocation_role:UInt64, allocation_controller:UInt64,
     allocator:UInt64, copy_first:UInt64, supplier:UInt64, supplier_count:UInt64, action_destination:UInt64,
+    bound_here:BoundHereEntries,
 }
 
 func generic_controller(frame:const GenericFrame in F, owner_formal:UInt64) -> UInt64 where {const owner F} {
@@ -8641,10 +8645,43 @@ func prepare_generic_yield_member(code:NativeCommands in C, plan:NativePlan in P
     lower_generic_member(code, plan, state, frame, call, prepared.word)
 }
 
+func prepare_bound_generic_here(code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R,
+    frame:const GenericFrame in F, supplier:UInt64, locator:UInt64, full_scope:bool, call:UInt64)
+    -> UInt64 where {owner C, owner P, const owner R, const owner F} {
+    val entry <- if (full_scope) { (frame.bound_here.scope) } else { (frame.bound_here.block) };
+    if (supplier >= frame.supplier_count || entry == no_node() || state.return_identity == no_node() ||
+        call == no_node() || locator == no_node())
+        return no_node();
+    val descriptor <- new_slot(plan);
+    val address <- new_slot(plan);
+    emit(code, plan, allocate_words(), descriptor, 5:UInt64);
+    emit(code, plan, here_entry(), address, entry);
+    emit(code, plan, store_target(), descriptor, address);
+    emit(code, plan, store_target(), descriptor_word(code, plan, descriptor, 1:UInt64), state.return_identity);
+    emit(code, plan, store_target(), descriptor_word(code, plan, descriptor, 2:UInt64), call);
+    emit(code, plan, store_target(), descriptor_word(code, plan, descriptor, 3:UInt64), frame.supplier + supplier);
+    # The fixed reference's word is already the retained locator. Keep it in
+    # the descriptor until the selected body invokes its enclosing supplier.
+    emit(code, plan, store_target(), descriptor_word(code, plan, descriptor, 4:UInt64), frame.base + locator);
+    return descriptor
+}
+
 func lower_generic_family_call(operations:const GenericBodyOperations in O, code:NativeCommands in C,
     plan:NativePlan in P, state:LoweringState in R, frame:const GenericFrame in F,
     supplier_first:UInt64, first:UInt64, past:UInt64, callee:UInt64, target:UInt64, supplied:bool) -> void
     where {const owner O, owner C, owner P, owner R, const owner F} {
+    val bounded <- supplier_first < first && (case operations[supplier_first] of { BindGenericHere -> true; _ -> false });
+    val call <- if (bounded) { new_destination(code, plan) } else { no_node() };
+    ref descriptors = make GenericPreparedArguments(if (bounded) { first - supplier_first } else { 0:UInt64 },
+        make GenericPreparedArgument { word <- no_node(); view <- no_node() });
+    for (at in 0:UInt64 .. descriptors.size) {
+        descriptors[at].word <- case operations[supplier_first + at] of {
+            BindGenericHere { val supplier <-, val locator <-, val full_scope <-, } ->
+                prepare_bound_generic_here(code, plan, state, frame, supplier, locator, full_scope, call);
+            _ -> no_node()
+        };
+        if (descriptors[at].word == no_node()) { plan.diagnostic <- invalid_native_module(); return }
+    };
     ref prepared = make GenericPreparedArguments(past - first, make GenericPreparedArgument { word <- no_node(); view <- no_node() });
     for (at in first .. past) {
         case operations[at] of {
@@ -8659,11 +8696,17 @@ func lower_generic_family_call(operations:const GenericBodyOperations in O, code
         }
     };
     # The native argument commands must be contiguous with the invocation.
-    for (at in supplier_first .. first) {
-        case operations[at] of {
-            ForwardGenericHere { val supplier <-, } | supplier < frame.supplier_count ->
-                emit(code, plan, pass_argument(), frame.supplier + supplier, 0:UInt64);
-            _ -> { plan.diagnostic <- invalid_native_module(); return }
+    if (bounded) {
+        for (at in 0:UInt64 .. descriptors.size) {
+            emit(code, plan, pass_argument(), descriptors[at].word, 0:UInt64)
+        }
+    } else {
+        for (at in supplier_first .. first) {
+            case operations[at] of {
+                ForwardGenericHere { val supplier <-, } | supplier < frame.supplier_count ->
+                    emit(code, plan, pass_argument(), frame.supplier + supplier, 0:UInt64);
+                _ -> { plan.diagnostic <- invalid_native_module(); return }
+            }
         }
     };
     for (at in 0:UInt64 .. prepared.size) {
@@ -8671,7 +8714,7 @@ func lower_generic_family_call(operations:const GenericBodyOperations in O, code
         if (prepared[at].view != no_node()) { emit(code, plan, pass_argument(), prepared[at].view, 0:UInt64) }
     };
     command(code, plan, if (supplied) { invoke_here() } else { invoke_function() }, callee, target, call_category(), call_site());
-    propagate_invocation_failure(code, plan, state, target, no_node())
+    propagate_invocation_failure(code, plan, state, target, call)
 }
 
 func resolve_generic_action_field(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
@@ -13327,9 +13370,9 @@ func start_activation(code:NativeCommands in C, plan:NativePlan in P, state:Lowe
 }
 
 func lower_generic_method(operations:const GenericBodyOperations in O,
-    bodies:const GenericObjectBodies in O, selected:UInt64, copy_first:UInt64,
+    bodies:const GenericObjectBodies in O, selected:UInt64, copy_first:UInt64, bound_here:const BoundHereEntries in H,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R) -> void
-    where {const owner O, owner C, owner P, owner R} {
+    where {const owner O, const owner H, owner C, owner P, owner R} {
     val ordinal <- plan.function_base;
     val formals <- bodies[selected].body.formals;
     val slots <- bodies[selected].body.slots;
@@ -13422,7 +13465,8 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
     const ref frame = make GenericFrame {
         base <- base; owners <- owner_base; owner_views <- view_base;
         allocation_role <- allocation_role; allocation_controller <- allocation_controller;
-        allocator <- allocator; copy_first <- copy_first; supplier <- supplier; supplier_count <- supplier_count; action_destination <- action_destination
+        allocator <- allocator; copy_first <- copy_first; supplier <- supplier; supplier_count <- supplier_count; action_destination <- action_destination;
+        bound_here <- bound_here
     };
     lower_generic_operations(operations, code, plan, state, frame, bodies[selected].body.first_operation, bodies[selected].body.past_operation);
     if (state.live) { finish_block(code, plan, state, exited) };
@@ -14078,6 +14122,26 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
         if (plan.here_outcomes && !program) { pending_target() } else { 0:UInt64 });
 }
 
+func finish_here_outline(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    cleanup:UInt64, full_scope:bool) -> void where {owner C, owner P, owner R} {
+    position(code, plan, state, cleanup);
+    if (!full_scope) {
+        # Retarget only a failure escaping this group, not a transfer that
+        # already belongs to a different activation.
+        val category <- new_block(plan);
+        val failure <- new_block(plan);
+        val done <- new_block(plan);
+        command(code, plan, branch_equal(), pending_target(), 0:UInt64, category, done);
+        position(code, plan, state, category);
+        command(code, plan, branch_equal(), pending_category(), 0:UInt64, done, failure);
+        position(code, plan, state, failure);
+        emit(code, plan, copy_word(), pending_target(), state.supplier_call);
+        finish_block(code, plan, state, done);
+        position(code, plan, state, done);
+    };
+    command(code, plan, return_outcome(), returned_word(), pending_category(), pending_site(), pending_target())
+}
+
 func lower_outline(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, outline:UInt64, body:UInt64,
@@ -14136,22 +14200,27 @@ func lower_outline(nodes:const ExprNodes in N, names:const NameBindings in B, li
         if (result != builtin_void()) { emit(code, plan, copy_word(), returned_word(), slot(body)); };
         finish_block(code, plan, state, cleanup);
     };
-    position(code, plan, state, cleanup);
-    if (!full_scope) {
-        # Retarget only a failure escaping this group, not a transfer that
-        # already belongs to a different activation.
-        val category <- new_block(plan);
-        val failure <- new_block(plan);
-        val done <- new_block(plan);
-        command(code, plan, branch_equal(), pending_target(), 0:UInt64, category, done);
-        position(code, plan, state, category);
-        command(code, plan, branch_equal(), pending_category(), 0:UInt64, done, failure);
-        position(code, plan, state, failure);
-        emit(code, plan, copy_word(), pending_target(), state.supplier_call);
-        finish_block(code, plan, state, done);
-        position(code, plan, state, done);
-    };
-    command(code, plan, return_outcome(), returned_word(), pending_category(), pending_site(), pending_target());
+    finish_here_outline(code, plan, state, cleanup, full_scope)
+}
+
+func lower_bound_here_outline(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    ordinal:UInt64, full_scope:bool) -> void where {owner C, owner P, owner R} {
+    command(code, plan, declare_function(), ordinal, 1:UInt64, 0:UInt64, 1:UInt64);
+    val entry <- new_block(plan);
+    val cleanup <- new_block(plan);
+    reset_activation(state, ordinal - plan.function_base, cleanup, cleanup, returned_word(), no_node());
+    start_activation(code, plan, state, entry);
+    val descriptor <- new_slot(plan);
+    emit(code, plan, receive_parameter(), descriptor, 0:UInt64);
+    if (!full_scope) { (state.supplier_call <- descriptor_load(code, plan, descriptor, 2:UInt64)):void };
+    val supplier <- descriptor_load(code, plan, descriptor, 3:UInt64);
+    val child <- descriptor_load(code, plan, descriptor, 4:UInt64);
+    val completion <- new_slot(plan);
+    emit(code, plan, pass_argument(), child, 0:UInt64);
+    command(code, plan, invoke_here(), supplier, completion, call_category(), call_site());
+    propagate_invocation_failure(code, plan, state, completion, no_node());
+    finish_block(code, plan, state, cleanup);
+    finish_here_outline(code, plan, state, cleanup, full_scope)
 }
 
 func check_initialized_formals(nodes:const ExprNodes in N, links:const NameWork in L,
@@ -14483,6 +14552,11 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         procedure_defaults_used >= no_node() - base - tree.used - generic_count - plan.startup_functions) return false;
     val startup_base <- base + tree.used + generic_count;
     val procedure_defaults_base <- startup_base + plan.startup_functions;
+    val first_bound_here <- procedure_defaults_base + procedure_defaults_used;
+    ref bound_here = make GenericBoundHereEntries(generic_count, make BoundHereEntries { block <- no_node(); scope <- no_node() });
+    val bound_here_past <- plan_generic_bound_here(bodies, operations, bound_here, first_bound_here);
+    if (bound_here_past == no_node()) return false;
+    val bound_here_count <- bound_here_past - first_bound_here;
     val program_ordinal <- if (plan.split_startup || plan.startup_functions == 0:UInt64) {
         base + tree.root
     } else { startup_base };
@@ -14680,11 +14754,13 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         return false
     };
     val with_startup <- command_capacity + root_commands + span_commands + initializer_used * startup_commands;
-    if (procedure_defaults_used > (no_node() - with_startup) / 64:UInt64) {
+    if (procedure_defaults_used > (no_node() - with_startup) / 64:UInt64 ||
+        bound_here_count > (no_node() - with_startup - procedure_defaults_used * 64:UInt64) / 64:UInt64) {
         plan.diagnostic <- native_command_capacity();
         return false
     };
-    val capacity_sum <- generic_command_capacity(bodies, generic_count, with_startup + procedure_defaults_used * 64:UInt64);
+    val capacity_sum <- generic_command_capacity(bodies, generic_count,
+        with_startup + procedure_defaults_used * 64:UInt64 + bound_here_count * 64:UInt64);
     if (!reserve_command_stage(code, capacity_sum)) {
         plan.diagnostic <- command_workspace_unavailable();
         return false
@@ -14818,9 +14894,35 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         lower_entry_procedure(code, plan, state, procedure_defaults_base + at, procedure_defaults[at].method);
         if (plan.diagnostic != 0:UInt8) return false
     };
-    (plan.startup_functions <- plan.startup_functions + procedure_defaults_used):void;
+    # Graph publication takes its private ordinal tail from this count.
+    (plan.startup_functions <- plan.startup_functions + procedure_defaults_used + bound_here_count):void;
     plan.node <- no_node();
-    return write_generic_activations(bodies, operations, generic_count, generic_first, units, code, plan, state)
+    return write_generic_activations(bodies, operations, bound_here, generic_first, units, code, plan, state)
+}
+
+func plan_generic_bound_here(bodies:const GenericObjectBodies in G, operations:const GenericBodyOperations in G,
+    entries:GenericBoundHereEntries in H, first:UInt64) -> UInt64 where {const owner G, owner H} {
+    val next <- first;
+    for (at in 0:UInt64 .. entries.size) {
+        for (operation in bodies[at].body.first_operation .. bodies[at].body.past_operation) {
+            case operations[operation] of {
+                BindGenericHere { val full_scope <-, } -> {
+                    if (full_scope && entries[at].scope == no_node()) {
+                        if (next >= no_node() - 1:UInt64) return no_node();
+                        entries[at].scope <- next;
+                        (next <- next + 1:UInt64):void
+                    };
+                    if (!full_scope && entries[at].block == no_node()) {
+                        if (next >= no_node() - 1:UInt64) return no_node();
+                        entries[at].block <- next;
+                        (next <- next + 1:UInt64):void
+                    }
+                };
+                _ -> {}
+            }
+        }
+    };
+    return next
 }
 
 func generic_command_capacity(bodies:const GenericObjectBodies in G, count:UInt64, commands:UInt64)
@@ -14845,21 +14947,22 @@ func generic_command_capacity(bodies:const GenericObjectBodies in G, count:UInt6
 }
 
 proc write_generic_activations(bodies:const GenericObjectBodies in G, operations:const GenericBodyOperations in G,
-    count:UInt64, copy_first:UInt64, ref var units:NativeUnitRows in G,
+    bound_here:const GenericBoundHereEntries in H, copy_first:UInt64, ref var units:NativeUnitRows in G,
     code:NativeCommands in C, ordinary:NativePlan in P, state:LoweringState in R) -> bool
-    where {owner G, owner C, owner P, owner R} {
+    where {owner G, const owner H, owner C, owner P, owner R} {
+    val count <- bound_here.size;
     if (count == 0:UInt64) return true;
     units = make NativeUnitRows(count, make NativeUnitRow {
         command_first <- 0:UInt64; command_past <- 0:UInt64; literal_first <- 0:UInt64; literal_past <- 0:UInt64;
         name_first <- 0:UInt64; name_past <- 0:UInt64; source_size <- 0:UInt64; labels <- 0:UInt64; slots <- 0:UInt64
     }) in G;
-    return lower_generic_units(bodies, operations, count, copy_first, units, code, ordinary, state)
+    return lower_generic_units(bodies, operations, bound_here, copy_first, units, code, ordinary, state)
 }
 
 func lower_generic_units(bodies:const GenericObjectBodies in G, operations:const GenericBodyOperations in G,
-    count:UInt64, copy_first:UInt64, units:NativeUnitRows in G,
+    bound_here:const GenericBoundHereEntries in H, copy_first:UInt64, units:NativeUnitRows in G,
     code:NativeCommands in C, ordinary:NativePlan in P, state:LoweringState in R) -> bool
-    where {owner G, owner C, owner P, owner R} {
+    where {owner G, const owner H, owner C, owner P, owner R} {
     ref plan = make NativePlan {
         no_bounds_checks <- ordinary.no_bounds_checks;
         lexical_ptr_bits <- ordinary.lexical_ptr_bits;
@@ -14870,7 +14973,7 @@ func lower_generic_units(bodies:const GenericObjectBodies in G, operations:const
         initialization_notes <- false; initialization_obligations <- false
     };
     val literals <- 0:UInt64;
-    for (at in 0:UInt64 .. count) {
+    for (at in 0:UInt64 .. bound_here.size) {
         units[at].command_first <- plan.used;
         units[at].literal_first <- literals;
         plan.function_base <- bodies[at].method.ordinal;
@@ -14880,7 +14983,11 @@ func lower_generic_units(bodies:const GenericObjectBodies in G, operations:const
         plan.literal_count <- 0:UInt64;
         plan.initialization_notes <- false;
         plan.initialization_obligations <- false;
-        lower_generic_method(operations, bodies, at, copy_first, code, plan, state);
+        lower_generic_method(operations, bodies, at, copy_first, bound_here[at], code, plan, state);
+        if (plan.diagnostic == 0:UInt8 && bound_here[at].block != no_node())
+            { lower_bound_here_outline(code, plan, state, bound_here[at].block, false) };
+        if (plan.diagnostic == 0:UInt8 && bound_here[at].scope != no_node())
+            { lower_bound_here_outline(code, plan, state, bound_here[at].scope, true) };
         if (plan.diagnostic != 0:UInt8) { ordinary.diagnostic <- plan.diagnostic; return false };
         if (plan.initialization_obligations) { ordinary.diagnostic <- invalid_native_module(); return false };
         if (plan.initialization_notes) { publish_initialization_commands(code, units[at].command_first, plan) };
