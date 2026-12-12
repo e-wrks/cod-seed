@@ -83,3 +83,14 @@ PeerCharges prints 132, 102, 202, 102. Within the family introduced by
 BaseRate, both siblings add a UInt8 method. Handling supplies a procedure
 and Peak a function. The first parent wins for that signature, independent
 of declaration order. The UInt64 method remains available in both orders.
+
+Published prints 100 and 130. Tariff requires a minimum charge, BaseRate
+supplies the default and Published repeats the requirement. The call on
+Published and the cooperative call from Handling both reach BaseRate.
+Unpriced inherits only the requirement. Its declaration is valid in
+Published, and its call in Unpriced fails for lack of an implementation.
+
+PriceContract prints 100. Advertised requires a function, and the first
+body in the order is Fixed's function. Calculated's later procedure stays
+unused. BadOffer puts Calculated first. Its procedure fails the contract
+even though the caller may invoke procedures and Fixed is available.

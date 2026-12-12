@@ -329,8 +329,8 @@ export data NameWorkSlot {
     # preceding prefix. The syntax count marks an unresolved join.
     effect_prefix:UInt64,
     # In addition to sequence and signature links, a local abstract
-    # declaration heads its qualified definitions here. Each such
-    # definition holds its qualifier site until linked in module types.
+    # declaration heads its qualified members here. Each such
+    # member holds its qualifier site until linked in module types.
     next:UInt64,
     next_method:UInt64,
     next_specialization:UInt64,
@@ -790,6 +790,7 @@ export func named_requirement_binding() -> UInt8 { return 101:UInt8 }
 export func inherited_method_use() -> UInt8 { return 102:UInt8 }
 export func cooperative_method_use() -> UInt8 { return 103:UInt8 }
 export func ancestor_method_use() -> UInt8 { return 104:UInt8 }
+export func qualified_requirement_binding() -> UInt8 { return 105:UInt8 }
 
 export func receiver_callable_binding(kind:UInt8) -> bool {
     return kind == receiver_method_binding() || kind == nominal_receiver_method_binding()
@@ -5223,7 +5224,10 @@ func bind_qualified_target(source:const SourceBytes in S, nodes:const ExprNodes 
     # imported order when it needs no inherited implementation.
     if (declaration.parent_type != no_node() && bindings[declaration.parent_type].kind == ordinary_selection()) {
         val direct_method <- local_qualified_method(source, nodes, work, state.syntax_revision, state.syntax_used, subject, name);
-        if (direct_method != no_node()) { remember(bindings, at, direct_method, callable_binding()); return }
+        if (direct_method != no_node() && bindings[direct_method].kind != qualified_requirement_binding()) {
+            remember(bindings, at, direct_method, callable_binding());
+            return
+        }
     };
     remember(bindings, at, subject, inherited_method_use())
 }
@@ -7257,20 +7261,34 @@ func register_callables(source:const SourceBytes in S, nodes:const ExprNodes in 
         };
         form <- entry.item;
         mode <- inspect_callable(nodes, state.syntax_revision, state.syntax_used, form, sites);
-        # A bodyless named member belongs only to its abstract type. Record
-        # it before the ordinary free-family promise walk.
-        if (mode == ModuleCallablePromise &&
-            find_signature_clause(nodes, state.syntax_revision, state.syntax_used, sites.signature, SignatureHead, head) &&
-            named_receiver_header(nodes, state.syntax_used, head)) {
-            if (inspect_signature(nodes, state.syntax_revision, state.syntax_used, head, header) != SignatureHead ||
-                !module_item_publication(nodes, state.syntax_used, item) || !header.readonly) {
-                reject_name(state, form, unsupported_named_dotted_method());
+        # Bind member requirements before the ordinary free-family
+        # promise walk. A qualified header supplies no implicit self.
+        if (mode == ModuleCallablePromise) {
+            if (!find_signature_clause(nodes, state.syntax_revision, state.syntax_used, sites.signature, SignatureHead, head) ||
+                inspect_signature(nodes, state.syntax_revision, state.syntax_used, head, header) != SignatureHead) {
+                reject_name(state, form, invalid_module_tree());
                 return
             };
-            work[form].named_member_public <- true;
-            work[form].first_receiver_method <- work[state.scope_node].first_receiver_method;
-            work[state.scope_node].first_receiver_method <- form;
-            remember(bindings, form, form, named_requirement_binding())
+            qualifier <- method_qualifier(nodes, state.syntax_used, head);
+            if (qualifier != no_node()) {
+                if (module_item_publication(nodes, state.syntax_used, item)) {
+                    reject_name(state, header.name, unsupported_qualified_method());
+                    return
+                };
+                work[form].next <- qualifier;
+                remember(bindings, form, form, qualified_requirement_binding());
+                remember(bindings, header.name, form, qualified_requirement_binding())
+            };
+            if (named_receiver_header(nodes, state.syntax_used, head)) {
+                if (!module_item_publication(nodes, state.syntax_used, item) || !header.readonly) {
+                    reject_name(state, form, unsupported_named_dotted_method());
+                    return
+                };
+                work[form].named_member_public <- true;
+                work[form].first_receiver_method <- work[state.scope_node].first_receiver_method;
+                work[state.scope_node].first_receiver_method <- form;
+                remember(bindings, form, form, named_requirement_binding())
+            }
         };
         if (mode == ModuleCallable) {
             if (!find_signature_clause(nodes, state.syntax_revision, state.syntax_used, sites.signature, SignatureHead, head) ||
@@ -7453,7 +7471,8 @@ func register_callable_promises(source:const SourceBytes in S, nodes:const ExprN
     val found <- no_node();
     val family <- no_node();
     for (at in 0:UInt64 .. state.syntax_used) {
-        if (bindings[at].kind != named_requirement_binding() && inspect_callable(nodes, state.syntax_revision, state.syntax_used, at,
+        if (bindings[at].kind != named_requirement_binding() && bindings[at].kind != qualified_requirement_binding() &&
+            inspect_callable(nodes, state.syntax_revision, state.syntax_used, at,
             promise) == ModuleCallablePromise) {
             name <- signature_name(nodes, state.syntax_revision, state.syntax_used,
                 promise.signature);
@@ -8692,6 +8711,19 @@ func resolve_callable_body(source:const SourceBytes in S, nodes:const ExprNodes 
     };
     resolve_header_types(source, nodes, bindings, work, state, head);
     if (state.diagnostic != 0:UInt8) return;
+    if (bindings[definition].kind == qualified_requirement_binding()) {
+        # Only the niladic UInt64 contract is checked here. No body or
+        # implicit receiver participates in the ordinary promise family.
+        ref contract = make SignatureSites {
+            previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+        };
+        if (header.parameter_tail != no_node() ||
+            inspect_signature(nodes, state.syntax_revision, state.syntax_used, callable.signature, contract) != ValueResultClause ||
+            contract.previous != head || bindings[contract.annotation].kind != builtin_u64()) {
+            reject_name(state, header.name, unsupported_qualified_method())
+        };
+        return
+    };
     if (bindings[definition].kind == named_requirement_binding()) {
         resolve_named_requirement(source, nodes, bindings, work, state, definition, head, header, callable.function_form);
         return
@@ -9512,7 +9544,8 @@ func resolve_module_types(source:const SourceBytes in S, nodes:const ExprNodes i
             return;
         };
         shape <- inspect_declaration(nodes, state.syntax_revision, state.syntax_used, entry.item, declaration);
-        if (bindings[entry.item].kind == callable_binding() && work[entry.item].next != no_node()) {
+        if ((bindings[entry.item].kind == callable_binding() || bindings[entry.item].kind == qualified_requirement_binding()) &&
+            work[entry.item].next != no_node()) {
             link_qualified_method(source, nodes, bindings, work, state, entry.item);
             if (state.diagnostic != 0:UInt8) return
         };
