@@ -38,7 +38,7 @@
 namespace cod::language {
 
 class LLVMEmission {
-  enum CompletionKind : std::uint8_t { case_break = 4, case_scan = 5 };
+  enum CompletionKind : std::uint8_t { case_break = 4, case_scan = 5, loop_break = 6, loop_continue = 7 };
   struct ResourceSession {
     cod_llvm_session handles{};
     ResourceSession() = default;
@@ -3132,7 +3132,7 @@ class LLVMEmission {
     using K = Expression::Kind;
     for (size_t i = 0; i < expr.children.size(); ++i)
       collect_cleanup(*expr.children[i], scope, only_resource_effects,
-                      nested_iteration || (expr.kind == K::range_for && i >= expr.range_body_index()));
+                      nested_iteration || (expr.loop() && i >= expr.loop_body_index()));
     if (expr.kind == K::effect && !nested_iteration) {
       const auto effect = checked_.operations->find(&expr);
       if (effect != checked_.operations->end()) {
@@ -4089,7 +4089,7 @@ class LLVMEmission {
           !program_->symbols.at(*effect->second.symbol).region_resource())
         symbols.insert(*effect->second.symbol);
     }
-    const size_t children = expr.kind == K::range_for ? expr.range_body_index() : expr.children.size();
+    const size_t children = expr.loop() ? expr.loop_body_index() : expr.children.size();
     for (size_t i = 0; i < children; ++i) collect_effects(*expr.children[i], symbols);
   }
   struct SavedEffect {
@@ -7380,6 +7380,40 @@ class LLVMEmission {
     case K::range_value:
     case K::slice_value:
       return emit_selector(expr, fact, discard);
+    case K::loop_break: case K::loop_continue: {
+      const auto kind = expr.kind == K::loop_break ? CompletionKind::loop_break : CompletionKind::loop_continue;
+      save_local_completion(empty_scalar(), kind, false);
+      b_.CreateBr(control_->exit);
+      return nullptr;
+    }
+    case K::while_loop: {
+      auto *test = block("while.test");
+      b_.CreateBr(test);
+      b_.SetInsertPoint(test);
+      auto *condition = emit_expression(*expr.children[0]);
+      if (!reachable()) return nullptr;
+      auto *body = block("while.body"), *done = block("while.done");
+      b_.CreateCondBr(unpack(condition, Type::boolean), body, done);
+      b_.SetInsertPoint(body);
+      // The body exits through its own cleanup before the loop handles
+      // local transfers. A failure during cleanup replaces the transfer.
+      Control loop{control_, block("while.transfer")};
+      control_ = &loop;
+      iteration(*expr.children[1], true);
+      control_ = loop.parent;
+      if (reachable()) b_.CreateBr(test);
+      b_.SetInsertPoint(loop.exit);
+      auto *kind = load(completion_.kind);
+      auto *resume = block("while.resume");
+      auto *dispatch = b_.CreateSwitch(kind, control_->exit, 2);
+      dispatch->addCase(b_.getInt8(CompletionKind::loop_break), resume);
+      dispatch->addCase(b_.getInt8(CompletionKind::loop_continue), resume);
+      b_.SetInsertPoint(resume);
+      b_.CreateStore(b_.getInt8(0), completion_.kind);
+      b_.CreateCondBr(b_.CreateICmpEQ(kind, b_.getInt8(CompletionKind::loop_continue)), test, done);
+      b_.SetInsertPoint(done);
+      return empty_scalar();
+    }
     case K::range_for: {
       if (expr.range_uses_selector) return emit_selector_loop(expr, fact);
       auto *first = emit_expression(*expr.children[0]);
@@ -7899,7 +7933,7 @@ class LLVMEmission {
     auto *current = load(cursor);
     auto *bits = b_.CreateIntCast(current, native_type(fact.operand_type), false);
     store_incoming(*fact.place, pack(bits, fact.operand_type));
-    iteration(*expr.children[expr.range_body_index()], true);
+    iteration(*expr.children[expr.loop_body_index()], true);
     if (reachable()) {
       auto *left = load(remaining);
       auto *within = b_.CreateSelect(inclusive, b_.CreateICmpULE(magnitude, left),
@@ -7912,7 +7946,7 @@ class LLVMEmission {
       b_.CreateBr(body);
     }
     b_.SetInsertPoint(empty);
-    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.range_body_index() + 1], true);
+    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1], true);
     if (reachable()) b_.CreateBr(done);
     b_.SetInsertPoint(done);
     if (fact.type == Type::never) { b_.CreateUnreachable(); return nullptr; }

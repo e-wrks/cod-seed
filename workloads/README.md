@@ -12,6 +12,8 @@ Run [the imported Rune result](level-2/rune-result/__main__.cod) with `--run` at
 
 Run `bash workloads/level-2/booter-cli/check.sh build/checked/bin/cod-booter` to check option parsing and hosted argument forwarding through the normal booter entry point.
 
+The [conditional loop control](level-2/booter-cli/conditional-loop/Control.cod) exercises short-circuit tests, local transfers, cleanup, generator feedback and a million iterations. The [text prefix check](level-2/booter-cli/seed-view/Prefix.cod) walks two Rune cursors. Translate each separately with `cod-seed --translate`, `--emit-llvm` and `--emit-c-provider`. Link each result and its generated provider with the [C observer](level-2/booter-cli/conditional-loop/observe.c) and `libcod-runtime.a`. Each prints `41` at either pointer width. [Conditional loops](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Iteration.md#conditional-loops)
+
 The [lexical-record reader workload](level-2/booter-cli/CheckViewSyntax.cod) checks owner order, component qualifiers, labelled returns, cursor bindings and receiver syntax at both owner widths. Run it with `cod-booter --run`. It prints `1` four times.
 
 Run `bash workloads/level-2/booter-cli/check-view-declarations.sh build/bin/cod-booter` to check nominal view declarations, labelled results, cursor field access and the named String iterator declaration.

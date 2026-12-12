@@ -457,7 +457,7 @@ struct OwnerRootView {
 
 struct Expression {
   enum class Kind { integer, real, boolean, name, symbol, unary, binary, call, value_call, perform, behave, effect,
-                    block, grouped, conditional, return_test, field, range_value, slice_value, range_for, index, null_ref,
+                    block, grouped, conditional, return_test, field, range_value, slice_value, range_for, while_loop, index, null_ref,
                     try_scope, handler, raise, return_value, deferred, make_region, touch, effect_group, transfer,
                     augmented_transfer, procedure_effect, predicate_assertion,
                     pointer_group, pointer, bare_ref_slot, init_reserved, rebind, region_binding, view_binding, labelled_result,
@@ -465,7 +465,7 @@ struct Expression {
                     here_body, named_argument, break_value, continue_value, typed_expression, membership, return_tail,
                     processor_composition, pipeline, here_binding, make_object, native_handle_binding, make_owned_handle, make_borrowed_handle,
                     exception_binding, make_exception, rethrow, case_expression, case_arm, string_literal,
-                    case_break, case_fallthrough, case_failure, empty_pack, array_literal, syntax_error };
+                    loop_break, loop_continue, case_break, case_fallthrough, case_failure, empty_pack, array_literal, syntax_error };
   enum class ExceptionPlacement { default_region, capacity, cause, catch_tip };
   enum class InitializerSyntax { single_or_empty, statements, comma_list };
   Kind kind;
@@ -501,8 +501,9 @@ struct Expression {
   std::optional<uint8_t> lexical_ptr_bits;
   bool trailing_here_body = false;
   bool range_uses_selector = false;
-  size_t range_body_index() const { return range_uses_selector ? 1 : 2; }
-  bool range_has_empty_arm() const { return children.size() > range_body_index() + 1; }
+  bool loop() const { return kind == Kind::range_for || kind == Kind::while_loop; }
+  size_t loop_body_index() const { return kind == Kind::while_loop || range_uses_selector ? 1 : 2; }
+  bool range_has_empty_arm() const { return kind == Kind::range_for && children.size() > loop_body_index() + 1; }
   bool case_resumes = false;
   bool direct_case_fallthrough = false;
   bool case_breaks = false;
@@ -831,7 +832,7 @@ inline bool intrinsic_name(std::string_view name) {
 
 inline bool expression_keyword(std::string_view name) {
   return name == "true" || name == "false" || name == "null" || name == "is" || name == "isa" || name == "not" ||
-         name == "for" || name == "case" || name == "var" || name == "effect" ||
+         name == "for" || name == "while" || name == "case" || name == "var" || name == "effect" ||
          name == "perform" || name == "behave" || name == "if" || name == "procedure" ||
          name == "function" || name == "func" || name == "proc" || name == "global" || name == "symbol" ||
          name == "try" || name == "catch" || name == "finally" || name == "throw" || name == "return" || name == "defer" ||
@@ -881,7 +882,7 @@ class Parser {
   std::vector<Expr> quoted_blocks_;
   std::vector<size_t> closing_delimiter_;
   struct ParseControls {
-    bool parsing_handoff = false;
+    bool parsing_transfer = false;
     bool parsing_case = false;
     bool labelled_yield = false;
   } controls_;
@@ -2163,9 +2164,9 @@ class Parser {
     supplied->receiving = std::make_shared<ReceivingHeader>(std::move(header));
     if (is("=>", 1) || (is("{", 1) && is("=>", 2)))
       fail(peek().at, "write the receiving header as '(...) => ' before the here body");
-    const bool previous = std::exchange(controls_.parsing_handoff, true);
+    const bool previous = std::exchange(controls_.parsing_transfer, true);
     auto body = block();
-    controls_.parsing_handoff = previous;
+    controls_.parsing_transfer = previous;
     if (!supplied->receiving->from_for) supplied->scoped = std::exchange(body->scoped, false);
     supplied->children.push_back(std::move(body));
     return finish(std::move(supplied));
@@ -2968,10 +2969,20 @@ class Parser {
     if (take("case")) return case_expression(token);
     if (controls_.parsing_case && is("fallthrough") && (is(";", 1) || is("}", 1)))
       return make(Expression::Kind::case_fallthrough, expect("fallthrough"));
-    if ((controls_.parsing_handoff || controls_.parsing_case) && (is("break") || is("continue"))) {
+    if ((controls_.parsing_transfer || controls_.parsing_case) && (is("break") || is("continue"))) {
       ++cursor_;
       auto expr = make(token.text == "break" ? Expression::Kind::break_value : Expression::Kind::continue_value, token);
       if (!is(";") && !is("}")) expr->children.push_back(expression());
+      return expr;
+    }
+    if (take("while")) {
+      auto expr = make(Expression::Kind::while_loop, token);
+      expr->children.push_back(conditional_predicate());
+      const bool previous = std::exchange(controls_.parsing_transfer, true);
+      auto body = block();
+      controls_.parsing_transfer = previous;
+      if (body->scoped) fail(body->at, "while requires a single-brace body");
+      expr->children.push_back(std::move(body));
       return expr;
     }
     if (take("for")) {
@@ -3552,12 +3563,13 @@ class Parser {
       if (!initializer && result->children.back()->kind == Expression::Kind::pointer_group && is("return"))
         continue;
       if (!initializer &&
-          (result->children.back()->ordinary_braced_if() || result->children.back()->braced_ref_group()) &&
+          (result->children.back()->kind == Expression::Kind::while_loop ||
+           result->children.back()->ordinary_braced_if() || result->children.back()->braced_ref_group()) &&
           starts_block_item()) continue;
       if (reports_.size() == reports_before_item || reports_.back().at.span.first != peek().at.span.first)
         record_fault({peek().at, "expected ';'"});
       if (is("return") || is("val") || is("ref") || is("ptr") || is("const") || is("assert") ||
-          is("if") || is("try") || is("throw") || is("defer") || is("for") || is("effect"))
+          is("if") || is("try") || is("throw") || is("defer") || is("for") || is("while") || is("effect"))
         continue;
       synchronize_operand(cursor_, SyntaxRole::block_item);
       take(";");
@@ -3738,13 +3750,13 @@ class Parser {
   static void validate_explicit_scopes(Expression &expr, ReturnContext returning,
                                        bool iteration = false, bool deferred = false,
                                        const Location *draining = nullptr, const ReceivingHeader *handoff = nullptr,
-                                       Expression *case_body = nullptr, Expression *arm_body = nullptr, bool attached_arm = false) {
+                                       Expression *control_body = nullptr, Expression *arm_body = nullptr, bool attached_arm = false) {
     using K = Expression::Kind;
     if ((expr.kind == K::block || expr.kind == K::here_body) && expr.scoped) {
       iteration = deferred = false;
       draining = nullptr;
       handoff = nullptr;
-      case_body = nullptr;
+      control_body = nullptr;
       if (!attached_arm) arm_body = nullptr;
       returning = ReturnContext::callable;
     }
@@ -3754,7 +3766,7 @@ class Parser {
       fail(expr.at, "a return pattern binding requires val, ref, ptr or a complete type annotation");
     if (expr.kind == K::here_body && !expr.scoped) {
       handoff = expr.receiving.get();
-      case_body = nullptr;
+      control_body = nullptr;
       arm_body = nullptr;
     }
     if (expr.kind == K::case_fallthrough) {
@@ -3764,10 +3776,13 @@ class Parser {
           !arm_body->children.empty() && arm_body->children.back().get() == &expr;
     }
     if (expr.kind == K::break_value || expr.kind == K::continue_value) {
-      if (case_body) {
+      if (control_body && control_body->kind == K::case_expression) {
         if (expr.kind == K::continue_value) fail(expr.at, "'continue' cannot cross a case body");
         expr.kind = K::case_break;
-        case_body->case_breaks = true;
+        control_body->case_breaks = true;
+      } else if (control_body) {
+        if (!expr.children.empty()) fail(expr.at, "while requires bare 'break' or 'continue'");
+        expr.kind = expr.kind == K::break_value ? K::loop_break : K::loop_continue;
       } else {
         if (!handoff) fail(expr.at, expr.kind == K::break_value ? "'break' requires an active case or single-brace here body"
                                                              : "'continue' requires an active single-brace here body");
@@ -3794,17 +3809,19 @@ class Parser {
     if (handoff && declaration)
       fail(expr.at, "a here-body variable declaration requires a nested explicit {{ ... }} scope");
     for (size_t i = 0; i < expr.children.size(); ++i) {
-      const bool loop_body = expr.kind == K::range_for && i >= expr.range_body_index();
+      const bool loop_body = expr.loop() && i >= expr.loop_body_index();
       const bool deferred_body = expr.kind == K::deferred && expr.children.front()->kind == K::block;
       const auto child_returning = deferred_body && returning != ReturnContext::module ? ReturnContext::deferred : returning;
       const bool case_item = expr.kind == K::case_expression && i != 0;
       const bool selected_arm = expr.kind == K::case_arm && i + 1 == expr.children.size();
       auto &child = *expr.children[i];
       const bool delayed_entry = expr.kind == K::deferred && (i != 0 || deferred_body);
+      auto *target = control_body;
+      if (delayed_entry || (loop_body && expr.kind == K::range_for)) target = nullptr;
+      else if (loop_body || case_item) target = &expr;
       validate_explicit_scopes(child, child_returning, loop_body || iteration, deferred_body || deferred,
           deferred_body ? &expr.at : draining, delayed_entry || loop_body || case_item ? nullptr : handoff,
-          delayed_entry || loop_body ? nullptr : case_item ? &expr : case_body,
-          delayed_entry || case_item ? nullptr : selected_arm ? &child : arm_body, selected_arm);
+          target, delayed_entry || case_item ? nullptr : selected_arm ? &child : arm_body, selected_arm);
       if (selected_arm) expr.case_resumes = child.case_resumes;
       if (case_item && child.case_resumes) expr.case_resumes = true;
     }
