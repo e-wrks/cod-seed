@@ -40,3 +40,11 @@ MissingSuccessor demands a cooperative call on the root itself. BadSuccessor
 first demands Handling alone, which can call Standard. Starting at
 HolidayParcel instead would call Peak, a procedure, from that same function.
 Both programs must be rejected.
+
+ChargeTotal checks and runs through the imported `rates()` function in
+Charges. Its three calls give 130 + 230 + 260 = 620. ChargeFailure uses
+the same caller with FailingCharges. Only the second call can reach Peak.
+The hosted caller catches its bounds failure and prints 41. Standalone
+checking currently rejects the import at 6:21 because the scalar signature
+cannot carry that possible bounds failure. Reversing the two calls in
+FailingCharges must preserve both observations.

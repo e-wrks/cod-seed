@@ -14,7 +14,7 @@ using "./../syntax/ParserStorage.cod" {
 };
 using "./../syntax/ParserStorage.cod" AstSlot { Vacant, Occupied };
 using "./../syntax/ParserStorage.cod" ExprPayload {
-    NameReference, BooleanLiteral, IntegerLiteral, Negation, Conjunction, Disjunction, Parenthesized,
+    NameReference, QualifiedTarget, BooleanLiteral, IntegerLiteral, Negation, Conjunction, Disjunction, Parenthesized,
     Transfer, ComparisonExpression, ArithmeticExpression, DiscardedExpression, FieldSelection, IndexSelection,
     Conditional, ReturningCondition, BlockSyntax, ScopeSyntax, BlockItem, ArgumentItem, ReturnVoid, ReturnValue, LocalBinding, TextLiteral,
     RangeHeader, RangeLoop, WhileLoop, AnnotatedBinding, Call, EmptyCall, NamedConstruction, BracedInitializer, ReserveStorage,
@@ -44,12 +44,12 @@ using "./../syntax/ParserStorage.cod" {
     LogicalSyntax { LogicalAnd, LogicalOr, LogicalNot },
     RhsEvaluation { ConditionalRhs }
 };
-using "./NameResolution.cod" { NameBindings, NameWork, enclosing_callable, callable_binding, named_member_binding, formal_binding, builtin_u8, builtin_u64, builtin_void, c_operation, record_initializer_label };
+using "./NameResolution.cod" { NameBindings, NameWork, qualified_header, enclosing_callable, callable_binding, named_member_binding, formal_binding, builtin_u8, builtin_u64, builtin_void, c_operation, record_initializer_label };
 using "./NameResolution.cod" static_array_literal_binding;
 using "./NameResolution.cod" inspect_checked_invocation;
 using "./NativeDeclarations.cod" {
-    SuppliedViews, forwarded_predicate_call,
-    SuppliedView { ReadonlyTextPredicate, ReadonlyTextPredicateBody, CheckedReadonlyReader, CheckedProductWriter,
+    SuppliedViews, QualifiedContexts, forwarded_predicate_call,
+    SuppliedView { QualifiedBody, ReadonlyTextPredicate, ReadonlyTextPredicateBody, CheckedReadonlyReader, CheckedProductWriter,
         CheckedAggregateWriter, CheckedScalarPredicate, CheckedScalarFunction, CheckedParserWriter, CheckedWorkspaceWriter,
         CheckedWorkspaceWriterCall, CheckedArrayInspector, CheckedArrayProcedure, PreparedArrayProcedure, PreparedArrayConstruction,
         EmptySumArrayFill, PreparedGenericConstruction, BoundGenericCall, PreparedSynchronousHere, CheckedTextWriterMethod,
@@ -754,6 +754,9 @@ func checked_function_operation(nodes:const ExprNodes in N, names:const NameBind
     return case nodes[at:AstRow] of {
         Occupied { val syntax <- node, } -> case syntax.payload of {
             NameReference -> true;
+            # The checked name has no operation of its own. Its invocation
+            # still contributes every entered edge below.
+            QualifiedTarget -> names[at].kind == callable_binding() && names[at].declaration < names.size;
             BooleanLiteral -> true;
             IntegerLiteral -> true;
             TextLiteral -> true;
@@ -841,8 +844,6 @@ func checked_function_operation(nodes:const ExprNodes in N, names:const NameBind
     }
 }
 
-# Collect local effects and reverse edges over the checked operations. Each
-# call site belongs to only one callee's list of possible entered calls.
 # Read the previously published completion of an exact, ordinarily bound
 # object call. A signature with no throws clause supplies no such proof.
 func completed_object_call(interfaces:const ModuleInterfaces in I, published:UInt64,
@@ -861,8 +862,35 @@ func completed_object_call(interfaces:const ModuleInterfaces in I, published:UIn
     }
 }
 
+# A single cooperative site can enter different bodies. Add alternatives
+# together, immediately after the representative, so the list head suffices
+# to coalesce repeat edges from this caller. An unchecked successor still
+# contributes UnavailableBody through the same reverse edge.
+func add_cooperative_edges(views:const SuppliedViews in V, contexts:const QualifiedContexts in V,
+    calls:FunctionCallGraph in P, used:UInt64, header:UInt64, caller:UInt64, target:UInt64) -> void
+    where {const owner V, owner P} {
+    if (header >= used) return;
+    val context <- case views[header] of {
+        QualifiedBody { val site <-, val latest <-, } -> if (site == target) { latest } else { no_node() };
+        _ -> no_node()
+    };
+    val callee <- no_node();
+    val first <- no_node();
+    while (context != no_node()) {
+        callee <- contexts[context].successor;
+        first <- calls[callee].first_caller;
+        if (first == no_node() || calls[first].caller != caller) {
+            calls[used + context].caller <- caller;
+            calls[used + context].next_caller <- first;
+            (calls[callee].first_caller <- used + context):void
+        };
+        (context <- contexts[context].previous):void
+    }
+}
+
 func collect_function_operations(nodes:const ExprNodes in N, names:const NameBindings in B,
     work:const NameWork in W, views:const SuppliedViews in V, facts:const OperandFacts in F,
+    contexts:const QualifiedContexts in V, context_count:UInt64,
     demand:const DeclarationDemands in D, sites:const CompletionSites in X, cases:const ConstructorCaseFacts in C,
     text:const ScopedTextOutcomes in T, interfaces:const ModuleInterfaces in I, published:UInt64, calls:FunctionCallGraph in P, local:FunctionEffectRows in E, used:UInt64, revision:UInt64) -> void
     where {const owner N, const owner B, const owner W, const owner V, const owner F,
@@ -1023,7 +1051,11 @@ func collect_function_operations(nodes:const ExprNodes in N, names:const NameBin
                 if (callee != no_node() && entered) {
                     calls[at].caller <- definition;
                     calls[at].next_caller <- calls[callee].first_caller;
-                    (calls[callee].first_caller <- at):void
+                    calls[callee].first_caller <- at;
+                    if (context_count != 0:UInt64 && ordinary && call.arguments == no_node()) {
+                        add_cooperative_edges(views, contexts, calls, used,
+                            qualified_header(nodes, revision, used, definition), definition, call.callee)
+                    }
                 }
             }
         }
@@ -1074,8 +1106,8 @@ func propagate_function_effect(calls:const FunctionCallGraph in P, local:const F
     };
     val edge <- no_node();
     val caller <- no_node();
-    # Each step takes a stack entry or visits a call site.
-    for (step in 0:UInt64 .. used + used) {
+    # Exhaust the stack even when a single site supplied multiple edges.
+    while (true) {
         if (edge == no_node()) {
             case pop_back(stack) of {
                 (null) -> { return; };
@@ -1107,17 +1139,18 @@ func has_closed_function_candidate(views:const SuppliedViews in V, demand:const 
 
 func complete_function_effects(nodes:const ExprNodes in N, names:const NameBindings in B,
     work:const NameWork in W, views:const SuppliedViews in V, facts:const OperandFacts in F,
+    contexts:const QualifiedContexts in V, context_count:UInt64,
     demand:const DeclarationDemands in D, sites:const CompletionSites in X, cases:const ConstructorCaseFacts in C,
     text:const ScopedTextOutcomes in T, interfaces:const ModuleInterfaces in I, published:UInt64,
     outcomes:FunctionEffectRows in E, used:UInt64, revision:UInt64)
     -> void where {const owner N, const owner B, const owner W, const owner V, const owner F,
         const owner D, const owner X, const owner C, const owner T, const owner I, owner E} {
-    ref calls = make FunctionCallGraph(used, make FunctionCallNode {
+    ref calls = make FunctionCallGraph(used + context_count, make FunctionCallNode {
         header <- no_node(); first_caller <- no_node(); caller <- no_node(); next_caller <- no_node()
     });
     ref local = make FunctionEffectRows(used, make FunctionEffects { available <- false; bounds <- false; numeric <- false; allocates <- false;
         text_storage <- false; text_allocation <- false; invalid_slice <- false; open_scoped_exit <- false });
-    collect_function_operations(nodes, names, work, views, facts, demand, sites, cases, text, interfaces, published, calls, local, used, revision);
+    collect_function_operations(nodes, names, work, views, facts, contexts, context_count, demand, sites, cases, text, interfaces, published, calls, local, used, revision);
     propagate_function_effect(calls, local, outcomes, used, UnavailableBody:FunctionEffect);
     propagate_function_effect(calls, local, outcomes, used, EscapingBounds:FunctionEffect);
     propagate_function_effect(calls, local, outcomes, used, FatalArithmetic:FunctionEffect);
@@ -1144,15 +1177,16 @@ func publish_scoped_exit(outcome:const FunctionEffects in E, exits:ScopedRoutine
 # interface uses their bound operations, without initiating source demand.
 export func complete_object_scoped_exits(nodes:const ExprNodes in N, names:const NameBindings in B,
     work:const NameWork in W, views:const SuppliedViews in V, facts:const OperandFacts in F,
+    contexts:const QualifiedContexts in V, context_count:UInt64,
     executable:const DeclarationDemands in D, sites:const CompletionSites in X, cases:const ConstructorCaseFacts in C,
     text:const ScopedTextOutcomes in T, interfaces:const ModuleInterfaces in I, published:UInt64,
     exits:ScopedRoutineExits in R, used:UInt64, revision:UInt64)
     -> void where {const owner N, const owner B, const owner W, const owner V, const owner F,
         const owner D, const owner X, const owner C, const owner T, const owner I, owner R} {
-    if (used > 9223372036854775807:UInt64) return;
+    if (context_count > no_node() - used || used > 9223372036854775807:UInt64) return;
     ref outcomes = make FunctionEffectRows(used, make FunctionEffects { available <- true; bounds <- false; numeric <- false;
         allocates <- false; text_storage <- false; text_allocation <- false; invalid_slice <- false; open_scoped_exit <- false });
-    complete_function_effects(nodes, names, work, views, facts, executable, sites, cases, text, interfaces, published, outcomes, used, revision);
+    complete_function_effects(nodes, names, work, views, facts, contexts, context_count, executable, sites, cases, text, interfaces, published, outcomes, used, revision);
     for (at in 0:UInt64 .. used) {
         if (outcomes[at].available && (is_function(nodes, at) ||
             facts[at].kind == void_result() || facts[at].kind == scalar_bool())) {
@@ -1193,16 +1227,17 @@ export func publish_object_call_exits(nodes:const ExprNodes in N, names:const Na
 
 export func finish_closed_source_functions(nodes:const ExprNodes in N, names:const NameBindings in B,
     work:const NameWork in W, views:SuppliedViews in V, facts:const OperandFacts in F,
+    contexts:const QualifiedContexts in V, context_count:UInt64,
     demand:const DeclarationDemands in D, sites:const CompletionSites in X, cases:const ConstructorCaseFacts in C,
     text:const ScopedTextOutcomes in T, interfaces:const ModuleInterfaces in I,
     routine_exits:ScopedRoutineExits in R, routines:ScopedRoutineContracts in P, used:UInt64, revision:UInt64) -> void
     where {const owner N, const owner B, const owner W, owner V, const owner F, const owner D, const owner X,
         const owner C, const owner T, const owner I, owner R, owner P} {
-    if (used > 9223372036854775807:UInt64 ||
+    if (context_count > no_node() - used || used > 9223372036854775807:UInt64 ||
         (routines.size == 0:UInt64 && !has_closed_function_candidate(views, demand, used))) return;
     ref outcomes = make FunctionEffectRows(used, make FunctionEffects { available <- true; bounds <- false; numeric <- false; allocates <- false;
         text_storage <- false; text_allocation <- false; invalid_slice <- false; open_scoped_exit <- false });
-    complete_function_effects(nodes, names, work, views, facts, demand, sites, cases, text, interfaces, 0:UInt64, outcomes, used, revision);
+    complete_function_effects(nodes, names, work, views, facts, contexts, context_count, demand, sites, cases, text, interfaces, 0:UInt64, outcomes, used, revision);
     val available <- false;
     val nonallocating <- false;
     for (at in 0:UInt64 .. used) {
