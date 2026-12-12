@@ -1,0 +1,181 @@
+using "pcl" {
+    CustomMessage, Diagnostic, DiagnosticBundle, Expectation, ParseOutcome, ParseRun, ParseSession, SourceBytes, SourceLines, UnexpectedKind,
+    attempt, custom_failure, expected_failure, finish_diagnostics, fresh_run, match_chunk, ordered_choice,
+    read_bounded_decimal, recover_line, render_diagnostic, visit_diagnostics, with_recovery,
+};
+using "pcl/Diagnostics.cod" { diagnostic_scratch, merge_choice_failure, snapshot_failure };
+using "std:text-storage" { utf8_byte, utf8_size };
+using "string" StringBuilder;
+using "./ManifestTokens.cod" ByteSpan;
+using "./Route.cod" { Route, RouteRule, parse_route };
+
+region PolicyResult { ref route:Route }
+
+proc read_limit(ref run:ParseSession in P, source:const SourceBytes in S, issue:Diagnostic in P, batch:bool)
+    -> UInt64 where {owner P, const owner S} {
+    ref count = make UInt64 { 0:UInt64 };
+    if (batch) {
+        read_bounded_decimal(run, source, issue, count, 65535:UInt64,
+            "payload length", "batch payload exceeds 65535 bytes"):void
+    } else {
+        read_bounded_decimal(run, source, issue, count, 1048576:UInt64,
+            "payload length", "stream payload exceeds 1048576 bytes"):void
+    };
+    return count
+}
+
+proc choose_limit(ref run:ParseSession in P, source:const SourceBytes in S, issue:Diagnostic in P,
+    batch_first:bool, rewind_right:bool, same_limit:bool) -> UInt64 where {owner P, const owner S} {
+    val batch_second <- if (same_limit) { batch_first } else { !batch_first };
+    val count <- 0:UInt64;
+    ordered_choice(
+        () => {{ attempt(() => {{ (count <- read_limit(run, source, issue, batch_first)):void }}, run) }},
+        () => {{
+            if (rewind_right) {
+                attempt(() => {{ (count <- read_limit(run, source, issue, batch_second)):void }}, run)
+            } else { (count <- read_limit(run, source, issue, batch_second)):void }
+        }},
+        run, issue
+    );
+    return count
+}
+
+func bytes_equal(ref actual:const SourceBytes in P, expected:const String in T)
+    -> bool where {const owner P, const owner T} {
+    if (actual.size != utf8_size(expected)) return false;
+    for (at in 0:UInt64 .. actual.size) {
+        if (actual[at] != utf8_byte(expected, at)) return false
+    };
+    return true
+}
+
+# Return the set of recognized messages and detect duplicates or extra items.
+func policy_messages(issue:const Diagnostic in P) -> UInt64 where {const owner P} {
+    if (issue.unexpected != (NoUnexpected:UnexpectedKind) || issue.unexpected_past != issue.offset ||
+        (case issue.expected of { null -> false; _ -> true })) return 0:UInt64;
+    ptr current:const CustomMessage in P = issue.custom;
+    val found <- 0:UInt64;
+    val bit <- 0:UInt64;
+    for (step in 0:UInt64 .. 2:UInt64) {
+        case current of {
+            null -> { return found };
+            ref item:const CustomMessage in P -> {
+                bit <- if (bytes_equal(item.bytes, "batch payload exceeds 65535 bytes")) { 1:UInt64 }
+                    else { if (bytes_equal(item.bytes, "stream payload exceeds 1048576 bytes")) { 2:UInt64 } else { 0:UInt64 } };
+                if (bit == 0:UInt64 || bit == found) return 0:UInt64;
+                found <- found + bit;
+                (current = item.next):void
+            }
+        }
+    };
+    return case current of { null -> found; _ -> 0:UInt64 }
+}
+
+proc check_choice(source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64,
+    batch_first:bool, rewind_right:bool, same_limit:bool) -> bool where {const owner S} {
+    own region run:ParseRun <- fresh_run(width);
+    if (!match_chunk(run.session, source, "frame bulk [")) return false;
+    val count <- choose_limit(run.session, source, run.issue, batch_first, rewind_right, same_limit);
+    val outcome <- if (rewind_right) { EmptyFailure:ParseOutcome } else { ConsumedFailure:ParseOutcome };
+    val cursor <- if (rewind_right) { 12:UInt64 } else { 19:UInt64 };
+    val messages <- if (same_limit) { 1:UInt64 } else { 3:UInt64 };
+    if (count != 0:UInt64 || run.session.outcome != outcome || run.session.state.offset != cursor ||
+        run.issue.offset != 19:UInt64 || policy_messages(run.issue) != messages) return false;
+    if (same_limit) return true;
+    ref output = make StringBuilder();
+    if (!render_diagnostic(output, run.issue, source, lines)) return false;
+    const ref text = make String(output);
+    const ref expected = "1:20: error\n  frame bulk [1048577]:ignored\n  batch payload exceeds 65535 bytes\n  stream payload exceeds 1048576 bytes\n";
+    val size <- utf8_size(expected);
+    if (utf8_size(text) != size) return false;
+    for (index in 0:UInt64 .. size) {
+        if (utf8_byte(text, index) != utf8_byte(expected, index)) return false
+    };
+    return true
+}
+
+proc check_snapshots(source:const SourceBytes in S, width:UInt64) -> bool where {const owner S} {
+    own region run:ParseRun <- fresh_run(width);
+    const ref selected = run.issue;
+    const ref left = diagnostic_scratch(selected);
+    custom_failure(left, 19:UInt64, "batch payload exceeds 65535 bytes");
+    custom_failure(selected, 19:UInt64, "stream payload exceeds 1048576 bytes");
+    const ref first = snapshot_failure(left);
+    const ref second = snapshot_failure(selected);
+    merge_choice_failure(selected, left, 12:UInt64, false);
+    if (policy_messages(selected) != 3:UInt64 || policy_messages(first) != 1:UInt64 ||
+        policy_messages(second) != 2:UInt64) return false;
+    const ref joined = snapshot_failure(selected);
+    custom_failure(selected, 19:UInt64, "batch payload exceeds 65535 bytes");
+    merge_choice_failure(selected, joined, 12:UInt64, false);
+    if (policy_messages(selected) != 3:UInt64 || policy_messages(joined) != 3:UInt64) return false;
+    expected_failure(selected, source, 19:UInt64, 1:UInt64, Token:Expectation, "!");
+    merge_choice_failure(selected, left, 12:UInt64, false);
+    if (policy_messages(selected) != 1:UInt64) return false;
+    custom_failure(left, 18:UInt64, "stream payload exceeds 1048576 bytes");
+    merge_choice_failure(selected, left, 12:UInt64, false);
+    if (selected.offset != 19:UInt64 || policy_messages(selected) != 1:UInt64) return false;
+    custom_failure(left, 20:UInt64, "stream payload exceeds 1048576 bytes");
+    merge_choice_failure(selected, left, 12:UInt64, false);
+    return selected.offset == 20:UInt64 && policy_messages(selected) == 2:UInt64
+}
+
+proc accepts_stream(width:UInt64) -> bool {
+    ref source = make SourceBytes(5:UInt64, 0:UInt8);
+    for (index in 0:UInt64 .. source.size) { (source[index] <- utf8_byte("65536", index)):void };
+    own region run:ParseRun <- fresh_run(width);
+    val count <- choose_limit(run.session, source, run.issue, true, false, false);
+    return count == 65536:UInt64 && run.session.outcome == (ConsumedSuccess:ParseOutcome) && run.session.state.offset == 5:UInt64 &&
+        finish_diagnostics(run.session, run.issue).size == 0:UInt64
+}
+
+proc one_policy_report(ref bundle:const DiagnosticBundle in P) -> bool where {const owner P} {
+    if (bundle.size != 1:UInt64) return false;
+    val visited <- 0:UInt64;
+    val correct <- false;
+    visit_diagnostics((saved) => {{
+        correct <- saved.offset == 19:UInt64 && policy_messages(saved) == 3:UInt64;
+        (visited <- visited + 1:UInt64):void
+    }}, bundle);
+    return visited == 1:UInt64 && correct
+}
+
+proc recover_route(source:const SourceBytes in S, lines:const SourceLines in S, route:Route in N,
+    width:UInt64) -> bool where {const owner S, const owner N} {
+    own region scratch:ParseRun <- fresh_run(width);
+    const ref run = scratch.session;
+    const ref issue = scratch.issue;
+    if (!match_chunk(run, source, "frame bulk [")) return false;
+    with_recovery(
+        () => {{ choose_limit(run, source, issue, true, false, false):void }},
+        () => {{ recover_line(run, source, lines, issue) }},
+        run, issue
+    );
+    if (run.state.offset != 29:UInt64 || run.state.registered != 1:UInt64) return false;
+    const ref rule = make RouteRule { arrow <- 45:UInt8 };
+    parse_route(rule, source, run, issue, route);
+    if (run.outcome != (ConsumedSuccess:ParseOutcome) || run.state.offset != source.size) return false;
+    custom_failure(issue, 0:UInt64, "working header reused");
+    const ref bundle = finish_diagnostics(run, issue);
+    return one_policy_report(bundle)
+}
+
+export proc check_payload_policies(source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64)
+    -> bool where {const owner S} {
+    if (!check_choice(source, lines, width, true, false, false) ||
+        !check_choice(source, lines, width, false, false, false) ||
+        !check_choice(source, lines, width, true, true, false) ||
+        !check_choice(source, lines, width, false, true, false) ||
+        !check_choice(source, lines, width, true, true, true) ||
+        !check_snapshots(source, width) || !accepts_stream(width)) return false;
+    own region result:PolicyResult <- make region(width -> ptr_bits) {
+        route = make Route {
+            declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            target <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        }
+    };
+    return recover_route(source, lines, result.route, width) && result.route.declaration.first == 29:UInt64 &&
+        result.route.declaration.past == 47:UInt64 && result.route.target.first == 43:UInt64 &&
+        result.route.target.past == 47:UInt64
+}

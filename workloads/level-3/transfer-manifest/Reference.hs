@@ -174,6 +174,31 @@ failedRecovery = do
     result <- observing $ withRecovery (const (Accepted <$> (getOffset >>= route))) declaration
     pure (either Recovered id result)
 
+choosePayloadLimit :: Bool -> Bool -> Bool -> Parser Integer
+choosePayloadLimit batchFirst rewindRight sameLimit = try (bounded batchFirst) <|> right
+  where
+    second = bounded (if sameLimit then batchFirst else not batchFirst)
+    right = if rewindRight then try second else second
+    bounded batch = do
+        digits <- takeWhile1P (Just "payload length") (ascii digit)
+        let value = read (Bytes.unpack digits) :: Integer
+            (maximumValue, message) = if batch
+                then (65535, "batch payload exceeds 65535 bytes")
+                else (1048576, "stream payload exceeds 1048576 bytes")
+        if value <= maximumValue then pure value else fail message
+
+recoverPayloadPolicies :: Bool -> Bool -> Bool -> Parser (Int, [Entry])
+recoverPayloadPolicies batchFirst rewindRight sameLimit = do
+    void (string (Bytes.pack "frame bulk ["))
+    cursor <- withRecovery recover (choosePayloadLimit batchFirst rewindRight sameLimit *> getOffset)
+    rest <- manifest registerAndRecover
+    pure (cursor, rest)
+  where
+    recover issue = do
+        cursor <- getOffset
+        void (registerAndRecover issue)
+        pure cursor
+
 diagnosticItem :: ErrorItem Word8 -> String
 diagnosticItem EndOfInput = "end of input"
 diagnosticItem (Label name) = NonEmpty.toList name
@@ -191,6 +216,13 @@ main = do
     arguments <- getArgs
     case arguments of
         ["--bundle", path] -> compareBundle path
+        ["--payload-policies", path] -> do
+            input <- Bytes.readFile path
+            mapM_ (comparePayloadPolicies path input)
+                [(True, False, False), (False, False, False), (True, True, False), (False, True, False), (True, True, True)]
+            case runParser (choosePayloadLimit True False False <* eof) "<stream length>" (Bytes.pack "65536") of
+                Left problem -> die (errorBundlePretty problem)
+                Right value -> putStrLn ("accepted length " ++ show value)
         ["--nested", path] -> do
             input <- Bytes.readFile path
             case runParser (collectReport (nestedManifest input)) path input of
@@ -237,3 +269,11 @@ main = do
                 putStrLn ("restored " ++ show restored)
                 putStrLn (describeEntry preview)
                 putStrLn (describeEntry first)
+
+    comparePayloadPolicies path input (batchFirst, rewindRight, sameLimit) =
+        case runParser (collectReport (recoverPayloadPolicies batchFirst rewindRight sameLimit)) path input of
+            Left problem -> die (errorBundlePretty problem)
+            Right ((cursor, rest), errors) -> do
+                putStrLn ("failure cursor " ++ show cursor)
+                mapM_ (putStrLn . describeEntry . Recovered) errors
+                mapM_ (putStrLn . describeEntry) rest

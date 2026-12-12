@@ -12,7 +12,10 @@ export data ExpectedItem {
 
 export enum UnexpectedKind:UInt8 { NoUnexpected, UnexpectedBytes, UnexpectedEnd }
 
-export data CustomMessage { const ref bytes:const SourceBytes }
+export data CustomMessage {
+    const ref bytes:const SourceBytes,
+    ptr next:const CustomMessage,
+}
 
 export data Diagnostic {
     offset:UInt64,
@@ -94,18 +97,33 @@ export func expect_token_span(ref diagnostic:Diagnostic in P, ref source:const S
     prepend_item(diagnostic, Token:Expectation, bytes)
 }
 
-func same_item(left:const ExpectedItem in P, right:const ExpectedItem in P)
-    -> bool where {const owner P} {
-    if (left.kind != right.kind || left.bytes.size != right.bytes.size) return false;
-    for (index in 0:UInt64 .. left.bytes.size) {
-        if (left.bytes[index] != right.bytes[index]) return false
+enum ByteOrder:UInt8 { Before, Equal, After }
+
+func compare_bytes(left:const SourceBytes in P, right:const SourceBytes in P)
+    -> ByteOrder where {const owner P} {
+    val left_size <- left.size;
+    val right_size <- right.size;
+    val shared <- if (left_size < right_size) { left_size } else { right_size };
+    val a <- 0:UInt8;
+    val b <- 0:UInt8;
+    for (index in 0:UInt64 .. shared) {
+        a <- left[index];
+        b <- right[index];
+        if (a != b) { return if (a < b) { Before:ByteOrder } else { After:ByteOrder } }
     };
-    return true
+    if (left_size < right_size) return Before:ByteOrder;
+    if (left_size > right_size) return After:ByteOrder;
+    return Equal:ByteOrder
+}
+
+func same_bytes(left:const SourceBytes in P, right:const SourceBytes in P)
+    -> bool where {const owner P} {
+    return left.size == right.size && compare_bytes(left, right) == (Equal:ByteOrder)
 }
 
 func contains(ref current:const ExpectedItem in P, ref item:const ExpectedItem in P)
     -> bool where {const owner P} {
-    if (same_item(current, item)) return true;
+    if (current.kind == item.kind && same_bytes(current.bytes, item.bytes)) return true;
     case current.next of {
         null -> { return false };
         ref next:const ExpectedItem in P -> {
@@ -164,6 +182,44 @@ func is_custom(ref diagnostic:const Diagnostic in P) -> bool where {const owner 
     return case diagnostic.custom of { null -> false; _ -> true }
 }
 
+func contains_message(ref current:const CustomMessage in P, ref bytes:const SourceBytes in P)
+    -> bool where {const owner P} {
+    if (same_bytes(current.bytes, bytes)) return true;
+    return case current.next of {
+        null -> false;
+        ref next:const CustomMessage in P -> contains_message(next, bytes)
+    }
+}
+
+func include_message(ref head:const CustomMessage in P, ref bytes:const SourceBytes in P)
+    -> ref const CustomMessage in P where {owner P} {
+    if (contains_message(head, bytes)) return head;
+    const ref entry = make CustomMessage in P { bytes = bytes; next = head };
+    return entry
+}
+
+func union_messages(ref head:const CustomMessage in P, ref message:const CustomMessage in P)
+    -> ref const CustomMessage in P where {owner P} {
+    const ref merged = include_message(head, message.bytes);
+    case message.next of {
+        null -> { return merged };
+        ref next:const CustomMessage in P -> { return union_messages(merged, next) }
+    }
+}
+
+func merge_custom_messages(ref selected:Diagnostic in P, ref left:const Diagnostic in P)
+    -> void where {owner P} {
+    case selected.custom of {
+        null -> {};
+        ref head:const CustomMessage in P -> {
+            case left.custom of {
+                null -> {};
+                ref messages:const CustomMessage in P -> { (selected.custom = union_messages(head, messages)):void }
+            }
+        }
+    }
+}
+
 # Empty failures at the entry take precedence over later trivial
 # failures for the pinned choice contract.
 export func merge_choice_failure(ref selected:Diagnostic in P, ref left:const Diagnostic in P,
@@ -181,7 +237,11 @@ export func merge_choice_failure(ref selected:Diagnostic in P, ref left:const Di
         copy_failure(selected, left);
         return
     };
-    if (left.offset < selected.offset || selected_custom) return;
+    if (left.offset < selected.offset) return;
+    if (selected_custom) {
+        if (left_custom) { merge_custom_messages(selected, left) };
+        return
+    };
     if (left_custom) {
         copy_failure(selected, left);
         return
@@ -226,7 +286,7 @@ export func custom_failure(ref diagnostic:Diagnostic in P, offset:UInt64, messag
     -> void where {owner P, const owner T} {
     ref bytes = make SourceBytes(utf8_size(message), 0:UInt8) in P;
     copy_spelling(bytes, message);
-    const ref text = make CustomMessage in P { bytes = bytes };
+    const ref text = make CustomMessage in P { bytes = bytes; next = null };
     (diagnostic.custom = text):void;
     (diagnostic.expected = null):void;
     diagnostic.offset <- offset;
@@ -296,13 +356,7 @@ func item_rank(kind:Expectation) -> UInt64 {
 func item_before(ref left:const ExpectedItem in P, ref right:const ExpectedItem in P)
     -> bool where {const owner P} {
     if (left.kind != right.kind) return item_rank(left.kind) < item_rank(right.kind);
-    val left_size <- left.bytes.size;
-    val right_size <- right.bytes.size;
-    val shared <- if (left_size < right_size) { left_size } else { right_size };
-    for (index in 0:UInt64 .. shared) {
-        if (left.bytes[index] != right.bytes[index]) return left.bytes[index] < right.bytes[index]
-    };
-    return left_size < right_size
+    return compare_bytes(left.bytes, right.bytes) == (Before:ByteOrder)
 }
 
 func expected_count(ref issue:const Diagnostic in P) -> UInt64 where {const owner P} {
@@ -367,6 +421,57 @@ func render_expected(out:StringBuilder in O, ref issue:const Diagnostic in P) ->
     if (count != 0:UInt64) { append(out, "\n") }
 }
 
+func message_count(ref head:const CustomMessage in P) -> UInt64 where {const owner P} {
+    ptr current:const CustomMessage in P = head;
+    for (count in 0:UInt64 .. 18446744073709551615:UInt64) {
+        case current of {
+            null -> { return count };
+            ref item:const CustomMessage in P -> { (current = item.next):void }
+        }
+    };
+    return 18446744073709551615:UInt64
+}
+
+func render_custom(out:StringBuilder in O, ref head:const CustomMessage in P) -> void
+    where {owner O, const owner P} {
+    val count <- message_count(head);
+    ptr previous:const CustomMessage in P = null;
+    ptr selected:const CustomMessage in P = null;
+    ptr cursor:const CustomMessage in P = null;
+    for (ordinal in 0:UInt64 .. count) {
+        selected = null;
+        cursor = head;
+        for (index in 0:UInt64 .. count) {
+            case cursor of {
+                null -> {};
+                ref item:const CustomMessage in P -> {
+                    if (case previous of {
+                        null -> true;
+                        ref last:const CustomMessage in P -> compare_bytes(last.bytes, item.bytes) == (Before:ByteOrder)
+                    }) {
+                        case selected of {
+                            null -> { (selected = item):void };
+                            ref best:const CustomMessage in P -> {
+                                if (compare_bytes(item.bytes, best.bytes) == (Before:ByteOrder)) { (selected = item):void }
+                            }
+                        }
+                    };
+                    (cursor = item.next):void
+                }
+            }
+        };
+        case selected of {
+            null -> { return };
+            ref item:const CustomMessage in P -> {
+                append(out, "  ");
+                append_visible_bytes(out, item.bytes, 0:UInt64, item.bytes.size);
+                append(out, "\n");
+                (previous = item):void
+            }
+        }
+    }
+}
+
 export func render_diagnostic(out:StringBuilder in O, ref issue:const Diagnostic in P,
     ref source:const SourceBytes in S, ref lines:const SourceLines in S) -> bool
     where {owner O, const owner P, const owner S} {
@@ -384,9 +489,7 @@ export func render_diagnostic(out:StringBuilder in O, ref issue:const Diagnostic
     case issue.custom of {
         null -> {};
         ref message:const CustomMessage in P -> {
-            append(out, "  ");
-            append_visible_bytes(out, message.bytes, 0:UInt64, message.bytes.size);
-            append(out, "\n");
+            render_custom(out, message);
             return true
         }
     };
