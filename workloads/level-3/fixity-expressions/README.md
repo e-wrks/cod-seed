@@ -73,7 +73,7 @@ The returned cost rule holds separate readonly references to the identifier and 
 
 The reference uses Megaparsec's `Lexer.space` for horizontal space and line comments. The CoD grammar supplies a space/tab predicate and `#` to the shared `pcl` trivia scan. The call span is `[13,22)` before its comment. A comment after a comma leaves LF at byte 90 with only `term` expected. Recovery reaches the declaration at `[91,111)`, whose comment reaches EOF. A comment-only line still requires `cost` at LF 14 and recovery reaches `[15,33)`. [Trivia input](trivia.cost) · [Comment-only input](comment-only.cost)
 
-The CoD source parser uses `pcl.repeat_to_end` for the sequence of declarations. Its item runs the declaration and its LF recovery and records the expected observer results. The indexed line table serves recovery. The driver creates the session with `fresh_run` and observes the grammar exit and ordered diagnostics through `run_in`. [CoD source parser](IndexedCosts.cod) · [Megaparsec source parser](Reference.hs#L166-L169)
+The CoD source parser uses `pcl.repeat_to_end` for the sequence of declarations. Its item runs the declaration and its LF recovery. The indexed line table serves recovery. The driver creates the session with `fresh_run`. For `recover.cost` it visits the ordered report returned by `pcl.finish_diagnostics` directly. The other cases use the completion observer from `run_in`. [CoD source parser](IndexedCosts.cod) · [Megaparsec source parser](Reference.hs#L166-L169)
 
 Use the [transfer manifest source-driver setup](../transfer-manifest/README.md) through `chmod +x "$stage/link"` to prepare the archive and linker wrapper. Run the checked booter with that same stage.
 
