@@ -588,6 +588,7 @@ class BodyExtraction {
   struct StaticArrayInputs {
     std::optional<Type> head;
     std::vector<std::variant<Type, CallNumeral>> elements;
+    std::shared_ptr<const std::vector<std::uint32_t>> rune_elements;
   };
   struct OperandMethodFamily {
     const CheckedFamily *family;
@@ -6957,6 +6958,7 @@ class BodyExtraction {
       if (const auto builtin = builtin_numeric_type(head.text)) return *builtin;
       if (head.text == "String") return Type::string;
       if (head.text == "CString") return Type::c_string;
+      if (head.text == "Rune") return Type::rune;
       if (head.text == "bool") return Type::boolean;
       if (auto type = specialized_annotation({Type::named, head.text})) return type;
       if (const auto found = names().types.find(head.text); found != names().types.end()) return found->second;
@@ -7022,8 +7024,23 @@ class BodyExtraction {
     }
 
     StaticArrayInputs prepare_static_array(const Expression &expr, std::optional<Type> head) {
-      StaticArrayInputs input{std::move(head), {}};
+      StaticArrayInputs input{std::move(head), {}, {}};
       const auto elements = std::span(expr.children).subspan(input.head ? 1 : 0);
+      if (input.head == Type::rune && elements.size() == 1 && elements.front()->kind == Kind::string_literal &&
+          !elements.front()->multiline_text && !elements.front()->spread) {
+        const auto &literal = *elements.front();
+        auto runes = std::make_shared<std::vector<std::uint32_t>>();
+        const auto *bytes = reinterpret_cast<const std::uint8_t *>(literal.text.data());
+        for (size_t i = 0; i < literal.text.size();) {
+          std::uint32_t scalar = 0;
+          const auto width = cod_utf8_decode(bytes + i, literal.text.size() - i, &scalar);
+          expect(width != 0, literal.at, "invalid UTF-8 in Rune array literal");
+          runes->push_back(scalar);
+          i += width;
+        }
+        input.rune_elements = std::move(runes);
+        return input;
+      }
       input.elements.reserve(elements.size());
       for (const auto &source : elements) {
         expect(!source->spread, source->at, "array literal does not expand a runtime array");
@@ -7071,7 +7088,7 @@ class BodyExtraction {
       }
       if (!scalar_type(*element) && !text_type(*element))
         implementation_gap(expr.at, "array literal element '" + type_name(*element) + "'");
-      for (size_t i = 0; i < elements.size(); ++i) {
+      for (size_t i = 0; i < input.elements.size(); ++i) {
         const auto &source = elements[i];
         const auto &item = input.elements[i];
         if (const auto *numeral = std::get_if<CallNumeral>(&item)) {
@@ -7081,8 +7098,9 @@ class BodyExtraction {
         } else if (!accepts_array_element(std::get<Type>(item), *element))
           fail(source->at, "array literal element does not match '" + type_name(*element) + "'");
       }
-      if (!elements.empty())
-        expect(integer_literal_bits({elements.size() - 1, false}, brand_backing(index)).has_value(), expr.at,
+      const size_t count = input.rune_elements ? input.rune_elements->size() : elements.size();
+      if (count)
+        expect(integer_literal_bits({count - 1, false}, brand_backing(index)).has_value(), expr.at,
                "array literal has too many elements for its index domain");
       auto family = names().types.at("array");
       family.kind = Type::array_application;
@@ -7090,6 +7108,7 @@ class BodyExtraction {
       CheckedOperation op;
       op.type = extraction_.nominal_layouts_.resolve(family, expr.at);
       op.static_array_literal = op.view = op.read_only = true;
+      op.rune_elements = input.rune_elements;
       op.owners.insert(static_literal_owner);
       return op;
     }

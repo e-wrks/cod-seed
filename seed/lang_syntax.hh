@@ -482,6 +482,7 @@ struct Expression {
   std::unique_ptr<Expression> binding_name_error, annotation_error;
   std::shared_ptr<Form> definition = {};
   bool preceding_operator = false;
+  bool multiline_text = false;
   bool indexed_write_syntax = false;
   bool collection_membership_syntax = false;
   bool named_dotted = false;
@@ -2758,6 +2759,7 @@ class Parser {
       ++cursor_;
       auto literal = make(Expression::Kind::string_literal, token);
       literal->text = text_literal(token);
+      literal->multiline_text = token.kind == TokenKind::multiline_string;
       return literal;
     }
     if (is("here") && tokens_[cursor_ + 1].kind == TokenKind::identifier) {

@@ -270,6 +270,8 @@ struct CheckedOperation {
   std::uint64_t integer = 0;
   bool scalar_literal = false;
   bool static_array_literal = false;
+  // A present empty expansion still constructs an array with static ownership.
+  std::shared_ptr<const std::vector<std::uint32_t>> rune_elements;
   bool numeric_conversion = false;
   bool enum_literal = false;
   bool enum_assertion = false;

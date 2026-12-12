@@ -1618,12 +1618,15 @@ class LLVMEmission {
     }
     return literal->second;
   }
-  llvm::GlobalVariable *static_array_literal(const Expression &expr, const Type &type) {
+  llvm::GlobalVariable *static_array_literal(const Expression &expr, const CheckedOperation &fact) {
+    const auto &type = fact.type;
     const auto elements = std::span(expr.children).subspan(expr.kind == Expression::Kind::index ? 1 : 0);
     const auto &element = program_->arrays.at(type.identity).element;
     std::vector<llvm::Constant *> contents;
-    contents.reserve(elements.size());
-    for (const auto &source : elements) {
+    contents.reserve(fact.rune_elements ? fact.rune_elements->size() : elements.size());
+    if (fact.rune_elements) {
+      for (const auto scalar : *fact.rune_elements) contents.push_back(b_.getInt32(scalar));
+    } else for (const auto &source : elements) {
       if (text_type(element)) {
         const auto &written = ungrouped_expression(*source);
         const auto &text = written.kind == Expression::Kind::typed_expression
@@ -7044,7 +7047,7 @@ class LLVMEmission {
     }
     if (fact.enum_assertion) return emit_expression(*expr.children.front(), projection, discard);
     if (fact.scalar_literal) return discard ? empty_scalar() : emit_scalar_literal(fact.integer, fact.type);
-    if (fact.static_array_literal) return discard ? empty_scalar() : static_array_literal(expr, fact.type);
+    if (fact.static_array_literal) return discard ? empty_scalar() : static_array_literal(expr, fact);
     if (fact.numeric_conversion) return explicit_numeric_conversion(expr, fact);
     if (fact.native_call)
       return program_->native_operations.at(*fact.native_call).has_here() ? emit_native_here(expr) : emit_native_call(expr);

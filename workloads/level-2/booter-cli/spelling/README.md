@@ -1,0 +1,13 @@
+# Flag spelling as Unicode scalars
+
+[CoD Source, Static Rune arrays](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Source.md#static-rune-arrays)
+defines the spelling used by the flag matcher. Spelling checks every
+position of `Rune["--run"]` and reads the same five scalars through a
+readonly array parameter for both the expanded text and an explicit
+list. These reads cover four-byte scalar storage, a zero in the middle
+of the array and a combining mark. An empty spelling has size zero.
+
+At both pointer widths translate Spelling.cod with a C provider and
+link the object and generated provider with entry.c and the runtime.
+The observer prints 41 on success. Runtime.cod must reject at `s`
+because a String binding supplies no static Rune element.
