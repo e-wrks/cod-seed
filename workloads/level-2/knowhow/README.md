@@ -80,3 +80,22 @@ The following entries fail in both modes.
 These are direct, positional calls with two nominal record inputs.
 The named constraint on a generic forwarder requires selection of a fulfilled
 head. A single fulfilled operation supplies evidence for its own direct calls.
+
+## Constrained declarations
+
+The [generic definition](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Calls.md#knowhow-constraints-and-free-operations)
+binds its operation in the vocabulary's interpretation. Check each entry with
+`--check-declarations` and `--run` at both widths.
+
+- Compare, Relative, ForwardConstraint and Constant load silently. The first
+  two bind the head and family under their original and renamed spellings.
+  ForwardConstraint imports Compare. Constant declares the same requirement
+  even though its body returns 7.
+- BadArity supplies one type argument to a two-parameter head. NotHead uses
+  the enum in the head position. Unbound mentions an undeclared type
+  parameter. NoFamily omits the operation used in the body. Each rejects at
+  the offending name.
+
+These files check definition and signature publication without a concrete
+implementation in scope. Instantiating a constrained caller is a separate
+compiler step.

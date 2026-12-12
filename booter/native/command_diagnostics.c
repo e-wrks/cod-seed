@@ -122,6 +122,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: lexical record is outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 244)
         fputs(": error: public String method requires a published String type view\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 228)
+        fputs(": error: expected a selected knowhow head in this constraint\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 228)
         fputs(": error: no selected knowhow implementation matches these arguments\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 229)

@@ -49,11 +49,11 @@ using "./../syntax/ParserStorage.cod" {
     SequenceSyntax { ModuleSequence, TypeSequence, FormalSequence, BlockSequence, ArgumentSequence, HereReceiverSequence }, BindingSyntax { TypedBinding, BareBinding, InvalidBindingSyntax },
     FormalSyntax { OrdinaryFormal, HereFormalSyntax }, FormalMode { ValueFormal, ReferenceFormal, PointerFormal },
     CallableSyntax { ModuleCallable, ModuleCallablePromise, KnowhowRequirement, KnowhowImplementation },
-    SignatureSyntax { SignatureHead, TypeSignatureClause, OwnerSignatureClause, ValueResultClause, BorrowedResultClause,
+    SignatureSyntax { SignatureHead, KnowhowSignatureClause, TypeSignatureClause, OwnerSignatureClause, ValueResultClause, BorrowedResultClause,
         PointerResultClause, FittedResultClause, ThrowsSignatureClause },
 };
 using "./NameResolution.cod" {
-    knowhow_binding, knowhow_operation_binding, signature_name,
+    knowhow_binding, knowhow_operation_binding, applied_knowhow_binding, wrong_type_argument_count, signature_name,
     NameBindings, NameWork, builtin_type_kind, builtin_void, builtin_string, builtin_u64, type_parameter_binding, type_application_binding, product_application_binding,
     generic_product_binding, generic_array_binding, array_application_binding, applied_array_binding, raw_array_fill, intrinsic_array_family, builtin_u32, closed_array_binding, closed_product_binding,
     generic_abstract_binding, generic_sum_binding, intrinsic_array_application, static_owner_binding,
@@ -65,7 +65,7 @@ using "./NameResolution.cod" {
 using "./ExceptionTypes.cod" { bounds_constructor_callee, first_bounds_argument };
 using "./GenericTypes.cod" intrinsic_array_declaration;
 using "./../graph/ModuleExports.cod" {
-    SelectedExports, record_export, enum_export, callable_export, generic_callable_export, procedure_symbol_shape, print_export_identity
+    SelectedExports, record_export, enum_export, callable_export, knowhow_operation_export, generic_callable_export, procedure_symbol_shape, print_export_identity
 };
 using "./DeclarationTypes.cod" { type_module, type_identity, abstract_type_marker };
 using "./NativeDeclarations.cod" NativeDeclarationResult;
@@ -83,7 +83,7 @@ using "./../graph/ModuleExportStorage.cod" {
     InterfacePayload { KnowhowImplementationHead, FulfilledFamily, KnowhowHead, RequiredFamily, KnowhowSignature, NoInterfacePayload, GenericProduct, ProductSpecialization, GenericArray, GenericAbstract, GenericSum, RecipeSumArm, GenericCallable,
         ReceiverCallMethod, RecipeReceiver, RecipeReceiverInvoke, RecipeReceiverInvokeField, RecipeReceiverPackedArguments,
         RecipeActionType, RecipeActionSlot, RecipeActionPack, RecipeActionException, RecipeActionSymbol,
-        RecipeActionEffectParameter, CallablePromise, ClosedMemberTerm, RecipeParameter, RecipeOwner, RecipeUpperBound,
+        RecipeActionEffectParameter, CallablePromise, ClosedMemberTerm, RecipeParameter, RecipeOwner, RecipeUpperBound, RecipeKnowhow,
         RecipeRequiredRoot,
         RecipeFormal, RecipeFormalPack, RecipeHereFormal, RecipeHereOffer, RecipeField, RecipeResult, RecipeBuiltin, RecipeCallableKind, RecipeNominal, RecipeTypeParameter, RecipeApplication, RawExtentField,
         RecipeNullInitializer, RecipeWordInitializer, RecipeArgumentInitializer, RecipeReturnNull,
@@ -2054,7 +2054,10 @@ func append_recipe_call(source:const SourceBytes in S, nodes:const ExprNodes in 
     val generic <- names[family].kind == generic_method_binding();
     if (names[call.callee].kind == ordinary_selection()) {
         generic <- selected[family:AstRow].kind == generic_callable_export();
-        if ((!generic && selected[family:AstRow].kind != callable_export()) ||
+        # Preserve a required family's lexical identity. Its selected
+        # implementation belongs to the instantiated constraint.
+        if ((!generic && selected[family:AstRow].kind != callable_export() &&
+                selected[family:AstRow].kind != knowhow_operation_export()) ||
             !direct_source_using(nodes, selected[family:AstRow].selection_site, writer.used, writer.revision)) return false;
         module <- selected[family:AstRow].origin_module;
         (identity <- selected[family:AstRow].identity):void
@@ -3071,6 +3074,30 @@ func append_callable_parameter(nodes:const ExprNodes in N, names:const NameBindi
     return true
 }
 
+func append_knowhow_constraint(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, work:const NameWork in L, interfaces:ModuleInterfaces in I,
+    writer:RecipeWriter in W, application:UInt64) -> bool
+    where {const owner N, const owner B, const owner E, const owner L, owner I, owner W} {
+    ref head = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+    ref item = make UInt64 { no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    val family <- names[application].declaration;
+    if (family >= writer.used || names[application].kind != applied_knowhow_binding() ||
+        !inspect_type_application(nodes, writer.revision, writer.used, application, head) ||
+        !first_sequence_entry(nodes, writer.revision, application, head.arguments, TypeSequence, item) ||
+        !append_recipe(interfaces, writer, application, syntax_first(nodes, writer.used, head.name),
+            syntax_past(nodes, writer.used, application), make RecipeKnowhow {
+                origin <- selected[family:AstRow].origin_module; head <- selected[family:AstRow].identity;
+                terms <- type_list_count(nodes, head.arguments)
+            })) return false;
+    while (item != no_node()) {
+        if (inspect_sequence_entry(nodes, writer.revision, application, item, entry) != TypeSequence ||
+            !append_type_recipe(nodes, names, selected, work, interfaces, writer, entry.item)) return false;
+        item <- work[item].next
+    };
+    return true
+}
+
 func append_callable_signature(nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, work:const NameWork in L, interfaces:ModuleInterfaces in I,
     writer:RecipeWriter in W, site:UInt64, head:UInt64, managed_claim:bool, constructor_of:UInt64) -> UInt64
@@ -3086,7 +3113,10 @@ func append_callable_signature(nodes:const ExprNodes in N, names:const NameBindi
     for (unused in 0:UInt64 .. writer.used) {
         if (clause == no_node()) return if (result) { count } else { no_node() };
         shape <- inspect_signature(nodes, writer.revision, site, clause, syntax);
-        if (shape == InvocationEffectClause) {
+        if (shape == KnowhowSignatureClause) {
+            if (!append_knowhow_constraint(nodes, names, selected, work, interfaces, writer, syntax.annotation))
+                return no_node()
+        } else { if (shape == InvocationEffectClause) {
             if (!receiver_callable_binding(names[site].kind)) return no_node()
         } else {
             if (shape == TypeSignatureClause) {
@@ -3111,7 +3141,7 @@ func append_callable_signature(nodes:const ExprNodes in N, names:const NameBindi
                     (result <- true):void
                 }
             };
-        };
+        } };
         clause <- work[clause].next
     };
     return no_node()
@@ -3469,9 +3499,24 @@ export func stage_generic_interfaces(source:const SourceBytes in S, nodes:const 
     ref product = make GenericProductSites {
         name <- no_node(); parameters <- no_node(); fields <- no_node(); owner_constraint <- no_node(); parent_type <- no_node()
     };
+    val required_head <- no_node():InterfaceRow;
+    ref requirement = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
     for (site in 0:UInt64 .. used) {
         kind <- names[site].kind;
         family <- names[site].declaration;
+        if (kind == applied_knowhow_binding()) {
+            if (family >= used || !inspect_type_application(nodes, revision, used, site, requirement)) return no_node();
+            required_head <- find_interface(imported, published, selected[family:AstRow].origin_module, selected[family:AstRow].identity);
+            if (required_head >= published || imported[required_head].interface_kind != knowhow_interface()) return no_node();
+            if (!(case imported[required_head].payload of {
+                KnowhowHead { val parameters <-, } -> parameters == type_list_count(nodes, requirement.arguments);
+                _ -> false
+            })) {
+                report.diagnostic <- wrong_type_argument_count();
+                report.node <- requirement.name;
+                return no_node()
+            }
+        };
         first <- writer.next;
         ready <- if (kind == generic_product_binding() && inspect_generic_product(nodes, revision, used, site, product)) {
             if (family == site) {
