@@ -174,6 +174,18 @@ failedRecovery = do
     result <- observing $ withRecovery (const (Accepted <$> (getOffset >>= route))) declaration
     pure (either Recovered id result)
 
+recoveryDiagnostic :: Parser ((Entry, Maybe Entry), [Entry])
+recoveryDiagnostic = do
+    first <- withRecovery recover ((\entry -> (entry, Nothing)) <$> declaration)
+    rest <- manifest registerAndRecover
+    pure (first, rest)
+  where
+    recover problem = do
+        cursor <- getOffset
+        probe <- observing (route cursor)
+        original <- registerAndRecover problem
+        pure (original, Just (either Recovered Accepted probe))
+
 choosePayloadLimit :: Bool -> Bool -> Bool -> Parser Integer
 choosePayloadLimit batchFirst rewindRight sameLimit = try (bounded batchFirst) <|> right
   where
@@ -239,6 +251,15 @@ main = do
         ["--lookahead", path] -> compareControl previewAndReplay path
         ["--backtrack", path] -> compareControl rewindAfterFailure path
         ["--recover-rewind", path] -> compareControl recoverAfterRewind path
+        ["--recovery-diagnostic", path] -> do
+            input <- Bytes.readFile path
+            case runParser (collectReport recoveryDiagnostic) path input of
+                Left problem -> die (errorBundlePretty problem)
+                Right (((original, probe), rest), reported) -> do
+                    mapM_ (putStrLn . ("probe " ++) . describeEntry) probe
+                    putStrLn ("original " ++ describeEntry original)
+                    putStrLn ("report " ++ show (map (describeEntry . Recovered) reported))
+                    mapM_ (putStrLn . describeEntry) rest
         ["--failed-recovery", path] -> do
             input <- Bytes.readFile path
             case runParser failedRecovery path input of
