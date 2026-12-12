@@ -91,7 +91,6 @@ static const char *unsupported_source_form(uint32_t code) {
     case 243: return "lexical record";
     case 244: return "named dotted method definition";
     case 246: return "lexical record value component layout";
-    case 248: return "validating a published DBMR against its expected schema";
     default: return NULL;
     }
 }
@@ -115,6 +114,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fprintf(stderr, ": error: compiler scratch %s (code %" PRIu32 ")\n", scratch_error(diagnostic->code), diagnostic->code);
     else if (diagnostic->stage == provider_output_stage)
         fprintf(stderr, ": error: %s\n", provider_error(diagnostic->code));
+    else if (diagnostic->stage == 0 && diagnostic->code == 248)
+        fputs(": error: validating a published DBMR against its expected schema is outside the supported compiler profile\n", stderr);
     else if (unsupported)
         fprintf(stderr, ": error: %s is outside the supported compiler profile\n", unsupported);
     else if (diagnostic->stage == 4 && diagnostic->code == 255)
@@ -454,7 +455,9 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
     else if (diagnostic->stage == 3 && diagnostic->code == 61)
         fputs(": error: a declaration in a here body requires an explicit {{ ... }} scope\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 62)
-        fputs(": error: break or continue requires an active single-brace here body\n", stderr);
+        fputs(": error: no enclosing while, case or single-brace here body accepts this transfer\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 248)
+        fputs(": error: a while loop requires bare 'break' or 'continue'\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 64)
         fputs(": error: the selected call has no supported first here parameter\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 170)

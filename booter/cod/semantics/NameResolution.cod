@@ -35,7 +35,7 @@ using "./../graph/ModuleExports.cod" { lookup_failure_export, find_selected_lite
 using "./../syntax/ParserStorage.cod" ExprPayload {
     IntegerLiteral, TypedIntegerLiteral, DecimalLiteral, NameReference, ContainsName, Call, EmptyCall, PrecedingArithmetic, PrecedingNamedMethod,
     ReturnValue, ReturnVoid, BlockSyntax, ScopeSyntax,
-    SymbolReference, SymbolicInvocation, HereInvocation, HereSupply, NamedArgument, ContinueValue, ContinueVoid, BreakValue, BreakVoid, RangeLoop, BoundedRangeExpression, SliceExpression,
+    SymbolReference, SymbolicInvocation, HereInvocation, HereSupply, NamedArgument, ContinueValue, ContinueVoid, BreakValue, BreakVoid, WhileLoop, RangeLoop, BoundedRangeExpression, SliceExpression,
     Parenthesized, Transfer, Rebind, InitializerTransfer, InitializerRebind, NamedConstruction, ManagedConstruction,
     BooleanLiteral, EnumInteger, Negation, Conjunction, Disjunction, ArithmeticExpression, ComparisonExpression, ReferenceIdentity, Concatenation,
     IndexSelection, BracketSelection, StaticArrayLiteral, FieldSelection, DiscardedExpression, Conditional, ReturningCondition, TextLiteral, InitializeReservation,
@@ -128,7 +128,7 @@ using "./../syntax/ParserStorage.cod" {
     ProtectedSites, inspect_protected, GuardClauseSites, inspect_guard_clause, CatchSites, inspect_catch_binding,
     HandlerSites, inspect_handler, EnumMemberSites, inspect_enum_member, EnumIntegerSyntax, inspect_enum_integer, completion_syntax, syntax_first, syntax_past, published_syntax_id,
     NodeLink, SequenceEntry, inspect_sequence_entry, first_sequence_entry, first_module_item, first_module_postpon, module_startup_catches, block_tail,
-    HereSites, inspect_here_invocation, inspect_here_actual, name_syntax, completion_operand, RangeSites, RangeBounds, inspect_range_header, inspect_range_loop, no_node,
+    HereSites, inspect_here_invocation, inspect_here_actual, name_syntax, completion_operand, WhileSites, inspect_while, while_target, RangeSites, RangeBounds, inspect_range_header, inspect_range_loop, no_node,
     is_function,
     BinaryOperands, named_operator_at, inspect_assignment, AssignmentSites,
     ConstructionSites, inspect_construction, inspect_managed_construction, NamedThrowSites, inspect_named_throw,
@@ -667,7 +667,7 @@ data NameState {
     repeated:bool,
     here_group:bool,
     handoff:UInt64,
-    case_target:UInt64,
+    control_target:UInt64,
     case_arm:UInt64,
     receiving_arm:UInt64,
     diagnostic:UInt8,
@@ -950,6 +950,7 @@ func repeated_enum_code() -> UInt8 { return 81:UInt8; }
 func repeated_enum_name() -> UInt8 { return 82:UInt8; }
 func conflicting_enum_selection() -> UInt8 { return 83:UInt8; }
 func declaration_in_case_arm() -> UInt8 { return 90:UInt8; }
+func loop_payload() -> UInt8 { return 248:UInt8 }
 func continue_crosses_case() -> UInt8 { return 91:UInt8; }
 func missing_case_arm() -> UInt8 { return 92:UInt8; }
 func unsupported_constructor_initializer() -> UInt8 { return 118:UInt8; }
@@ -2645,7 +2646,7 @@ func resolve_full_scope(source:const SourceBytes in S, nodes:const ExprNodes in 
     val repeated <- state.repeated;
     val here_group <- state.here_group;
     val handoff <- state.handoff;
-    val case_target <- state.case_target;
+    val control_target <- state.control_target;
     val case_arm <- state.case_arm;
     val effect_prefix <- state.effect_prefix;
     state.first <- first_local;
@@ -2657,7 +2658,7 @@ func resolve_full_scope(source:const SourceBytes in S, nodes:const ExprNodes in 
     state.repeated <- false;
     state.here_group <- false;
     state.handoff <- no_node();
-    state.case_target <- no_node();
+    state.control_target <- no_node();
     state.case_arm <- attached_arm;
     ref tail = make UInt64 { no_node() };
     if (block_tail(nodes, state.syntax_revision, state.syntax_used, scope, tail)) {
@@ -2672,7 +2673,7 @@ func resolve_full_scope(source:const SourceBytes in S, nodes:const ExprNodes in 
     state.repeated <- repeated;
     state.here_group <- here_group;
     state.handoff <- handoff;
-    state.case_target <- case_target;
+    state.control_target <- control_target;
     state.case_arm <- case_arm;
     state.effect_prefix <- effect_prefix;
     (state.guard <- guard):void;
@@ -3213,7 +3214,7 @@ func resolve_defer(source:const SourceBytes in S, nodes:const ExprNodes in N, bi
         bindings[at].repeated_defer <- true;
         (bindings[state.scope_node].mixed_defer <- true):void
     };
-    val case_target <- state.case_target;
+    val control_target <- state.control_target;
     val case_arm <- state.case_arm;
     val effect_prefix <- state.effect_prefix;
     val guard <- state.guard;
@@ -3233,7 +3234,7 @@ func resolve_defer(source:const SourceBytes in S, nodes:const ExprNodes in N, bi
         };
         state.here_group <- false;
         state.handoff <- no_node();
-        state.case_target <- no_node();
+        state.control_target <- no_node();
         (state.case_arm <- no_node()):void;
     };
     if (mode == DeferFallback) {
@@ -3254,7 +3255,7 @@ func resolve_defer(source:const SourceBytes in S, nodes:const ExprNodes in N, bi
     state.supplier_delay <- supplier_delay;
     state.handoff <- handoff;
     state.here_group <- here_group;
-    state.case_target <- case_target;
+    state.control_target <- control_target;
     state.case_arm <- case_arm;
     return;
 }
@@ -4018,6 +4019,39 @@ func resolve_construction(source:const SourceBytes in S, nodes:const ExprNodes i
     } else { resolve_expression(source, nodes, bindings, work, state, body); };
 }
 
+func resolve_while(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
+    work:NameWork in W, state:NameState in R, at:UInt64) -> void
+    where {const owner S, const owner N, owner B, owner W, owner R} {
+    ref loop = make WhileSites { condition <- no_node(); body <- no_node() };
+    if (!inspect_while(nodes, state.syntax_revision, state.syntax_used, at, loop) || is_scope_block(nodes, loop.body)) {
+        reject_name(state, at, invalid_module_tree());
+        return
+    };
+    val repeated <- state.repeated;
+    state.repeated <- true;
+    resolve_expression(source, nodes, bindings, work, state, loop.condition);
+    if (state.diagnostic == 0:UInt8) {
+        val used <- state.used;
+        val first <- state.first;
+        val enclosing_arm <- state.loop_arm;
+        val prefix <- state.effect_prefix;
+        val handoff <- state.handoff;
+        val outer <- state.control_target;
+        state.first <- used;
+        state.loop_arm <- true;
+        state.handoff <- no_node();
+        state.control_target <- at;
+        resolve_expression(source, nodes, bindings, work, state, loop.body);
+        state.control_target <- outer;
+        state.handoff <- handoff;
+        state.effect_prefix <- prefix;
+        state.loop_arm <- enclosing_arm;
+        state.first <- first;
+        (state.used <- used):void
+    };
+    (state.repeated <- repeated):void
+}
+
 func resolve_range(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
                    work:NameWork in W, state:NameState in R, at:UInt64) -> void
     where {const owner S, const owner N, owner B, owner W, owner R} {
@@ -4045,12 +4079,12 @@ func resolve_range(source:const SourceBytes in S, nodes:const ExprNodes in N, bi
     val repeated <- state.repeated;
     val effect_prefix <- state.effect_prefix;
     val handoff <- state.handoff;
-    val case_target <- state.case_target;
+    val control_target <- state.control_target;
     state.first <- used;
     state.loop_arm <- true;
     state.repeated <- true;
     state.handoff <- no_node();
-    state.case_target <- no_node();
+    state.control_target <- no_node();
     declare_name(source, nodes, bindings, work, state, bounds.index_binding, header, loop_index(), duplicate_binding());
     if (state.diagnostic == 0:UInt8) {
         resolve_expression(source, nodes, bindings, work, state, loop.body);
@@ -4064,7 +4098,7 @@ func resolve_range(source:const SourceBytes in S, nodes:const ExprNodes in N, bi
     } else {};
     state.effect_prefix <- effect_prefix;
     state.handoff <- handoff;
-    state.case_target <- case_target;
+    state.control_target <- control_target;
     (state.loop_arm <- enclosing_arm):void;
 }
 
@@ -4112,7 +4146,7 @@ func resolve_here_supply(source:const SourceBytes in S, nodes:const ExprNodes in
     val used <- state.used;
     val group <- state.here_group;
     val target <- state.handoff;
-    val case_target <- state.case_target;
+    val control_target <- state.control_target;
     val case_arm <- state.case_arm;
     val effect_prefix <- state.effect_prefix;
     state.effect_prefix <- state.syntax_used;
@@ -4124,7 +4158,7 @@ func resolve_here_supply(source:const SourceBytes in S, nodes:const ExprNodes in
             resolve_full_scope(source, nodes, bindings, work, state, body, used, no_node());
         } else {
             state.here_group <- true;
-            state.case_target <- no_node();
+            state.control_target <- no_node();
             state.case_arm <- no_node();
             state.handoff <- at;
             resolve_expression(source, nodes, bindings, work, state, body);
@@ -4133,7 +4167,7 @@ func resolve_here_supply(source:const SourceBytes in S, nodes:const ExprNodes in
     state.used <- used;
     state.first <- first;
     state.here_group <- group;
-    state.case_target <- case_target;
+    state.control_target <- control_target;
     state.case_arm <- case_arm;
     state.effect_prefix <- effect_prefix;
     (state.handoff <- target):void;
@@ -4180,16 +4214,16 @@ func resolve_case(source:const SourceBytes in S, nodes:const ExprNodes in N, bin
     resolve_expression(source, nodes, bindings, work, state, choice.subject);
     if (state.diagnostic != 0:UInt8) return;
     val handoff <- state.handoff;
-    val target <- state.case_target;
+    val target <- state.control_target;
     val arm <- state.case_arm;
     val guard <- state.guard;
     state.handoff <- no_node();
-    state.case_target <- at;
+    state.control_target <- at;
     state.case_arm <- no_node();
     state.guard <- at;
     resolve_list(source, nodes, bindings, work, state, choice.items, false, false, false, no_node());
     state.handoff <- handoff;
-    state.case_target <- target;
+    state.control_target <- target;
     state.case_arm <- arm;
     (state.guard <- guard):void;
 }
@@ -4299,7 +4333,7 @@ func resolve_case_arm_body(source:const SourceBytes in S, nodes:const ExprNodes 
         join_effect_prefix(state, incoming);
         return;
     } else {};
-    if (state.case_target < state.syntax_used && work[state.case_target].integer_context == (DeclaredIntegerResult:IntegerContext)) {
+    if (state.control_target < state.syntax_used && work[state.control_target].integer_context == (DeclaredIntegerResult:IntegerContext)) {
         ref tail = make UInt64 { no_node() };
         ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
         if (block_tail(nodes, state.syntax_revision, state.syntax_used, body, tail) &&
@@ -4354,7 +4388,7 @@ func resolve_case_arm(source:const SourceBytes in S, nodes:const ExprNodes in N,
     val used <- state.used;
     val enclosing <- state.receiving_arm;
     work[at].enclosing_case_arm <- enclosing;
-    work[at].arm_case <- state.case_target;
+    work[at].arm_case <- state.control_target;
     state.receiving_arm <- at;
     state.first <- used;
     resolve_case_arm_body(source, nodes, bindings, work, state, at);
@@ -4373,9 +4407,13 @@ func resolve_control_completion(source:const SourceBytes in S, nodes:const ExprN
         reject_name(state, at, invalid_module_tree());
         return;
     };
-    if (state.case_target != no_node()) {
-        if (continues) { reject_name(state, at, continue_crosses_case()); return; };
-        bindings[at].declaration <- state.case_target;
+    if (state.control_target != no_node()) {
+        if (while_target(nodes, state.control_target)) {
+            if (operand != no_node()) { reject_name(state, at, loop_payload()); return }
+        } else {
+            if (continues) { reject_name(state, at, continue_crosses_case()); return }
+        };
+        bindings[at].declaration <- state.control_target;
     } else {
         if (state.handoff == no_node()) { reject_name(state, at, missing_here_control()); return; };
         bindings[at].declaration <- state.handoff;
@@ -5625,6 +5663,10 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in 
                     resolve_selector_operand(source, nodes, bindings, work, state, at, stop);
                     if (state.diagnostic != 0:UInt8) return;
                     resolve_selector_operand(source, nodes, bindings, work, state, at, step);
+                    return
+                };
+                (WhileLoop) -> {
+                    resolve_while(source, nodes, bindings, work, state, at);
                     return
                 };
                 (RangeLoop) -> {
@@ -8290,7 +8332,7 @@ func resolve_nested_callable(source:const SourceBytes in S, nodes:const ExprNode
         effect_prefix <- no_node();
         indexed_read_binding <- no_node(); indexed_transfer_binding <- no_node(); indexed_names_resolved <- false;
         delayed <- no_node(); supplier_delay <- no_node(); returning_tail <- no_node(); guard <- no_node(); finalizer <- no_node(); loop_arm <- false; repeated <- false;
-        here_group <- false; handoff <- no_node(); case_target <- no_node(); case_arm <- no_node();
+        here_group <- false; handoff <- no_node(); control_target <- no_node(); case_arm <- no_node();
         receiving_arm <- no_node(); diagnostic <- 0:UInt8;
         failed_node <- no_node(); enclosing_defer <- no_node();
     };
@@ -9534,7 +9576,7 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
         effect_prefix <- no_node();
         indexed_read_binding <- no_node(); indexed_transfer_binding <- no_node(); indexed_names_resolved <- false;
         delayed <- no_node(); supplier_delay <- no_node(); returning_tail <- no_node(); guard <- no_node(); finalizer <- no_node(); loop_arm <- false; repeated <- false;
-        here_group <- false; handoff <- no_node(); case_target <- no_node(); case_arm <- no_node();
+        here_group <- false; handoff <- no_node(); control_target <- no_node(); case_arm <- no_node();
         receiving_arm <- no_node(); diagnostic <- 0:UInt8;
         failed_node <- no_node(); enclosing_defer <- no_node();
     };

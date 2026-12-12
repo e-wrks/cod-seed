@@ -121,7 +121,7 @@ using "./../semantics/GenericBodyChecking.cod" {
 };
 using "./../semantics/CaseSchemas.cod" ConstructorCaseFacts;
 using "./../syntax/ParserStorage.cod" ExprPayload {
-    IntegerLiteral, TypedIntegerLiteral, DecimalLiteral, EnumInteger, NameReference, Call, EmptyCall, ReturnValue, ReturnVoid, RangeLoop, Parenthesized, BooleanLiteral,
+    IntegerLiteral, TypedIntegerLiteral, DecimalLiteral, EnumInteger, NameReference, Call, EmptyCall, ReturnValue, ReturnVoid, WhileLoop, RangeLoop, Parenthesized, BooleanLiteral,
     ModuleSelection, BulkModuleSelection, DefaultPublicSet, NumericDefaults, CompilerDefault, InfixDeclaration, CallableDefinition, CallablePromise, CEntryDefinition, CProviderDeclaration,
     HandleType, EnumDefinition, TypeSynonym, ScalarBrand,
     OwningHandleBinding, BorrowedHandleBinding,
@@ -148,7 +148,7 @@ using "./../syntax/ParserStorage.cod" {
     reserves_storage, ungrouped, checked_ref_argument, region_holder_access, region_placement_access,
     RegionHolderAccess { NotRegionHolder },
     completion_syntax, CompletionSyntax { ReturnCompletion, ContinueCompletion },
-    RangeSites, RangeBounds, inspect_range_loop, inspect_range_header, less_words, signed_less_words, signed_at_most_words,
+    WhileSites, inspect_while, while_target, RangeSites, RangeBounds, inspect_range_loop, inspect_range_header, less_words, signed_less_words, signed_at_most_words,
     inspect_logical, LogicalSites, equal_words,
 };
 using "./../syntax/ParserStorage.cod" BinarySyntax { ArithmeticBinary, ComparisonBinary, IdentityBinary, InvalidBinary };
@@ -462,6 +462,8 @@ data LoweringState {
     scope_cleanup:UInt64,
     scope_scan_flag:UInt64,
     scope_scan_pending:bool,
+    # The lexical join and resumption are also the exit and test of a while.
+    # In that case the loop itself owns both destinations.
     case_index:UInt64,
     case_join:UInt64,
     case_arm:UInt64,
@@ -4376,7 +4378,7 @@ func lower_case(nodes:const ExprNodes in N, names:const NameBindings in B, links
     if (joins) { position(code, plan, state, joined); } else {};
 }
 
-func deliver_case_break(names:const NameBindings in B, code:NativeCommands in C, plan:NativePlan in P,
+func deliver_local_break(names:const NameBindings in B, code:NativeCommands in C, plan:NativePlan in P,
                         state:LoweringState in R, value:UInt64) -> void
     where {const owner B, owner C, owner P, owner R} {
     val target <- state.case_index;
@@ -4393,7 +4395,7 @@ func deliver_case_break(names:const NameBindings in B, code:NativeCommands in C,
     finish_block(code, plan, state, state.case_join);
 }
 
-func deliver_case_scan(nodes:const ExprNodes in N, names:const NameBindings in B,
+func deliver_local_resume(nodes:const ExprNodes in N, names:const NameBindings in B,
                        code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R) -> void
     where {const owner N, const owner B, owner C, owner P, owner R} {
     val arm <- state.case_arm;
@@ -4403,7 +4405,7 @@ func deliver_case_scan(nodes:const ExprNodes in N, names:const NameBindings in B
         return;
     } else {};
     ref selected = make CaseArmSites { pattern <- no_node(); guard <- no_node(); body <- no_node(); arrow <- 0:UInt64; };
-    if (state.scope_scan_flag != no_node() &&
+    if (arm != state.case_index && state.scope_scan_flag != no_node() &&
         inspect_case_arm(nodes, state.syntax_revision, state.syntax_used, arm, selected) && selected.body == state.active_scope) {
         state.scope_scan_pending <- true;
         emit(code, plan, write_flow_flag(), state.scope_scan_flag, 1:UInt64);
@@ -4434,7 +4436,51 @@ func lower_case_break(nodes:const ExprNodes in N, names:const NameBindings in B,
         !prepare_result_arm(nodes, names, links, interfaces, facts, sites, code, plan, state, value, target, result, state.case_read))
         return;
     val used <- value != no_node() && scalar_kind(facts[target].kind) && discarded_result_mode(facts, target) == 0:UInt64;
-    deliver_case_break(names, code, plan, state, if (used) { result } else { no_node() });
+    deliver_local_break(names, code, plan, state, if (used) { result } else { no_node() });
+}
+
+func lower_while(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64) -> void
+    where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
+        owner C, owner P, owner R} {
+    ref loop = make WhileSites { condition <- no_node(); body <- no_node() };
+    if (!inspect_while(nodes, state.syntax_revision, state.syntax_used, at, loop)) {
+        plan.diagnostic <- invalid_native_module();
+        return
+    };
+    val test <- new_block(plan);
+    finish_block(code, plan, state, test);
+    position(code, plan, state, test);
+    lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, loop.condition);
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    val body <- new_block(plan);
+    val done <- new_block(plan);
+    command(code, plan, branch_equal(), slot(loop.condition), 0:UInt64, done, body);
+    position(code, plan, state, body);
+
+    val outer_index <- state.case_index;
+    val outer_join <- state.case_join;
+    val outer_arm <- state.case_arm;
+    val outer_next <- state.case_next;
+    val outer_completed <- state.case_completed;
+    val outer_resumed <- state.case_resumed;
+    state.case_index <- at;
+    state.case_join <- done;
+    state.case_arm <- at;
+    state.case_next <- test;
+    state.case_completed <- false;
+    state.case_resumed <- false;
+    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, loop.body);
+    state.case_index <- outer_index;
+    state.case_join <- outer_join;
+    state.case_arm <- outer_arm;
+    state.case_next <- outer_next;
+    state.case_completed <- outer_completed;
+    state.case_resumed <- outer_resumed;
+    if (plan.diagnostic != 0:UInt8) return;
+    if (state.live) { finish_block(code, plan, state, test) };
+    position(code, plan, state, done)
 }
 
 func lower_range(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
@@ -4979,11 +5025,11 @@ func lower_try(nodes:const ExprNodes in N, names:const NameBindings in B, links:
         state.local_return <- state.local_return || pending_return;
         if (pending_break) {
             position(code, plan, state, resume_break);
-            deliver_case_break(names, code, plan, state, prepared_break);
+            deliver_local_break(names, code, plan, state, prepared_break);
         } else {};
         if (pending_scan) {
             position(code, plan, state, resume_scan);
-            deliver_case_scan(nodes, names, code, plan, state);
+            deliver_local_resume(nodes, names, code, plan, state);
         } else {};
     } else {};
     if (continues) {
@@ -10899,7 +10945,7 @@ func lower_case_fallthrough(nodes:const ExprNodes in N, names:const NameBindings
         plan.diagnostic <- native_unsupported();
         return;
     };
-    deliver_case_scan(nodes, names, code, plan, state);
+    deliver_local_resume(nodes, names, code, plan, state);
 }
 
 func lower_caught_raise(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R) -> void
@@ -11844,6 +11890,10 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                     lower_group(nodes, names, links, interfaces, facts, sites, code, plan, state, at, expression.index);
                     return;
                 };
+                (WhileLoop) -> {
+                    lower_while(nodes, names, links, interfaces, facts, sites, code, plan, state, at);
+                    return
+                };
                 (RangeLoop) -> {
                     lower_range(nodes, names, links, interfaces, facts, sites, code, plan, state, at);
                     return;
@@ -11979,6 +12029,11 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                     return
                 };
                 (BreakVoid) -> {
+                    if (while_target(nodes, names[at].declaration)) {
+                        if (names[at].declaration != state.case_index) { plan.diagnostic <- invalid_native_module(); return };
+                        deliver_local_break(names, code, plan, state, no_node());
+                        return
+                    };
                     if (here_break_target(state, names[at].declaration)) {
                         lower_here_control(nodes, names, links, interfaces, facts, sites, code, plan, state, at);
                     } else { lower_case_break(nodes, names, links, interfaces, facts, sites, code, plan, state, at); };
@@ -11990,6 +12045,11 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                     return
                 };
                 (ContinueVoid) -> {
+                    if (while_target(nodes, names[at].declaration)) {
+                        if (names[at].declaration != state.case_arm) { plan.diagnostic <- invalid_native_module(); return };
+                        deliver_local_resume(nodes, names, code, plan, state);
+                        return
+                    };
                     if (state.supplier_call == no_node()) { plan.diagnostic <- native_unsupported(); return };
                     lower_here_control(nodes, names, links, interfaces, facts, sites, code, plan, state, at);
                     return

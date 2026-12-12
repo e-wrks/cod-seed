@@ -26,7 +26,7 @@ using "./../syntax/ParserStorage.cod" ExprPayload {
     IndexSelection, NameReference, SymbolReference, IntegerLiteral, TypedIntegerLiteral, BooleanLiteral, ComparisonExpression,
     ReturningCondition, Conditional, Disjunction, Conjunction, Parenthesized, FieldSelection, EmptyCall,
     CaseExpression, CaseArm, ConstructorCasePattern, ReferenceCasePattern, CaseFieldReceiver, BlockSyntax, BlockItem, ReturnValue,
-    Call, ArgumentItem, RangeHeader, RangeLoop, LocalBinding, LocalCallableSlot, ValuePlaceAlias, ArithmeticExpression,
+    Call, ArgumentItem, RangeHeader, RangeLoop, WhileLoop, LocalBinding, LocalCallableSlot, ValuePlaceAlias, ArithmeticExpression,
 };
 using "./../syntax/ParserStorage.cod" ExprPayload {
     AnnotatedBinding, DeferredInvocation, NamedArgument, NullCasePattern,
@@ -70,7 +70,7 @@ using "./../syntax/ParserStorage.cod" {
     ExprNodes, len as syntax_len, no_node,
     is_function,
     checked_ref_argument,
-    RangeSites, RangeBounds, inspect_range_loop, inspect_range_header, LogicalSites, inspect_logical,
+    WhileSites, inspect_while, while_target, RangeSites, RangeBounds, inspect_range_loop, inspect_range_header, LogicalSites, inspect_logical,
     SelectorSites, inspect_selector,
     inspect_assignment, AssignmentSites, inspect_group, ConstructionSites, inspect_construction,
     ReservationInitializerSites, inspect_reservation_initializer,
@@ -698,6 +698,13 @@ func prepare_context(nodes:const ExprNodes in N, names:const NameBindings in B,
     val guard <- sites[at].guarded_by;
     val incoming <- sites[at].incoming_handler;
     val replacing <- sites[at].replacing_try;
+    ref test_loop = make WhileSites { condition <- no_node(); body <- no_node() };
+    if (inspect_while(nodes, revision, used, at, test_loop)) {
+        inherit_context(sites, at, test_loop.condition, guard, incoming, replacing);
+        inherit_context(sites, at, test_loop.body, guard, incoming, replacing);
+        if (facts[test_loop.condition].kind == never_result()) { (sites[test_loop.body].event <- skipped_operand()):void };
+        return
+    };
     ref loop = make RangeSites { header <- no_node(); body <- no_node(); empty <- no_node(); };
     ref bounds = make RangeBounds { index_binding <- no_node(); lower <- no_node(); upper <- no_node(); selector <- no_node(); };
     if (inspect_range_loop(nodes, revision, used, at, loop) &&
@@ -1558,6 +1565,8 @@ export func can_miss_return(nodes:const ExprNodes in N, facts:const OperandFacts
 func operands_can_complete(nodes:const ExprNodes in N, sites:const CompletionSites in X,
     at:UInt64, used:UInt64, revision:UInt64, range:LiteralRange, include_managed_fill:bool) -> bool
     where {const owner N, const owner X} {
+    ref test_loop = make WhileSites { condition <- no_node(); body <- no_node() };
+    if (inspect_while(nodes, revision, used, at, test_loop)) return can_continue(sites, test_loop.condition);
     ref loop = make RangeSites { header <- no_node(); body <- no_node(); empty <- no_node(); };
     if (inspect_range_loop(nodes, revision, used, at, loop)) {
         ref bounds = make RangeBounds { index_binding <- no_node(); lower <- no_node(); upper <- no_node(); selector <- no_node(); };
@@ -1813,7 +1822,7 @@ func case_can_complete(nodes:const ExprNodes in N, links:const NameWork in L, fa
     return false;
 }
 
-func check_case_transfer(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+func check_local_transfer(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
                          sites:CompletionSites in X, at:UInt64, used:UInt64, revision:UInt64, breaking:bool) -> UInt8
     where {const owner N, const owner B, const owner F, owner X} {
     val target <- names[at].declaration;
@@ -2795,6 +2804,9 @@ func check_event(nodes:const ExprNodes in N, names:const NameBindings in B, link
         return 0:UInt8;
     };
     val completion <- completion_syntax(nodes, at);
+    if ((completion == ContinueCompletion || completion == BreakCompletion) &&
+        while_target(nodes, names[at].declaration))
+        return check_local_transfer(nodes, names, facts, sites, at, used, revision, completion == BreakCompletion);
     if (completion == BreakCompletion) {
         val destination <- names[at].declaration;
         if (attached_here_call(nodes, links, destination, used, revision) != no_node() ||
@@ -2806,13 +2818,13 @@ func check_event(nodes:const ExprNodes in N, names:const NameBindings in B, link
             sites[at].can_continue <- 0:UInt8;
             return 0:UInt8
         };
-        return check_case_transfer(nodes, names, facts, sites, at, used, revision, true)
+        return check_local_transfer(nodes, names, facts, sites, at, used, revision, true)
     };
     case nodes[at:AstRow] of {
         (Vacant) -> { return invalid_completion_tree(); };
         (Occupied { val syntax <- node, }) -> {
             case syntax.payload of {
-                (CaseFallthrough) -> { return check_case_transfer(nodes, names, facts, sites, at, used, revision, false); };
+                (CaseFallthrough) -> { return check_local_transfer(nodes, names, facts, sites, at, used, revision, false); };
                 (CaseFailure) -> {
                     sites[at].can_continue <- 0:UInt8;
                     return route_failure(nodes, names, links, facts, sites, at, used, revision,
@@ -2936,6 +2948,7 @@ func array_reader_operation(nodes:const ExprNodes in N, facts:const OperandFacts
             ArgumentItem -> result == builtin_bool();
             RangeHeader -> result == builtin_bool();
             RangeLoop -> result == builtin_bool();
+            WhileLoop -> result == builtin_bool();
             LocalBinding { val mode <-, } -> numeric_reader && mode == ValueLocal;
             IndexSelection -> array_bounds_checked(facts, at) || facts[at].kind == never_result();
             EmptyCall -> literal_call || target != no_node();
@@ -3240,6 +3253,8 @@ func scope_item_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
         }
     };
     ref protected = make ProtectedSites { body <- no_node(); clauses <- no_node(); discarded <- false };
+    ref test_loop = make WhileSites { condition <- no_node(); body <- no_node() };
+    if (inspect_while(nodes, revision, used, at, test_loop)) return OpenScopePath:ScopePath;
     ref loop = make RangeSites { header <- no_node(); body <- no_node(); empty <- no_node() };
     ref choice = make CaseSites { subject <- no_node(); items <- no_node() };
     if (inspect_protected(nodes, revision, used, at, protected) ||

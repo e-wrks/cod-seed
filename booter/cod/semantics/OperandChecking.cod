@@ -153,7 +153,7 @@ using "./../SourceStorage.cod" SourceBytes;
 using "./../SourceAccess.cod" same_bytes;
 using "./../syntax/ParserStorage.cod" AstSlot { Vacant, Occupied };
 using "./../syntax/ParserStorage.cod" ExprPayload {
-    IntegerLiteral, TypedIntegerLiteral, DecimalLiteral, CheckedTypeAssertion, NameReference, Call, EmptyCall, ReturnValue, ReturnVoid, RangeHeader, SelectorRangeHeader, RangeLoop, BoundedRangeExpression, SliceExpression, Parenthesized,
+    IntegerLiteral, TypedIntegerLiteral, DecimalLiteral, CheckedTypeAssertion, NameReference, Call, EmptyCall, ReturnValue, ReturnVoid, RangeHeader, SelectorRangeHeader, WhileLoop, RangeLoop, BoundedRangeExpression, SliceExpression, Parenthesized,
     BooleanLiteral, TextLiteral, NullLiteral, DiscardedExpression, BreakValue, BreakVoid, CaseFallthrough,
     CaseFailure, RaiseValue, RaisePending, NamedThrow, PredicateAssertion, ReturningCondition,
     ScopedProcedureDefinition, BindSymbolEffect, BlockItem, LabelledResult, LexicalRecordBinding,
@@ -195,7 +195,7 @@ using "./../syntax/ParserStorage.cod" {
     ReturningSites, inspect_returning, ReturningMode { InferredReturnMode, ReferenceReturnMode, PointerReturnMode },
     CaseSites, inspect_case, AssertionSites, inspect_type_assertion, MembershipSites, inspect_type_membership, module_tail,
     reserves_storage, checked_ref_argument,
-    RangeBounds, RangeSites, inspect_range_header, inspect_range_loop,
+    RangeBounds, RangeSites, inspect_range_header, inspect_range_loop, WhileSites, inspect_while, while_target,
     SelectorSites, inspect_selector,
     inspect_logical, LogicalSites, boolean_literal, unequal_words,
     ungrouped, native_installation_input, IndexSites, inspect_index_selection,
@@ -17347,6 +17347,18 @@ func check_range_header(nodes:const ExprNodes in N, facts:OperandFacts in F, at:
     return 0:UInt8;
 }
 
+func check_while_result(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64, used:UInt64, revision:UInt64)
+    -> UInt8 where {const owner N, owner F} {
+    ref loop = make WhileSites { condition <- no_node(); body <- no_node() };
+    if (!inspect_while(nodes, revision, used, at, loop)) return invalid_operand_tree();
+    val issue <- check_conditional_guard(nodes, facts, loop.condition);
+    if (issue != 0:UInt8) return issue;
+    # The false test exits even when every entered body departs.
+    if (facts[loop.condition].kind == never_result()) { set_result(facts, at, never_result()) }
+    else { only_void(facts, at) };
+    return 0:UInt8
+}
+
 func check_range_result(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64, used:UInt64, revision:UInt64) -> UInt8
     where {const owner N, owner F} {
     ref loop = make RangeSites { header <- no_node(); body <- no_node(); empty <- no_node(); };
@@ -17799,6 +17811,7 @@ func check_break(nodes:const ExprNodes in N, names:const NameBindings in B, link
     facts:OperandFacts in F, views:const SuppliedViews in H, at:UInt64, used:UInt64, revision:UInt64)
     -> UInt8 where {const owner N, const owner B, const owner L, owner F, const owner H} {
     val target <- names[at].declaration;
+    if (while_target(nodes, target)) { set_result(facts, at, never_result()); return 0:UInt8 };
     if (ordinary_here_site(views, target)) return check_ordinary_here_exit(nodes, links, facts, views, target, at, used, revision);
     val call <- attached_here_call(nodes, links, target, used, revision);
     if (call != no_node()) return check_native_here_break(nodes, links, facts, call, at, used, revision);
@@ -17811,6 +17824,7 @@ func check_here_continue(nodes:const ExprNodes in N, names:const NameBindings in
                          at:UInt64, used:UInt64, revision:UInt64) -> UInt8
     where {const owner N, const owner B, const owner L, owner F, const owner H} {
     val target <- names[at].declaration;
+    if (while_target(nodes, target)) { set_result(facts, at, never_result()); return 0:UInt8 };
     if (target >= used) return unproved_call_target();
     if (ordinary_here_site(views, target))
         return check_ordinary_here_exit(nodes, links, facts, views, target, at, used, revision);
@@ -28910,6 +28924,7 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                 (SliceExpression) -> { return check_selector(nodes, facts, at, used, revision); };
                 (RangeHeader) -> { return check_range_header(nodes, facts, at, used, revision); };
                 (SelectorRangeHeader) -> { return check_range_header(nodes, facts, at, used, revision); };
+                (WhileLoop) -> { return check_while_result(nodes, facts, at, used, revision) };
                 (RangeLoop) -> { return check_range_result(nodes, facts, at, used, revision); };
                 (BooleanLiteral) -> {
                     if (names[at].scope == no_node()) return 0:UInt8;
@@ -30338,6 +30353,11 @@ func is_braced_statement_guard(nodes:const ExprNodes in N, branch:const Conditio
 # invocations still establish results required by their own operations.
 func prepare_result_use(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64, used:UInt64, revision:UInt64) -> void
     where {const owner N, owner F} {
+    ref test_loop = make WhileSites { condition <- no_node(); body <- no_node() };
+    if (inspect_while(nodes, revision, used, at, test_loop)) {
+        discard_result(facts, test_loop.body, loop_discard());
+        return
+    };
     ref loop = make RangeSites { header <- no_node(); body <- no_node(); empty <- no_node(); };
     if (inspect_range_loop(nodes, revision, used, at, loop)) {
         discard_result(facts, loop.body, loop_discard());
@@ -30476,6 +30496,11 @@ func collect_result_path(nodes:const ExprNodes in N, names:const NameBindings in
         val truth <- boolean_literal(nodes, used, ungrouped(nodes, revision, used, branch.test));
         branch_result_path(paths, at, branch.test, branch.consequent, branch.alternative,
             truth != LiteralFalse, truth != LiteralTrue);
+        return
+    };
+    ref test_loop = make WhileSites { condition <- no_node(); body <- no_node() };
+    if (inspect_while(nodes, revision, used, at, test_loop)) {
+        branch_result_path(paths, at, test_loop.condition, test_loop.body, no_node(), true, true);
         return
     };
     ref loop = make RangeSites { header <- no_node(); body <- no_node(); empty <- no_node(); };
