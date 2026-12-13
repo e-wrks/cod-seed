@@ -639,6 +639,7 @@ export data NameResolutionResult {
     diagnostic:UInt8,
     node:UInt64,
     enclosing_defer:UInt64,
+    rune_traversal:UInt64,
     has_closed_application:bool,
 }
 
@@ -675,6 +676,7 @@ data NameState {
     generic_method:UInt64,
     type_default_before:UInt64,
     inside_type_argument:bool,
+    rune_traversal:UInt64,
     has_closed_application:bool,
     delayed:UInt64,
     supplier_delay:UInt64,
@@ -5277,7 +5279,7 @@ func bind_qualified_target(source:const SourceBytes in S, nodes:const ExprNodes 
 }
 
 func resolve_call_head(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
-    work:NameWork in W, state:NameState in R, callee:UInt64) -> void
+    work:NameWork in W, state:NameState in R, callee:UInt64, niladic:bool) -> void
     where {const owner S, const owner N, owner B, owner W, owner R} {
     val spelling <- name_syntax(nodes, state.syntax_used, callee);
     if (spelling != SymbolicName) {
@@ -5286,7 +5288,7 @@ func resolve_call_head(source:const SourceBytes in S, nodes:const ExprNodes in N
         };
         resolve_expression(source, nodes, bindings, work, state, callee);
         if (state.diagnostic == 0:UInt8) {
-            bind_named_member_call_head(source, nodes, bindings, work, state, callee)
+            bind_named_member_call_head(source, nodes, bindings, work, state, callee, niladic)
         };
         return
     };
@@ -5311,14 +5313,76 @@ func resolve_call_head(source:const SourceBytes in S, nodes:const ExprNodes in N
     remember(bindings, callee, first, callable_binding())
 }
 
+# Identify a dependency before graph layout. This is only a request.
+# The operand pass still checks the completed member and the actual loan.
+func rune_array_annotation(nodes:const ExprNodes in N, names:const NameBindings in B,
+    revision:UInt64, used:UInt64, marker:UInt64) -> bool where {const owner N, const owner B} {
+    if (!intrinsic_array_application(names, marker) || names[marker].kind != closed_array_binding()) return false;
+    ref head = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
+    ref item = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    if (!inspect_type_application(nodes, revision, used, marker, head) ||
+        inspect_sequence_entry(nodes, revision, marker, head.arguments, item) != TypeSequence ||
+        type_item_modes(nodes, head.arguments, false) != 0:UInt8) return false;
+    if (item.previous == no_node()) return names[item.item].kind == builtin_rune();
+    if (names[item.item].kind != builtin_u32()) return false;
+    val first <- item.previous;
+    return inspect_sequence_entry(nodes, revision, marker, first, item) == TypeSequence &&
+        type_item_modes(nodes, first, false) == 0:UInt8 && item.previous == no_node() &&
+        names[item.item].kind == builtin_rune()
+}
+
+func rune_array_source(nodes:const ExprNodes in N, names:const NameBindings in B, revision:UInt64,
+    used:UInt64, receiver:UInt64) -> bool where {const owner N, const owner B} {
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal };
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    ref local = make LocalBindingSites {
+        binding <- no_node(); initializer <- no_node(); mode <- ExceptionLocal; declaration_const <- false
+    };
+    ref construction = make ConstructionSites {
+        requested <- no_node(); queried_operand <- no_node(); placement <- no_node();
+        initializer <- no_node(); contents <- no_node()
+    };
+    val at <- ungrouped(nodes, revision, used, receiver);
+    val definition <- no_node();
+    while (at < used) {
+        definition <- names[at].declaration;
+        if (names[at].kind == static_array_literal_binding())
+            return definition < at && names[definition].kind == builtin_rune();
+        if (names[at].kind == formal_binding()) {
+            return inspect_formal(nodes, revision, used, definition, formal) == OrdinaryFormal &&
+                inspect_binding(nodes, revision, used, formal.binding, binding) == TypedBinding &&
+                rune_array_annotation(nodes, names, revision, used, binding.target_type)
+        };
+        if (names[at].kind != local_binding())
+            return inspect_construction(nodes, revision, used, at, construction) == PositionalConstruction &&
+                rune_array_annotation(nodes, names, revision, used, construction.requested);
+        if (!inspect_local_binding(nodes, revision, used, definition, local) ||
+            local.mode != ReferenceLocal || local.initializer >= at) return false;
+        if (inspect_binding(nodes, revision, used, local.binding, binding) == TypedBinding)
+            return rune_array_annotation(nodes, names, revision, used, binding.target_type);
+        # A fixed inferred alias selects the original target once.
+        if (!local.declaration_const) return false;
+        at <- ungrouped(nodes, revision, used, local.initializer)
+    }
+    return false
+}
+
 func bind_named_member_call_head(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
-    work:const NameWork in W, state:const NameState in R, callee:UInt64) -> void
-    where {const owner S, const owner N, owner B, const owner W, const owner R} {
+    work:const NameWork in W, state:NameState in R, callee:UInt64, niladic:bool) -> void
+    where {const owner S, const owner N, owner B, const owner W, owner R} {
     val module <- state.syntax_used - 1:UInt64;
-    if (work[module].first_receiver_method == no_node() && !state.module_candidates) return;
     val projection <- ungrouped(nodes, state.syntax_revision, state.syntax_used, callee);
     ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
     if (!inspect_field_selection(nodes, state.syntax_revision, state.syntax_used, projection, field)) return;
+    if (niladic && state.rune_traversal == no_node() &&
+        source_spelling_is(source, syntax_first(nodes, state.syntax_used, field.field),
+            syntax_past(nodes, state.syntax_used, field.field), "iter") &&
+        rune_array_source(nodes, bindings, state.syntax_revision, state.syntax_used, field.receiver)) {
+        (state.rune_traversal <- field.field):void
+    };
+    if (work[module].first_receiver_method == no_node() && !state.module_candidates && state.rune_traversal == no_node()) return;
     remember(bindings, projection, module, named_member_call_head());
     val free <- lookup(source, nodes, work, field.field, 0:UInt64, state.used);
     if (free != no_node() && bindings[free].kind == callable_binding()) {
@@ -5974,7 +6038,7 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in 
                     };
                     if (bind_action_field_constructor(source, nodes, bindings, work, state, at, callee.index, arguments.index))
                         return;
-                    resolve_call_head(source, nodes, bindings, work, state, callee.index);
+                    resolve_call_head(source, nodes, bindings, work, state, callee.index, false);
                     reject_noncallable_shadow(nodes, bindings, work, state, callee.index);
                     if (state.diagnostic != 0:UInt8) return;
                     mark_shallow_spare_selector(source, nodes, work, at, callee.index, arguments.index,
@@ -6017,7 +6081,7 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in 
                         reject_name(state, at, invalid_module_tree());
                         return;
                     };
-                    resolve_call_head(source, nodes, bindings, work, state, callee.index);
+                    resolve_call_head(source, nodes, bindings, work, state, callee.index, true);
                     reject_noncallable_shadow(nodes, bindings, work, state, callee.index);
                     if (state.diagnostic != 0:UInt8) return;
                     bind_caller_default(source, nodes, bindings, work, state, at, callee.index);
@@ -8956,7 +9020,7 @@ func resolve_nested_callable(source:const SourceBytes in S, nodes:const ExprNode
     ref body = make NameState {
         syntax_revision <- state.syntax_revision; syntax_used <- state.syntax_used;
         used <- state.used; first <- state.used; module_names <- state.module_names; scope_node <- definition;
-        generic_method <- no_node(); type_default_before <- no_node(); inside_type_argument <- false; has_closed_application <- false;
+        generic_method <- no_node(); type_default_before <- no_node(); inside_type_argument <- false; has_closed_application <- false; rune_traversal <- state.rune_traversal;
         module_candidates <- state.module_candidates;
         bundled_path <- OtherPathModule:BundledPathModule;
         source_only <- state.source_only; local_sum_input <- no_node(); inline_field_input <- no_node(); region_actual <- no_node();
@@ -8983,6 +9047,7 @@ func resolve_nested_callable(source:const SourceBytes in S, nodes:const ExprNode
     } else {
         resolve_callable_body(source, nodes, bindings, work, body, definition);
     };
+    state.rune_traversal <- body.rune_traversal;
     state.has_closed_application <- state.has_closed_application || body.has_closed_application;
     if (body.diagnostic != 0:UInt8) {
         reject_name(state, body.failed_node, body.diagnostic);
@@ -10354,6 +10419,7 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
     recovery.first_site <- no_node();
     report.node <- no_node();
     report.enclosing_defer <- no_node();
+    report.rune_traversal <- no_node();
     report.has_closed_application <- false;
     report.diagnostic <- invalid_module_tree();
     if (selected_used > selections.size || tree.diagnostic != 0:UInt8 || tree.used == 0:UInt64 || tree.used > syntax_len(nodes) ||
@@ -10452,7 +10518,7 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
         used <- 0:UInt64; first <- 0:UInt64; module_names <- 0:UInt64; runtime_floor <- 0:UInt64; scope_node <- tree.root;
         postpon_start <- no_node(); numeric_defaults <- no_node();
         generic_method <- no_node(); type_default_before <- no_node(); inside_type_argument <- false; has_closed_application <- false;
-        module_candidates <- selected_used != 0:UInt64;
+        rune_traversal <- no_node(); module_candidates <- selected_used != 0:UInt64;
         bundled_path <- bundled_path;
         source_only <- declarations_only; local_sum_input <- no_node(); inline_field_input <- no_node(); region_actual <- no_node();
         lexical_reference_initializer <- no_node(); field_reference_initializer <- no_node();
@@ -10537,5 +10603,6 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
     report.enclosing_defer <- state.enclosing_defer;
     report.diagnostic <- state.diagnostic;
     report.has_closed_application <- state.has_closed_application;
+    report.rune_traversal <- state.rune_traversal;
     return state.diagnostic == 0:UInt8;
 }

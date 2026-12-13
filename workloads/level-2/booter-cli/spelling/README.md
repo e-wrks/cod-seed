@@ -30,22 +30,25 @@ their independent positions on different scalars.
 
 Iterate.cod uses the builtin member from
 [Collections, Iterables and zipped traversal](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/libraries/Collections.md#iterables-and-zipped-traversal).
-Translate it with the seed and link with entry.c as for Spelling.cod.
+Use each compiler and link with entry.c as for Spelling.cod.
 The observer expects 41. The flag walk counts five elements, the
 empty spelling has no current item and two cursors over one borrowed
 array read 界 and a independently. The source selects no library names.
 The bundled implementation lives in
 [RuneArray.cod](../../../../booter/library/containers/interfaces/RuneArray.cod).
 
-To check local member selection independently of provider discovery,
-concatenate RuneArray.cod and Iterate.cod in that order. Use the same
-entry.c observer with the booter at both widths. For the movement
-check, append Loan.cod starting at `array Growth` to RuneArray.cod
-and change each `start(x)` to `x.iter()`. This includes the cursor
-over `flag.items`. Use the same movement observer and expect 41 with
-two moves. An explicit UInt32 axis works too. Replacing the formal
-receiver with a named array, a UInt64 axis or a UInt32-backed brand
-must leave the call without an applicable member.
+Check Borrowed.cod alone and run CheckBorrowed.cod at both widths.
+The helper has no import or literal. It selects the method on the
+formal and the separate caller prints 41. An explicit UInt32 axis
+works too. A named array, UInt64 axis and UInt32-backed brand do
+not acquire the builtin member.
+
+For a movement check through the public cursor, use the region and
+growth procedure from Loan.cod. Take two cursors with `selected.iter()`
+before rebinding selected. Advance only the first, call grow and check
+that the first reaches the third 界 and then exhaustion. The other must
+still read the original first 界. Expect 41 and two observed moves.
+The cursor methods do all component access in the defining module.
 
 To isolate the cross-module call with the installed provider already
 reached, prepend this selection to Iterate.cod in a project without a
@@ -59,3 +62,10 @@ The same observation must hold with the provider reached privately
 through a dependency. The installed leaf owns the implementation.
 The name Guard only selects the cursor type. Moving the same source to
 a sibling file must never make that copy the builtin provider.
+
+Check the selection order by moving the import of Guard into a
+third module with an unrelated exported function. Select that function
+before and after Borrowed in CheckBorrowed. Both orders must print
+41. If Borrowed declares its own method with the same array receiver
+and name, the call must be ambiguous in both orders and without the
+third module. A free function named iter cannot replace the member.
