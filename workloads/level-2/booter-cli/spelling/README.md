@@ -46,3 +46,16 @@ over `flag.items`. Use the same movement observer and expect 41 with
 two moves. An explicit UInt32 axis works too. Replacing the formal
 receiver with a named array, a UInt64 axis or a UInt32-backed brand
 must leave the call without an applicable member.
+
+To isolate the cross-module call with the installed provider already
+reached, prepend this selection to Iterate.cod in a project without a
+local containers package.
+
+```cod
+using "containers/interfaces/RuneArray.cod" RuneArrayIter as Guard;
+```
+
+The same observation must hold with the provider reached privately
+through a dependency. The installed leaf owns the implementation.
+The name Guard only selects the cursor type. Moving the same source to
+a sibling file must never make that copy the builtin provider.
