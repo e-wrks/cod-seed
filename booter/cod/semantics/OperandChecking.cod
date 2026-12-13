@@ -128,7 +128,7 @@ using "./NameResolution.cod" { source_aggregate_formal, source_call_scalar, sour
 using "./NameResolution.cod" { named_value_method, named_value_export };
 using "./NameResolution.cod" { named_region_schema, owned_region_binding, owned_region_actual_binding,
     region_identity, unsupported_named_region, array_application_binding, bound_dbmr_publication };
-using "./NameResolution.cod" { brand_type, numeric_brand_type, opaque_brand_type, size_member_spelling };
+using "./NameResolution.cod" { brand_type, numeric_brand_type, opaque_brand_type, string_brand_type, size_member_spelling };
 using "./NativeDeclarations.cod" { ManagedClaimRecipe, select_generic_fitted_claim };
 using "./NativeDeclarations.cod" {
     checked_source_array_call, published_sum_array, prepared_text_writer, prepared_formatting_method, independent_formal_type, describe_local_u64_array_element,
@@ -308,7 +308,7 @@ using "./ExceptionTypes.cod" { ExceptionType, resolve_exception_type, resolve_ex
 using "./DeclarationDemand.cod" { DeclarationDemands, needs_body_check, needs_signature_check, published_local_family };
 using "./NativeDeclarations.cod" SuppliedView { BoundHandleSymbolRead, AmbientHandleSymbolRead, BoundHandleSymbolInstallation,
     ScalarSymbolRead, ScalarSymbolInstallation, BoundHostProcessExit, BoundHostWorkingDirectory, BoundRuntimeActorDone };
-using "./NameResolution.cod" TypeAssertionSelection { FoldedAssertionOperand, ConstantEnumAssertion, ValueEnumAssertion, ConstantNumericAssertion, UnsignedValueAssertion, FittedArrayHead, FixedAggregateFit };
+using "./NameResolution.cod" TypeAssertionSelection { FoldedAssertionOperand, ConstantEnumAssertion, ValueEnumAssertion, ConstantNumericAssertion, UnsignedValueAssertion, TextBrandAssertion, FittedArrayHead, FixedAggregateFit };
 using "./AggregateSchemas.cod" { AggregateFacts, graph_scalar_size, array_element_storage };
 using "./GenericLayouts.cod" complete_generic_product_result;
 using "./DeclarationTypes.cod" { type_module, type_identity, DeclaredType, describe_type, describe_record_member, lexical_builder_conforms, direct_record_conformance, abstract_type_marker,
@@ -1205,6 +1205,11 @@ func nominal_source_loan(kind:UInt8) -> bool {
 
 export func immutable_text_kind(kind:UInt8) -> bool {
     return kind == string_kind() || kind == c_string_kind();
+}
+# Storage is shared. An ordinary String operation still needs an explicit
+# conversion from the nominal loan.
+export func text_target_storage(kind:UInt8) -> bool {
+    return immutable_text_kind(kind) || kind == string_brand_type()
 }
 func nul_absent() -> UInt8 { return 1:UInt8; }
 func nul_present() -> UInt8 { return 2:UInt8; }
@@ -3899,6 +3904,20 @@ func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, sele
             (module <- selected[choice:AstRow].origin_module):void
         }
     };
+    if (facts[initializer].kind == string_brand_type()) {
+        if (local.mode != ReferenceLocal || !local.declaration_const) return unsupported_text_operation();
+        if (facts[initializer].reception != borrowed_ref() || facts[initializer].owner == no_node() ||
+            facts[initializer].target_presence != present_target() || facts[initializer].reservation != no_node())
+            return unproved_nonnull_borrow();
+        if (type_name != no_node()) {
+            ref text_brand = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
+            if (!describe_type(nodes, names, selected, binding.annotation, 0:UInt64, revision, used, text_brand) ||
+                text_brand.kind != string_brand_type() || text_brand.identity != facts[initializer].identity ||
+                text_brand.defining_module != facts[initializer].identity_module) return wrong_operand_type();
+            declared_kind <- text_brand.kind;
+            (identity <- text_brand.identity):void
+        }
+    };
     if (value_binding && facts[initializer].kind == independent_product_bits()) {
         ref product = make DeclaredType {
             kind <- record_type();
@@ -3984,8 +4003,8 @@ func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, sele
                 !(text_literal_syntax(nodes, used, ungrouped(nodes, revision, used, initializer)) == NulFreeLiteral && operand_text_nul(facts, initializer) == (nul_absent():UInt64)))
                 return c_string_operand_required();
         } else {
-            if ((!scalar_kind(kind) && kind != product_kind()) || facts[initializer].kind != kind)
-                return unproved_operand();
+            if ((!scalar_kind(kind) && kind != product_kind() && kind != string_brand_type()) ||
+                facts[initializer].kind != kind) return unproved_operand();
         };
         if (kind == product_kind() && facts[initializer].identity != identity) return wrong_operand_type();
         if (facts[initializer].selector_field &&
@@ -10497,6 +10516,32 @@ func check_imported_selector(nodes:const ExprNodes in N, facts:const OperandFact
     };
 }
 
+# A plain query has no mutable input, allocation role or supplied body
+# that could move the caller's backing while the raw text is in use.
+func text_query_input(links:const NameWork in L, argument:UInt64) -> bool where {const owner L} {
+    if (argument >= links.size) return false;
+    if (links[argument].imported_reception == local_place()) return scalar_kind(links[argument].imported_kind);
+    return links[argument].imported_kind == string_kind() && !links[argument].imported_storage_locator &&
+        links[argument].imported_reception == borrowed_ref() &&
+        links[argument].imported_target_readonly != 0:UInt8 && links[argument].imported_owner_readonly != 0:UInt8
+}
+
+func ordinary_text_query(nodes:const ExprNodes in N, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in I, at:UInt64, first:UInt64, order:ArgumentOrder,
+    used:UInt64, revision:UInt64) -> bool where {const owner N, const owner L, const owner I} {
+    val header <- links[at].imported_interface;
+    if (order != FormalArgumentOrder || links[at].imported_callable_kind != CheckedFunction ||
+        interfaces[header].interface_kind != callable_binding() ||
+        links[at].imported_owner_argument != no_node() || !scalar_kind(links[at].imported_kind) ||
+        !text_query_input(links, first)) return false;
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    if (inspect_invocation(nodes, revision, used, at, call) != OrdinaryInvocation) return false;
+    val second <- next_written_argument(links, first, first, order);
+    if (second == no_node()) return interfaces[header].entry_count == 1:UInt64;
+    return interfaces[header].entry_count == 2:UInt64 && text_query_input(links, second) &&
+        next_written_argument(links, first, second, order) == no_node()
+}
+
 func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in B,
                          selected:const SelectedExports in E, links:const NameWork in L, facts:OperandFacts in F, cases:const ConstructorCaseFacts in C, views:const SuppliedViews in H,
     interfaces:const ModuleInterfaces in I, published:UInt64, members:ConcreteMembers in M,
@@ -10556,6 +10601,7 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
     val value <- no_node();
     val selection <- no_node();
     val expected <- 0:UInt8;
+    val regional_text <- false;
     val nominal <- false;
     val contextual_array <- false;
     val source_aggregate_loan <- false;
@@ -10810,18 +10856,25 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
                 set_fact(facts, argument, expected, borrowed_ref(), names[at].scope, 0:UInt64, 0:UInt8);
                 facts[argument].target_readonly <- 1:UInt8;
                 facts[argument].generic_operand <- (GenericTemporary:GenericOperand);
-                diagnostic <- 0:UInt8
+                (diagnostic <- 0:UInt8):void
             } else { if (expected == prepared_product_argument()) {
                 product.defining_module <- links[argument].imported_type_module;
                 product.identity <- links[argument].imported_type_identity;
-                diagnostic <- prepare_value_product_argument(nodes, facts, argument, value, product)
+                (diagnostic <- prepare_value_product_argument(nodes, facts, argument, value, product)):void
             } else {
                 nominal <- expected == scalar_enum() || brand_type(expected) || expected == exception_type();
+                regional_text <- !stable_text_loan && !slot_call && expected == string_kind() &&
+                    region_placement_access(nodes, facts[value].owner) != NotRegionHolder &&
+                    ordinary_text_query(nodes, links, interfaces, at, first_actual, order, used, revision);
                 diagnostic <- check_argument_operand(nodes, facts, argument, expected,
                     links[argument].imported_reception,
                     if (nominal) { (links[argument].imported_type_identity) } else { 0:UInt64 },
                     if (nominal) { (links[argument].imported_type_module) } else { 0:UInt64 },
-                    links[argument].imported_target_readonly, stable_text_loan, used, revision)
+                    links[argument].imported_target_readonly, stable_text_loan || regional_text, used, revision);
+                if (diagnostic == 0:UInt8 && regional_text &&
+                    next_written_argument(links, first_actual, argument, order) != no_node()) {
+                    mark_storage_locator_operand(facts, argument)
+                }
             } };
             if (diagnostic != 0:UInt8) return diagnostic
         } } } };
@@ -11398,7 +11451,7 @@ func checked_readonly_loan_row(row:const ModuleInterfaceRow in R, kind:UInt8, ro
     -> bool where {const owner R} {
     return row.interface_kind == 0:UInt8 && row.entry_count == 0:UInt64 &&
         row.value_kind == kind && row.field_mode == ReferenceFormal &&
-        row.type_module != 0:UInt64 && row.type_identity != no_node() &&
+        (kind == builtin_string() || (row.type_module != 0:UInt64 && row.type_identity != no_node())) &&
         row.owner_role == role && row.owner_readonly == 1:UInt8 &&
         row.target_readonly == 1:UInt8 && row.native_reception == 0:UInt8 &&
         row.native_passes_owner == 0:UInt8 && !row.source_allocates
@@ -11611,7 +11664,7 @@ func checked_product_writer_header(contracts:const ModuleInterfaces in I, publis
 func checked_array_inspector_inputs(contracts:const ModuleInterfaces in I, published:UInt64,
     first:UInt64, output:UInt64, owners:UInt64, sum_output:bool) -> bool where {const owner I} {
     ref sum_loan = make bool { false };
-    if (!sum_output && checked_readonly_query_inputs(contracts, published, first, output, owners, sum_loan, false))
+    if (!sum_output && checked_readonly_query_inputs(contracts, published, first, output, owners, sum_loan, false, false))
         return !sum_loan;
     if (owners < 2:UInt64) return false;
 
@@ -11627,7 +11680,7 @@ func checked_array_inspector_inputs(contracts:const ModuleInterfaces in I, publi
                     published_enum_array_header(contracts, published, contracts[past:InterfaceRow].type_module,
                         contracts[past:InterfaceRow].type_identity) != no_node()
                 }) &&
-                checked_readonly_query_inputs(contracts, published, first, past, array_role, sum_loan, false) &&
+                checked_readonly_query_inputs(contracts, published, first, past, array_role, sum_loan, false, false) &&
                 !sum_loan
         }
     };
@@ -11894,7 +11947,7 @@ func checked_parser_writer_past(contracts:const ModuleInterfaces in I, published
     ref index = make ArrayIndexDomain { defining_module <- 0:UInt64; identity <- no_node(); backing <- 0:UInt8 };
     if (!read_published_array_index(contracts, published, output_array, index)) return no_node();
     ref aggregate_loan = make bool { false };
-    if (!checked_readonly_query_inputs(contracts, published, first, output, owners - 2:UInt64, aggregate_loan, true))
+    if (!checked_readonly_query_inputs(contracts, published, first, output, owners - 2:UInt64, aggregate_loan, true, false))
         return no_node();
     return past
 }
@@ -11909,7 +11962,7 @@ func readonly_array_element(contracts:const ModuleInterfaces in I, published:UIn
 }
 
 func checked_readonly_query_inputs(contracts:const ModuleInterfaces in I, published:UInt64,
-    first:UInt64, past:UInt64, owners:UInt64, aggregate_loan:bool in S, records:bool)
+    first:UInt64, past:UInt64, owners:UInt64, aggregate_loan:bool in S, records:bool, text_inputs:bool)
     -> bool where {const owner I, owner S} {
     val seen_roles <- 0:UInt64;
     val role <- no_node();
@@ -11934,7 +11987,7 @@ func checked_readonly_query_inputs(contracts:const ModuleInterfaces in I, publis
                 if (records && kind == record_type()) {
                     if (!published_bits_record(contracts, published, row)) return false;
                     (aggregate_loan <- true):void
-                } else {
+                } else { if (!text_inputs || kind != builtin_string()) {
                     if (kind != array_type()) return false;
                     storage <- published_record_array_storage(contracts, published, contracts[row:InterfaceRow].type_module, contracts[row:InterfaceRow].type_identity);
                     if (storage != CoDBitsAggregate && storage != CLayoutBitsRecord &&
@@ -11943,7 +11996,7 @@ func checked_readonly_query_inputs(contracts:const ModuleInterfaces in I, publis
                         element <- readonly_array_element(contracts, published, row, role);
                         if (element != builtin_u8() && element != builtin_bool()) return false
                     }
-                }
+                } }
             } };
         }
     };
@@ -11986,7 +12039,7 @@ func checked_readonly_query_past(contracts:const ModuleInterfaces in I, publishe
         aggregate_loan <- true;
         return past
     };
-    if (checked_readonly_query_inputs(contracts, published, first, past, owner_count, aggregate_loan, true))
+    if (checked_readonly_query_inputs(contracts, published, first, past, owner_count, aggregate_loan, true, true))
         return past;
     aggregate_loan <- false;
     if (!record_key) return no_node();
@@ -17778,7 +17831,7 @@ func check_group(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64,
     };
     if (kind == void_result() || kind == never_result() || kind == exception_type() || kind == static_function_value() ||
         kind == lexical_record_result() || kind == lexical_view_place() ||
-        immutable_text_kind(kind) ||
+        text_target_storage(kind) ||
         kind == null_literal() || kind == fitted_extent() || selector_value(kind) ||
         selector_abstraction(kind) || facts[inner].selector_field ||
         (kind == source_array_loan() && facts[inner].reception == borrowed_ref()) || sum_loan_result(facts, inner) ||
@@ -18819,6 +18872,28 @@ func check_bound_assertion(nodes:const ExprNodes in N, links:const NameWork in L
                           at:UInt64, operand:UInt64, source_only:bool) -> UInt8
     where {const owner N, const owner L, owner F} {
     val mode <- links[at].type_selection;
+    if (mode == TextBrandAssertion) {
+        if (operand >= at) return wrong_operand_type();
+        if (facts[operand].kind == never_result()) { copy_fact(facts, at, operand); return 0:UInt8 };
+        if (case_place_requires_read(facts, operand)) return unproved_case_place_lifetime();
+        if (binds_local_storage(nodes, operand)) return unproved_operand();
+        val branding <- links[at].value_kind == string_brand_type();
+        if (branding) {
+            if (!immutable_text_kind(facts[operand].kind)) return string_operand_required()
+        } else {
+            if (links[at].value_kind != builtin_string() || facts[operand].kind != string_brand_type())
+                return wrong_operand_type()
+        };
+        if (facts[operand].reception != borrowed_ref() || facts[operand].owner == no_node() ||
+            facts[operand].target_presence != present_target() || facts[operand].reservation != no_node())
+            return unproved_nonnull_borrow();
+        set_fact(facts, at, if (branding) { string_brand_type() } else { string_kind() },
+            borrowed_ref(), facts[operand].owner, links[at].value_identity, 0:UInt8);
+        facts[at].identity_module <- links[at].value_module;
+        facts[at].target_readonly <- 1:UInt8;
+        set_operand_text_nul(facts, at, operand_text_nul(facts, operand));
+        return 0:UInt8
+    };
     if (mode == ConstantRuneAssertion) {
         set_result(facts, at, scalar_rune());
         facts[at].constant_value <- 1:UInt8;
@@ -28871,6 +28946,13 @@ func check_reference_identity(nodes:const ExprNodes in N, names:const NameBindin
             set_result(facts, at, scalar_bool());
             return 0:UInt8
         };
+        if (immutable_text_kind(facts[left].kind) && immutable_text_kind(facts[right].kind) &&
+            facts[left].owner == facts[right].owner && readable_text_piece(facts, left) == 0:UInt8 &&
+            readable_text_piece(facts, right) == 0:UInt8) {
+            set_result(facts, at, scalar_bool());
+            (facts[at].selection <- left):void;
+            return 0:UInt8
+        };
         if ((immutable_text_kind(facts[left].kind) || facts[left].kind == source_array_loan()) &&
             (immutable_text_kind(facts[right].kind) || facts[right].kind == source_array_loan()) &&
             facts[left].owner == static_text_owner() && facts[right].owner == static_text_owner()) {
@@ -32034,6 +32116,9 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
             for (unused in 0:UInt64 .. used) {
                 if (saved_argument == no_node()) { only_void(facts, at); return 0:UInt8 };
                 if (selector_abstraction(facts[saved_argument].kind)) return unsupported_value_family();
+                if (immutable_text_kind(facts[saved_argument].kind) &&
+                    region_placement_access(nodes, facts[saved_argument].owner) != NotRegionHolder)
+                    return unsupported_text_operation();
                 (saved_argument <- links[saved_argument].next):void
             }
         }
