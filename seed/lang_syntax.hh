@@ -771,6 +771,13 @@ struct Form {
   Expr body;
   SourceSpan span = {};
 
+  void bind_implicit_receiver_owner() {
+    auto &receiver = parameters.front();
+    receiver.declaration_kind = "ref";
+    receiver.owner = "$self";
+    owner_parameters.push_back({receiver.owner, {}, receiver.at, false, true});
+  }
+
   bool publishes_definition() const {
     return exporting && !named_receiver && (kind == Kind::symbol || kind == Kind::data || kind == Kind::sum_data || kind == Kind::abstract_type || kind == Kind::native_handle_type || kind == Kind::array || kind == Kind::enumeration ||
                          kind == Kind::type_synonym || kind == Kind::numeric_brand || kind == Kind::opaque_brand ||
@@ -2121,9 +2128,7 @@ class Parser {
       // synchronous loan's owner unnamed. Lexical views carry their own.
       if (receiver.read_only && (receiver.type == Type::uint64 || receiver.type == Type::uint32 ||
                                  receiver.type == Type::string || declaration)) {
-        receiver.declaration_kind = "ref";
-        receiver.owner = "$self";
-        form.owner_parameters.push_back({receiver.owner, {}, receiver.at, false, true});
+        form.bind_implicit_receiver_owner();
       }
     }
     if (inline_effect && !form.result_type) form.result_type = Type::void_type;

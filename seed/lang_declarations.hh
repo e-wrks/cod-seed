@@ -252,7 +252,7 @@ class ModuleBinder {
 
   bool named_receiver_type(const Type &type) const {
     return text_type(type) || type == Type::uint32 || type == Type::uint64 ||
-           type.kind == Type::lexical_record || program_.builder_type(type);
+           type.kind == Type::lexical_record || type.kind == Type::product_template || program_.builder_type(type);
   }
 
   Type bind_view_type(const Type &name, Type view, const CheckedMethod &method, const Location &at) const {
@@ -792,9 +792,23 @@ class ModuleBinder {
 
   void register_named_receiver(CheckedMethod method) {
     const auto &source = *method.source;
-    if (!method.result.type || method.parameters.empty() || !method.type_parameters.empty())
-      implementation_gap(source.at, "named receiver method outside a closed signature");
+    if (!method.result.type || method.parameters.empty())
+      implementation_gap(source.at, "named receiver method without a receiver or result");
     const auto &receiver = method.parameters.front();
+    const bool product = receiver.kind == Type::product_application;
+    if (product) {
+      const auto &self = source.parameters.front();
+      if (program_.product_templates.at(receiver.identity).module != module_ ||
+          source.kind != Form::Kind::function || !self.read_only || !self.fixed_binding ||
+          argument_mode(self) != ArgumentMode::borrowed_ref || source.owner_parameters.size() != 1 ||
+          source.owner_parameters.front().name != self.owner || !source.owner_parameters.front().read_only ||
+          !method.type_bounds.empty() || receiver.parameters.size() != method.type_parameters.size())
+        implementation_gap(source.at, "product method outside a local readonly query");
+      for (size_t i = 0; i < receiver.parameters.size(); ++i)
+        if (binder(method, receiver.parameters[i]) != i)
+          implementation_gap(self.at, "product method needs the type parameters in declaration order");
+    } else if (!method.type_parameters.empty())
+      implementation_gap(source.at, "named receiver method outside a closed signature");
     const bool builder = program_.builder_type(receiver);
     const bool requirement = receiver.kind == Type::abstract_type && !source.body &&
                              source.kind == Form::Kind::procedure;
@@ -821,13 +835,13 @@ class ModuleBinder {
       implementation_gap(source.at, "named receiver method outside a niladic function or renderer");
     }
     const bool runes = source.name == "iter" && program_.intrinsic_rune_array(receiver);
-    if (!named_receiver_type(receiver) && !runes)
-      implementation_gap(source.at, "named receiver outside text, UInt32, UInt64, a lexical record or a Rune array");
+    if (!product && !named_receiver_type(receiver) && !runes)
+      implementation_gap(source.at, "unsupported named receiver type");
     if ((text_type(receiver) || receiver == Type::uint32 || receiver == Type::uint64 || runes) &&
         (!source.parameters.front().read_only || source.owner_parameters.size() != 1 ||
          !source.owner_parameters.front().read_only))
       implementation_gap(source.at, "this named method needs a readonly receiver under a readonly owner");
-    const ModuleNames::ReceiverType type{receiver.kind, receiver.identity};
+    const ModuleNames::ReceiverType type{product ? Type::product_template : receiver.kind, receiver.identity};
     auto &view = module_names().receiver_members[type];
     const auto previous = view.find(source.name);
     size_t family;
@@ -2422,6 +2436,16 @@ class ModuleBinder {
       }
       if (form->kind != Form::Kind::function && form->kind != Form::Kind::procedure)
         implementation_gap(form->at, "module declaration or selection '" + form->name + "'");
+      // A short receiver can denote a lexical view or a product. Only
+      // the latter needs a loan role in addition to its type arguments.
+      if (form->named_receiver) {
+        const auto &receiver = form->parameters.front();
+        if (receiver.read_only && receiver.declaration_kind == "view") {
+          const auto head = module_names().types.find(receiver.type.name);
+          if (head != module_names().types.end() && head->second.kind == Type::product_template)
+            form->bind_implicit_receiver_owner();
+        }
+      }
       definitions.push_back(form.get());
     }
     for (const auto &[id, written] : region_references) {

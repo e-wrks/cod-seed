@@ -2488,6 +2488,20 @@ class BodyExtraction {
       return nullptr;
     }
 
+    const CheckedFamily *product_member(const Type &receiver, const std::string &name) const {
+      if (receiver.kind != Type::product) return nullptr;
+      // A generic product publishes once on the family, independently of
+      // the concrete schema used for this receiver's storage.
+      const auto *application = declarations().member_application(receiver);
+      const auto key = application ? std::pair{Type::product_template, application->identity}
+                                   : std::pair{receiver.kind, receiver.identity};
+      const auto &views = names().receiver_members;
+      const auto view = views.find(key);
+      if (view == views.end()) return nullptr;
+      const auto found = view->second.find(name);
+      return found == view->second.end() ? nullptr : &declarations().families.at(found->second);
+    }
+
     const CheckedFamily *view_member(const Type &receiver, const std::string &name) const {
       const auto key = std::pair{receiver.kind, receiver.identity};
       const auto &local = names().receiver_members;
@@ -5492,7 +5506,8 @@ class BodyExtraction {
 
     std::optional<CheckedOperation> call(const Expression &expr, CallSite site = CallSite::value,
                                            const CheckedOperation *prepared_first = nullptr,
-                                           const Expression *dotted_receiver = nullptr) {
+                                           const Expression *dotted_receiver = nullptr,
+                                           const CheckedFamily *member = nullptr) {
       const bool region_receiver = site == CallSite::region_binding;
       const bool intermediate_statement = site == CallSite::statement;
       const bool deferred = site == CallSite::deferred;
@@ -5501,7 +5516,6 @@ class BodyExtraction {
         return call_named_procedure(expr, deferred);
       }
       CheckedOperation op;
-      const CheckedFamily *member = nullptr;
       if (dotted_receiver) {
         op.argument_sources = std::vector<const Expression *>{dotted_receiver};
         for (size_t i = 1; i < expr.children.size(); ++i)
@@ -5512,14 +5526,9 @@ class BodyExtraction {
           return op;
         }
         const auto kind = prepared_first->type.kind;
-        if (declarations().builder_type(prepared_first->type)) {
-          const auto &views = names().receiver_members;
-          if (const auto view = views.find({kind, prepared_first->type.identity}); view != views.end())
-            if (const auto found = view->second.find(expr.text); found != view->second.end())
-              member = &declarations().families.at(found->second);
-        } else if (kind == Type::lexical_record) member = view_member(prepared_first->type, expr.text);
+        if (kind == Type::lexical_record) member = view_member(prepared_first->type, expr.text);
         else if (kind == Type::array && expr.text == "iter") member = rune_iterator(prepared_first->type, expr.at);
-        else {
+        else if (kind != Type::product) {
           if (expr.text == "iter" && text_type(prepared_first->type)) member = dependent_iterator(*prepared_first, expr.at);
           if (!member) member = text_member(kind, expr.text);
         }
@@ -5894,14 +5903,15 @@ class BodyExtraction {
         const auto &site = inner.kind == Kind::symbol ? inner : source;
         const auto &receiver = ordinary_operand(site,
             member.text == "size" ? OperandUse::array_view : OperandUse::raw_slot);
-        if (declarations().builder_type(receiver.type) || receiver.type == Type::never ||
+        const auto *selected = product_member(receiver.type, member.text);
+        if (selected || declarations().builder_type(receiver.type) || receiver.type == Type::never ||
             (expr.children.size() == 1 && (text_type(receiver.type) || receiver.type == Type::uint32 ||
              receiver.type == Type::uint64 ||
              receiver.type.kind == Type::lexical_record ||
              (member.text == "iter" && declarations().intrinsic_rune_array(receiver.type))))) {
           expect(!expr.has_here_body(), expr.at, "seed needs a member call without a supplied body");
           require_readiness(receiver, OperandUse::ordinary_argument, source.at);
-          return call(expr, CallSite::value, &receiver, &site).value();
+          return call(expr, CallSite::value, &receiver, &site, selected).value();
         }
         target = field(member, receiver);
       }

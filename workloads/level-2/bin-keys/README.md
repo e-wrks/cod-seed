@@ -150,3 +150,15 @@ For a selection failure, replace just the method body with
 the current generic body profile. Both commands must reject the selected
 method at a call instead of returning 97. Binding the count to a local
 before adding is supported.
+
+[The empty count command](empty/__main__.cod) uses the same declaration
+through the aggregate's renamed dictionary. Translate it with the seed,
+link with the runtime and run it. Also run it with the checked booter.
+At both compiler widths expect two zeros, one for each owner width. The
+bare call must still return 97. The seed can execute this readonly query.
+Its separate limit on the String bound at insertion leaves CountMember's
+populated cases with the booter.
+
+Without the member, the selected free function should give 97 for a dotted
+call too. The current missing-field diagnostic for that case is a compiler
+limitation.
