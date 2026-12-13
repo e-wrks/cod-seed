@@ -7,7 +7,7 @@ using "./../syntax/ParserStorage.cod" {
     InvocationSyntax { OrdinaryInvocation }, CallableSyntax { ModuleCallable }, LocalMode { ValueLocal, ReferenceLocal },
     SignatureSites, inspect_signature, find_signature_clause, SignatureSyntax { SignatureHead },
     first_sequence_entry, inspect_sequence_entry, SequenceEntry, SequenceSyntax { ArgumentSequence, FormalSequence },
-    linear_void_body, block_tail, completion_operand, completion_syntax,
+    FieldSelectionSites, inspect_field_selection, linear_void_body, block_tail, completion_operand, completion_syntax,
     CompletionSyntax { ReturnCompletion }, SequenceSyntax { BlockSequence },
     inspect_named_throw, NamedThrowSites, inspect_defer, DeferSites, DeferSyntax { DeferBody },
     SignatureSyntax { ValueResultClause }, ungrouped,
@@ -44,7 +44,7 @@ using "./../syntax/ParserStorage.cod" {
     LogicalSyntax { LogicalAnd, LogicalOr, LogicalNot },
     RhsEvaluation { ConditionalRhs }
 };
-using "./NameResolution.cod" { NameBindings, NameWork, qualified_header, enclosing_callable, callable_binding, named_member_binding, formal_binding, builtin_u8, builtin_u64, builtin_void, c_operation, record_initializer_label };
+using "./NameResolution.cod" { NameBindings, NameWork, qualified_header, enclosing_callable, callable_binding, named_member_binding, named_member_call_head, implicit_receiver_binding, formal_binding, builtin_u8, builtin_u64, builtin_void, c_operation, record_initializer_label };
 using "./NameResolution.cod" static_array_literal_binding;
 using "./NameResolution.cod" inspect_checked_invocation;
 using "./NativeDeclarations.cod" {
@@ -63,7 +63,7 @@ using "./ExceptionConstructionFacts.cod" {
 };
 using "./../graph/ModuleExportStorage.cod" { InterfaceRow,
     enum_type, ModuleInterfaces, ScopedRoutineExits, ScopedRoutineExit, ScopedRoutineContracts,
-    InterfacePayload { NoInterfacePayload, CheckedObjectCallExit }, InterfaceCallableKind { CheckedProcedure },
+    InterfacePayload { NoInterfacePayload, CheckedObjectCallExit, CheckedLocalTextRoutine }, InterfaceCallableKind { CheckedProcedure },
     ArrayReadCompletion { NoArrayRead, CheckedArrayRead, ArrayReadMayFailBounds }
 };
 
@@ -470,7 +470,7 @@ array TextWriterOperations[UInt64]:TextWriterOperation;
 array TextWriterExits[UInt64]:TextWriterExit;
 
 func text_writer_formals(nodes:const ExprNodes in N, work:const NameWork in W, used:UInt64, revision:UInt64,
-    signature:UInt64, operation:TextWriterOperation in R) -> bool
+    signature:UInt64, receiver:UInt64, operation:TextWriterOperation in R) -> bool
     where {const owner N, const owner W, owner R} {
     ref head = make UInt64 { no_node() };
     ref clause = make SignatureSites {
@@ -482,6 +482,12 @@ func text_writer_formals(nodes:const ExprNodes in N, work:const NameWork in W, u
         !first_sequence_entry(nodes, revision, used, clause.parameter_tail, FormalSequence, first) || first >= used)
         return false;
     val second <- work[first].next;
+    if (receiver < used) {
+        if (second != no_node()) return false;
+        operation.target <- receiver;
+        operation.piece <- first;
+        return true
+    };
     if (second >= used || work[second].next != no_node()) return false;
     operation.target <- first;
     operation.piece <- second;
@@ -489,14 +495,32 @@ func text_writer_formals(nodes:const ExprNodes in N, work:const NameWork in W, u
 }
 
 func forwards_text_writer_formals(nodes:const ExprNodes in N, names:const NameBindings in B,
-    arguments:UInt64, operation:const TextWriterOperation in R, used:UInt64, revision:UInt64)
-    -> bool where {const owner N, const owner B, const owner R} {
+    call:const DirectCallSites in C, operation:const TextWriterOperation in R, method:UInt64,
+    member:bool, used:UInt64, revision:UInt64)
+    -> bool where {const owner N, const owner B, const owner C, const owner R} {
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
-    if (inspect_sequence_entry(nodes, revision, used, arguments, entry) != ArgumentSequence ||
+    if (inspect_sequence_entry(nodes, revision, used, call.arguments, entry) != ArgumentSequence ||
         names[entry.item].kind != formal_binding() || names[entry.item].declaration != operation.piece) return false;
-    return inspect_sequence_entry(nodes, revision, used, entry.previous, entry) == ArgumentSequence &&
-        entry.previous == no_node() && names[entry.item].kind == formal_binding() &&
-        names[entry.item].declaration == operation.target
+    if (entry.previous == no_node()) {
+        # The relay lends its first formal as the selected receiver.
+        ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+        return !member && call.callee < used && names[call.callee].kind == named_member_call_head() &&
+            inspect_field_selection(nodes, revision, used, call.callee, field) &&
+            names[field.receiver].kind == formal_binding() && names[field.receiver].declaration == operation.target
+    };
+    if (inspect_sequence_entry(nodes, revision, used, entry.previous, entry) != ArgumentSequence ||
+        entry.previous != no_node()) return false;
+    if (member) {
+        return names[entry.item].kind == implicit_receiver_binding() && names[entry.item].declaration == method
+    };
+    return names[entry.item].kind == formal_binding() && names[entry.item].declaration == operation.target
+}
+
+func builder_writer(names:const NameBindings in B, work:const NameWork in W, facts:const OperandFacts in F,
+    method:UInt64) -> bool where {const owner B, const owner W, const owner F} {
+    val receiver <- work[method].receiver_parameter;
+    return names[method].kind == named_member_binding() && receiver < method &&
+        facts[receiver].kind == source_builder_loan()
 }
 
 # Only checked preparations of the two unchanged loans enter this graph.
@@ -509,24 +533,28 @@ func collect_text_writer_operations(nodes:const ExprNodes in N, names:const Name
     ref operation = make UInt64 { no_node() };
     ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
     val callee <- no_node();
+    val member <- false;
     for (method in 0:UInt64 .. used) {
-        if (prepared_text_writer(views, method) && facts[method].kind == void_result() &&
+        member <- builder_writer(names, work, facts, method);
+        if ((member || prepared_text_writer(views, method)) && facts[method].kind == void_result() &&
             inspect_callable(nodes, revision, used, method, callable) == ModuleCallable &&
-            text_writer_formals(nodes, work, used, revision, callable.signature, operations[method]) &&
+            text_writer_formals(nodes, work, used, revision, callable.signature, work[method].receiver_parameter, operations[method]) &&
             linear_void_body(nodes, revision, used, callable.body, operation)) {
             if (operation == no_node()) {
-                (operations[method].leaf <- (TextReturns:TextWriterExit)):void
+                if (!member) { (operations[method].leaf <- (TextReturns:TextWriterExit)):void }
             } else {
                 if (facts[operation].kind == void_result() && can_continue(sites, operation) &&
                     inspect_invocation(nodes, revision, used, operation, call) == OrdinaryInvocation &&
-                    forwards_text_writer_formals(nodes, names, call.arguments, operations[method], used, revision)) {
+                    forwards_text_writer_formals(nodes, names, call, operations[method], method, member, used, revision)) {
                     if (operand_text_intrinsic(facts, operation) == (builder_append_export():UInt64) &&
                         sites[operation].event == possible_failure() && sites[operation].category_module == 0:UInt64 &&
                         sites[operation].category == out_of_memory_identity() && sites[operation].destination == method) {
                         (operations[method].leaf <- (TextMayRaiseOutOfMemory:TextWriterExit)):void
                     } else {
                         callee <- facts[operation].call_definition;
-                        if (callee < used && prepared_text_writer(views, callee)) {
+                        if (callee < used && (if (names[call.callee].kind == named_member_call_head()) {
+                            builder_writer(names, work, facts, callee)
+                        } else { prepared_text_writer(views, callee) })) {
                             operations[method].next_caller <- operations[callee].first_caller;
                             (operations[callee].first_caller <- method):void
                         }
@@ -565,18 +593,19 @@ func complete_text_writer_exits(operations:const TextWriterOperations in P, exit
     }
 }
 
-func has_text_writer(views:const SuppliedViews in V, used:UInt64) -> bool where {const owner V} {
+func has_text_writer(names:const NameBindings in B, work:const NameWork in W, views:const SuppliedViews in V,
+    facts:const OperandFacts in F, used:UInt64) -> bool where {const owner B, const owner W, const owner V, const owner F} {
     for (method in 0:UInt64 .. used) {
-        if (prepared_text_writer(views, method)) return true
+        if (prepared_text_writer(views, method) || builder_writer(names, work, facts, method)) return true
     };
     return false
 }
 
 export func finish_text_writer_contracts(nodes:const ExprNodes in N, names:const NameBindings in B,
     work:const NameWork in W, views:SuppliedViews in V, facts:const OperandFacts in F,
-    sites:const CompletionSites in X, used:UInt64, revision:UInt64)
-    -> void where {const owner N, const owner B, const owner W, owner V, const owner F, const owner X} {
-    if (used > 9223372036854775807:UInt64 || !has_text_writer(views, used)) return;
+    sites:const CompletionSites in X, routines:ScopedRoutineContracts in R, used:UInt64, revision:UInt64)
+    -> void where {const owner N, const owner B, const owner W, owner V, const owner F, const owner X, owner R} {
+    if (used > 9223372036854775807:UInt64 || !has_text_writer(names, work, views, facts, used)) return;
     ref operations = make TextWriterOperations(used, make TextWriterOperation {
         target <- no_node(); piece <- no_node(); leaf <- (UnknownTextExit:TextWriterExit); first_caller <- no_node(); next_caller <- no_node()
     });
@@ -587,7 +616,15 @@ export func finish_text_writer_contracts(nodes:const ExprNodes in N, names:const
     val piece <- no_node();
     val first_relay <- no_node();
     for (method in 0:UInt64 .. used) {
-        if (exits[method] != (UnknownTextExit:TextWriterExit)) {
+        if (method < routines.size && exits[method] != (UnknownTextExit:TextWriterExit) &&
+            builder_writer(names, work, facts, method)) {
+            # Keep the member view and publish the exit independently of any symbol.
+            (routines[method] <- make CheckedLocalTextRoutine {
+                out_of_memory <- exits[method] == (TextMayRaiseOutOfMemory:TextWriterExit);
+                invalid_slice <- false; numeric_fault <- false; bounds <- false
+            }):void
+        };
+        if (exits[method] != (UnknownTextExit:TextWriterExit) && prepared_text_writer(views, method)) {
             target <- operations[method].target;
             piece <- operations[method].piece;
             (views[method] <- make CheckedTextWriterMethod {

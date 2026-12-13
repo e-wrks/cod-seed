@@ -259,7 +259,7 @@ using "./NameResolution.cod" {
 using "./../graph/ModuleExports.cod" {
     SelectedExports, symbol_export, niladic_procedure_symbol_shape, niladic_u64_procedure_symbol_shape, print_export_identity,
     exception_root_identity, exception_type_export, index_out_of_bounds_identity, text_size_export, text_byte_export,
-    text_slice_export, text_rune_export, text_rune_width_export, builder_append_export, builder_append_utf8_span_export, decode_utf8_span_export, rune_precedes_export, lexical_result_export,
+    text_slice_export, text_rune_export, text_rune_width_export, builder_append_export, builder_append_utf8_span_export, decode_utf8_span_export, rune_precedes_export, lexical_result_export, lexical_builder_export,
     workspace_limit_export, lookup_failure_export, raise_lookup_io_export, io_exception_identity, out_of_memory_identity,
         callable_export, ordinary_callable_shape, array_slot_callable_shape, source_text_family_shape,
         enum_export, array_export, nominal_exception_export,
@@ -1838,6 +1838,22 @@ export func has_public_named_members(links:const NameWork in L, root:UInt64, use
     return false
 }
 
+export func has_public_builder_method(nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, root:UInt64, used:UInt64, revision:UInt64) -> bool
+    where {const owner N, const owner B, const owner L} {
+    ref type = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    val method <- links[root].first_receiver_method;
+    while (method < used) {
+        if (links[method].named_member_public && links[method].receiver_parameter < used &&
+            inspect_type_annotation(nodes, revision, used, links[method].receiver_parameter, type) &&
+            is_lexical_builder(nodes, names, type.target_type, revision, used)) return true;
+        (method <- links[method].first_receiver_method):void
+    }
+    return false
+}
+
 func append_named_member(source:const SourceBytes in S, lines:const SourceLines in S,
     nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, selected:const SelectedExports in E,
     facts:const OperandFacts in F, rows:ModuleInterfaces in I, next:UInt64, definition:UInt64,
@@ -1853,8 +1869,9 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
     val text <- kind == string_kind();
     val intrinsic <- text || integer_receiver(kind);
     val record <- kind == source_product_loan();
-    if ((!record && first != no_node()) ||
-        (kind != source_array_loan() && kind != lexical_view_place() && !intrinsic && !record) ||
+    val builder <- kind == source_builder_loan();
+    if ((!record && !builder && first != no_node()) ||
+        (kind != source_array_loan() && kind != lexical_view_place() && !intrinsic && !record && !builder) ||
         (!record && facts[receiver].identity_module != 0:UInt64 && facts[receiver].identity_module != module)) return false;
     # A closed builtin application has no declaring nominal header. Its
     # method still belongs to this module, including the lexical result.
@@ -1871,9 +1888,9 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
     if (!rune_array && identity == no_node()) return false;
     val header <- if (detached) { no_node():InterfaceRow } else { find_interface(rows, next, module, identity) };
     val interface_kind <- if (intrinsic) { intrinsic_type_view_interface() } else {
-        if (record) { record_type() } else {
+        if (record) { record_type() } else { if (builder) { lexical_builder_type() } else {
             if (kind == source_array_loan()) { array_type() } else { lexical_record_interface() }
-        }
+        } }
     };
     if (!detached && (header:UInt64 >= next || rows[header].interface_kind != interface_kind)) return false;
     val receiver_owner <- facts[receiver].owner;
@@ -1890,10 +1907,22 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
         facts[definition].reception == borrowed_ref() && facts[definition].target_readonly != 0:UInt8 &&
         facts[definition].owner == receiver_owner && !caller_owned_aggregate_result(facts, definition);
     val arity <- 0:UInt64;
-    val writer <- definition < routines.size && (case routines[definition] of { CheckedTextReceiver -> true; _ -> false });
-    if (writer && (!procedure_form || !intrinsic || next + 1:UInt64 >= rows.size)) return false;
+    val scoped <- definition < routines.size && (case routines[definition] of { CheckedTextReceiver -> true; _ -> false });
+    if (scoped && (!procedure_form || !intrinsic)) return false;
+    val writer <- scoped || (builder && definition < routines.size &&
+        (case routines[definition] of { CheckedLocalTextRoutine -> true; _ -> false }));
     val visitor <- procedure_form && record && first < used && is_here_formal(nodes, used, first);
-    if (visitor) {
+    if (builder) {
+        if (procedure_form || result != void_result() || first >= used || links[first].next != no_node() ||
+            owner_readonly || facts[receiver].target_readonly != 0:UInt8 || facts[first].reception != borrowed_ref() ||
+            facts[first].target_readonly == 0:UInt8 || facts[first].owner == receiver_owner ||
+            owner_constraint_syntax(nodes, facts[first].owner) != ReadonlyOwnerConstraint ||
+            (facts[first].kind != string_kind() && !same_operand_type(facts, receiver, first)) ||
+            next + 1:UInt64 >= rows.size) return false;
+        arity <- 1:UInt64;
+        publish_callable_parameter(nodes, links, facts, first, first, arity, module, used, revision,
+            rows, (next + 1:UInt64):InterfaceRow)
+    } else { if (visitor) {
         if (mutation || !owner_readonly || result != void_result() || links[first].next != no_node()) return false;
         arity <- append_member_here_contract(nodes, names, selected, links, rows, revision, used, module, next, definition);
         if (arity == no_node()) return false
@@ -1941,7 +1970,7 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
             };
             (formal <- links[formal].next):void
         }
-    } };
+    } } };
     val words <- 0:UInt64;
     val result_identity <- no_node();
     if (result == lexical_record_result()) {
@@ -1995,9 +2024,11 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
     rows[member].object_words <- words;
     rows[member].native_function <- if (object_base == no_node()) { no_node() } else { object_base + definition };
     if (writer) {
-        write_payload_row(rows, next + 1:UInt64, module, definition, member_writer_interface(), 0:UInt64,
+        val companion <- next + 1:UInt64 + arity;
+        if (companion >= rows.size) return false;
+        write_payload_row(rows, companion, module, definition, member_writer_interface(), 0:UInt64,
             0:UInt64, 0:UInt64, make NoInterfacePayload {});
-        (rows[member + 1:UInt64].payload <- routines[definition]):void
+        (rows[companion:InterfaceRow].payload <- routines[definition]):void
     };
     if (rune_array) {
         rows[member].element_kind <- facts[receiver].array_scalar;
@@ -2944,6 +2975,15 @@ func check_named_backed_receiver(nodes:const ExprNodes in N, names:const NameBin
         return 0:UInt8
     };
     if (!owner_parameter(nodes, owner_site)) return unproved_owner();
+    if (is_lexical_builder(nodes, names, type.target_type, revision, used)) {
+        if (readonly || owner_constraint_syntax(nodes, owner_site) != WritableOwnerConstraint)
+            return expected_writable_place();
+        # A lexical builder lends its stable control even when its buffer grows.
+        set_fact(facts, receiver, source_builder_loan(), borrowed_ref(), owner_site,
+            type_identity(names, selected, type.target_type), 0:UInt8);
+        facts[receiver].identity_module <- type_module(names, selected, type.target_type, 0:UInt64);
+        return 0:UInt8
+    };
     if (names[type.target_type].kind == record_type() ||
         (names[type.target_type].kind == ordinary_selection() &&
             selected[names[type.target_type].declaration:AstRow].kind == record_export())) {
@@ -8938,10 +8978,11 @@ func select_niladic_member(source:const SourceBytes in S, nodes:const ExprNodes 
 
 func select_imported_named_member(members:const ConcreteMembers in RV, source:const SourceBytes in S, spellings:const SourceBytes in I,
     rows:const ModuleInterfaces in I, published:UInt64, module:UInt64, identity:UInt64, kind:UInt8,
-    first:UInt64, past:UInt64, selected:UInt64 in R) -> UInt8 where {const owner S, const owner I, owner R, const owner RV} {
-    if (module == 0:UInt64 || (kind != source_array_loan() && kind != lexical_view_place() && kind != source_product_loan())) return 0:UInt8;
+    first:UInt64, past:UInt64, piece:UInt8, selected:UInt64 in R) -> UInt8 where {const owner S, const owner I, owner R, const owner RV} {
+    if (module == 0:UInt64 || (kind != source_array_loan() && kind != lexical_view_place() &&
+        kind != source_product_loan() && kind != source_builder_loan())) return 0:UInt8;
     val lookup <- lookup_imported_member(members.record_methods, members.record_method_count, source, spellings,
-        rows, published, module, identity, kind, first, past, selected);
+        rows, published, module, identity, kind, first, past, piece, selected);
     if (lookup == (InvalidMemberView:MemberLookup)) return invalid_operand_tree();
     if (lookup == (AmbiguousMember:MemberLookup)) return ambiguous_value_call();
     return 0:UInt8
@@ -9086,7 +9127,7 @@ func check_named_member_call(source:const SourceBytes in S, nodes:const ExprNode
         }
     } else {
         val imported_issue <- select_imported_named_member(members, source, spellings, interfaces, published,
-            facts[callee].identity_module, facts[callee].identity, facts[callee].kind, first, past, imported);
+            facts[callee].identity_module, facts[callee].identity, facts[callee].kind, first, past, 0:UInt8, imported);
         if (imported_issue != 0:UInt8) return imported_issue
     } };
     if (integer) {
@@ -9420,6 +9461,32 @@ func bind_knowhow_call(nodes:const ExprNodes in N, links:NameWork in L, facts:Op
     return 0:UInt8
 }
 
+func local_builder_method(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
+    head:UInt64, spelling:UInt64, piece:UInt8, used:UInt64, revision:UInt64, method:UInt64 in R) -> UInt8
+    where {const owner S, const owner N, const owner B, const owner L, const owner F, owner R} {
+    val candidate <- links[names[head].declaration].first_receiver_method;
+    val receiver <- no_node();
+    val name <- no_node();
+    ref first = make UInt64 { no_node() };
+    for (unused in 0:UInt64 .. used) {
+        if (candidate == no_node()) return if (method < used) { 0:UInt8 } else { unproved_call_target() };
+        if (candidate >= used) return invalid_operand_tree();
+        receiver <- links[candidate].receiver_parameter;
+        if (names[candidate].kind == named_member_binding() && receiver < used && same_operand_type(facts, receiver, head)) {
+            name <- definition_name(nodes, revision, used, candidate);
+            if (name >= used || !callable_formals(nodes, revision, used, candidate, first)) return invalid_operand_tree();
+            if (first < used && links[first].next == no_node() && facts[first].kind == piece &&
+                same_name(source, nodes, spelling, name)) {
+                if (method != no_node()) return ambiguous_value_call();
+                (method <- candidate):void
+            }
+        };
+        (candidate <- links[candidate].first_receiver_method):void
+    };
+    return invalid_operand_tree()
+}
+
 func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, links:NameWork in L,
                        selected:const SelectedExports in E, facts:OperandFacts in F, members:ConcreteMembers in M,
                        owners:CallOwners in O, views:const SuppliedViews in H, cases:const ConstructorCaseFacts in C,
@@ -9473,22 +9540,64 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
         return check_shallow_spare(nodes, names, links, facts, views, interfaces, report,
             facts[member_head].shallow_spare, at, field.receiver, arguments, used, revision, source_only)
     };
+    ref builder_method = make UInt64 { no_node() };
+    val builder <- member_head < at && names[member_head].kind == named_member_call_head() &&
+        facts[member_head].kind == source_builder_loan();
+    if (builder) {
+        ref builder_field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+        ref piece_site = make UInt64 { no_node() };
+        if (links[at].expects_here != 0:UInt8 ||
+            !inspect_field_selection(nodes, revision, used, member_head, builder_field) ||
+            !first_sequence_entry(nodes, revision, used, arguments, ArgumentSequence, piece_site) ||
+            piece_site >= at || links[piece_site].next != no_node()) return wrong_argument_count();
+        val piece_value <- positional_function_operand(nodes, piece_site, used, revision);
+        if (piece_value >= piece_site || checked_ref_argument(nodes, piece_site)) return wrong_operand_type();
+        val input_kind <- if (immutable_text_kind(facts[piece_value].kind)) { string_kind() } else { (facts[piece_value].kind) };
+        if (input_kind != string_kind() && !same_operand_type(facts, piece_value, member_head)) return wrong_operand_type();
+        if (facts[member_head].identity_module == 0:UInt64) {
+            member_problem <- local_builder_method(source, nodes, names, links, facts, member_head, builder_field.field,
+                input_kind, used, revision, builder_method);
+            if (member_problem != 0:UInt8) return member_problem;
+            member_problem <- check_builder_output(nodes, facts, member_head);
+            if (member_problem != 0:UInt8) return member_problem;
+            member_problem <- record_owner_argument(nodes, facts, owners, links[builder_method].receiver_parameter,
+                facts[member_head].owner, member_head, at);
+            if (member_problem != 0:UInt8) return member_problem
+        } else {
+            ref imported_builder = make UInt64 { no_node() };
+            member_problem <- select_imported_named_member(members, source, spellings, interfaces, published,
+                facts[member_head].identity_module, facts[member_head].identity, source_builder_loan(),
+                syntax_first(nodes, used, builder_field.field), syntax_past(nodes, used, builder_field.field), input_kind, imported_builder);
+            if (member_problem != 0:UInt8) return member_problem;
+            if (imported_builder >= published) return unproved_call_target();
+            member_problem <- check_builder_output(nodes, facts, member_head);
+            if (member_problem != 0:UInt8) return member_problem;
+            (links[member_head].imported_interface <- imported_builder:InterfaceRow):void
+        }
+    };
     if (member_head < at && names[member_head].kind == named_member_call_head() &&
-        record_loan_operand(facts, member_head) && links[member_head].imported_interface < published:InterfaceRow) {
+        (record_loan_operand(facts, member_head) || builder) && links[member_head].imported_interface < published:InterfaceRow) {
         val record_method <- links[member_head].imported_interface;
         if (interfaces[record_method].interface_kind != named_member_interface() || interfaces[record_method].has_here != 0:UInt8 ||
             links[at].expects_here != 0:UInt8 ||
             (!source_only && interfaces[record_method].native_function == no_node())) return unproved_call_target();
-        val problem <- check_record_receiver(nodes, names, links, facts, interfaces,
-            record_method, member_head, at, used, revision, report);
-        if (problem != 0:UInt8) return problem;
+        if (!builder) {
+            val problem <- check_record_receiver(nodes, names, links, facts, interfaces,
+                record_method, member_head, at, used, revision, report);
+            if (problem != 0:UInt8) return problem
+        };
         if (!record_imported_call(nodes, links, interfaces, published, members.products, members.arrays, types,
             at, record_method:UInt64, arguments, used, revision, false, false, false, member_head)) return wrong_argument_count();
         remember_imported_call(links, interfaces, at, record_method, false);
         links[at].imported_array_read_completion <- interfaces[record_method].array_read_completion;
         links[at].imported_numeric_fault <- interfaces[record_method].source_numeric_fault;
-        return check_imported_call(nodes, names, selected, links, facts, cases, views, interfaces,
-            published, members, module, at, arguments, used, revision, source_only, false)
+        member_problem <- check_imported_call(nodes, names, selected, links, facts, cases, views, interfaces,
+            published, members, module, at, arguments, used, revision, source_only, false);
+        if (member_problem == 0:UInt8 && builder && member_uses_writer(interfaces[record_method])) {
+            facts[at].text_method <- checked_member_writer(interfaces, published, record_method);
+            if (!links[at].possible_member_writer || facts[at].text_method == no_node()) return unproved_text_receiver()
+        };
+        return member_problem
     };
     if (member_head < at && names[member_head].kind == named_member_call_head() &&
         (integer_receiver(facts[member_head].kind) || immutable_text_kind(facts[member_head].kind) || facts[member_head].kind == lexical_view_place() ||
@@ -9684,7 +9793,7 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
     };
     val free_receiver <- no_node();
     val call_name <- callee;
-    if (here_method == no_node() && names[callee].kind != callable_binding()) {
+    if (here_method == no_node() && builder_method == no_node() && names[callee].kind != callable_binding()) {
         if (member_head >= at || names[member_head].kind != named_member_call_head() ||
             !record_loan_operand(facts, member_head) || links[at].expects_here != 0:UInt8)
             return unproved_call_target();
@@ -9697,7 +9806,9 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
             links[free_method].mirrored_formals || !scalar_kind(facts[free_method].kind)) return unproved_call_target();
         (free_receiver <- free_projection.receiver):void
     };
-    val definition <- if (here_method == no_node()) { (names[call_name].declaration) } else { here_method };
+    val definition <- if (builder_method < used) { (builder_method) } else {
+        if (here_method == no_node()) { (names[call_name].declaration) } else { here_method }
+    };
     if (here_method != no_node()) {
         val receiver_issue <- check_here_receiver_argument(nodes, names, facts, owners, definition, callee, at, used, revision);
         if (receiver_issue != 0:UInt8) return receiver_issue;
@@ -12071,14 +12182,16 @@ func named_value_method_count(links:const NameWork in L, head:UInt64, used:UInt6
 }
 
 func mark_named_value_exports(nodes:const ExprNodes in N, names:const NameBindings in B,
-    selected:const SelectedExports in E, links:NameWork in L, used:UInt64, revision:UInt64) -> void
+    selected:const SelectedExports in E, links:NameWork in L, used:UInt64, revision:UInt64) -> bool
     where {const owner N, const owner B, const owner E, owner L} {
+    val builder_view <- false;
     val method <- no_node();
     val count <- 0:UInt64;
     val represented <- false;
     val complete <- false;
     val general <- false;
     for (head in 0:UInt64 .. used) {
+        if (names[head].imported_kind == lexical_builder_export()) { (builder_view <- true):void };
         if (named_value_export(links, head) && !named_override(links, head)) {
             represented <- false;
             complete <- true;
@@ -12105,7 +12218,8 @@ func mark_named_value_exports(nodes:const ExprNodes in N, names:const NameBindin
             };
             (links[head].array_use <- with_operand_flag(links[head].array_use, 512:UInt64, represented && !general)):void
         }
-    }
+    };
+    return builder_view
 }
 
 func named_value_predecessor(contracts:const ModuleInterfaces in I, header:InterfaceRow, published:UInt64)
@@ -13409,11 +13523,10 @@ export func prepare_imported_calls(source:const SourceBytes in S, spellings:cons
     });
     required <- no_node();
     report.actor_use <- false;
-    val writer_view <- false;
+    val writer_view <- mark_named_value_exports(nodes, names, selected, links, used, revision);
     for (i in 0:UInt64 .. builtin_count) {
         if (member_uses_writer(contracts[builtin_members[i]])) { (writer_view <- true):void }
     };
-    mark_named_value_exports(nodes, names, selected, links, used, revision);
     ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node(); };
     ref family_facts = make ImportedValueFamilyFacts(views.size, make ImportedValueFamilyFact {
         header <- no_node(); pack_method <- no_node(); method_count <- 0:UInt64; declares_failure <- false
@@ -30972,7 +31085,7 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
             } else {
                 val selection_issue <- select_imported_named_member(members, source, spellings, interfaces, published,
                     facts[receiver].identity_module, facts[receiver].identity, source_product_loan(),
-                    syntax_first(nodes, used, field.field), syntax_past(nodes, used, field.field), record_method);
+                    syntax_first(nodes, used, field.field), syntax_past(nodes, used, field.field), 0:UInt8, record_method);
                 if (selection_issue != 0:UInt8) return selection_issue
             };
             if (record_method < published) {
@@ -30995,7 +31108,7 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
             }
         };
         if (names[at].kind == named_member_call_head() &&
-            (integer_receiver(facts[receiver].kind) || immutable_text_kind(facts[receiver].kind) || facts[receiver].kind == lexical_view_place() ||
+            (facts[receiver].kind == source_builder_loan() || integer_receiver(facts[receiver].kind) || immutable_text_kind(facts[receiver].kind) || facts[receiver].kind == lexical_view_place() ||
              (facts[receiver].kind == lexical_record_result() && facts[receiver].identity_module != 0:UInt64) ||
              facts[receiver].kind == source_array_loan() || facts[receiver].kind == never_result())) {
             copy_fact(facts, at, receiver);
