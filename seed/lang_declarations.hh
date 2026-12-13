@@ -845,9 +845,19 @@ class ModuleBinder {
       const bool scalar_key = slot && !text_key && receiver.parameters.size() == 1 &&
                               method.parameters[item_index] == Type::uint64 &&
                               argument_mode(source.parameters[item_index]) == ArgumentMode::value;
+      // The key is a loan. The separately prepared value is the
+      // second argument of the receiver type, passed by value.
+      const bool update = !procedure && method.parameters.size() == 3 && receiver.parameters.size() == 2 &&
+                          !self.read_only && method.result.type == Type::void_type && !method.result.borrowed() &&
+                          method.parameters.back() == receiver.parameters.back() &&
+                          argument_mode(source.parameters.back()) == ArgumentMode::value &&
+                          !source.parameters.back().variadic && !source.parameters.back().default_initializer &&
+                          std::ranges::any_of(source.owner_parameters, [&](const auto &owner) {
+                            return owner.name == self.owner && !owner.read_only;
+                          });
       const bool writable = !self.read_only && argument_mode(self) == ArgumentMode::borrowed_ref &&
-                            (product || slot || (takes_item && method.result.type == Type::boolean));
-      if (method.parameters.size() > item_index + 1 || !self.fixed_binding || (!writable && !readonly_loan(self)) ||
+                            (product || slot || update || (takes_item && method.result.type == Type::boolean));
+      if ((!update && method.parameters.size() > item_index + 1) || !self.fixed_binding || (!writable && !readonly_loan(self)) ||
           source.owner_parameters.size() != (takes_item && !scalar_key ? 2u : 1u) || !method.type_bounds.empty() ||
           receiver.parameters.size() != method.type_parameters.size() + fixed ||
           (text_key && (procedure || !takes_item || receiver.parameters.size() > 2)))
@@ -870,7 +880,7 @@ class ModuleBinder {
         const bool borrowed_slot = slot && receiver.parameters.size() == (scalar_key ? 1u : 2u) &&
                                    method.result.type == receiver.parameters.back();
         if (item.variadic || item.default_initializer || (!scalar_key && !borrowed_key) ||
-            (!independent && !borrowed_slot))
+            (!independent && !borrowed_slot && !update))
           implementation_gap(item.at, "generic method needs a supported element and result contract");
       } else if (writable && !procedure && (!method.result.nullable() || method.result.owner != self.owner ||
                                             receiver.parameters.empty() || method.result.type != receiver.parameters.front())) {
