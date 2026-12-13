@@ -22,7 +22,7 @@ using "./NativeDeclarations.cod" { completed_array_index, ArrayIndexDomain };
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyStaticArray, RecipeStaticArrayInteger, RecipeStaticArrayDecimal, RecipeStaticArrayScalar, RecipeStaticArrayText };
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyYieldArgument };
 using "./../graph/ModuleExportStorage.cod" { interned_named_member, lexical_record_interface, member_uses_writer, checked_member_writer, named_member_interface, named_requirement_interface, interface_product_loan,
-    InterfacePayload { NamedMember, RecipeBodyMember } };
+    InterfacePayload { NamedMember, RecipeBodyMember, RecipeBodyCollector, CheckedTextReceiver } };
 using "./NameResolution.cod" abstract_type_binding;
 using "./../graph/BuiltinMemberViews.cod" builtin_receiver_operand;
 using "./GenericTypes.cod" { builtin_bound_argument, bound_builtin_view, rune_array_member };
@@ -175,6 +175,7 @@ export data GenericBodyOperation =
     GenericFamilyArgument { argument:GenericCallArgument, } |
     GenericYieldArgument { place:GenericPlace, position:UInt64, } |
     GenericYieldMember { call:GenericMemberCall, position:UInt64, } |
+    CollectGenericText { module:UInt64, output_symbol:UInt64, create_at:UInt64, freeze_at:UInt64, } |
     InvokeGenericMember { call:GenericMemberCall, result:UInt64, } |
     TransferGenericValue { destination:GenericPlace, input:GenericPlace, type:TypeKey, words:UInt64, } |
     ReadGenericControlWord { slot:UInt64, input:GenericPlace, array_count:bool, } |
@@ -4683,6 +4684,47 @@ func finish_member_statement(rows:const ModuleInterfaces in I, imported:const Mo
         append_member_invocation(operations, cursor, call, result)
 }
 
+# The receiver's implementation is checked on the selected bound, as
+# for an ordinary constrained statement. The private installation must
+# supply its precise writer in the defining interpretation.
+func finish_collector(rows:const ModuleInterfaces in I, imported:const ModuleInterfaces in J,
+    members:const ConcreteMembers in M, values:BodyValues in V, cursor:BodyCursor in C,
+    operations:GenericBodyOperations in P, result:const BodyValue in R) -> bool
+    where {const owner I, const owner J, const owner M, owner V, owner C, owner P, const owner R} {
+    val body <- cursor.next;
+    val module <- rows[body:InterfaceRow].defining_module;
+    if (cursor.function_form || cursor.formals != 1:UInt64 || cursor.bounded_formal != 0:UInt64 ||
+        cursor.past - body != 3:UInt64 || result.type_kind != builtin_string() ||
+        result.mode != ReferenceFormal || !result.readonly || result.role == values[0:UInt64].role ||
+        !(case rows[(body + 2:UInt64):InterfaceRow].payload of { RecipeBodyEnd -> true; _ -> false })) return false;
+    case rows[body:InterfaceRow].payload of {
+        RecipeBodyCollector { val builder <-, val output_symbol <-, val owner_role <-, val create_at <-, val freeze_at <-, } -> {
+            if (result.role != owner_role) return false;
+            if (cursor.emit_operations) {
+                if (cursor.operations >= operations.size) return false;
+                operations[cursor.operations] <- make CollectGenericText {
+                    module <- module; output_symbol <- output_symbol; create_at <- create_at; freeze_at <- freeze_at
+                };
+                (cursor.operations <- cursor.operations + 1:UInt64):void
+            };
+            cursor.next <- body + 1:UInt64;
+            if (!finish_member_statement(rows, imported, members, values, cursor, operations, no_node()) ||
+                cursor.writer_contract >= cursor.type_interfaces_count ||
+                !(case imported[cursor.writer_contract:InterfaceRow].payload of {
+                    CheckedTextReceiver { val symbol_module <-, val symbol_identity <-, val receiver_module <-, val receiver_identity <-, } ->
+                        symbol_module == module && symbol_identity == output_symbol &&
+                        receiver_module == module && receiver_identity == builder;
+                    _ -> false
+                })) return false
+        };
+        _ -> { return false }
+    };
+    cursor.array_read_closed <- false;
+    cursor.next <- cursor.past;
+    cursor.normal <- false;
+    return true
+}
+
 func interned_qualified_member(rows:const ModuleInterfaces in I, count:UInt64, head:InterfaceRow,
     first:UInt64, past:UInt64) -> InterfaceRow where {const owner I} {
     val absent <- no_node():InterfaceRow;
@@ -6529,15 +6571,18 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
         (cursor.storage_role <- values[0:UInt64].role):void
     };
     val returns_value <- result.mode != ValueFormal || result.type_kind != builtin_void();
-    if (result.category == UnknownType ||
-        !finish_body_block(rows, type_interfaces, type_work, members, values, cursor, managed, operations, result, 0:UInt64) ||
-        cursor.next != past || (cursor.normal && returns_value)) {
+    val collector <- case rows[body:InterfaceRow].payload of { RecipeBodyCollector -> true; _ -> false };
+    if (result.category == UnknownType || !(if (collector) {
+        finish_collector(rows, type_interfaces, members, values, cursor, operations, result)
+    } else {
+        finish_body_block(rows, type_interfaces, type_work, members, values, cursor, managed, operations, result, 0:UInt64)
+    }) || cursor.next != past || (cursor.normal && returns_value)) {
         plan.missing_member <- cursor.missing_member;
         return false
     };
     # Only a single member statement, with an optional void return, can
     # transfer that operation's exit summary unchanged to the caller.
-    if (cursor.writer_contract != no_node() && (returns_value ||
+    if (!collector && cursor.writer_contract != no_node() && (returns_value ||
         !(case rows[body:InterfaceRow].payload of { RecipeBodyMember -> true; _ -> false }) ||
         (past - body != 2:UInt64 && (past - body != 3:UInt64 ||
             !(case rows[(body + 1:UInt64):InterfaceRow].payload of {

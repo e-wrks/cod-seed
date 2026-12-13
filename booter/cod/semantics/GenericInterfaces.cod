@@ -1,3 +1,7 @@
+using "./NameResolution.cod" { reference_symbol_binding, is_lexical_builder };
+using "./DeclarationTypes.cod" lexical_builder_conforms;
+using "./../syntax/ParserStorage.cod" { ExprPayload { BindSymbolEffect }, DeclarationSyntax { ReferenceSymbolDeclaration } };
+using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyCollector };
 using "./NameResolution.cod" generic_qualified_use;
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyQualified };
 using "./../syntax/ParserStorage.cod" ExprPayload { QualifiedTarget };
@@ -3563,6 +3567,93 @@ func stage_fulfillment(nodes:const ExprNodes in N, names:const NameBindings in B
     return true
 }
 
+# A collector has one fixed scratch binding and exactly one private
+# installation. Resolve the symbol and both scratch uses before publishing
+# this restricted block. The member still depends on the actual input.
+func append_collector(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
+    imported:const ModuleInterfaces in G, interfaces:ModuleInterfaces in I, writer:RecipeWriter in W,
+    callable:const CallableSites in C, destination:UInt64) -> bool
+    where {const owner N, const owner B, const owner E, const owner G, owner I, owner W, const owner C} {
+    val used <- writer.used;
+    val revision <- writer.revision;
+    ref tail = make UInt64 { no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref result = make UInt64 { no_node() };
+    if (!block_tail(nodes, revision, used, callable.body, tail) ||
+        inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
+        completion_syntax(nodes, entry.item) != ReturnCompletion ||
+        !completion_operand(nodes, revision, used, entry.item, result) || result >= used) return false;
+    # lexical_result_owner proved this exact tail marker and a writable
+    # result role independent of the input. Require its builder snapshot.
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    ref construction = make ConstructionSites {
+        requested <- no_node(); queried_operand <- no_node(); placement <- no_node(); initializer <- no_node(); contents <- no_node()
+    };
+    tail <- entry.previous;
+    if (inspect_invocation(nodes, revision, used, ungrouped(nodes, revision, used, result), call) != OrdinaryInvocation ||
+        inspect_sequence_entry(nodes, revision, used, call.arguments, entry) != ArgumentSequence ||
+        entry.previous != no_node() || checked_ref_argument(nodes, call.arguments)) return false;
+    val freeze <- entry.item;
+    if (inspect_construction(nodes, revision, used, freeze, construction) != PositionalConstruction ||
+        construction.requested >= used || names[construction.requested].kind != builtin_string() ||
+        construction.placement >= used || names[construction.placement].kind != owner_binding() ||
+        names[construction.placement].declaration != destination ||
+        inspect_sequence_entry(nodes, revision, used, construction.contents, entry) != ArgumentSequence ||
+        entry.previous != no_node() || checked_ref_argument(nodes, construction.contents) ||
+        names[entry.item].kind != local_binding()) return false;
+    val scratch <- names[entry.item].declaration;
+    if (inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
+        !is_scope_block(nodes, entry.item)) return false;
+    val scope <- entry.item;
+    tail <- entry.previous;
+    ref local = make LocalBindingSites {
+        binding <- no_node(); initializer <- no_node(); mode <- ReferenceLocal; declaration_const <- false
+    };
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    if (inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
+        entry.previous != no_node() || entry.item != scratch ||
+        !inspect_local_binding(nodes, revision, used, scratch, local) || local.mode != ReferenceLocal ||
+        !local.declaration_const || inspect_binding(nodes, revision, used, local.binding, binding) != BareBinding ||
+        inspect_construction(nodes, revision, used, local.initializer, construction) != PositionalConstruction ||
+        construction.contents != no_node() || construction.placement != no_node() ||
+        construction.requested >= used || names[construction.requested].kind != record_type() ||
+        !is_lexical_builder(nodes, names, construction.requested, revision, used)) return false;
+    val builder <- names[construction.requested].declaration;
+    if (!block_tail(nodes, revision, used, scope, tail) ||
+        inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence) return false;
+    val member <- entry.item;
+    tail <- entry.previous;
+    if (inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
+        entry.previous != no_node()) return false;
+    val output_symbol <- case nodes[entry.item:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            BindSymbolEffect { val name <-, val input <-, } |
+                published_syntax_id(nodes, revision, entry.item, name) && published_syntax_id(nodes, revision, entry.item, input) &&
+                names[name.index].kind == reference_symbol_binding() &&
+                names[input.index].kind == local_binding() && names[input.index].declaration == scratch ->
+                    (names[name.index].declaration);
+            _ -> no_node()
+        };
+        _ -> no_node()
+    };
+    ref declared = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    if (inspect_declaration(nodes, revision, used, output_symbol, declared) != ReferenceSymbolDeclaration ||
+        declared.readonly || declared.nullable || declared.value_type >= used ||
+        !lexical_builder_conforms(nodes, names, selected, imported, writer.published, 0:UInt64, builder,
+            type_module(names, selected, declared.value_type, 0:UInt64), type_identity(names, selected, declared.value_type),
+            used, revision)) return false;
+    return append_recipe(interfaces, writer, scratch, 0:UInt64, 0:UInt64, make RecipeBodyCollector {
+        builder <- builder; output_symbol <- output_symbol; owner_role <- destination;
+        create_at <- syntax_first(nodes, used, local.initializer); freeze_at <- syntax_first(nodes, used, freeze)
+    }) && append_body_member(nodes, names, interfaces, writer, member, no_node()) &&
+        append_body_end(interfaces, writer, callable.body)
+}
+
 func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
     work:const NameWork in L,
     imported:const ModuleInterfaces in G, spellings:const SourceBytes in G, interfaces:ModuleInterfaces in I, writer:RecipeWriter in W, site:UInt64) -> bool
@@ -3637,7 +3728,15 @@ func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes 
     if (constructor_of == no_node()) {
         method_exit <- append_method_exit(nodes, names, interfaces, writer, callable.body);
         if (method_exit == UnprovedMethodBody) {
-            if (append_body_block(source, nodes, names, selected, work, imported, spellings, interfaces, writer, callable.body, 0:UInt64)) {
+            ref result = make UInt64 { no_node() };
+            val collector <- !callable.function_form && count == 1:UInt64 &&
+                find_signature_clause(nodes, writer.revision, writer.used, callable.signature, BorrowedResultClause, result) &&
+                result < writer.used && names[result].declaration < writer.used;
+            if (if (collector) {
+                append_collector(nodes, names, selected, imported, interfaces, writer, callable, names[result].declaration)
+            } else {
+                append_body_block(source, nodes, names, selected, work, imported, spellings, interfaces, writer, callable.body, 0:UInt64)
+            }) {
                 (method_exit <- FieldOperationsBody):void
             } else {
                 writer.next <- body_first;

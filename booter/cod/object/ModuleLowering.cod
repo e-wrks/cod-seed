@@ -44,7 +44,7 @@ using "./NativeCommands.cod" { array_literal, array_literal_element, array_liter
 using "./../semantics/GenericBodyChecking.cod" GenericBodyOperation { ReturnGenericStaticArray, GenericStaticArrayElement, GenericStaticArrayText };
 using "./../semantics/GenericBodyChecking.cod" GenericBodyOperation { GenericYieldArgument };
 using "./../semantics/GenericBodyChecking.cod" { GenericMemberCall,
-    GenericBodyOperation { GenericYieldMember, InvokeGenericMember } };
+    GenericBodyOperation { GenericYieldMember, InvokeGenericMember, CollectGenericText } };
 using "./../syntax/ParserStorage.cod" { ArrayLiteralSites, inspect_array_brackets, sole_array_element, literal_rune_count, syntax_past };
 using "./../semantics/NameResolution.cod" { builtin_f32, builtin_f64 };
 using "./../semantics/NameResolution.cod" { static_array_literal_binding, static_text_owner, host_arguments_owner };
@@ -13582,6 +13582,53 @@ func start_activation(code:NativeCommands in C, plan:NativePlan in P, state:Lowe
     install_entry_procedures(code, plan, state)
 }
 
+# The checked collector wraps exactly one member call. Both exits restore
+# the previous target and owner. Only normal delivery freezes the bytes.
+func lower_text_collector(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    frame:const GenericFrame in F, call:const GenericMemberCall in M, argument:UInt64,
+    module:UInt64, output_symbol:UInt64, create_at:UInt64, freeze_at:UInt64) -> void
+    where {owner C, owner P, owner R, const owner F, const owner M} {
+    val view <- new_slot(plan);
+    emit(code, plan, receive_parameter(), view, argument);
+    val chain <- new_slot(plan);
+    val owner <- new_slot(plan);
+    val scratch <- new_slot(plan);
+    emit(code, plan, word_constant(), chain, 0:UInt64);
+    emit(code, plan, place_address(), owner, chain);
+    emit(code, plan, create_builder(), scratch, owner);
+    guard_word(code, plan, state, scratch, true, out_of_memory_identity(), create_at);
+    val target <- symbol_cell(code, plan, module, output_symbol);
+    val actual <- descriptor_word(code, plan, target, 1:UInt64);
+    val previous <- new_slot(plan);
+    val previous_owner <- new_slot(plan);
+    emit(code, plan, load_target(), previous, target);
+    emit(code, plan, load_target(), previous_owner, actual);
+    emit(code, plan, store_target(), target, scratch);
+    emit(code, plan, store_target(), actual, owner);
+    val failed <- new_block(plan);
+    val release <- new_block(plan);
+    val outer <- state.exception_target;
+    val actor <- state.actor_target;
+    state.exception_target <- failed;
+    state.actor_target <- failed;
+    lower_generic_member(code, plan, state, frame, call, no_node());
+    state.exception_target <- release;
+    state.actor_target <- actor;
+    emit(code, plan, store_target(), target, previous);
+    emit(code, plan, store_target(), actual, previous_owner);
+    val destination <- descriptor_load(code, plan, view, 1:UInt64);
+    command(code, plan, text_allocate(), returned_word(), scratch, destination, 1:UInt64);
+    guard_word(code, plan, state, returned_word(), true, out_of_memory_identity(), freeze_at);
+    finish_block(code, plan, state, release);
+    position(code, plan, state, failed);
+    emit(code, plan, store_target(), target, previous);
+    emit(code, plan, store_target(), actual, previous_owner);
+    finish_block(code, plan, state, release);
+    position(code, plan, state, release);
+    emit(code, plan, text_release(), chain, 0:UInt64);
+    (state.exception_target <- outer):void
+}
+
 func lower_generic_method(operations:const GenericBodyOperations in O,
     bodies:const GenericObjectBodies in O, selected:UInt64, copy_first:UInt64, bound_here:const BoundHereEntries in H,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R) -> void
@@ -13620,9 +13667,12 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
     plan.slots <- supplier + supplier_count;
     val fitted_result <- bodies[selected].body.fitted_result;
     val action_result <- bodies[selected].body.action_result;
+    val first <- bodies[selected].body.first_operation;
+    val past <- bodies[selected].body.past_operation;
+    val collector <- first < past && (case operations[first] of { CollectGenericText -> true; _ -> false });
     val extra_allocator <- allocates && placements == 0:UInt64;
     command(code, plan, declare_function(), ordinal,
-        formals + placements + (if (extra_allocator || fitted_result) { 1:UInt64 } else { 0:UInt64 }) +
+        formals + placements + (if (collector || extra_allocator || fitted_result) { 1:UInt64 } else { 0:UInt64 }) +
         supplier_count +
         (if (action_result) { 1:UInt64 } else { 0:UInt64 }), 0:UInt64,
         if (bodies[selected].body.action_entry) { 2:UInt64 } else { 0:UInt64 });
@@ -13681,7 +13731,21 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
         allocator <- allocator; copy_first <- copy_first; supplier <- supplier; supplier_count <- supplier_count; action_destination <- action_destination;
         bound_here <- bound_here
     };
-    lower_generic_operations(operations, code, plan, state, frame, bodies[selected].body.first_operation, bodies[selected].body.past_operation);
+    if (collector) {
+        case operations[first] of {
+            CollectGenericText { val module <-, val output_symbol <-, val create_at <-, val freeze_at <-, } |
+                past - first == 2:UInt64 -> {
+                case operations[first + 1:UInt64] of {
+                    InvokeGenericMember { val call <-, } ->
+                        lower_text_collector(code, plan, state, frame, call, argument, module, output_symbol, create_at, freeze_at);
+                    _ -> { (plan.diagnostic <- invalid_native_module()):void }
+                }
+            };
+            _ -> { (plan.diagnostic <- invalid_native_module()):void }
+        }
+    } else {
+        lower_generic_operations(operations, code, plan, state, frame, first, past)
+    };
     if (state.live) { finish_block(code, plan, state, exited) };
     position(code, plan, state, exited);
     command(code, plan, return_outcome(), returned_word(), pending_category(), pending_site(),
