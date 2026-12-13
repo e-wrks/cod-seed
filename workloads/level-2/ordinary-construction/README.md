@@ -21,3 +21,27 @@ initialize the product directly, even with id zero.
 
 [CoD Storage § Nominal declarations and construction](https://github.com/e-wrks/cod-lang/blob/618ca6d22e9882f3108886ec8a249d868da716ee/spec/Storage.md#nominal-declarations-and-construction)
 · [Construction and acquisition](https://github.com/e-wrks/cod-lang/blob/618ca6d22e9882f3108886ec8a249d868da716ee/design/ConstructionAndAcquisition.md#make-by-ctor-and-make-by-init)
+
+## Constructing a storage parent
+
+The child constructor calls the direct parent on the same reserved target.
+The parent must finish its deferred actions before the child reads id.
+Run the same four combinations of mode and pointer width.
+
+| Driver | Expected observation |
+| --- | --- |
+| [CheckParent](CheckParent.cod) | 79, 41, 41. Zero fails the parent assertion. Eight fails its deferred action. Either would divide by zero if the child continued. |
+| [CheckArgument](CheckArgument.cod) | 9, 41, 41. Zero fails during argument preparation. Eight reaches the parent and fails during cleanup. |
+| [CheckSlots](CheckSlots.cod) | 119, 81. Writing id or tag changes just that field, preserving depot at the start of the parent. |
+| [CheckShadow](CheckShadow.cod) | 9. Calling super with 7 leaves the child's previously initialized id untouched. |
+| [RejectBefore](RejectBefore.cod) | Reject the inherited read before super. |
+| [RejectInstead](RejectInstead.cod) | Assigning id cannot initialize the parent. |
+| [RejectQualified](RejectQualified.cod) | An ordinary qualified call cannot initialize the parent. |
+| [RejectTwice](RejectTwice.cod) | Reject the second parent call. |
+
+The booter currently handles one local storage parent, with its constructor
+defined first, and one direct delegation statement. Delegation in exclusive
+branches, borrowing through an ancestor view, exported child layouts and
+multiple levels of inheritance remain outside this profile.
+
+[CoD construction and acquisition § Initializing the storage parent of a product](https://github.com/e-wrks/cod-lang/blob/618ca6d22e9882f3108886ec8a249d868da716ee/design/ConstructionAndAcquisition.md#initializing-the-storage-parent-of-a-product)

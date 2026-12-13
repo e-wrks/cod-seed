@@ -104,10 +104,10 @@ export data ObjectAggregateOperation =
     ConstructFreshLexicalMember { member:UInt64, words:UInt64, offset:UInt64, } |
     InitializeFittedMember { member:UInt64, count:UInt64, } |
     InitializeFittedArray { stride:UInt64, words:UInt64, layout:UInt64, } |
-    OrdinaryConstructorEntry { product:bool, words:UInt64, first_field:UInt64, owner_role:UInt64, } |
+    OrdinaryConstructorEntry { product:bool, parent_site:UInt64, parent_definition:UInt64, words:UInt64, first_field:UInt64, owner_role:UInt64, } |
     ConstructorFieldPlace { offset:UInt64, } |
     ConstructorArgument { operand:UInt64, next_formal:UInt64, } |
-    CallOrdinaryConstructor { definition:UInt64, first:UInt64, ordered:UInt64, owner_site:UInt64, tag:UInt64, } |
+    CallOrdinaryConstructor { definition:UInt64, parent_site:UInt64, first:UInt64, ordered:UInt64, owner_site:UInt64, tag:UInt64, } |
     ConstructBits { words:UInt64, tag:UInt64, first:UInt64, } |
     ConstructRegionalScalar { bytes:UInt64, initializer:UInt64, reuser:UInt64, } |
     LexicalSumTag { tag:UInt64, } |
@@ -499,7 +499,19 @@ export func object_command_capacity(plans:const ObjectAggregateSites in P, facts
         if (facts[at].action_function_only) { (commands <- add_commands(commands, 8:UInt64)):void };
         case plans[at] of {
             CallOrdinaryConstructor -> { (commands <- add_commands(commands, 48:UInt64)):void };
-            OrdinaryConstructorEntry -> { (commands <- add_commands(commands, 2:UInt64)):void };
+            OrdinaryConstructorEntry { val parent_definition <-, } -> {
+                commands <- add_commands(commands, 2:UInt64);
+                if (parent_definition != no_node()) {
+                    # The child also binds the parent's scalar field places.
+                    if (parent_definition >= at) return no_node();
+                    case plans[parent_definition] of {
+                        OrdinaryConstructorEntry { val words <-, } -> {
+                            (commands <- add_commands(commands, words)):void
+                        };
+                        _ -> { return no_node() }
+                    }
+                }
+            };
             ConstructorArgument -> { (commands <- add_commands(commands, 1:UInt64)):void };
             ConstructorFieldPlace -> { (commands <- add_commands(commands, 1:UInt64)):void };
             ConstructMember { val count <-, } ->
@@ -1173,13 +1185,25 @@ func prepare_allocation(views:const SuppliedViews in V, layouts:const AggregateF
     c_layouts:const ABIStorageRows in C, plans:ObjectAggregateSites in P, at:UInt64, use_c_layout:bool, has_claim_entry:bool) -> bool
     where {const owner V, const owner L, const owner I, const owner K, const owner B, const owner C, owner P} {
     return case views[at] of {
-        PreparedOrdinaryConstructor { val product <-, val words <-, val first_field <-, val owner_role <-, } -> {
+        PreparedOrdinaryConstructor { val product <-, val words <-, val first_field <-, val owner_role <-,
+            val parent_site <-, val delegation <-, } -> {{
             if (words == 0:UInt64) return false;
+            val parent_definition <- no_node();
+            if (parent_site != no_node()) {
+                if (!product || delegation >= at) return false;
+                parent_definition <- case views[delegation] of {
+                    PreparedOrdinaryConstruction { val definition <-, val embedded <- parent_site, }
+                        | embedded == parent_site -> definition;
+                    _ -> no_node()
+                };
+                if (parent_definition >= at) return false
+            };
             (plans[at] <- make OrdinaryConstructorEntry {
+                parent_site <- parent_site; parent_definition <- parent_definition;
                 product <- product; words <- words; first_field <- first_field; owner_role <- owner_role
             }):void;
             true
-        };
+        }};
         PreparedConstructorField { val offset <-, val definition <-, } -> {
             if (definition >= views.size || !(case views[definition] of {
                 PreparedOrdinaryConstructor { val words <-, val product <-, } ->
@@ -1193,10 +1217,10 @@ func prepare_allocation(views:const SuppliedViews in V, layouts:const AggregateF
             (plans[at] <- make ConstructorArgument { operand <- operand; next_formal <- next_formal }):void;
             true
         };
-        PreparedOrdinaryConstruction { val definition <-, val first_argument <-,
+        PreparedOrdinaryConstruction { val definition <-, val parent_site <-, val first_argument <-,
             val first_formal_argument <-, val owner_site <-, val tag <-, } -> {
             (plans[at] <- make CallOrdinaryConstructor {
-                definition <- definition; first <- first_argument; ordered <- first_formal_argument;
+                definition <- definition; parent_site <- parent_site; first <- first_argument; ordered <- first_formal_argument;
                 owner_site <- owner_site; tag <- tag
             }):void;
             true
@@ -2583,15 +2607,19 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
                 };
                 (plans[pattern] <- make ReceiveCaseFields { first <- at }):void
             };
-            InlineProductField { val receiver <-, val record <-, val ordinal <-, } -> {
-                if (uses_c_record_storage(facts, receiver)) {
+            InlineProductField { val receiver <-, val record <-, val ordinal <-, val inherited <-, } -> {
+                if (inherited != no_node()) {
+                    if (record.defining_module != 0:UInt64 || uses_c_record_storage(facts, receiver) ||
+                        !write_record_projection(local_types, prefixes.local, prefixes.module,
+                            inherited, ordinal, receiver, plans, at)) return at
+                } else { if (uses_c_record_storage(facts, receiver)) {
                     native <- c_layout_for_record(interfaces, local_types, prefixes, record, c_layouts);
                     if (native == no_node()) return at;
                     offset <- c_layouts[native + 1:UInt64 + ordinal].offset;
                     (plans[at] <- make ProjectBitsField { receiver <- receiver; offset <- offset; byte_offset <- true }):void
                 } else {
                     if (!prepare_record_projection(interfaces, local_types, prefixes, record, ordinal, receiver, plans, at)) return at
-                }
+                } }
             };
             CaseProductField { val receiver <-, val record <-, val ordinal <-, } -> {
                 if (!prepare_record_projection(interfaces, local_types, prefixes, record, ordinal, receiver, plans, at)) return at
