@@ -2232,15 +2232,13 @@ func call_method_name_at(source:const SourceBytes in S, tokens:const Tokens in T
 func starts_member_method(source:const SourceBytes in S, tokens:const Tokens in T, start:UInt64, past:UInt64)
     -> bool where {const owner S, const owner T} {
     if (start >= past) return false;
-    val at <- if (const_word(source, tokens[start])) { start + 1:UInt64 } else { start };
-    if (at >= past) return false;
-    val after_type <- at + 1:UInt64;
-    if (punct_at(source, tokens, at, past) == LEFT_PAREN) {
-        val close <- closing_token(tokens, at, past);
+    val after_type <- start + 1:UInt64;
+    if (punct_at(source, tokens, start, past) == LEFT_PAREN) {
+        val close <- closing_token(tokens, start, past);
         if (close == no_node()) return false;
         (after_type <- close + 1:UInt64):void
     } else {
-        if (tokens[at].kind != identifier()) return false;
+        if (tokens[start].kind != identifier()) return false;
         {}
     };
     if (punct_at(source, tokens, after_type, past) == LEFT_BRACKET) {
@@ -2248,23 +2246,26 @@ func starts_member_method(source:const SourceBytes in S, tokens:const Tokens in 
         if (arguments_close == no_node()) return false;
         (after_type <- arguments_close + 1:UInt64):void
     };
-    if (at == start && after_type == start + 1:UInt64 &&
+    if (after_type == start + 1:UInt64 &&
         punct_pair_at(source, tokens, after_type, past, COLON, COLON)) return true;
     if (punct_at(source, tokens, after_type, past) != PERIOD) return false;
     val name <- after_type + 1:UInt64;
     return punct_at(source, tokens, name, past) == LEFT_PAREN ||
-        (name < past && tokens[name].kind == identifier() && punct_at(source, tokens, name + 1:UInt64, past) == LEFT_PAREN)
+        (name < past && (tokens[name].kind == identifier() || tokens[name].kind == symbol_name()) &&
+            punct_at(source, tokens, name + 1:UInt64, past) == LEFT_PAREN)
 }
 
 func parse_member_method_head(source:const SourceBytes in S, tokens:const Tokens in T,
-    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
+    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, short_readonly:bool) -> void
     where {const owner S, const owner T, owner A, owner R} {
     val start <- result.next;
     val qualified <- punct_at(source, tokens, start, past) == LEFT_PAREN &&
         !parenthesized_action_operator(source, tokens, start, past);
+    if (qualified && short_readonly) { result.diagnostic <- expected_name(); return };
     if (qualified) { (result.next <- start + 1:UInt64):void };
-    val readonly <- result.next < past && const_word(source, tokens[result.next]);
-    if (readonly) { (result.next <- result.next + 1:UInt64):void };
+    val explicit_readonly <- qualified && result.next < past && const_word(source, tokens[result.next]);
+    if (explicit_readonly) { (result.next <- result.next + 1:UInt64):void };
+    val readonly <- short_readonly || explicit_readonly;
     if (!parse_named_type(source, tokens, nodes, result, past)) return;
     if (qualified) {
         val qualifier <- result.next;
@@ -2286,6 +2287,8 @@ func parse_member_method_head(source:const SourceBytes in S, tokens:const Tokens
     val receiver <- result.root;
     val dot <- result.next;
     val name_at <- dot + 1:UInt64;
+    val accessor <- name_at < past && tokens[name_at].kind == symbol_name();
+    val indexed <- indexed_operator_close(source, tokens, name_at, past) != no_node();
     val named <- name_at < past && tokens[name_at].kind == identifier();
     val type_method <- punct_pair_at(source, tokens, dot, past, COLON, COLON);
     if (type_method && (!named || readonly || qualified)) { result.diagnostic <- expected_name(); return };
@@ -2294,8 +2297,14 @@ func parse_member_method_head(source:const SourceBytes in S, tokens:const Tokens
         return
     };
     result.next <- name_at;
-    if (named) {
-        if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return
+    if (named || accessor || indexed) {
+        if (accessor) {
+            if (!parse_symbol(tokens, nodes, result, past)) return
+        } else {
+            if (indexed) {
+                if (!parse_resource_name(source, tokens, nodes, result, past)) return
+            } else { if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return }
+        }
     } else {
         if (!call_method_name_at(source, tokens, name_at, past)) {
             result.diagnostic <- expected_parameter_list();
@@ -2334,19 +2343,21 @@ func parse_member_method_head(source:const SourceBytes in S, tokens:const Tokens
             name <- make NodeId { revision <- result.revision; index <- name };
             parameters <- entries;
             opening <- tokens[open].first;
-            named <- named
+            named <- named || accessor || indexed
         })
     };
     if (result.diagnostic == 0:UInt8) { (result.next <- close + 1:UInt64):void }
 }
 
 func parse_callable_signature(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
-    result:ParseResult in R, past:UInt64, native:bool, operators:bool, symbolic:bool) -> void
+    result:ParseResult in R, past:UInt64, native:bool, operators:bool, symbolic:bool, short_readonly:bool) -> void
     where {const owner S, const owner T, owner A, owner R} {
     val generator <- false;
+    if (result.next < past && const_word(source, tokens[result.next])) { result.diagnostic <- expected_name(); return };
     if (operators && !symbolic && starts_member_method(source, tokens, result.next, past)) {
-        parse_member_method_head(source, tokens, nodes, result, past)
+        parse_member_method_head(source, tokens, nodes, result, past, short_readonly)
     } else {
+        if (short_readonly) { result.diagnostic <- expected_name(); return };
         if (operators && !symbolic && call_method_name_at(source, tokens, result.next, past)) {
             result.diagnostic <- 78:UInt8;
             return
@@ -2573,7 +2584,7 @@ export func parse_knowhow_operation(source:const SourceBytes in S, tokens:const 
     if (!function_form && !proc_word(source, tokens[at])) { result.diagnostic <- expected_name(); return };
     result.next <- at + 1:UInt64;
     if (starts_member_method(source, tokens, result.next, past)) { result.diagnostic <- expected_name(); return };
-    parse_callable_signature(source, tokens, nodes, result, past, false, true, false);
+    parse_callable_signature(source, tokens, nodes, result, past, false, true, false, false);
     if (result.diagnostic != 0:UInt8) return;
     ref header = make NodeId { revision <- result.revision; index <- result.root };
     val delimiter <- punct_at(source, tokens, result.next, past);
@@ -2602,7 +2613,8 @@ export func parse_callable(source:const SourceBytes in S, tokens:const Tokens in
     where {const owner S, const owner T, owner A, owner R} {
     val first <- tokens[result.next].first;
     val forwarding <- forwarding_callable_head(source, tokens, result.next, past);
-    if (forwarding) { (result.next <- result.next + 1:UInt64):void };
+    val short_readonly <- !lexical && const_word(source, tokens[result.next]);
+    if (forwarding || short_readonly) { (result.next <- result.next + 1:UInt64):void };
     result.next <- result.next + 1:UInt64;
     val native <- result.next < past && tokens[result.next].kind == quoted_text();
     if (forwarding && (native || result.next >= past || tokens[result.next].kind == symbol_name() ||
@@ -2620,7 +2632,7 @@ export func parse_callable(source:const SourceBytes in S, tokens:const Tokens in
     val symbolic <- !native && !function_form && !lexical && result.next < past &&
         tokens[result.next].kind == symbol_name();
     val start <- result.next;
-    parse_callable_signature(source, tokens, nodes, result, past, native, !native && !lexical, symbolic);
+    parse_callable_signature(source, tokens, nodes, result, past, native, !native && !lexical, symbolic, short_readonly);
     if (result.diagnostic != 0:UInt8) return;
     val header <- result.root;
     if (punct_pair_at(source, tokens, start + 1:UInt64, past, COLON, COLON) &&

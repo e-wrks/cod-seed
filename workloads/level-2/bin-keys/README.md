@@ -129,14 +129,7 @@ and the final `X`.
 [CountMember](CountMember.cod) exercises the first imported generic product
 method under [Calls § Named dotted calls](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/Calls.md#named-dotted-calls)
 and [Collections § Collection operations](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#collection-operations).
-Until the bundled migration, run this control with a staged booter whose
-private copy of `containers/dict/__modu__.cod` also declares the method below.
-
-```cod
-export func const dict[K,V].len() -> UInt64 where {K,V} {
-    return index_length(self.index)
-}
-```
+The [dictionary](../../../booter/library/containers/dict/__modu__.cod) supplies the method.
 
 Check declarations and run at both compiler widths. Expect two lines
 containing `2`. The method sees zero entries before insertion and one after
@@ -166,17 +159,7 @@ limitation.
 ## Dotted and infix membership
 
 [Collections § Collection operations](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#collection-operations)
-counts a key with a zero value as present. For the staged booter add this
-query to containers/dict alongside the count.
-
-```cod
-export func const dict[K,V].contains(key:const K in S) -> bool where {K,V,const owner S} {
-    case lookup_index(self.index, key) of {
-        null -> { return false };
-        _ -> { return true }
-    }
-}
-```
+counts a key with a zero value as present.
 
 Check and run [CheckMembership](CheckMembership.cod) at both compiler
 widths. Expect 41 twice. The scanner borrows a1 from another store.
@@ -200,28 +183,16 @@ same store. The shelf accepts only a1. Expect 12 twice, with a movement
 marker before each 12 under the observer. Replacing the condition with
 the negation of the corresponding `in` test must give the same trace.
 
-For an entered failure, in [FailedUpdate](FailedUpdate.cod) replace the
-right side of the pending assignment with `("a1":Bin) not in stock`.
+[FailedUpdate](FailedUpdate.cod) tests `not in` in a pending assignment.
 The comparison throws before complementation or assignment. The pending
 Boolean must stay true and the driver must still print 41 twice.
 
 ## Membership inside a generic helper
 
-In a trial copy of [ForwardTable](ForwardTable.cod), replace the
-containers selection and the query with the following version. Keep
-the helper's deliberately failing equality selection.
+[ForwardTable](ForwardTable.cod) selects a renamed dictionary and
+calls `table.contains(key)`. Its own comparator would fail.
 
-```cod
-using "./FaultEqual.cod" (==)
-using "containers" dict as Stock
-
-export func present(table:const Stock[K,V] in O, key:const K in S) -> bool
-    where {K, V, const owner O, const owner S} {
-    return table.contains(key)
-}
-```
-
-With the staged dictionary member, check and run both FirstFolded and
+Check and run both FirstFolded and
 FirstExact at both widths. Each prints 41 four times. The two tables
 agree on the hash of A1 and a1, but only the folded table matches a1.
 Selecting the free ContainsDecoy.contains as well must preserve all

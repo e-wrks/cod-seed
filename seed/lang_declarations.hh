@@ -2466,6 +2466,8 @@ class ModuleBinder {
       // A short receiver can denote a lexical view or a product. Only
       // the latter needs a loan role in addition to its type arguments.
       if (form->named_receiver) {
+        if (form->name.starts_with('@') || form->name.starts_with("[]") || form->name == "()")
+          implementation_gap(form->at, "instance operation '" + form->name + "'");
         const auto &receiver = form->parameters.front();
         if (receiver.read_only && receiver.declaration_kind == "view") {
           const auto head = module_names().types.find(receiver.type.name);

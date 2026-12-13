@@ -1969,19 +1969,22 @@ class Parser {
     parameter.default_initializer = Parameter::Default{Context::definition, std::move(initializer)};
   }
 
+  bool readonly_member_head(size_t ahead = 0) const {
+    return is("const", ahead) && (is("func", ahead + 1) || is("proc", ahead + 1)) && !callable_binding(ahead);
+  }
+
   bool short_view_receiver() const {
-    const size_t name = cursor_ + (is("const") ? 1 : 0);
-    if (name >= tokens_.size() || tokens_[name].kind != TokenKind::identifier) return false;
-    const auto next = name + 1 - cursor_;
-    if (is(".", next)) return true;
-    if (!is("[", next)) return false;
-    const auto close = closing_delimiter_[name + 1];
+    if (peek().kind != TokenKind::identifier) return false;
+    if (is(".", 1)) return true;
+    if (!is("[", 1)) return false;
+    const auto close = closing_delimiter_[cursor_ + 1];
     return close < tokens_.size() && is(".", close + 1 - cursor_);
   }
 
   void callable(Form &form, bool inline_effect = false, bool expression_form = false,
                 bool knowhow_operation = false) {
-    form.conversion = take("conversion");
+    const bool readonly = !inline_effect && !expression_form && !knowhow_operation && take("const");
+    form.conversion = !readonly && take("conversion");
     if (form.conversion && !is("function")) fail(peek().at, "conversion requires a pure function");
     const bool function = take("function") || take("func");
     if (!function && !(inline_effect && peek().kind == TokenKind::symbol) && !take("proc")) expect("procedure");
@@ -1995,12 +1998,15 @@ class Parser {
     form.symbolic = !function && peek().kind == TokenKind::symbol;
     const auto close = closing_delimiter_[cursor_];
     const bool long_receiver = is("(") && close < tokens_.size() && is(".", close + 1 - cursor_);
+    if (readonly && !short_view_receiver())
+      fail(peek().at, "const func or const proc requires a short instance receiver");
+    if (is("const")) fail(peek().at, "write const before func or proc on a short instance method");
     if (!expression_form && !inline_effect && (long_receiver || short_view_receiver())) {
       const auto at = peek().at;
       if (long_receiver) expect("(");
       Parameter receiver{"self", Type::void_type, at};
       receiver.fixed_binding = true;
-      receiver.read_only = take("const");
+      receiver.read_only = long_receiver ? take("const") : readonly;
       receiver.type = parse_type();
       if (long_receiver) {
         expect("in");
@@ -2009,7 +2015,12 @@ class Parser {
         expect(")");
       } else receiver.declaration_kind = "view";
       expect(".");
-      form.name = ordinary_name().text;
+      if (peek().kind == TokenKind::symbol) form.name = "@" + name(TokenKind::symbol).text;
+      else if (is("(") && is("[", 1)) form.name = lexical_name().text;
+      else if (is("(") && is("(", 1) && is(")", 2) && is(")", 3)) {
+        form.name = "()";
+        cursor_ += 4;
+      } else form.name = ordinary_name().text;
       form.named_receiver = true;
       form.parameters.push_back(std::move(receiver));
       if (form.c_linkage || form.default_exporting)
@@ -2162,6 +2173,7 @@ class Parser {
     if (is("export", head)) ++head;
     if (cursor_ + head + 1 >= tokens_.size()) return false;
     const auto next = tokens_[cursor_ + head + 1].kind;
+    if (readonly_member_head(head)) return true;
     if (is("handle", head)) return is("type", head + 1);
     if (value_symbol_head(head) || here_symbol_head(head)) return tokens_[cursor_ + head + 2].kind == TokenKind::symbol;
     if (is("symbol", head)) return next == TokenKind::symbol ||
@@ -4085,7 +4097,8 @@ public:
         const bool named_type = native_handle_head() || (is("data") && (next == TokenKind::identifier || next == TokenKind::string)) ||
             (is("view") && next == TokenKind::identifier && (is("{", 2) || is("[", 2))) ||
             ((is("type") || is("array") || is("enum")) && next == TokenKind::identifier);
-        const bool named_callable = (is("func") || is("function") || is("proc") || is("procedure")) && !callable_binding();
+        const bool named_callable = readonly_member_head() ||
+            ((is("func") || is("function") || is("proc") || is("procedure")) && !callable_binding());
         const bool named_definition = (is("symbol") && next == TokenKind::symbol) || value_symbol_head() ||
             here_symbol_head() || reference_symbol_head() || named_type || named_callable || is("knowhow");
         if (form->default_exporting && !named_definition) fail(start.at, "default export requires a named definition");
@@ -4394,7 +4407,8 @@ public:
         if (form->c_data && form->parameters.empty())
           fail(start.at, "a data \"C\" record requires at least one field; declare native handles with 'handle type'");
         take(";");
-      } else if (!callable_binding() && (is("function") || is("func") || is("procedure") || is("proc") || is("conversion"))) {
+      } else if (readonly_member_head() || (!callable_binding() &&
+                 (is("function") || is("func") || is("procedure") || is("proc") || is("conversion")))) {
         callable(*form);
       } else if (take("global")) {
         form->kind = Form::Kind::global;

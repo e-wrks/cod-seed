@@ -478,3 +478,26 @@ To check method selection, use a private copy of string and move the general pro
 * [DisplayFailure](rendering/DisplayFailure.cod) uses the same `link-copy` wrapper as CopyFailure. Run separately with `REFUSE_CREATE=1`, `REFUSE_WRITE=1` and `REFUSE_COPY=1`. Refusing scratch creation leaves nothing to release. Refusing the first write or the fourth builder creation (the caller’s copy) must release scratch once. Each run prints 41 after checking `cfab` in the outer writer, including the first result from before the failure.
 
 The trusted seed can read the private piece writer family for bootstrap. Reaching that bounded overload set remains a located seed limitation. The booter checks the conditional display call and runs these clients.
+
+## Readonly receipt renderer
+
+[Price](rendering/Price.cod) implements display with a short readonly
+procedure under [Calls § Short and explicit instance receivers](https://github.com/e-wrks/cod-lang/blob/618ca6d22e9882f3108886ec8a249d868da716ee/spec/Calls.md#short-and-explicit-instance-receivers).
+Run [CheckPrice](rendering/CheckPrice.cod) through declaration checking
+and hosting at both widths. Expect 41 twice. The client imports Price
+under an alias and uses the field type to interpret the bare amount.
+Both the collector and the direct method under the installed writer
+must produce all ten bytes of `4200 cents`.
+
+Check the following changes independently.
+
+- Replace the head with
+  `export proc (const Price in P).emitStr() -> void where {const owner P}`.
+  Both receipts stay the same.
+- Removing the caller's installation leaves the direct call without a
+  writer. The collector only supplies its own call.
+- The short receiver cannot write `self.cents` or rebind `self`.
+  Changing just the procedure to a function fails on the writer use.
+- Moving `const` after `proc` fails in both readers. The same applies to
+  the function in [the stock key](../bin-keys/Bin.cod). An explicit
+  receiver carries its access inside the parentheses.
