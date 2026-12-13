@@ -17,6 +17,7 @@ Check each driver with `--check-declarations` and `--run`, at both
 | [CheckScan](CheckScan.cod) | 41 twice | A renamed imported brand round-trips. ASCII case folds through a zero byte, and Ä and ä stay distinct. The second operand replaces the field and grows the region. The first operand keeps the previous spelling. A later scalar operand grows the other region. The caught bounds failure leaves 120 in the result. |
 | [ReadStock](ReadStock.cod) | 41 twice | The first key returned by stock keeps the scan’s original spelling as the other call replaces the field and grows the region. The renamed spelling function returns the same target before and after growth, including a three-byte input with a zero in the middle. |
 | [Stored](Stored.cod) | 41, 41, 43, 43 twice | [Label](Label.cod) stores a code after a regional link. Both a writable loan and a direct update replace the field with `b` while a saved loan retains `A1`. An out-of-bounds read during replacement leaves the original field in place. |
+| [ActiveCode](ActiveCode.cod) | 41 twice | Missing skips the payload. A failed guard on Located leads to a second arm that receives the key and the preceding count. The key still selects the original three bytes after growth. |
 | [CStringCheck](CStringCheck.cod) | 41, 5 | The returned spelling’s embedded zero triggers the ordinary CString assertion failure. The other spelling occupies five bytes. |
 | [Order](Order.cod) | 1, 41, 1, 2, 41, 1, 2, 42, 3, 43 | Each reached operand runs once. The first two identity tests depart at different inputs. The last byte lookup loses its second operand before entry and keeps 43. |
 
@@ -24,7 +25,7 @@ To force backing movement, link with the existing
 [move observer](../../level-3/fixity-expressions/observe_move.c) and
 `-Wl,--wrap=mremap`. Expect one movement marker before each 41 in
 RoundTrip and ReadStock, two before each 41 in CheckScan and one before
-every result in Stored.
+every result in Stored and ActiveCode.
 
 Both commands must reject [OtherCode](OtherCode.cod) at the direct
 conversion between brands, [Implicit](Implicit.cod) at the String
@@ -41,6 +42,9 @@ For a stored key, reject [RawInit](RawInit.cod) for initializing with
 plain String, [ForeignWrite](ForeignWrite.cod) for assigning Replica’s
 brand, [WriteOwner](WriteOwner.cod) for a different owner and
 [ReadonlyWrite](ReadonlyWrite.cod) for a readonly record.
+
+In a case arm, reject [CopyCode](CopyCode.cod) for receiving the key as
+bits and [EscapeArm](EscapeArm.cod) for lending it beyond its region.
 
 These checks cover fixed brand loans, stored fields, imported results and scalar queries.
 The scanner explicitly selects its comparison helpers. Construction of
