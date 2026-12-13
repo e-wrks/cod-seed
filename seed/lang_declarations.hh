@@ -797,11 +797,19 @@ class ModuleBinder {
     const auto &source = *method.source;
     if (!method.result.type || method.parameters.empty())
       implementation_gap(source.at, "named receiver method without a receiver or result");
-    const auto &receiver = method.parameters.front();
+    // A closed member type such as tree_set[String] has an instantiated
+    // schema. Publish on its defining family, retaining the concrete
+    // receiver on the method for the ordinary call check.
+    const auto &actual = method.parameters.front();
+    const auto *closed = actual.kind == Type::product ? program_.member_application(actual) : nullptr;
+    const auto &receiver = closed ? *closed : actual;
     const bool product = receiver.kind == Type::product_application;
     const bool abstract = receiver.kind == Type::abstract_application;
     if (product || abstract) {
       const auto &self = source.parameters.front();
+      const bool text_key = product && receiver.parameters.size() == method.type_parameters.size() + 1 &&
+                            !receiver.parameters.empty() && receiver.parameters.front() == Type::string;
+      const size_t fixed = text_key ? 1 : 0;
       const bool procedure = product && source.kind == Form::Kind::procedure;
       const size_t item_index = procedure ? 2 : 1;
       const bool takes_item = method.parameters.size() > item_index;
@@ -814,10 +822,11 @@ class ModuleBinder {
       const bool writable = product && !self.read_only && argument_mode(self) == ArgumentMode::borrowed_ref;
       if (method.parameters.size() > item_index + 1 || !self.fixed_binding || (!writable && !readonly_loan(self)) ||
           source.owner_parameters.size() != (takes_item ? 2u : 1u) || !method.type_bounds.empty() ||
-          receiver.parameters.size() != method.type_parameters.size())
+          receiver.parameters.size() != method.type_parameters.size() + fixed ||
+          (text_key && (!self.read_only || procedure || !takes_item || receiver.parameters.size() > 2)))
         implementation_gap(source.at, "generic method needs a fixed receiver loan and independent owner roles");
-      for (size_t i = 0; i < receiver.parameters.size(); ++i)
-        if (binder(method, receiver.parameters[i]) != i)
+      for (size_t i = fixed; i < receiver.parameters.size(); ++i)
+        if (binder(method, receiver.parameters[i]) != i - fixed)
           implementation_gap(self.at, "receiver needs the type parameters in declaration order");
       if (procedure && (!writable || method.parameters.size() < 2 || method.parameters[1] != Type::uint64 ||
                         argument_mode(source.parameters[1]) != ArgumentMode::value || source.parameters[1].variadic ||
