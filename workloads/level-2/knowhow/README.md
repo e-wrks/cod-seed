@@ -95,6 +95,15 @@ It has no relationship to the bundled comparison head.
   Both records have nullable links. The implementation exports the operation
   inside the block and keeps the enriched head private.
 
+## Equality from a selected comparison
+
+`seals/Ordered.cod` requires the bundled ordering vocabulary with `CrossEq`.
+It selects the comparison head under a rename and calls the standard
+`cross_eq` as `matches`. The separately stored Boolean must agree with an
+ordinary `cross_cmp` on the same two records. Expect `41`, `42`, `43` for
+less, equal and greater at each width. Selecting only `cross_cmp` leaves
+the comparison head unavailable to derive equality.
+
 ## Constrained declarations
 
 The [generic definition](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Calls.md#knowhow-constraints-and-free-operations)

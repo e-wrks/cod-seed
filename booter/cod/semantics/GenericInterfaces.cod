@@ -18,7 +18,10 @@ using "./NameResolution.cod" { action_signature_type, action_local_binding, owne
 using "./ExceptionTypes.cod" { ExceptionType, resolve_exception_type };
 using "./NameResolution.cod" { bound_type_application, written_product_specialization, applied_product_binding };
 using "./NameResolution.cod" TypeAssertionSelection { ConstantEnumAssertion, ConstantNumericAssertion, ConstantRuneAssertion };
-using "./NameResolution.cod" { static_array_literal_binding, builtin_bool };
+using "./NameResolution.cod" { static_array_literal_binding, builtin_bool, builtin_i8 };
+using "./../syntax/Lexer.cod" source_spelling_is;
+using "./../graph/ModuleExports.cod" knowhow_export;
+using "./../graph/ModuleExportStorage.cod" { ModuleExports, ExportRow };
 using "./../NativeLLVM.cod" llvm_decimal_bits;
 using "./../syntax/ParserStorage.cod" { ArrayLiteralSites, inspect_array_brackets, ExprPayload { IntegerLiteral, EnumInteger, DecimalLiteral, BooleanLiteral, TextLiteral } };
 using "./../syntax/ParserStorage.cod" forwarding_callable_definition;
@@ -766,7 +769,7 @@ func stage_knowhow_head(nodes:const ExprNodes in N, names:const NameBindings in 
         item <- work[item].next
     };
     write_payload_row(interfaces, start, writer.module, site, knowhow_interface(), writer.next - start - 1:UInt64,
-        syntax_first(nodes, site, head.name), syntax_past(nodes, site, head.name), make KnowhowHead { parameters <- count });
+        syntax_first(nodes, site, head.name), syntax_past(nodes, site, head.name), make KnowhowHead { parameters <- count; comparison <- no_node():InterfaceRow });
     return true
 }
 
@@ -3317,6 +3320,98 @@ func matches_parameter(required:const ModuleInterfaces in R, at:UInt64, actual:c
                 _ -> false
             };
         _ -> false
+    }
+}
+
+# Only a checked declaration in the installed ordering vocabulary can
+# supply the implication. Keep the original family when clients rename it.
+func ordering_contract(rows:const ModuleInterfaces in G, past:UInt64, head:InterfaceRow, family:InterfaceRow)
+    -> bool where {const owner G} {
+    if (head >= past || family >= past || rows[head].interface_kind != knowhow_interface() ||
+        rows[head].entry_count != 3:UInt64 || past - head:UInt64 <= 3:UInt64 ||
+        rows[family].interface_kind != knowhow_operation_interface() || rows[family].callable_kind != CheckedProcedure ||
+        rows[family].entry_count != 8:UInt64 || past - family:UInt64 <= 8:UInt64 ||
+        rows[head + 3:UInt64].declaration != rows[family].declaration ||
+        !(case rows[head].payload of { KnowhowHead { val parameters <-, } -> parameters == 2:UInt64; _ -> false }) ||
+        !(case rows[family].payload of { KnowhowSignature { val id <- head, } -> id == rows[head].declaration; _ -> false }) ||
+        !(case rows[family + 1:UInt64].payload of {
+            RecipeResult { val mode <-, val owner_role <-, } -> mode == ValueRecipe && owner_role == no_node();
+            _ -> false
+        })) return false;
+    val previous <- no_node();
+    val role <- no_node();
+    val input <- family + 5:UInt64;
+    for (position in 0:UInt64 .. 2:UInt64) {
+        role <- case rows[input].payload of {
+            RecipeFormal { val mode <-, val owner_role <-, val readonly <-, val raw_target <-, }
+                | mode == ReferenceFormal && readonly && !raw_target -> owner_role;
+            _ -> no_node()
+        };
+        if (role == no_node() || role == previous ||
+            owner_access(rows, family:UInt64 + 3:UInt64, family:UInt64 + 5:UInt64, role) != 1:UInt8 ||
+            !(case rows[input + 1:UInt64].payload of {
+                RecipeTypeParameter { val binder <-, val mode <-, } ->
+                    mode == 0:UInt8 && binder == rows[head + 1:UInt64 + position].declaration;
+                _ -> false
+            })) return false;
+        previous <- role;
+        input <- input + 2:UInt64
+    };
+    return true
+}
+
+export func link_ordering(spellings:const SourceBytes in G, exports:const ModuleExports in G,
+    first:UInt64, past:UInt64, module:UInt64, rows:ModuleInterfaces in G, start:UInt64, published:UInt64)
+    -> void where {owner G} {
+    val order <- no_node():InterfaceRow;
+    val equality <- no_node():InterfaceRow;
+    val comparison <- no_node():InterfaceRow;
+    val test <- no_node():InterfaceRow;
+    val compare <- no_node():InterfaceRow;
+    val item <- no_node():ExportRow;
+    val entry <- no_node():InterfaceRow;
+    for (index in first .. past) {
+        item <- index:ExportRow;
+        if (exports[item].origin_module == module && exports[item].publishing_module == module) {
+            entry <- find_interface(rows, published, module, exports[item].identity);
+            if (entry >= start && entry < published) {
+                if (exports[item].kind == knowhow_export()) {
+                    if (source_spelling_is(spellings, exports[item].name_first, exports[item].name_past, "CrossEq"))
+                        { (equality <- entry):void };
+                    if (source_spelling_is(spellings, exports[item].name_first, exports[item].name_past, "CrossComparable"))
+                        { (comparison <- entry):void }
+                };
+                if (exports[item].kind == knowhow_operation_export()) {
+                    if (source_spelling_is(spellings, exports[item].name_first, exports[item].name_past, "cross_eq"))
+                        { (test <- entry):void };
+                    if (source_spelling_is(spellings, exports[item].name_first, exports[item].name_past, "cross_cmp"))
+                        { (compare <- entry):void }
+                };
+                if (exports[item].kind == enum_export() &&
+                    source_spelling_is(spellings, exports[item].name_first, exports[item].name_past, "Ordering"))
+                    { (order <- entry):void }
+            }
+        }
+    };
+    if (order >= published || rows[order].interface_kind != enum_type() || rows[order].element_kind != builtin_i8() ||
+        rows[order].entry_count >= published - order:UInt64 || equality == comparison ||
+        !ordering_contract(rows, published, equality, test) || !ordering_contract(rows, published, comparison, compare) ||
+        !(case rows[test + 2:UInt64].payload of {
+            RecipeBuiltin { val kind <-, val mode <-, } -> kind == builtin_bool() && mode == 0:UInt8;
+            _ -> false
+        }) ||
+        !(case rows[compare + 2:UInt64].payload of {
+            RecipeNominal { val home <- defining_module, val declaration <-, val mode <-, } ->
+                home == module && declaration == rows[order].declaration && mode == 0:UInt8;
+            _ -> false
+        })) return;
+    for (index in 0:UInt64 .. rows[order].entry_count) {
+        entry <- order + 1:UInt64 + index;
+        if (rows[entry].enum_code == 0:UInt64 &&
+            source_spelling_is(spellings, rows[entry].name_first, rows[entry].name_past, "EQ")) {
+            rows[equality].payload <- make KnowhowHead { parameters <- 2:UInt64; comparison <- compare };
+            return
+        }
     }
 }
 

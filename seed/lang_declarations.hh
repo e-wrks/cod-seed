@@ -2156,8 +2156,8 @@ class ModuleBinder {
             !binders.emplace(term.name, binders.size()).second)
           fail(block.at, "expected distinct knowhow type parameters");
       KnowhowRequirement requirement{&op, binders.size(), {}, resolve_type(*op.result_type)};
-      if (requirement.result.kind != Type::enumeration)
-        implementation_gap(op.at, "knowhow result outside a nominal enum");
+      if (requirement.result.kind != Type::enumeration && requirement.result != Type::boolean)
+        implementation_gap(op.at, "expected a nominal enum or bool knowhow result");
       for (const auto &input : op.parameters) {
         const auto position = binders.find(input.type.name);
         if (input.type.kind != Type::named || !input.type.parameters.empty() || input.type.target ||
