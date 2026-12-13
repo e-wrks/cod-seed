@@ -220,9 +220,11 @@ and leave 130 intact. Exchange the order of the two exported helpers in
 [Chain](public/cooperative/Chain.cod) to change which activation owns the
 ordinary entry. The first charge still succeeds and the second departs.
 
-For the current bootstrap profile both starts must have checked calls in
-the provider. Removing either helper leaves an unsupported import at the
-corresponding demand. A public start cannot borrow a private successor.
+Remove either or both helpers from each provider. Quote and Failure
+must still give the same results. The compiler prepares complete public
+chains even when the provider has no local call.
+
+A public start cannot borrow a private successor.
 Make only Peak's implementation private in Rates. Handling alone still
 gives 130, the local wrappers still give 330 and 490, and the imported
 HolidayParcel demand must stay located. A private function returning
@@ -231,3 +233,16 @@ the fee of 30 inside the public Handling method is fine.
 Run the local Tariff and ChainDeparture alongside these checks. A record
 that acquires a different order from its receiving module still needs
 a continuation for that order, including through a generic bound.
+
+[Services](public/cooperative/Services.cod) exports a common Tariff
+requirement. Neither Handling nor HandlingOnly has a successor on its
+own. [SendParcel](public/cooperative/SendParcel.cod) prints 130 because
+Parcel supplies BaseRate after Handling. Merely selecting the other
+types adds no demand. [NoBase](public/cooperative/NoBase.cod) must
+report a missing successor at minimum and identify Surcharge as
+Services.cod::Handling. Change the selection to HandlingOnly under
+the same alias and expect the same error with that starting type.
+
+Removing Parcel from Services leaves the provider without a concrete
+successor for checking Handling's body. The current profile stops at
+the super expression in that case, even for an unused import.

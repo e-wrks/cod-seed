@@ -193,7 +193,7 @@ func invalid_nominal_parent() -> UInt8 { return 105:UInt8; }
 func cyclic_nominal_parent() -> UInt8 { return 106:UInt8; }
 func duplicate_parent() -> UInt8 { return 108:UInt8 }
 func inconsistent_parent_order() -> UInt8 { return 109:UInt8 }
-func missing_successor() -> UInt8 { return 120:UInt8 }
+export func missing_successor() -> UInt8 { return 120:UInt8 }
 func invalid_named_ancestor() -> UInt8 { return 127:UInt8 }
 func unsupported_cooperative_call() -> UInt8 { return 126:UInt8 }
 func missing_qualified_method() -> UInt8 { return 113:UInt8 }
@@ -412,7 +412,7 @@ func scalar_failure(nodes:const ExprNodes in N, names:const NameBindings in B, s
 # qualified lookup. Order links are immutable once a head is complete.
 data AbstractHead {
     declaration:UInt64, first_parent:UInt64, count:UInt64,
-    pending:UInt64, visiting:bool, demanded:bool, order:UInt64, origin:UInt64, candidate:UInt64,
+    pending:UInt64, visiting:bool, demanded:bool, public_super:bool, order:UInt64, origin:UInt64, candidate:UInt64,
 }
 array AbstractHeads[UInt64]:AbstractHead
 array Ancestry[UInt64]:UInt64
@@ -531,11 +531,28 @@ func complete_order(nodes:const ExprNodes in N, names:const NameBindings in B, w
     return true
 }
 
+# Extra public starts need only the singleton prefix up to an existing
+# join or a cooperative declaration. Other imported chains stay lazy.
+func public_start_order(names:const NameBindings in B, work:const NameWork in W,
+    heads:const AbstractHeads in H, root:UInt64) -> bool where {const owner B, const owner W, const owner H} {
+    if (!work[heads[root].declaration].abstract_public) return false;
+    val current <- root;
+    val site <- no_node();
+    for (step in 0:UInt64 .. heads.size) {
+        if (heads[current].public_super || heads[current].count > 1:UInt64) return true;
+        site <- heads[current].first_parent;
+        if (site == no_node() || names[site].kind != abstract_type_binding()) return false;
+        current <- work[names[site].declaration].active;
+        if (current >= heads.size) return false
+    };
+    return false
+}
+
 # Visit only the ancestry needed by each composition. A singleton chain
 # elsewhere may end at an imported abstract whose order is unavailable.
 func check_abstract_orders(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
     heads:AbstractHeads in H, revision:UInt64, used:UInt64, ref var links:OrderLinks in O, count:UInt64 in O,
-    report:NativeDeclarationResult in R) -> void
+    publish_starts:bool, report:NativeDeclarationResult in R) -> void
     where {const owner N, const owner B, const owner W, owner H, owner O, owner R} {
     ref stack = make Ancestry(heads.size, no_node());
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
@@ -544,7 +561,8 @@ func check_abstract_orders(nodes:const ExprNodes in N, names:const NameBindings 
     val site <- no_node();
     val parent <- no_node();
     for (root in 0:UInt64 .. heads.size) {
-        if ((heads[root].count > 1:UInt64 || heads[root].demanded) && heads[root].order == no_node()) {
+        if (heads[root].order == no_node() && (heads[root].count > 1:UInt64 || heads[root].demanded ||
+            (publish_starts && public_start_order(names, work, heads, root)))) {
             stack[0:UInt64] <- root;
             heads[root].visiting <- true;
             (depth <- 1:UInt64):void
@@ -758,6 +776,14 @@ export func latest_context(views:const SuppliedViews in V, head:UInt64) -> UInt6
     }
 }
 
+export func missing_start(views:const SuppliedViews in V, head:UInt64) -> UInt64 where {const owner V} {
+    if (head >= views.size) return no_node();
+    return case views[head] of {
+        QualifiedBody { val missing <-, } -> missing;
+        _ -> no_node()
+    }
+}
+
 func plan_cooperative_calls(nodes:const ExprNodes in N, names:NameBindings in B, heads:const AbstractHeads in H,
     linearization:const Ancestry in A, length:UInt64, revision:UInt64, used:UInt64, at:UInt64, public_family:bool, views:SuppliedViews in V,
     ref var contexts:QualifiedContexts in V, count:UInt64 in V, report:NativeDeclarationResult in R) -> void
@@ -812,13 +838,16 @@ func plan_cooperative_calls(nodes:const ExprNodes in N, names:NameBindings in B,
                     context <- add_context(contexts, count, start, method, site, latest);
                     if (context == no_node()) { reject_declaration(report, at, unsupported_cooperative_call()); return };
                     if (first == no_node()) { (first <- context):void };
-                    views[head] <- make QualifiedBody { site <- site; first <- first; latest <- context };
+                    views[head] <- make QualifiedBody { site <- site; first <- first; latest <- context;
+                        missing <- missing_start(views, head) };
                     (fresh <- true):void
                 }
             };
             if (prior == no_node()) {
                 contexts[context].root <- public_family;
-                (views[at] <- make QualifiedStart { context <- context }):void
+                if (names[at].kind != abstract_type_binding()) {
+                    (views[at] <- make QualifiedStart { context <- context }):void
+                }
             } else {
                 contexts[prior].successor <- method;
                 contexts[prior].continuation <- context;
@@ -836,20 +865,47 @@ func plan_cooperative_calls(nodes:const ExprNodes in N, names:NameBindings in B,
     if (prior != no_node()) { reject_declaration(report, at, missing_successor()) }
 }
 
+enum PublicChain:UInt8 { UnsupportedChain, MissingSuccessor, CompleteChain }
+
+func public_chain(nodes:const ExprNodes in N, names:const NameBindings in B, heads:const AbstractHeads in H,
+    linearization:const Ancestry in A, length:UInt64, revision:UInt64, used:UInt64, views:const SuppliedViews in V)
+    -> PublicChain where {const owner N, const owner B, const owner H, const owner A, const owner V} {
+    val method <- no_node();
+    for (i in 0:UInt64 .. length) {
+        method <- heads[linearization[i]].candidate;
+        if (method != no_node()) {
+            if (!is_function(nodes, method) || qualified_result(nodes, names, method, revision, used) != builtin_u64())
+                return (UnsupportedChain:PublicChain);
+            if (cooperative_site(views, qualified_header(nodes, revision, used, method)) == no_node()) return (CompleteChain:PublicChain)
+        }
+    };
+    return (MissingSuccessor:PublicChain)
+}
+
+# Only the first implementation can start this family. A requirement
+# has no body and cannot hide a later default.
+func first_public_body(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    work:const NameWork in W, links:const OrderLinks in O, revision:UInt64, used:UInt64, first:UInt64,
+    position:UInt64, spelling:UInt64) -> bool where {const owner S, const owner N, const owner B, const owner W, const owner O} {
+    val link <- first;
+    val method <- no_node();
+    while (link != position) {
+        method <- local_qualified_method(source, nodes, work, revision, used, links[link].declaration, spelling);
+        if (method != no_node() && names[method].kind != qualified_requirement_binding()) return false;
+        link <- links[link].next
+    };
+    return true
+}
+
 # The defining qualifier of the selected method identifies one position
 # in this start's C3 order. Keep the written qualifier bound to the start.
-func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes in N,
+func bind_qualified_start(source:const SourceBytes in S, nodes:const ExprNodes in N,
     names:NameBindings in B, work:NameWork in W, heads:AbstractHeads in H,
-    links:const OrderLinks in O, revision:UInt64, used:UInt64, first:UInt64, views:SuppliedViews in V,
+    ref var links:OrderLinks in O, past:UInt64 in O, revision:UInt64, used:UInt64, at:UInt64, spelling:UInt64,
+    obligations:QualifiedObligations in A, linearization:Ancestry in A, slots:QualifiedSlots in A,
+    count_slots:UInt64 in A, views:SuppliedViews in V,
     ref var contexts:QualifiedContexts in V, count:UInt64 in V, report:NativeDeclarationResult in R) -> void
-    where {const owner S, const owner N, owner B, owner W, owner H, const owner O, owner V, owner R} {
-    if (heads.size > no_node() / 4:UInt64) { reject_declaration(report, first, unsupported_qualified_method()); return };
-    ref obligations = make QualifiedObligations(heads.size * 4:UInt64, 0:UInt8);
-    ref linearization = make Ancestry(heads.size, no_node());
-    ref slots = make QualifiedSlots(4:UInt64, make QualifiedSlot {
-        first <- 0:UInt8; second <- 0:UInt8; method <- no_node()
-    });
-    ref count_slots = make UInt64 { 0:UInt64 };
+    where {const owner S, const owner N, owner B, owner W, owner H, owner O, owner V, owner A, owner R} {
     ref requirement = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
     val promised <- false;
     val public_family <- false;
@@ -861,9 +917,162 @@ func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes i
     val origin <- no_node();
     val candidate <- no_node();
     val result <- 0:UInt8;
-    val at <- first;
     val position <- no_node();
     val method <- no_node();
+    if (names[at].kind == ancestor_method_use()) {
+        # Test the declaring type, independent of a later caller's start.
+        # The first link is the declaring type itself.
+        position <- heads[work[at].active].order;
+        work[at].active <- no_node();
+        if (position != no_node()) { (position <- links[position].next):void };
+        while (position != no_node() && links[position].declaration != names[at].declaration) {
+            position <- links[position].next
+        };
+        if (position == no_node()) {
+            reject_declaration(report, at, invalid_named_ancestor());
+            return
+        }
+    };
+    position <- heads[work[names[at].declaration].active].order;
+    if (position == no_node() || spelling >= used || (names[at].kind != abstract_type_binding() && spelling >= at)) {
+        reject_declaration(report, at, invalid_nominal_parent());
+        return
+    };
+    depth <- 0:UInt64;
+    while (position != no_node()) {
+        linearization[depth] <- work[links[position].declaration].active;
+        depth <- depth + 1:UInt64;
+        position <- links[position].next
+    };
+    length <- depth;
+    count_slots <- 0:UInt64;
+    promised <- false;
+    public_family <- true;
+    requires_function <- false;
+    method <- no_node();
+    while (depth != 0:UInt64) {
+        depth <- depth - 1:UInt64;
+        index <- linearization[depth];
+        origin <- qualified_origin(nodes, names, work, heads, index, revision, used, at, obligations, report);
+        if (report.diagnostic != 0:UInt8) return;
+        candidate <- local_qualified_method(source, nodes, work, revision, used, heads[index].declaration, spelling);
+        if (candidate != no_node() && !work[candidate].named_member_public) { (public_family <- false):void };
+        # A requirement participates in family agreement but does
+        # not hide an inherited default or occupy a super position.
+        if (candidate != no_node() && names[candidate].kind == qualified_requirement_binding()) {
+            if (count_slots != 0:UInt64 ||
+                inspect_callable(nodes, revision, used, candidate, requirement) != ModuleCallablePromise ||
+                (origin != no_node() && qualified_result(nodes, names, origin, revision, used) != builtin_u64())) {
+                reject_declaration(report, at, incompatible_qualified_method());
+                return
+            };
+            promised <- true;
+            if (requirement.function_form) {
+                requires_function <- true;
+                obligations[index * 4:UInt64] <- 2:UInt8
+            };
+            if (origin == no_node()) { (origin <- candidate):void };
+            (candidate <- no_node()):void
+        };
+        if (candidate != no_node()) {
+            header <- qualified_header(nodes, revision, used, candidate);
+            if (header >= used) { reject_declaration(report, at, unsupported_qualified_method()); return };
+            case views[header] of {
+                QualifiedParameters { val left <- first, val right <- second, } -> {
+                    if (promised || (method != no_node() && count_slots == 0:UInt64) ||
+                        !add_qualified_slot(nodes, slots, count_slots, obligations, index, candidate, left, right)) {
+                        reject_declaration(report, at, incompatible_qualified_method());
+                        return
+                    }
+                };
+                _ -> {
+                    if (count_slots != 0:UInt64) { reject_declaration(report, at, unsupported_qualified_method()); return };
+                    if (origin != no_node()) {
+                        result <- qualified_result(nodes, names, candidate, revision, used);
+                        if (result == 0:UInt8 || result != qualified_result(nodes, names, origin, revision, used) ||
+                            ((is_function(nodes, origin) || obligations[index * 4:UInt64] == 2:UInt8) &&
+                             !is_function(nodes, candidate))) {
+                            reject_declaration(report, at, incompatible_qualified_method());
+                            return
+                        }
+                    }
+                }
+            };
+            if (origin == no_node()) { (origin <- candidate):void };
+            (method <- candidate):void
+        };
+        heads[index].candidate <- candidate;
+        heads[index].origin <- origin
+    };
+    # A publication has no call site. An incomplete start may acquire
+    # the missing successor in a more specific order. Preflight the
+    # chain before installing any participant or representative.
+    if (names[at].kind == abstract_type_binding()) {
+        if (!public_family || method == no_node() || count_slots != 0:UInt64) return;
+        header <- qualified_header(nodes, revision, used, method);
+        if (cooperative_site(views, header) == no_node()) return;
+        position <- latest_context(views, header);
+        while (position != no_node()) {
+            if (contexts[position].start == at) return;
+            position <- contexts[position].previous
+        };
+        val chain <- public_chain(nodes, names, heads, linearization, length, revision, used, views);
+        if (chain == (UnsupportedChain:PublicChain)) return;
+        if (chain == (MissingSuccessor:PublicChain)) {
+            # This suffix belongs only to the method. No executable
+            # context or participant is installed for an exhausted start.
+            val missing <- past;
+            if (!append_order(links, past, at, missing_start(views, header))) {
+                reject_declaration(report, at, unsupported_cooperative_call());
+                return
+            };
+            views[header] <- make QualifiedBody {
+                site <- cooperative_site(views, header); first <- first_context(views, header);
+                latest <- latest_context(views, header); missing <- missing
+            };
+            return
+        }
+    };
+    if (method == no_node()) {
+        reject_declaration(report, at, missing_qualified_method());
+        return
+    };
+    # Sibling requirements constrain the selected implementation,
+    # even when the caller itself would be allowed to use a proc.
+    if (requires_function && !is_function(nodes, method)) {
+        reject_declaration(report, at, incompatible_qualified_method());
+        return
+    };
+    if (count_slots > 1:UInt64) {
+        views[at] <- make QualifiedChoices {
+            first <- slots[0:UInt64].method; second <- slots[1:UInt64].method;
+            third <- if (count_slots > 2:UInt64) { (slots[2:UInt64].method) } else { no_node() };
+            fourth <- if (count_slots > 3:UInt64) { (slots[3:UInt64].method) } else { no_node() }
+        };
+        (method <- slots[0:UInt64].method):void
+    } else { if (promised || cooperative_site(views, qualified_header(nodes, revision, used, method)) != no_node()) {
+        plan_cooperative_calls(nodes, names, heads, linearization, length, revision, used, at, public_family, views, contexts, count, report);
+        if (report.diagnostic != 0:UInt8) return
+    } };
+    if (names[at].kind != abstract_type_binding()) {
+        names[at].declaration <- method;
+        (names[at].kind <- callable_binding()):void
+    }
+}
+
+func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:NameBindings in B, work:NameWork in W, heads:AbstractHeads in H,
+    ref var links:OrderLinks in O, past:UInt64 in O, revision:UInt64, used:UInt64, first:UInt64, publish_starts:bool, views:SuppliedViews in V,
+    ref var contexts:QualifiedContexts in V, count:UInt64 in V, report:NativeDeclarationResult in R) -> void
+    where {const owner S, const owner N, owner B, owner W, owner H, owner O, owner V, owner R} {
+    if (heads.size > no_node() / 4:UInt64) { reject_declaration(report, first, unsupported_qualified_method()); return };
+    ref obligations = make QualifiedObligations(heads.size * 4:UInt64, 0:UInt8);
+    ref linearization = make Ancestry(heads.size, no_node());
+    ref slots = make QualifiedSlots(4:UInt64, make QualifiedSlot {
+        first <- 0:UInt8; second <- 0:UInt8; method <- no_node()
+    });
+    ref count_slots = make UInt64 { 0:UInt64 };
+    val at <- first;
     val spelling <- no_node();
     while (at != no_node()) {
         spelling <- case nodes[at:AstRow] of {
@@ -873,115 +1082,40 @@ func bind_inherited_calls(source:const SourceBytes in S, nodes:const ExprNodes i
             };
             Vacant -> no_node()
         };
-        if (names[at].kind == ancestor_method_use()) {
-            # Test the declaring type, independent of a later caller's start.
-            # The first link is the declaring type itself.
-            position <- heads[work[at].active].order;
-            work[at].active <- no_node();
-            if (position != no_node()) { (position <- links[position].next):void };
-            while (position != no_node() && links[position].declaration != names[at].declaration) {
-                position <- links[position].next
-            };
-            if (position == no_node()) {
-                reject_declaration(report, at, invalid_named_ancestor());
-                return
-            }
-        };
-        position <- heads[work[names[at].declaration].active].order;
-        if (position == no_node() || spelling >= at) {
-            reject_declaration(report, at, invalid_nominal_parent());
-            return
-        };
-        depth <- 0:UInt64;
-        while (position != no_node()) {
-            linearization[depth] <- work[links[position].declaration].active;
-            depth <- depth + 1:UInt64;
-            position <- links[position].next
-        };
-        length <- depth;
-        count_slots <- 0:UInt64;
-        promised <- false;
-        public_family <- true;
-        requires_function <- false;
-        method <- no_node();
-        while (depth != 0:UInt64) {
-            depth <- depth - 1:UInt64;
-            index <- linearization[depth];
-            origin <- qualified_origin(nodes, names, work, heads, index, revision, used, at, obligations, report);
-            if (report.diagnostic != 0:UInt8) return;
-            candidate <- local_qualified_method(source, nodes, work, revision, used, heads[index].declaration, spelling);
-            if (candidate != no_node() && !work[candidate].named_member_public) { (public_family <- false):void };
-            # A requirement participates in family agreement but does
-            # not hide an inherited default or occupy a super position.
-            if (candidate != no_node() && names[candidate].kind == qualified_requirement_binding()) {
-                if (count_slots != 0:UInt64 ||
-                    inspect_callable(nodes, revision, used, candidate, requirement) != ModuleCallablePromise ||
-                    (origin != no_node() && qualified_result(nodes, names, origin, revision, used) != builtin_u64())) {
-                    reject_declaration(report, at, incompatible_qualified_method());
-                    return
-                };
-                promised <- true;
-                if (requirement.function_form) {
-                    requires_function <- true;
-                    obligations[index * 4:UInt64] <- 2:UInt8
-                };
-                if (origin == no_node()) { (origin <- candidate):void };
-                (candidate <- no_node()):void
-            };
-            if (candidate != no_node()) {
-                header <- qualified_header(nodes, revision, used, candidate);
-                if (header >= used) { reject_declaration(report, at, unsupported_qualified_method()); return };
-                case views[header] of {
-                    QualifiedParameters { val left <- first, val right <- second, } -> {
-                        if (promised || (method != no_node() && count_slots == 0:UInt64) ||
-                            !add_qualified_slot(nodes, slots, count_slots, obligations, index, candidate, left, right)) {
-                            reject_declaration(report, at, incompatible_qualified_method());
-                            return
-                        }
-                    };
-                    _ -> {
-                        if (count_slots != 0:UInt64) { reject_declaration(report, at, unsupported_qualified_method()); return };
-                        if (origin != no_node()) {
-                            result <- qualified_result(nodes, names, candidate, revision, used);
-                            if (result == 0:UInt8 || result != qualified_result(nodes, names, origin, revision, used) ||
-                                ((is_function(nodes, origin) || obligations[index * 4:UInt64] == 2:UInt8) &&
-                                 !is_function(nodes, candidate))) {
-                                reject_declaration(report, at, incompatible_qualified_method());
-                                return
+        bind_qualified_start(source, nodes, names, work, heads, links, past, revision, used, at, spelling,
+            obligations, linearization, slots, count_slots, views, contexts, count, report);
+        if (report.diagnostic != 0:UInt8) return;
+        at <- work[at].next
+    };
+    if (!publish_starts) return;
+    val position <- no_node();
+    val declaration <- no_node();
+    val method <- no_node();
+    for (root in 0:UInt64 .. heads.size) {
+        at <- heads[root].declaration;
+        if (work[at].abstract_public) {
+            position <- heads[root].order;
+            while (position != no_node()) {
+                declaration <- links[position].declaration;
+                if (heads[work[declaration].active].public_super) {
+                    method <- work[declaration].next;
+                    while (method != no_node()) {
+                        if (work[method].named_member_public &&
+                            cooperative_site(views, qualified_header(nodes, revision, used, method)) != no_node()) {
+                            spelling <- definition_name(nodes, revision, used, method);
+                            if (first_public_body(source, nodes, names, work, links, revision, used,
+                                heads[root].order, position, spelling)) {
+                                bind_qualified_start(source, nodes, names, work, heads, links, past, revision, used, at,
+                                    spelling, obligations, linearization, slots, count_slots, views, contexts, count, report);
+                                if (report.diagnostic != 0:UInt8) return
                             }
-                        }
+                        };
+                        method <- work[method].next
                     }
                 };
-                if (origin == no_node()) { (origin <- candidate):void };
-                (method <- candidate):void
-            };
-            heads[index].candidate <- candidate;
-            heads[index].origin <- origin
-        };
-        if (method == no_node()) {
-            reject_declaration(report, at, missing_qualified_method());
-            return
-        };
-        # Sibling requirements constrain the selected implementation,
-        # even when the caller itself would be allowed to use a proc.
-        if (requires_function && !is_function(nodes, method)) {
-            reject_declaration(report, at, incompatible_qualified_method());
-            return
-        };
-        if (count_slots > 1:UInt64) {
-            views[at] <- make QualifiedChoices {
-                first <- slots[0:UInt64].method; second <- slots[1:UInt64].method;
-                third <- if (count_slots > 2:UInt64) { (slots[2:UInt64].method) } else { no_node() };
-                fourth <- if (count_slots > 3:UInt64) { (slots[3:UInt64].method) } else { no_node() }
-            };
-            (method <- slots[0:UInt64].method):void
-        } else { if (promised || cooperative_site(views, qualified_header(nodes, revision, used, method)) != no_node()) {
-            plan_cooperative_calls(nodes, names, heads, linearization, length, revision, used, at, public_family, views, contexts, count, report);
-            if (report.diagnostic != 0:UInt8) return
-        } };
-        names[at].declaration <- method;
-        names[at].kind <- callable_binding();
-        at <- work[at].next
+                position <- links[position].next
+            }
+        }
     }
 }
 
@@ -2813,7 +2947,7 @@ export data SuppliedView =
     NoSuppliedView {} |
     EqualityCandidate { method:InterfaceRow, } |
     CheckedParents { ordinal:UInt64, population:UInt64, first:UInt64, count:UInt64, order:UInt64, } |
-    QualifiedBody { site:UInt64, first:UInt64, latest:UInt64, } |
+    QualifiedBody { site:UInt64, first:UInt64, latest:UInt64, missing:UInt64, } |
     QualifiedStart { context:UInt64, } |
     QualifiedParameters { first:UInt8, second:UInt8, } |
     QualifiedChoices { first:UInt64, second:UInt64, third:UInt64, fourth:UInt64, } |
@@ -10612,7 +10746,7 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
                                       selected:const SelectedExports in E, interfaces:const ModuleInterfaces in I, interface_used:UInt64,
                                       spellings:const SourceBytes in I,
                                       facts:AggregateFacts in F, views:SuppliedViews in V, ref var contexts:QualifiedContexts in V,
-                                      context_count:UInt64 in V, ref var links:OrderLinks in V, linked:UInt64 in V,
+                                      context_count:UInt64 in V, ref var links:OrderLinks in V, linked:UInt64 in V, past:UInt64 in V,
                                       used:UInt64, revision:UInt64, emit_object:bool, provider_layout:bool,
                                       report:NativeDeclarationResult in R) -> bool
     where {const owner S, const owner N, owner B, owner W, const owner E, const owner I, owner F, owner V,
@@ -10629,6 +10763,7 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
     val rows <- if (emit_object) { no_node() } else { 0:UInt64 };
     val abstract_count <- 0:UInt64;
     val cooperative <- no_node();
+    val publish_starts <- false;
     val signature <- OtherSignatureSyntax;
     for (at in 0:UInt64 .. used) {
         signature <- inspect_signature(nodes, revision, used, at, clause);
@@ -10651,7 +10786,8 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
                 reject_declaration(report, at, unsupported_cooperative_call());
                 return false
             };
-            (views[cooperative] <- make QualifiedBody { site <- at; first <- no_node(); latest <- no_node() }):void
+            if (work[names[at].declaration].named_member_public) { (publish_starts <- true):void };
+            (views[cooperative] <- make QualifiedBody { site <- at; first <- no_node(); latest <- no_node(); missing <- no_node() }):void
         };
         work[at].active <- no_node();
         if (names[at].kind == abstract_type_binding() && names[at].declaration == at) {
@@ -10672,7 +10808,7 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
     val shape <- InvalidDeclaration;
     ref heads = make AbstractHeads(abstract_count, make AbstractHead {
         declaration <- no_node(); first_parent <- no_node(); count <- 0:UInt64;
-        pending <- no_node(); visiting <- false; demanded <- false; order <- no_node(); origin <- no_node(); candidate <- no_node()
+        pending <- no_node(); visiting <- false; demanded <- false; public_super <- false; order <- no_node(); origin <- no_node(); candidate <- no_node()
     });
     ref checked = make DeclarationSites {
         name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
@@ -10688,6 +10824,15 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
         shape <- check_type_declaration(nodes, names, selected, work, interfaces, interface_used,
             facts, at, used, revision, checked, report);
         if (report.diagnostic != 0:UInt8) return false;
+        if (names[at].kind == cooperative_method_use() && work[names[at].declaration].named_member_public) {
+            cooperative <- method_qualifier(nodes, used, qualified_header(nodes, revision, used, names[at].declaration));
+            if (cooperative >= used || names[cooperative].declaration >= used ||
+                work[names[cooperative].declaration].active >= abstract_count) {
+                reject_declaration(report, at, unsupported_cooperative_call());
+                return false
+            };
+            (heads[work[names[cooperative].declaration].active].public_super <- true):void
+        };
         if (names[at].kind == ancestor_method_use()) {
             cooperative <- method_qualifier(nodes, used, qualified_header(nodes, revision, used,
                 enclosing_callable(nodes, names, names[at].scope)));
@@ -10750,11 +10895,13 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
             }
         };
     };
-    if (ordered || first_use != no_node()) {
-        check_abstract_orders(nodes, names, work, heads, revision, used, links, linked, report);
+    if (ordered || first_use != no_node() || publish_starts) {
+        check_abstract_orders(nodes, names, work, heads, revision, used, links, linked, publish_starts, report);
         if (report.diagnostic != 0:UInt8) return false;
-        if (first_use != no_node()) {
-            bind_inherited_calls(source, nodes, names, work, heads, links, revision, used, first_use, views, contexts, context_count, report)
+        past <- linked;
+        if (first_use != no_node() || publish_starts) {
+            bind_inherited_calls(source, nodes, names, work, heads, links, past, revision, used, first_use,
+                publish_starts, views, contexts, context_count, report)
         };
         if (report.diagnostic != 0:UInt8) return false
     };
