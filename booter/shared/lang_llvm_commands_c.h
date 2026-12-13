@@ -97,6 +97,8 @@ typedef enum cod_llvm_command_kind {
    b/c hold the owner and text. A nonzero d selects source owner slot d-1.
    REGION_BUILDER_FINISH uses the same result words with owner b and builder c.
    BUILDER_CREATE.a receives the builder and b holds the allocation head address.
+   c and d are both zero for an empty builder. For two prepared pieces
+   each encodes 2 * (slot + 1) plus 1 for a builder or 0 for text.
    BUILDER_APPEND.a receives success, b/c hold the builder and piece,
    and d selects the piece layout as in TEXT_ALLOCATE.
    TEXT_SLICE.a holds the allocation head address and receives the result

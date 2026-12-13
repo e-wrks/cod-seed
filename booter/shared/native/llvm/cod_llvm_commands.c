@@ -2205,12 +2205,18 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
       return true;
     }
     case COD_LLVM_BUILDER_CREATE: {
-      if (a >= slots || b >= slots) return false;
+      if (a >= slots || b >= slots || (c == 0) != (d == 0)) return false;
+      LLVMValueRef left = LLVMConstNull(state->pointer), right = LLVMConstNull(state->pointer);
+      if (c) {
+        if (c < 2 || d < 2 || c / 2 - 1 >= slots || d / 2 - 1 >= slots) return false;
+        left = cod_llvm_read_address(state, c / 2 - 1);
+        right = cod_llvm_read_address(state, d / 2 - 1);
+      }
       cod_llvm_supply_exception_site(state);
       LLVMTypeRef integer = LLVMInt32TypeInContext(state->session->context);
       LLVMTypeRef types[] = {state->pointer, state->pointer, state->pointer, integer};
       LLVMValueRef args[] = {
-        cod_llvm_read_address(state, b), LLVMConstNull(state->pointer), LLVMConstNull(state->pointer), LLVMConstNull(integer)
+        cod_llvm_read_address(state, b), left, right, LLVMConstInt(integer, (c & 1) | ((d & 1) << 1), 0)
       };
       LLVMValueRef target = cod_llvm_runtime_call(state, "cod_lang_lexical_builder_create", state->pointer, types, args, 4);
       cod_llvm_write_word(state, a, LLVMBuildPtrToInt(builder, target, state->word, ""));

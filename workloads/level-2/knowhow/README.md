@@ -400,3 +400,13 @@ done
 ```
 
 Expect `refused freeze` or `refused write`, one `released scratch` and 41. For `refused creation` expect 41 with no scratch to release. The second result stays unpublished. The catch and finally write `cf` to the outer writer and the first result remains readable.
+
+### Two pieces in a lexical builder
+
+The [String building contract](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/design/StringBuilding.md) requires the four text pairings to observe their inputs at construction. These checks call `make StringBuilder(left, right)` directly. They isolate construction from selection of `(++)`.
+
+* [Pairs](rendering/Pairs.cod) returns 41. It passes the same builder twice, includes a NUL and a multibyte scalar, then changes an input and one result independently.
+* [MovingPair](rendering/MovingPair.cod) returns 41 twice. The right operand grows the owning region and changes the first field from `A1` to `b`. The result must contain `A1b`. Use the [movement observer](../../level-3/fixity-expressions/observe_move.c) as in the [stored field check](../borrowed-text-field/README.md) to see a move before each 41.
+* [PairOrder](rendering/PairOrder.cod) prints `1 41`, `1 2 41`, then `1 2 4`. Each reached argument prints its position. A departure before either argument completes skips construction. The final successful call returns the UTF-8 byte count.
+
+Use the growth observer above with [GrownBuilder](rendering/GrownBuilder.cod) and [RefusedPair](rendering/RefusedPair.cod). The former grows the first builder while evaluating the second operand. Expect a moved buffer, one release and 41. With `REFUSE_APPEND=1` the latter should report refused growth on the second piece, one release of the partial buffer and 41 from the handler.
