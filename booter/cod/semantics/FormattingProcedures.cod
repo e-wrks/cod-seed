@@ -1,6 +1,6 @@
 using "./OperandChecking.cod" { operand_text_intrinsic };
 using "./../syntax/ParserStorage.cod" {
-    AstRow, ExprNodes, no_node, direct_invocation, DirectCallSites, DirectInvocationSyntax { DirectInvocationReady },
+    AstRow, ExprNodes, no_node, FieldSelectionSites, inspect_field_selection, direct_invocation, DirectCallSites, DirectInvocationSyntax { DirectInvocationReady },
     CallableSites, inspect_callable, CallableSyntax { ModuleCallable },
     SignatureSites, inspect_signature, find_signature_clause, SignatureSyntax { ValueResultClause },
 };
@@ -12,15 +12,15 @@ using "./../syntax/ParserStorage.cod" ExprPayload {
 };
 using "./NameResolution.cod" TypeAssertionSelection { ConstantNumericAssertion };
 using "./NameResolution.cod" {
-    NameBindings, NameWork, callable_binding, ordinary_selection, builtin_u64, builtin_string, builtin_void, enclosing_callable,
+    NameBindings, NameWork, record_type, lexical_builder_record, named_member_call_head, callable_binding, ordinary_selection, builtin_u64, builtin_string, builtin_void, enclosing_callable,
 };
 using "./../graph/ModuleExports.cod" { SelectedExports, text_slice_export, text_byte_export, text_size_export };
 using "./NativeDeclarations.cod" {
-    SuppliedViews, SuppliedView { NoSuppliedView, PreparedFormattingMethod, CompletedFormattingMethod, ObjectTextRelay, CheckedObjectTextRelay, BoundTextInvocation, BoundReferenceSymbol, CheckedTextWriterMethod },
+    SuppliedViews, SuppliedView { NoSuppliedView, PreparedFormattingMethod, CompletedFormattingMethod, ObjectTextRelay, CheckedObjectTextRelay, BoundTextInvocation, GroupedTextReceiver, BoundReferenceSymbol },
     SourceTextMethodSites, unary_text_method, TextReceiverSite, bind_text_receiver,
-    prepared_formatting_method, prepared_text_writer,
+    prepared_formatting_method, prepared_text_writer, selected_writer_exit,
 };
-using "./../graph/ModuleExportStorage.cod" { ScopedRoutineExits, ScopedRoutineExit, InterfacePayload { CheckedTextReceiver, NoInterfacePayload } };
+using "./../graph/ModuleExportStorage.cod" { ScopedRoutineContracts, ScopedRoutineExits, ScopedRoutineExit, InterfacePayload { CheckedTextReceiver, NoInterfacePayload } };
 using "./OperandChecking.cod" { OperandFacts, void_result, scalar_u64 };
 using "./CompletionChecking.cod" { CompletionSites, skipped_operand, possible_failure, invocation_reached };
 using "./DeclarationDemand.cod" DeclarationDemands;
@@ -93,9 +93,9 @@ func fixed_format_helper(nodes:const ExprNodes in N, names:const NameBindings in
 }
 
 func collect_format_plans(nodes:const ExprNodes in N, names:const NameBindings in B,
-    selected:const SelectedExports in E, work:const NameWork in W, views:const SuppliedViews in V,
-    plans:FormatPlans in P, used:UInt64, revision:UInt64) -> void
-    where {const owner N, const owner B, const owner E, const owner W, const owner V, owner P} {
+    selected:const SelectedExports in E, work:const NameWork in W, views:SuppliedViews in V,
+    plans:FormatPlans in P, builder:UInt64, used:UInt64, revision:UInt64) -> void
+    where {const owner N, const owner B, const owner E, const owner W, owner V, owner P} {
     ref sites = make SourceTextMethodSites { formal <- no_node(); body <- no_node(); signature <- no_node() };
     ref bound = make TextReceiverSite { operation <- no_node(); receiver <- no_node(); writer <- no_node(); first <- no_node() };
     val head <- no_node();
@@ -141,7 +141,26 @@ func collect_format_plans(nodes:const ExprNodes in N, names:const NameBindings i
     val method <- no_node();
     val target <- no_node();
     val definition <- no_node();
+    ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+    val writer_site <- no_node();
+    val symbol_site <- no_node();
     for (at in 0:UInt64 .. used) {
+        # The executable path has already bound the invocation. A source
+        # relay still holds the same pair on its method plan.
+        writer_site <- plans[at].writer;
+        symbol_site <- plans[at].receiver;
+        case views[at] of {
+            BoundTextInvocation { val receiver <-, val writer <-, } -> {
+                writer_site <- writer;
+                (symbol_site <- receiver):void
+            };
+            _ -> {}
+        };
+        if (writer_site < used && names[writer_site].kind == named_member_call_head() &&
+            inspect_field_selection(nodes, revision, used, writer_site, field) && symbol_site < field.receiver &&
+            (case views[field.receiver] of { NoSuppliedView -> true; _ -> false })) {
+            (views[field.receiver] <- make GroupedTextReceiver { reference_site <- symbol_site; builder <- builder }):void
+        };
         if (plans[at].head == at) {
             method <- work[at].next_method;
             (plans[at].missing <- plans[at].missing || !complete_format_family(work, plans, at, method, used)):void
@@ -205,24 +224,34 @@ func close_format_plans(plans:const FormatPlans in P, flags:FormatFlags in F, mi
     }
 }
 
-func has_format_writer(views:const SuppliedViews in V, used:UInt64) -> bool where {const owner V} {
+# The grouped relay profile supports a single local builder type. Count
+# definitions independently of the operations they happen to implement.
+func has_format_writer(nodes:const ExprNodes in N, names:const NameBindings in B, views:const SuppliedViews in V,
+    used:UInt64, revision:UInt64, builder:UInt64 in R) -> bool
+    where {const owner N, const owner B, const owner V, owner R} {
+    val free_writer <- false;
     for (at in 0:UInt64 .. used) {
-        if (prepared_text_writer(views, at)) return true
+        if (prepared_text_writer(views, at)) { (free_writer <- true):void };
+        if (names[at].kind == record_type() && names[at].declaration < used && names[at].declaration != builder &&
+            lexical_builder_record(nodes, names, names[at].declaration, revision, used)) {
+            (builder <- if (builder == no_node()) { (names[at].declaration) } else { used }):void
+        }
     };
-    return false
+    return free_writer || builder != no_node()
 }
 
 export func prepare_formatting_procedures(nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, work:const NameWork in W, views:SuppliedViews in V,
     used:UInt64, revision:UInt64, executable:bool) -> UInt64
     where {const owner N, const owner B, const owner E, const owner W, owner V} {
-    if (used > 9223372036854775807:UInt64 || !has_format_writer(views, used)) return no_node();
+    ref builder = make UInt64 { no_node() };
+    if (used > 9223372036854775807:UInt64 || !has_format_writer(nodes, names, views, used, revision, builder)) return no_node();
     ref plans = make FormatPlans(used, make FormatPlan {
         marker <- no_node(); body <- no_node(); signature <- no_node(); head <- no_node(); operation <- no_node(); receiver <- no_node();
         writer <- no_node(); first <- no_node(); first_use <- no_node(); next_use <- no_node(); caller <- no_node();
         missing <- false; numeric <- false; text <- false; terminal <- false
     });
-    collect_format_plans(nodes, names, selected, work, views, plans, used, revision);
+    collect_format_plans(nodes, names, selected, work, views, plans, builder, used, revision);
     ref missing = make FormatFlags(used, false);
     ref writes = make FormatFlags(used, false);
     close_format_plans(plans, missing, true, used);
@@ -277,11 +306,13 @@ array FormatCalls[UInt64]:FormatCall;
 func collect_format_bodies(nodes:const ExprNodes in N, names:const NameBindings in B,
     views:const SuppliedViews in V, facts:const OperandFacts in F, sites:const CompletionSites in X,
     demand:const DeclarationDemands in D, bodies:FormatBodies in C, calls:FormatCalls in P,
-    module:UInt64, used:UInt64, revision:UInt64) -> void
+    routines:const ScopedRoutineContracts in T, module:UInt64, used:UInt64, revision:UInt64) -> void
     where {const owner N, const owner B, const owner V, const owner F, const owner X, const owner D,
-        owner C, owner P} {
+        owner C, owner P, const owner T} {
+    ref failure = make bool { false };
     val executable <- demand.size == 0:UInt64;
     val selected_writer <- no_node();
+    val writer_origin <- no_node();
     for (method in 0:UInt64 .. used) {
         case views[method] of {
             CheckedObjectTextRelay {
@@ -303,22 +334,19 @@ func collect_format_bodies(nodes:const ExprNodes in N, names:const NameBindings 
                         (bodies[method].available <- true):void
                     } else {
                         selected_writer <- facts[operation].call_definition;
-                        if (selected_writer < used) {
-                            case views[selected_writer] of {
-                                CheckedTextWriterMethod { val target_module <-, val target_identity <-, val out_of_memory <-, } ->
-                                    case views[receiver] of {
-                                        BoundReferenceSymbol { val symbol_module <-, val symbol_identity <-, } -> {
-                                            bodies[method].leaf <- make CheckedTextReceiver {
-                                                symbol_module <- if (symbol_module == 0:UInt64) { module } else { symbol_module };
-                                                symbol_identity <- symbol_identity;
-                                                receiver_module <- if (target_module == 0:UInt64) { module } else { target_module };
-                                                receiver_identity <- target_identity;
-                                                out_of_memory <- out_of_memory; invalid_slice <- false; numeric_fault <- false; bounds <- false
-                                            };
-                                            (bodies[method].available <- true):void
-                                        };
-                                        _ -> {}
+                        if (selected_writer < used && selected_writer_exit(views, routines, selected_writer, failure)) {
+                            case views[receiver] of {
+                                BoundReferenceSymbol { val symbol_module <-, val symbol_identity <-, } -> {
+                                    writer_origin <- facts[receiver].identity_module;
+                                    bodies[method].leaf <- make CheckedTextReceiver {
+                                        symbol_module <- if (symbol_module == 0:UInt64) { module } else { symbol_module };
+                                        symbol_identity <- symbol_identity;
+                                        receiver_module <- if (writer_origin == 0:UInt64) { module } else { writer_origin };
+                                        receiver_identity <- facts[receiver].identity;
+                                        out_of_memory <- failure; invalid_slice <- false; numeric_fault <- false; bounds <- false
                                     };
+                                    (bodies[method].available <- true):void
+                                };
                                 _ -> {}
                             }
                         }
@@ -472,15 +500,15 @@ func has_prepared_formatter(views:const SuppliedViews in V, used:UInt64) -> bool
 export func finish_formatting_procedures(nodes:const ExprNodes in N, names:const NameBindings in B,
     work:const NameWork in W, views:SuppliedViews in V,
     facts:const OperandFacts in F, sites:const CompletionSites in X, demand:const DeclarationDemands in D,
-    exits:ScopedRoutineExits in R, module:UInt64, used:UInt64, revision:UInt64) -> void
-    where {const owner N, const owner B, const owner W, owner V, const owner F, const owner X, const owner D, owner R} {
+    exits:ScopedRoutineExits in R, routines:const ScopedRoutineContracts in T, module:UInt64, used:UInt64, revision:UInt64) -> void
+    where {const owner N, const owner B, const owner W, owner V, const owner F, const owner X, const owner D, owner R, const owner T} {
     if (!has_prepared_formatter(views, used)) return;
     ref bodies = make FormatBodies(used, make FormatBody {
         available <- false; leaf <- make NoInterfacePayload {}; first_call <- no_node();
         out_of_memory <- false; invalid_slice <- false; numeric_fault <- false; bounds <- false
     });
     ref calls = make FormatCalls(used, make FormatCall { method <- no_node(); family <- no_node(); next <- no_node() });
-    collect_format_bodies(nodes, names, views, facts, sites, demand, bodies, calls, module, used, revision);
+    collect_format_bodies(nodes, names, views, facts, sites, demand, bodies, calls, routines, module, used, revision);
     ref outcome = make FormatOutcome {
         symbol_module <- no_node(); symbol_identity <- no_node(); receiver_module <- no_node(); receiver_identity <- no_node();
         out_of_memory <- false; invalid_slice <- false; numeric_fault <- false; bounds <- false
