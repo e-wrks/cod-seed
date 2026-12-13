@@ -135,6 +135,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: no selected knowhow implementation matches these arguments\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 231)
         fputs(": error: argument type does not satisfy the required nominal bound\n", stderr);
+    else if (diagnostic->stage == 4 && diagnostic->code == 238)
+        fputs(": error: hash collection requires a selected (==) function for this key type\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 232)
         fputs(": error: no selected method implements the required operation\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 229)

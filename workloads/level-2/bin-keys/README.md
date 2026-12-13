@@ -19,6 +19,7 @@ Check each driver with `--check-declarations` and `--run`, at both
 | [HashScan](HashScan.cod) | 41 twice | The renamed brand’s own hash and the imported constrained helper agree. A1 and a1 give 12888 while String gives 8696 for A1. Direct and re-exported equality select the same method. Folding continues past an embedded zero and leaves Ä and ä distinct. |
 | [CatchEq](CatchEq.cod) | 41 twice | Even two loans of the same key enter [the chosen comparison](FaultEq.cod). Its failing byte read reaches the catch and leaves the previous Boolean intact. |
 | [Stored](Stored.cod) | 41, 41, 43, 43 twice | [Label](Label.cod) stores a code after a regional link. Both a writable loan and a direct update replace the field with `b` while a saved loan retains `A1`. An out-of-bounds read during replacement leaves the original field in place. |
+| [EmptyTables](EmptyTables.cod) | 41 twice | Both stock tables and the String dictionary start empty. Stock re-exports the ordinary equality contribution for Bin. |
 | [CheckAdmission](CheckAdmission.cod) | 41 | The constructor constrains only its second type. Admitted declares Hashable and has no key operations. |
 | [EntryKeys](EntryKeys.cod) | 41 twice | Two generic entries use different brands over separately allocated strings with the same three bytes. Each fixed field and the earlier saved loan still select the original target after growth. |
 | [ActiveCode](ActiveCode.cod) | 41 twice | Missing skips the payload. A failed guard on Located leads to a second arm that receives the key and the preceding count. The key still selects the original three bytes after growth. |
@@ -69,5 +70,15 @@ The constructor never reads a key. Reject [WrongKey](WrongKey.cod) at
 relation. The note names both `KeyCap` and the original
 `containers/interfaces/__modu__.cod::Hashable`.
 
-Construction of a collection with the brand’s own hash, equality and retained key is a
-separate [collection requirement](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#selecting-key-operations).
+[Selecting key operations](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#selecting-key-operations)
+requires a compatible hash and equality at each dictionary or hash set
+construction. Reject [NoEquality](NoEquality.cod) at `make dict`. Reject
+[ForeignEquality](ForeignEquality.cod) at `make hash_set` even though
+[the other scanner](ReplicaEquality.cod) compares codes with the same
+name, representation and folding rule.
+
+The empty tables exercise selection and length. Neither construction nor
+a miss on a fresh table with no buckets calls a key operation. After
+inserting `A1`, probing `a1` with the same hash distinguishes the folded
+and exact equalities. Retaining the first spelling and using the selected
+pair on probes are separate checks for the index implementation.

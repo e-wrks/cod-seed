@@ -23,6 +23,7 @@ using "./../syntax/ParserStorage.cod" { FunctionValueTypeSites, inspect_function
 using "./GenericTypes.cod" { bind_fixed_constructor_parameters, constructor_result_row, more_specific_functor_formals, reset_type_arguments, generic_receiver_formal, value_action_slot, same_contract_type };
 using "./GenericTypes.cod" MemberInitializerWrite;
 using "./GenericBodyChecking.cod" { required_method, BoundBodyAction, ConstructorFieldWrite, ConstructorFieldWrites, prepare_argument_constructor_writes };
+using "./../graph/BuiltinMemberViews.cod" builtin_receiver_operand;
 using "./GenericTypes.cod" { type_argument_domain_choice, builtin_bound_argument, bound_builtin_view };
 using "./NameResolution.cod" {
     action_signature_type, nominal_receiver_method_binding, named_member_binding, named_requirement_binding, named_member_call_head, implicit_receiver_binding,
@@ -258,7 +259,7 @@ using "./NameResolution.cod" {
     LocalRuntimeState { ReadsObservedValue, ObservesReturnValue },
 };
 using "./../graph/ModuleExports.cod" {
-    SelectedExports, symbol_export, niladic_procedure_symbol_shape, niladic_u64_procedure_symbol_shape, print_export_identity,
+    SelectedExport, SelectedExports, symbol_export, niladic_procedure_symbol_shape, niladic_u64_procedure_symbol_shape, print_export_identity,
     exception_root_identity, exception_type_export, index_out_of_bounds_identity, text_size_export, text_byte_export,
     text_slice_export, text_rune_export, text_rune_width_export, builder_append_export, builder_append_utf8_span_export, decode_utf8_span_export, rune_precedes_export, lexical_result_export, lexical_builder_export,
     workspace_limit_export, lookup_failure_export, raise_lookup_io_export, io_exception_identity, out_of_memory_identity,
@@ -394,6 +395,7 @@ export data CallableEvidence = NoCallableEvidence {} |
     SelectedFunctionValue { input:UInt8, output:UInt8, definition:UInt64, method:InterfaceRow } |
     FunctionValueInvocation { callee:UInt64, argument:UInt64 } |
     DerivedEqualityInvocation { comparison:InterfaceRow, } |
+    HashCollectionConstruction { hash_method:InterfaceRow, equality:InterfaceRow, } |
     DisplayPairInvocation { recipe:InterfaceRow, left:InterfaceRow, right:InterfaceRow };
 
 export data OperandFact {
@@ -1070,6 +1072,7 @@ func unsupported_builtin_bound() -> UInt8 { return 235:UInt8 }
 export func rejected_nominal_bound(issue:UInt8) -> bool {
     return issue == missing_nominal_bound() || issue == unsupported_builtin_bound()
 }
+func missing_key_equality() -> UInt8 { return 238:UInt8 }
 export func missing_required_method() -> UInt8 { return 232:UInt8 }
 
 export data OperandCheckResult {
@@ -13900,19 +13903,24 @@ func prepare_qualified_call(source:const SourceBytes in S, spellings:const Sourc
 
 # The checked intrinsic identifies the family. The selected extension
 # supplies its own implementation, original public view and completion.
-func equality_candidate(selected:const SelectedExports in E, site:AstRow,
+export func equality_family(selected:const SelectedExport in E, rows:const ModuleInterfaces in I, published:UInt64)
+    -> InterfaceRow where {const owner E, const owner I} {
+    if (selected.kind != callable_export() || selected.shape != ordinary_callable_shape() ||
+        selected.checked != 0:UInt8 || selected.owner_module == 0:UInt64) return no_node():InterfaceRow;
+    return find_interface(rows, published, selected.owner_module, selected.owner_identity)
+}
+
+export func equality_candidate(selected:const SelectedExport in E, family:InterfaceRow,
     rows:const ModuleInterfaces in I, published:UInt64, views:const CallableUseProofs in V,
     visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64, revision:UInt64, source_only:bool)
     -> InterfaceRow where {const owner E, const owner I, const owner V, const owner G} {
     val absent <- no_node():InterfaceRow;
-    if (selected[site].kind != callable_export() || selected[site].shape != ordinary_callable_shape() ||
-        selected[site].checked != 0:UInt8 || selected[site].owner_module == 0:UInt64) return absent;
-    val family <- find_interface(rows, published, selected[site].owner_module, selected[site].owner_identity);
-    if (family >= published || rows[family].interface_kind != callable_binding() ||
+    if (family >= published || rows[family].defining_module != selected.owner_module ||
+        rows[family].declaration != selected.owner_identity || rows[family].interface_kind != callable_binding() ||
         rows[family].membership != PromiseOnly || !(case rows[family].payload of { BuiltinEquality -> true; _ -> false }))
         return absent;
-    val origin <- selected[site].origin_module;
-    val definition <- selected[site].identity;
+    val origin <- selected.origin_module;
+    val definition <- selected.identity;
     val header <- find_interface(rows, published, origin, definition);
     if (header >= published || published - header:UInt64 < 3:UInt64 ||
         rows[header].interface_kind != callable_binding() || rows[header].membership != FixedMethods ||
@@ -13927,10 +13935,10 @@ func equality_candidate(selected:const SelectedExports in E, site:AstRow,
         rows[left].owner_role != 0:UInt64 || rows[right].owner_role != 1:UInt64 ||
         rows[left].type_module != rows[right].type_module || rows[left].type_identity != rows[right].type_identity)
         return absent;
-    val receipt <- selected[site].checked_resource;
-    val selection <- selected[site].selection_site;
-    val export_row <- selected[site].selection_row;
-    val publisher <- selected[site].dependency_module;
+    val receipt <- selected.checked_resource;
+    val selection <- selected.selection_site;
+    val export_row <- selected.selection_row;
+    val publisher <- selected.dependency_module;
     if (source_only) {
         ref aggregate = make bool { false };
         if (!matches_source_call(views, receipt, revision, selection, export_row, publisher, origin, definition) ||
@@ -14014,7 +14022,8 @@ export func prepare_imported_calls(source:const SourceBytes in S, spellings:cons
                 if (binary_form == ComparisonBinary && binary.relation == Equal) {
                     if (links[at].module_selection != equality_view) {
                         equality_view <- links[at].module_selection;
-                        equality <- equality_candidate(selected, at:AstRow, contracts, interface_count, views,
+                        equality <- equality_candidate(selected[at:AstRow],
+                            equality_family(selected[at:AstRow], contracts, interface_count), contracts, interface_count, views,
                             visits, visit_count, revision, source_only)
                     };
                     if (equality < interface_count) {
@@ -26339,11 +26348,62 @@ func select_knowhow_requirement(rows:const ModuleInterfaces in I, first:UInt64, 
     }
 }
 
+# Resolve both operations without invoking either. The vocabulary row
+# denotes intrinsic equality for a builtin key. A brand needs the checked
+# contribution for that exact type, including its original module.
+func select_key_operations(rows:const ModuleInterfaces in I, count:UInt64, members:const ConcreteMembers in M,
+    requirement:InterfaceRow, family:InterfaceRow, argument:UInt64, facts:OperandFacts in F, at:UInt64,
+    report:OperandCheckResult in R, source_only:bool) -> UInt8
+    where {const owner I, const owner M, owner F, owner R} {
+    if (requirement >= count || family >= count) return unsupported_generic_type();
+    val bound <- case rows[requirement].payload of {
+        NamedMember { val receiver_module <-, val receiver_identity <-, } ->
+            find_interface(rows, count, receiver_module, receiver_identity);
+        _ -> no_node():InterfaceRow
+    };
+    const ref key = members.arguments[argument];
+    val home <- key.module;
+    val identity <- key.identity;
+    val kind <- key.type_kind;
+    val equality <- family;
+    if (builtin_bound_argument(members.arguments[argument])) {
+        val view <- bound_builtin_view(rows, count, bound, kind);
+        if (view >= count) return unsupported_generic_type();
+        home <- rows[view].defining_module;
+        identity <- rows[view].declaration;
+        (kind <- builtin_receiver_operand(kind)):void
+    } else {
+        if (kind != string_brand_type()) return unsupported_generic_type()
+    };
+    ref missing = make UInt64 { no_node() };
+    val method <- required_method(rows, members, count, bound, missing, kind, home, identity,
+        rows[requirement].name_first, rows[requirement].name_past);
+    if (missing < count) {
+        report.required_contract <- missing:InterfaceRow;
+        return missing_required_method()
+    };
+    if (method >= count || rows[method].callable_kind != CheckedFunction ||
+        rows[method].result_kind != scalar_u64() || rows[method].failure_identity != no_node() ||
+        rows[method].symbol_needs_count != 0:UInt64 ||
+        (!source_only && rows[method].native_function == no_node())) return unsupported_imported_call();
+    if (kind == string_brand_type()) {
+        equality <- members.key_equality:InterfaceRow;
+        if (members.key_family != family:UInt64 || equality >= count || count - equality:UInt64 < 3:UInt64 ||
+            rows[equality].symbol_needs_count != 0:UInt64) return missing_key_equality();
+        # equality_candidate already proved agreement of the two formals.
+        const ref formal = rows[equality + 1:UInt64];
+        if (formal.type_module != home || formal.type_identity != identity) return missing_key_equality()
+    };
+    facts[at].callable <- make HashCollectionConstruction { hash_method <- method; equality <- equality };
+    return 0:UInt8
+}
+
 # Layout validates the niladic constructor's binder order. Admission still
 # belongs to each make, even when another call has completed the layout.
 func check_constructor_bound(rows:const ModuleInterfaces in I, limit:UInt64,
     contracts:const ModuleInterfaces in C, count:UInt64, members:const ConcreteMembers in M,
-    member:UInt64, bound:InterfaceRow) -> UInt8 where {const owner I, const owner C, const owner M} {
+    member:UInt64, bound:InterfaceRow, facts:OperandFacts in F, at:UInt64, report:OperandCheckResult in R,
+    source_only:bool) -> UInt8 where {const owner I, const owner C, const owner M, owner F, owner R} {
     if (bound >= limit || limit - bound:UInt64 < 2:UInt64) return unsupported_generic_type();
     val ordinal <- case rows[bound].payload of {
         RecipeUpperBound { val ordinal <-, val terms <-, } | terms == 1:UInt64 -> ordinal;
@@ -26352,7 +26412,16 @@ func check_constructor_bound(rows:const ModuleInterfaces in I, limit:UInt64,
     const ref product = members.products[member];
     if (ordinal >= product.arity || product.arguments >= members.argument_count ||
         ordinal >= members.argument_count - product.arguments) return unsupported_generic_type();
-    return check_plain_parent(rows, bound:UInt64 + 1:UInt64, contracts, count, members, product.arguments + ordinal)
+    val argument <- product.arguments + ordinal;
+    val issue <- check_plain_parent(rows, bound:UInt64 + 1:UInt64, contracts, count, members, argument);
+    if (issue != 0:UInt8) return issue;
+    return case rows[bound].payload of {
+        RecipeUpperBound { val hash_requirement <-, val equality_family <-, }
+            | hash_requirement != no_node():InterfaceRow ->
+            select_key_operations(contracts, count, members, hash_requirement, equality_family,
+                argument, facts, at, report, source_only);
+        _ -> 0:UInt8
+    }
 }
 
 func check_plain_parent(rows:const ModuleInterfaces in I, term:UInt64,
@@ -31155,10 +31224,10 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                 if (argument == no_node() && members.products[member].constructor_bound != no_node():InterfaceRow) {
                     constructor_problem <- if (members.products[member].module == generic.module) {
                         check_constructor_bound(local_interfaces, local_count, interfaces, published, members,
-                            member, members.products[member].constructor_bound)
+                            member, members.products[member].constructor_bound, facts, at, report, source_only)
                     } else {
                         check_constructor_bound(interfaces, published, interfaces, published, members,
-                            member, members.products[member].constructor_bound)
+                            member, members.products[member].constructor_bound, facts, at, report, source_only)
                     };
                     if (rejected_nominal_bound(constructor_problem)) {
                         generic.rejected_bound <- members.products[member].constructor_bound;
