@@ -704,6 +704,9 @@ class ModuleBinder {
     return id;
   }
 
+  // Extend the importing module's family. Keep the original identity for
+  // matching and share the local interpretation across aliases. Appending
+  // to the source family would also change independent importers.
   size_t import_family(size_t source, const Location &at) {
     if (const auto found = module_names().imports.find(source); found != module_names().imports.end()) return found->second;
     const auto &original = program_.families[source];
