@@ -3,10 +3,10 @@ using "./../syntax/ExpressionParser.cod" read_literal_scalar;
 using "./ModuleExportStorage.cod" { SymbolNeedKind, SymbolNeedKind { ScalarNeed } };
 using "./../semantics/QualifiedImports.cod" { QualifiedConflict, ParentIssue, compose_parents };
 using "./../semantics/NativeDeclarations.cod" conflicting_qualified_families;
-using "./../semantics/NativeDeclarations.cod" { completed_niladic_source_kind, first_context };
+using "./../semantics/NativeDeclarations.cod" { completed_niladic_source_kind, latest_context };
 using "./ModuleExports.cod" { knowhow_export, knowhow_operation_export }
 using "./KnowhowViews.cod" { knowhow_capacity, stage_knowhow, complete_blocks, publish_knowhow }
-using "./ModuleExportStorage.cod" { AncestorHeaders, qualified_member_interface, InterfacePayload { QualifiedMember } }
+using "./ModuleExportStorage.cod" { AncestorHeaders, qualified_member_interface, qualified_activation_interface, InterfacePayload { QualifiedMember, QualifiedActivation } }
 using "./ModuleExportStorage.cod" { KnowhowContributions, KnowhowContribution }
 using "./NamedRecordViews.cod" { RecordConflict, complete_parent_inputs, local_parent_inputs, record_method_capacity, stage_record_methods, publish_record_views };
 using "./ModuleExportStorage.cod" { RecordMethodRows, RecordViews, ParentInput, ParentInputs };
@@ -1792,7 +1792,7 @@ data ModuleProgress {
     command_only_initializer:bool,
     actor_outcomes:bool,
     initializer_frame_words:UInt64,
-    startup_functions:UInt64,
+    startup_functions:UInt64, cooperative_functions:UInt64,
     command_count:UInt64,
     exception_names:UInt64,
     primitive_namespace:bool,
@@ -2509,7 +2509,7 @@ proc compile_graph_unit(source:const SourceBytes in S, lines:const SourceLines i
                             owners:CallOwners in W,
                         sites:CompletionSites in W, ref var commands:NativeCommands in W, ordinary_capacity:UInt64,
                         dbmr_actions:PreparedDbmrActions in W,
-                        contexts:const QualifiedContexts in H, context_count:UInt64,
+                        contexts:QualifiedContexts in H, context_count:UInt64,
                         views:const SuppliedViews in H, routines:ScopedRoutineContracts in H, text:ScopedTextOutcomes in H,
                         policy_module:UInt64, policy_symbol:UInt64, ref var symbol_needs:SymbolRequirementRows in H, symbol_need_count:UInt64 in H,
                         ambient_handles:bool, procedure_defaults:const EntryProcedureDefaults in U, procedure_defaults_used:UInt64,
@@ -2544,7 +2544,7 @@ proc compile_graph_unit(source:const SourceBytes in S, lines:const SourceLines i
     ref plan = make NativePlan {
         no_bounds_checks <- progress[0:UInt64].no_bounds_checks;
         lexical_ptr_bits <- progress[0:UInt64].lexical_ptr_bits;
-        retains_startup <- false; startup_functions <- 0:UInt64;
+        retains_startup <- false; startup_functions <- 0:UInt64; cooperative_functions <- 0:UInt64;
         split_startup <- false; startup_frame_words <- 0:UInt64;
         here_outcomes <- false; actor_outcomes <- progress[0:UInt64].actor_outcomes; literal_count <- 0:UInt64;
         used <- 0:UInt64; functions <- 0:UInt64; function_base <- 0:UInt64; labels <- 0:UInt64; slots <- 0:UInt64; diagnostic <- 0:UInt8; node <- no_node();
@@ -2706,6 +2706,7 @@ proc compile_graph_unit(source:const SourceBytes in S, lines:const SourceLines i
     progress[0:UInt64].exception_names <- plan.literal_count;
     progress[0:UInt64].functions <- plan.functions;
     progress[0:UInt64].startup_functions <- plan.startup_functions;
+    progress[0:UInt64].cooperative_functions <- plan.cooperative_functions;
     if (startup) {
         progress[0:UInt64].initializer <- progress[0:UInt64].function_base + result.frontend.tree.root;
         progress[0:UInt64].initializer_frame_words <- plan.startup_frame_words;
@@ -4024,29 +4025,56 @@ proc report_constructor_conflict(source:const SourceBytes in S, lines:const Sour
         published, published_count, module, type_module(names, selected, shape.requested, module), values, alternatives)
 }
 
+func stage_qualified_activation(rows:ModuleInterfaces in I, at:UInt64, module:UInt64,
+    start:UInt64, definition:UInt64, ordinal:UInt64, next:InterfaceRow) -> void where {owner I} {
+    write_payload_row(rows, at, module, no_node(), qualified_activation_interface(), 0:UInt64,
+        0:UInt64, 0:UInt64, make QualifiedActivation {
+            start <- start; definition <- definition; ordinal <- ordinal; next <- next
+        })
+}
+
 func complete_qualified_member(rows:ModuleInterfaces in I, count:UInt64, base:UInt64, module:UInt64,
-    views:const SuppliedViews in V, index:InterfaceRow, subject:UInt64, definition:UInt64, function_form:bool,
+    views:const SuppliedViews in V, contexts:const QualifiedContexts in V, context_count:UInt64,
+    past:UInt64 in R, index:InterfaceRow, subject:UInt64, definition:UInt64, function_form:bool,
     native:bool, source:const SourceBytes in S, lines:const SourceLines in S)
-    -> bool where {owner I, const owner V, const owner S} {
+    -> bool where {owner I, const owner V, const owner S, owner R} {
     val literal <- 0:UInt8;
-    val contract <- no_node():InterfaceRow;
-    # The definition slot of a cooperative method executes its first
-    # local context. Keep the declaration in family lookup, but never
-    # lend that activation or its source summary to a different start.
-    if (definition != no_node() && first_context(views, rows[index].declaration) == no_node()) {
+    val absent <- no_node():InterfaceRow;
+    val contract <- absent;
+    val activations <- absent;
+    if (definition != no_node()) {
         contract <- find_interface(rows, count, module, definition);
         if (contract >= count || rows[contract].interface_kind != callable_binding()) return false;
         if (!native) {
             literal <- completed_niladic_source_kind(views, definition);
             if (literal != 0:UInt8 && !mark_literal_source_body(rows, count, contract:UInt64, literal)) return false
         };
-        (contract <- (base + contract:UInt64):InterfaceRow):void
+        # The ordinary definition slot is the first local activation. Only
+        # a root proved by the provider can authorize its continuation.
+        val context <- latest_context(views, rows[index].declaration);
+        val cooperative <- context != no_node();
+        val ordinal <- no_node();
+        while (context != no_node()) {
+            if (context >= context_count || contexts[context].method != definition ||
+                contexts[context].successor == no_node()) return false;
+            if (contexts[context].root) {
+                ordinal <- contexts[context].entry;
+                if (past >= rows.size || (native && (ordinal == no_node() ||
+                    (contexts[context].previous == no_node()) != (ordinal == rows[contract].native_function)))) return false;
+                stage_qualified_activation(rows, past, module, contexts[context].start, definition, ordinal, activations);
+                activations <- (base + past):InterfaceRow;
+                (past <- past + 1:UInt64):void
+            };
+            (context <- contexts[context].previous):void
+        };
+        (contract <- if (cooperative && activations == absent) { absent }
+            else { (base + contract:UInt64):InterfaceRow }):void
     };
     ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
     locate_source_position(source, lines, rows[index].name_first, position);
     rows[index].payload <- make QualifiedMember {
         subject <- subject; definition <- definition; function_form <- function_form;
-        entry <- contract; line <- position.line; column <- position.column
+        entry <- contract; activations <- activations; line <- position.line; column <- position.column
     };
     return true
 }
@@ -4235,7 +4263,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
     ref views = make SuppliedViews(result.frontend.tree.used, make NoSuppliedView {});
     ref contexts = make QualifiedContexts(0:UInt64, make QualifiedContext {
         start <- no_node(); method <- no_node(); site <- no_node(); previous <- no_node();
-        successor <- no_node(); continuation <- no_node()
+        successor <- no_node(); continuation <- no_node(); root <- false; entry <- no_node()
     });
     ref context_count = make UInt64 { 0:UInt64 };
     ref orders = make OrderLinks(0:UInt64, make OrderLink { declaration <- no_node(); next <- no_node() });
@@ -5247,6 +5275,12 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
         report_scratch_error(diagnostic, 1:UInt32);
         return ScratchFailed;
     } else {};
+    ref activation_past = make UInt64 { interfaces };
+    if (context_count != 0:UInt64) {
+        if (context_count >= no_node() - interfaces || interface_count >= no_node() - interfaces - context_count)
+            return ScratchFailed;
+        reserve_interfaces(staged_interfaces, interfaces, interfaces + context_count)
+    };
     ref ancestor_extent = make UInt64 { graph.ancestor_used };
     val defining_site <- no_node();
     val holder <- no_node();
@@ -5260,7 +5294,8 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
             case staged_interfaces[index:InterfaceRow].payload of {
                 QualifiedMember { val subject <-, val definition <-, val function_form <-, } -> {
                     if (!complete_qualified_member(staged_interfaces, interfaces, interface_count, publication.module_identity,
-                        views, index:InterfaceRow, subject, definition, function_form, native, source, lines)) return ScratchFailed
+                        views, contexts, context_count, activation_past, index:InterfaceRow, subject, definition,
+                        function_form, native, source, lines)) return ScratchFailed
                 };
                 _ -> {}
             }
@@ -5339,7 +5374,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
     };
     mark_receiver_independent_bodies(nodes, names, selected, facts, staged, count,
         publication.module_identity, staged_interfaces, generic_prefix, used, revision);
-    interfaces <- append_symbol_needs(names, symbol_needs, symbol_need_count, staged_interfaces, interfaces,
+    interfaces <- append_symbol_needs(names, symbol_needs, symbol_need_count, staged_interfaces, activation_past,
         publication.module_identity, policy_module, policy_symbol, used);
     if (interfaces == no_node()) return ScratchFailed;
     val startup_first <- interfaces;
@@ -5730,6 +5765,7 @@ proc publish_visit(handle opened:SourceRevision in S, progress:const ModuleProgr
         interface_past == no_node() ||
         command_past == no_node() || literal_past == no_node() || unit_past == no_node() ||
         function_past == no_node() || next_function == no_node() || function_end == no_node() || next_method == no_node() || next_fields == no_node() ||
+        progress[0:UInt64].cooperative_functions > progress[0:UInt64].startup_functions ||
         argument_past == no_node() || next_initializer == no_node() || (initializer != no_node() &&
             (!has_commands || initializer < progress[0:UInt64].function_base || initializer >= function_past)) ||
         ordinary_past == no_node() || module == 0:UInt64) return ScratchFailed;
@@ -5798,7 +5834,9 @@ proc publish_visit(handle opened:SourceRevision in S, progress:const ModuleProgr
         ref checked_object:VisitObject = make NoVisitObject {};
         if (has_commands) {
             checked_object = make CompletedVisitObject {
-                unit_index <- objects.unit_used; functions_first <- progress[0:UInt64].function_base; functions_past <- function_past
+                unit_index <- objects.unit_used; functions_first <- progress[0:UInt64].function_base; functions_past <- function_past;
+                cooperative_first <- function_end - progress[0:UInt64].cooperative_functions;
+                cooperative_past <- function_end
             };
             {}
         };
@@ -6417,7 +6455,7 @@ proc visit_read_revision(handle opened:SourceRevision in S, handle entry:PathOwn
             capture_project_selections <- packages.repository_first < packages.repository_past;
             function_base <- 0:UInt64; functions <- 0:UInt64; initializer <- no_node();
             initializer_retained <- false; command_only_initializer <- false; actor_outcomes <- false;
-            initializer_frame_words <- 0:UInt64; startup_functions <- 0:UInt64;
+            initializer_frame_words <- 0:UInt64; startup_functions <- 0:UInt64; cooperative_functions <- 0:UInt64;
             command_count <- 0:UInt64; exception_names <- 0:UInt64; primitive_namespace <- false;
             labels <- 0:UInt64; slots <- 0:UInt64;
             variadic_stop <- make VariadicProfileStop {

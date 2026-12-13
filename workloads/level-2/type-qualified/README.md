@@ -216,10 +216,18 @@ to print 130 and 200 for the combined tariffs.
 
 [Failure](public/cooperative/Failure.cod) starts at Handling, then tries
 HolidayParcel. Its second charge must reach the failing Peak operation
-and leave 130 intact. Change the helper in [Chain](public/cooperative/Chain.cod)
-to call HolidayParcel alone or both types. The first charge must still
-succeed and the second must still depart.
+and leave 130 intact. Exchange the order of the two exported helpers in
+[Chain](public/cooperative/Chain.cod) to change which activation owns the
+ordinary entry. The first charge still succeeds and the second departs.
 
-The current imported profile rejects the cooperative demands in Quote
-and Failure until it can prove the exact starting type and continuation.
-Run the local Tariff and ChainDeparture alongside these checks.
+For the current bootstrap profile both starts must have checked calls in
+the provider. Removing either helper leaves an unsupported import at the
+corresponding demand. A public start cannot borrow a private successor.
+Make only Peak's implementation private in Rates. Handling alone still
+gives 130, the local wrappers still give 330 and 490, and the imported
+HolidayParcel demand must stay located. A private function returning
+the fee of 30 inside the public Handling method is fine.
+
+Run the local Tariff and ChainDeparture alongside these checks. A record
+that acquires a different order from its receiving module still needs
+a continuation for that order, including through a generic bound.
