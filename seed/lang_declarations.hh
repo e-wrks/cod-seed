@@ -838,13 +838,15 @@ class ModuleBinder {
       };
       // A table lends its own slot. A scalar selector has no owner
       // of its own, while a borrowed key still requires a second role.
-      const bool slot = product && !procedure && takes_item && method.result.nullable() &&
+      const bool slot = !procedure && takes_item && method.result.nullable() &&
+                        (product || (receiver.parameters.size() == 2 &&
+                                     std::ranges::all_of(source.owner_parameters, [](const auto &owner) { return owner.read_only; }))) &&
                         method.result.owner == self.owner && method.result.read_only == self.read_only;
       const bool scalar_key = slot && !text_key && receiver.parameters.size() == 1 &&
                               method.parameters[item_index] == Type::uint64 &&
                               argument_mode(source.parameters[item_index]) == ArgumentMode::value;
       const bool writable = !self.read_only && argument_mode(self) == ArgumentMode::borrowed_ref &&
-                            (product || (takes_item && method.result.type == Type::boolean));
+                            (product || slot || (takes_item && method.result.type == Type::boolean));
       if (method.parameters.size() > item_index + 1 || !self.fixed_binding || (!writable && !readonly_loan(self)) ||
           source.owner_parameters.size() != (takes_item && !scalar_key ? 2u : 1u) || !method.type_bounds.empty() ||
           receiver.parameters.size() != method.type_parameters.size() + fixed ||
