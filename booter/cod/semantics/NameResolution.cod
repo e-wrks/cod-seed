@@ -264,7 +264,7 @@ export func prepared_parameter_default(work:const NameWork in W, at:UInt64) -> b
 
 export enum IntegerContext:UInt8 {
     NoIntegerContext, PeerIntegerContext, DeclaredIntegerResult, Int32FormalContext, AnnotatedIntegerContext,
-    NumericChoiceContext,
+    NumericChoiceContext, DestinationIntegerContext,
 }
 
 export data NameWorkSlot {
@@ -2480,12 +2480,23 @@ export func mark_integer_context(nodes:const ExprNodes in N, work:NameWork in W,
             IntegerLiteral -> true;
             DecimalLiteral -> context == (NumericChoiceContext:IntegerContext);
             EnumInteger -> context == (DeclaredIntegerResult:IntegerContext) || context == (NumericChoiceContext:IntegerContext) ||
-                context == (Int32FormalContext:IntegerContext) || context == (AnnotatedIntegerContext:IntegerContext);
+                context == (Int32FormalContext:IntegerContext) || context == (AnnotatedIntegerContext:IntegerContext) ||
+                context == (DestinationIntegerContext:IntegerContext);
             _ -> false
         };
         _ -> false
     }) { (work[literal].integer_context <- context):void };
     return
+}
+
+func mark_annotated_integer(nodes:const ExprNodes in N, work:NameWork in W, input:UInt64,
+    used:UInt64, revision:UInt64, kind:UInt8) -> void where {const owner N, owner W} {
+    if (!builtin_integer_type(kind)) return;
+    val literal <- ungrouped(nodes, revision, used, input);
+    mark_integer_context(nodes, work, literal, used, revision, AnnotatedIntegerContext:IntegerContext);
+    if (literal < used && work[literal].integer_context == (AnnotatedIntegerContext:IntegerContext)) {
+        (work[literal].scalar_backing <- kind):void
+    }
 }
 
 func bare_numeric_operand(nodes:const ExprNodes in N, at:UInt64, used:UInt64, revision:UInt64) -> bool
@@ -2948,18 +2959,14 @@ func resolve_local(source:const SourceBytes in S, nodes:const ExprNodes in N, bi
         state.syntax_used, ungrouped(nodes, state.syntax_revision, state.syntax_used, initializer.index), assertion);
     resolve_annotation(source, nodes, bindings, work, state, binding.index, mode, readiness);
     if (state.diagnostic != 0:UInt8) return;
-    if (state.numeric_defaults != no_node() && mode == ValueLocal) {
+    if (mode == ValueLocal) {
         ref annotated = make BindingSites {
             name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
         };
         if (inspect_binding(nodes, state.syntax_revision, state.syntax_used, binding.index, annotated) == TypedBinding &&
-            annotated.target_type < state.syntax_used && builtin_integer_type(bindings[annotated.target_type].kind)) {
-            val literal <- ungrouped(nodes, state.syntax_revision, state.syntax_used, initializer.index);
-            mark_integer_context(nodes, work, literal, state.syntax_used, state.syntax_revision,
-                (AnnotatedIntegerContext:IntegerContext));
-            if (literal < state.syntax_used && work[literal].integer_context == (AnnotatedIntegerContext:IntegerContext)) {
-                (work[literal].scalar_backing <- bindings[annotated.target_type].kind):void
-            }
+            annotated.target_type < state.syntax_used) {
+            mark_annotated_integer(nodes, work, initializer.index, state.syntax_used, state.syntax_revision,
+                bindings[annotated.target_type].kind)
         }
     };
     val previous_inline <- state.inline_field_input;
@@ -3506,8 +3513,10 @@ func resolve_record_fields(source:const SourceBytes in S, nodes:const ExprNodes 
             bindings[field].scope <- state.scope_node;
             bindings[field].finalizer <- state.finalizer;
             if (mode == FieldTransfer) { resolve_transfer_family(source, nodes, bindings, work, state, field); };
-            if (inline_fields && mode == FieldTransfer && bindings[field].kind == 0:UInt8) {
-                (state.inline_field_input <- assignment.input):void
+            if (mode == FieldTransfer && bindings[field].kind == 0:UInt8) {
+                mark_integer_context(nodes, work, assignment.input, state.syntax_used, state.syntax_revision,
+                    DestinationIntegerContext:IntegerContext);
+                if (inline_fields) { (state.inline_field_input <- assignment.input):void }
             };
             if (mode == FieldRebind) {
                 state.field_reference_initializer <- assignment.input;
@@ -4091,7 +4100,17 @@ func resolve_construction(source:const SourceBytes in S, nodes:const ExprNodes i
             shape == BracedConstruction && construction.placement == no_node() &&
             (state.inline_field_input == at || state.lexical_reference_initializer == at);
         resolve_record_initializer(source, nodes, bindings, work, state, body, inline_fields, false);
-    } else { resolve_expression(source, nodes, bindings, work, state, body); };
+    } else {
+        if (regional_scalar && body < at) {
+            ref scalar_tail = make UInt64 { no_node() };
+            ref scalar_entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+            if (block_tail(nodes, state.syntax_revision, at, body, scalar_tail) &&
+                inspect_sequence_entry(nodes, state.syntax_revision, at, scalar_tail, scalar_entry) == BlockSequence) {
+                mark_annotated_integer(nodes, work, scalar_entry.item, at, state.syntax_revision, bindings[requested].kind)
+            }
+        };
+        resolve_expression(source, nodes, bindings, work, state, body)
+    };
 }
 
 func resolve_while(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
@@ -4526,6 +4545,8 @@ func resolve_assignment(source:const SourceBytes in S, nodes:const ExprNodes in 
         (work[destination].array_use <- work[destination].array_use + 2048:UInt64):void
     };
     if (mode == PlaceTransfer && bindings[at].kind == 0:UInt8) {
+        mark_integer_context(nodes, work, assignment.input, state.syntax_used, state.syntax_revision,
+            DestinationIntegerContext:IntegerContext);
         work[assignment.destination].array_use <- with_raw_slot_transfer(work[assignment.destination].array_use);
     };
     if (mode == PlaceRebind) {
@@ -4978,8 +4999,7 @@ func resolve_return_operand(source:const SourceBytes in S, nodes:const ExprNodes
                     bindings[annotation].kind == sum_type())) {
                     (state.inline_field_input <- operand):void
                 };
-                if (!state.here_group && (bindings[annotation].kind == builtin_i32() ||
-                    (state.numeric_defaults != no_node() && builtin_integer_type(bindings[annotation].kind)))) {
+                if (!state.here_group && builtin_integer_type(bindings[annotation].kind)) {
                     ref choice = make CaseSites { subject <- no_node(); items <- no_node() };
                     if (inspect_case(nodes, state.syntax_revision, state.syntax_used, selected, choice)) {
                         (work[selected].integer_context <- (DeclaredIntegerResult:IntegerContext)):void
