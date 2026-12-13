@@ -5228,8 +5228,10 @@ class BodyExtraction {
             !target.source->c_linkage && target.here.empty() && target.result.type && !target.result.borrowed() &&
             ((formal == Type::rune && target.source->kind == Form::Kind::function &&
               target.result.type->kind == Type::enumeration) ||
-             (formal == Type::uint64 && target.source->named_receiver && index == 0 &&
-              target.parameters.size() == 1 && target.result.type == Type::void_type))) {
+             (target.source->named_receiver && index == 0 && target.parameters.size() == 1 &&
+              ((formal == Type::uint64 && target.result.type == Type::void_type) ||
+               ((formal == Type::uint32 || formal == Type::uint64) && target.result.type == Type::uint64 &&
+                target.source->kind == Form::Kind::function))))) {
           takes_complete_value(source, arg, formal);
           argument.reference = CheckedArgument::ReferencePreparation::scalar_temporary;
           owner = named_owner("", at);
@@ -5893,7 +5895,8 @@ class BodyExtraction {
         const auto &receiver = ordinary_operand(site,
             member.text == "size" ? OperandUse::array_view : OperandUse::raw_slot);
         if (declarations().builder_type(receiver.type) || receiver.type == Type::never ||
-            (expr.children.size() == 1 && (text_type(receiver.type) || receiver.type == Type::uint64 ||
+            (expr.children.size() == 1 && (text_type(receiver.type) || receiver.type == Type::uint32 ||
+             receiver.type == Type::uint64 ||
              receiver.type.kind == Type::lexical_record ||
              (member.text == "iter" && declarations().intrinsic_rune_array(receiver.type))))) {
           expect(!expr.has_here_body(), expr.at, "seed needs a member call without a supplied body");

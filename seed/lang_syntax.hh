@@ -1317,6 +1317,8 @@ class Parser {
     result.resize(written);
     return result;
   }
+  // A selected builtin is a reference. An alias still needs an ordinary name.
+  bool integer_receiver_name() const { return is("UInt32") || is("UInt64"); }
   void resource_selection(Form &form, bool symbolic) {
     if (!symbolic) {
       form.resource_nature = resource_nature();
@@ -1325,7 +1327,7 @@ class Parser {
     }
     form.symbolic = symbolic || peek().kind == TokenKind::symbol;
     const auto kind = form.symbolic ? TokenKind::symbol : TokenKind::identifier;
-    form.name = form.symbolic || is("UInt64") ? name(kind).text : lexical_name(&form.operation).text;
+    form.name = form.symbolic || integer_receiver_name() ? name(kind).text : lexical_name(&form.operation).text;
     form.explicit_alias = take("as");
     form.alias = form.explicit_alias ? (form.symbolic ? name(kind).text : lexical_name(&form.alias_operation).text) : form.name;
     if (!form.explicit_alias) form.alias_operation = form.operation;
@@ -2117,7 +2119,8 @@ class Parser {
       auto &receiver = form.parameters.front();
       // A short scalar receiver or readonly requirement leaves the
       // synchronous loan's owner unnamed. Lexical views carry their own.
-      if (receiver.read_only && (receiver.type == Type::uint64 || (declaration && !function))) {
+      if (receiver.read_only && (receiver.type == Type::uint64 || receiver.type == Type::uint32 ||
+                                 receiver.type == Type::string || declaration)) {
         receiver.declaration_kind = "ref";
         receiver.owner = "$self";
         form.owner_parameters.push_back({receiver.owner, {}, receiver.at, false, true});
@@ -4086,7 +4089,7 @@ public:
         } else {
           form->kind = Form::Kind::export_resource;
           if (peek().kind == TokenKind::symbol) fail(peek().at, "symbolic exports require 'var' or 'proc'");
-          form->name = is("UInt64") ? name(TokenKind::identifier).text : lexical_name(&form->operation).text;
+          form->name = integer_receiver_name() ? name(TokenKind::identifier).text : lexical_name(&form->operation).text;
           expect(";");
           append(std::move(form));
           return;
@@ -4330,12 +4333,12 @@ public:
           form->c_data = true;
         }
         if (data && !region && !form->c_data &&
-            ((is("UInt64") && is("<:", 1)) || (is("array") && is("[", 1)))) {
+            ((integer_receiver_name() && is("<:", 1)) || (is("array") && is("[", 1)))) {
           if (form->exporting) fail(start.at, "export requires a locally defined identity");
           form->kind = Form::Kind::conformance;
           // A builtin name is a reference here. A closed application
           // retains its full type term instead of a declaration name.
-          if (is("UInt64")) form->name = name(TokenKind::identifier).text;
+          if (integer_receiver_name()) form->name = name(TokenKind::identifier).text;
           else form->result_type = parse_type();
           expect("<:");
           form->parent_type = parse_type();

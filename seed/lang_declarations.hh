@@ -251,7 +251,8 @@ class ModuleBinder {
   }
 
   bool named_receiver_type(const Type &type) const {
-    return text_type(type) || type == Type::uint64 || type.kind == Type::lexical_record || program_.builder_type(type);
+    return text_type(type) || type == Type::uint32 || type == Type::uint64 ||
+           type.kind == Type::lexical_record || program_.builder_type(type);
   }
 
   Type bind_view_type(const Type &name, Type view, const CheckedMethod &method, const Location &at) const {
@@ -800,6 +801,11 @@ class ModuleBinder {
     const bool renderer = method.parameters.size() == 1 && method.result.type == Type::void_type &&
                           source.kind == Form::Kind::procedure && source.parameters.front().read_only;
     if (requirement && renderer) return;
+    // This readonly capability declares a demand, never an executable method.
+    if (receiver.kind == Type::abstract_type && !source.body && source.kind == Form::Kind::function &&
+        method.parameters.size() == 1 && method.result.type == Type::uint64 && !method.result.borrowed() &&
+        source.parameters.front().read_only && argument_mode(source.parameters.front()) == ArgumentMode::borrowed_ref)
+      return;
     if (builder || requirement) {
       if (method.parameters.size() != 2 || method.result.type != Type::void_type ||
           (method.parameters[1] != Type::string &&
@@ -816,8 +822,8 @@ class ModuleBinder {
     }
     const bool runes = source.name == "iter" && program_.intrinsic_rune_array(receiver);
     if (!named_receiver_type(receiver) && !runes)
-      implementation_gap(source.at, "named receiver outside text, UInt64, a lexical record or a Rune array");
-    if ((text_type(receiver) || receiver == Type::uint64 || runes) &&
+      implementation_gap(source.at, "named receiver outside text, UInt32, UInt64, a lexical record or a Rune array");
+    if ((text_type(receiver) || receiver == Type::uint32 || receiver == Type::uint64 || runes) &&
         (!source.parameters.front().read_only || source.owner_parameters.size() != 1 ||
          !source.owner_parameters.front().read_only))
       implementation_gap(source.at, "this named method needs a readonly receiver under a readonly owner");
@@ -1150,8 +1156,10 @@ class ModuleBinder {
       if (form.kind != Form::Kind::export_resource && !form.publishes_definition()) return;
       auto resource = local_resource(module_names(), form.name, form.symbolic);
       if (!resource && form.kind == Form::Kind::export_resource && !form.symbolic &&
-          (form.name == "String" || form.name == "UInt64"))
-        resource = Resource{.kind = Resource::Kind::type, .type = form.name == "String" ? Type::string : Type::uint64};
+          (form.name == "String" || form.name == "UInt32" || form.name == "UInt64")) {
+        const auto kind = form.name == "String" ? Type::string : *builtin_numeric_type(form.name);
+        resource = Resource{.kind = Resource::Kind::type, .type = kind};
+      }
       if (!resource) {
         if (form.symbolic) fail(form.at, "unknown exported symbol '" + form.name + "'");
         fail(form.at, "unknown exported resource '" + form.name + "'");
@@ -2299,9 +2307,9 @@ class ModuleBinder {
         continue;
       }
       if (form->kind == Form::Kind::conformance && !form->result_type &&
-          (form->name == "String" || form->name == "UInt64")) {
+          (form->name == "String" || form->name == "UInt32" || form->name == "UInt64")) {
         const auto parent = resolve_type(*form->parent_type);
-        // Concrete renderers use the selected receiver. Only traversal has
+        // Concrete builtin methods use the selected receiver. Only traversal has
         // an applied bound to discharge in these seed specializations.
         if (parent.kind == Type::abstract_type) continue;
         if (form->name != "String" || parent.kind != Type::abstract_application || parent.parameters.size() != 1 ||
