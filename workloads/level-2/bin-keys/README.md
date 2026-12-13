@@ -163,7 +163,7 @@ Without the member, the selected free function should give 97 for a dotted
 call too. The current missing-field diagnostic for that case is a compiler
 limitation.
 
-## Dotted membership
+## Dotted and infix membership
 
 [Collections § Collection operations](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#collection-operations)
 counts a key with a zero value as present. For the staged booter add this
@@ -188,3 +188,19 @@ Run the same driver with the move observer above. Expect one movement
 marker before each 41. The grouped receiver selects the dictionary
 before read_key grows the store. The query still needs the original
 dictionary with the live backing.
+
+Under [Source § Symbolic tokens and operations](https://github.com/e-wrks/cod-lang/blob/b2129ee/spec/Source.md#symbolic-tokens-and-operations)
+both `in` and `not in` call the collection's membership method once.
+CheckMembership requires both infix answers to change after removal,
+even with the free decoy selected.
+
+[MembershipOrder](MembershipOrder.cod) first reads the key a1. Building
+the [shelf](Shelf.cod) replaces the scanner field with xx and grows the
+same store. The shelf accepts only a1. Expect 12 twice, with a movement
+marker before each 12 under the observer. Replacing the condition with
+the negation of the corresponding `in` test must give the same trace.
+
+For an entered failure, in [FailedUpdate](FailedUpdate.cod) replace the
+right side of the pending assignment with `("a1":Bin) not in stock`.
+The comparison throws before complementation or assignment. The pending
+Boolean must stay true and the driver must still print 41 twice.
