@@ -1,5 +1,5 @@
-// Optional GNU ld observer for CopyFailure and ReportFailure. The three builders in creation
-// order are the first scratch, the outer writer and the second scratch.
+// The third builder is the scratch for the operation under test.
+// DisplayFailure copies it to a fourth builder. Collectors freeze it.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +13,11 @@ static void *scratch;
 static unsigned created;
 
 void *__wrap_cod_lang_lexical_builder_create(void **scope, const void *left, const void *right, uint32_t flags) {
+    if (created == 3 && getenv("REFUSE_COPY")) {
+        ++created;
+        fputs("refused copy\n", stderr);
+        return NULL;
+    }
     if (created == 2 && getenv("REFUSE_CREATE")) {
         ++created;
         fputs("refused creation\n", stderr);

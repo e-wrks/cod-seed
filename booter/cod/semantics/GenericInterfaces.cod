@@ -5,7 +5,9 @@ using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyCollecto
 using "./NameResolution.cod" generic_qualified_use;
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyQualified };
 using "./../syntax/ParserStorage.cod" ExprPayload { QualifiedTarget };
-using "./../graph/ModuleExports.cod" generic_product_export;
+using "./../graph/ModuleExports.cod" { generic_product_export, lexical_result_export, display_operands_export };
+using "./NativeDeclarations.cod" { SourceTextMethodSites, unary_text_method, readonly_formal_marker };
+using "./../syntax/ParserStorage.cod" literal_rune_count;
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyConstructProduct };
 using "./../syntax/ParserStorage.cod" {
     ReceiverSignatureSites, inspect_receiver_signature, ActionSlotSites, inspect_action_slot, ReceiverLocalSites, inspect_receiver_local,
@@ -78,7 +80,7 @@ using "./../graph/ModuleExports.cod" {
 using "./DeclarationTypes.cod" { type_module, type_identity, abstract_type_marker, direct_record_conformance, DeclaredType, selected_brand_kind };
 using "./NameResolution.cod" abstract_type_binding;
 using "./../graph/ModuleExports.cod" { symbol_export, procedure_family_symbol_shape };
-using "./../graph/ModuleExportStorage.cod" { builder_result_interface, InterfacePayload { BuilderPair } };
+using "./../graph/ModuleExportStorage.cod" { builder_result_interface, InterfacePayload { BuilderPair, DisplayPair } };
 using "./../graph/ModuleExportStorage.cod" { procedure_contract_interface, exit_contract_interface, InterfacePayload { ProcedureContract, ExitContract } };
 using "./NativeDeclarations.cod" { NativeDeclarationResult, SuppliedViews, SuppliedView { ExitSignature } };
 using "./../syntax/ParserStorage.cod" labelled_yield_formal;
@@ -3572,6 +3574,78 @@ func stage_fulfillment(nodes:const ExprNodes in N, names:const NameBindings in B
 # A collector has one fixed scratch binding and exactly one private
 # installation. Resolve the symbol and both scratch uses before publishing
 # this restricted block. The member still depends on the actual input.
+# A collector and a display concatenation share the same private writer
+# lifetime. Only the statements inside its scope and the result differ.
+data WriterScope {
+    builder:UInt64, output:UInt64, creation:UInt64, first:UInt64, second:UInt64,
+}
+
+func private_writer_scope(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
+    imported:const ModuleInterfaces in G, writer:const RecipeWriter in W, before_result:UInt64, scratch:UInt64,
+    pair:bool, result:WriterScope in R) -> bool
+    where {const owner N, const owner B, const owner E, const owner G, const owner W, owner R} {
+    val used <- writer.used;
+    val revision <- writer.revision;
+    ref tail = make UInt64 { before_result };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref construction = make ConstructionSites {
+        requested <- no_node(); queried_operand <- no_node(); placement <- no_node(); initializer <- no_node(); contents <- no_node()
+    };
+    if (inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
+        !is_scope_block(nodes, entry.item)) return false;
+    val scope <- entry.item;
+    tail <- entry.previous;
+    ref local = make LocalBindingSites {
+        binding <- no_node(); initializer <- no_node(); mode <- ReferenceLocal; declaration_const <- false
+    };
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    if (inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
+        entry.previous != no_node() || entry.item != scratch ||
+        !inspect_local_binding(nodes, revision, used, scratch, local) || local.mode != ReferenceLocal ||
+        !local.declaration_const || inspect_binding(nodes, revision, used, local.binding, binding) != BareBinding ||
+        inspect_construction(nodes, revision, used, local.initializer, construction) != PositionalConstruction ||
+        construction.contents != no_node() || construction.placement != no_node() ||
+        construction.requested >= used || names[construction.requested].kind != record_type() ||
+        !is_lexical_builder(nodes, names, construction.requested, revision, used)) return false;
+    val builder <- names[construction.requested].declaration;
+    if (!block_tail(nodes, revision, used, scope, tail) ||
+        inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence) return false;
+    if (pair) {
+        result.second <- entry.item;
+        if (inspect_sequence_entry(nodes, revision, used, entry.previous, entry) != BlockSequence) return false
+    };
+    result.first <- entry.item;
+    tail <- entry.previous;
+    if (inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
+        entry.previous != no_node()) return false;
+    val output_symbol <- case nodes[entry.item:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            BindSymbolEffect { val name <-, val input <-, } |
+                published_syntax_id(nodes, revision, entry.item, name) && published_syntax_id(nodes, revision, entry.item, input) &&
+                names[name.index].kind == reference_symbol_binding() &&
+                names[input.index].kind == local_binding() && names[input.index].declaration == scratch ->
+                    (names[name.index].declaration);
+            _ -> no_node()
+        };
+        _ -> no_node()
+    };
+    ref declared = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    if (inspect_declaration(nodes, revision, used, output_symbol, declared) != ReferenceSymbolDeclaration ||
+        declared.readonly || declared.nullable || declared.value_type >= used ||
+        !lexical_builder_conforms(nodes, names, selected, imported, writer.published, 0:UInt64, builder,
+            type_module(names, selected, declared.value_type, 0:UInt64), type_identity(names, selected, declared.value_type),
+            used, revision)) return false;
+    result.builder <- builder;
+    result.output <- output_symbol;
+    result.creation <- local.initializer;
+    return true
+}
+
 func append_collector(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
     imported:const ModuleInterfaces in G, interfaces:ModuleInterfaces in I, writer:RecipeWriter in W,
     callable:const CallableSites in C, destination:UInt64) -> bool
@@ -3604,56 +3678,186 @@ func append_collector(nodes:const ExprNodes in N, names:const NameBindings in B,
         entry.previous != no_node() || checked_ref_argument(nodes, construction.contents) ||
         names[entry.item].kind != local_binding()) return false;
     val scratch <- names[entry.item].declaration;
-    if (inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
-        !is_scope_block(nodes, entry.item)) return false;
-    val scope <- entry.item;
-    tail <- entry.previous;
-    ref local = make LocalBindingSites {
-        binding <- no_node(); initializer <- no_node(); mode <- ReferenceLocal; declaration_const <- false
+    ref scope = make WriterScope {
+        builder <- no_node(); output <- no_node(); creation <- no_node(); first <- no_node(); second <- no_node()
     };
+    if (!private_writer_scope(nodes, names, selected, imported, writer, tail, scratch, false, scope)) return false;
+    return append_recipe(interfaces, writer, scratch, 0:UInt64, 0:UInt64, make RecipeBodyCollector {
+        builder <- scope.builder; output_symbol <- scope.output; owner_role <- destination;
+        create_at <- syntax_first(nodes, used, scope.creation); freeze_at <- syntax_first(nodes, used, freeze)
+    }) && append_body_member(nodes, names, interfaces, writer, scope.first, no_node()) &&
+        append_body_end(interfaces, writer, callable.body)
+}
+
+# The helpers are private. Text helpers forward an unchanged loan to
+# a real exported relay. Other values use the selected nominal member.
+func single_forward(nodes:const ExprNodes in N, names:const NameBindings in B, writer:const RecipeWriter in W,
+    site:UInt64, formal:UInt64) -> UInt64 where {const owner N, const owner B, const owner W} {
+    val used <- writer.used;
+    val revision <- writer.revision;
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    if (inspect_invocation(nodes, revision, used, site, call) != OrdinaryInvocation ||
+        inspect_sequence_entry(nodes, revision, used, call.arguments, entry) != ArgumentSequence ||
+        entry.previous != no_node() || checked_ref_argument(nodes, call.arguments) ||
+        argument_expansion_at(nodes, call.arguments) != no_node() ||
+        names[entry.item].kind != formal_binding() || names[entry.item].declaration != formal ||
+        call.callee >= site || (names[call.callee].kind != callable_binding() &&
+            names[call.callee].kind != generic_method_binding())) return no_node();
+    return names[call.callee].declaration
+}
+
+data DisplayHelpers { relay:UInt64, bound:UInt64, member:UInt64, }
+
+func display_helpers(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in L,
+    writer:const RecipeWriter in W, family:UInt64, builder:UInt64, result:DisplayHelpers in R) -> bool
+    where {const owner N, const owner B, const owner L, const owner W, owner R} {
+    val used <- writer.used;
+    val revision <- writer.revision;
+    if (family >= used || work[family].first_promise != no_node()) return false;
+    ref method = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    ref signature = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    ref sites = make SourceTextMethodSites { formal <- no_node(); body <- no_node(); signature <- no_node() };
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref tail = make UInt64 { no_node() };
+    ref formal = make UInt64 { no_node() };
+    val at <- family;
+    val type <- no_node();
+    val parameter <- no_node();
+    val bound <- no_node();
+    val target <- no_node();
+    val text <- false;
+    val buffer <- false;
+    for (index in 0:UInt64 .. 3:UInt64) {
+        if (at >= used || names[at].declaration != family ||
+            inspect_callable(nodes, revision, used, at, method) != ModuleCallable || method.function_form ||
+            !block_tail(nodes, revision, used, method.body, tail) ||
+            inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
+            entry.previous != no_node() || is_scope_block(nodes, method.body) ||
+            first_parameter_default(nodes, revision, used, method.signature) != no_node()) return false;
+        type <- unary_text_method(nodes, names, work, at, used, revision, sites);
+        if (type < used) {
+            if (names[type].kind == builtin_string() && !text) {
+                (text <- true):void
+            } else {
+                if (buffer || names[type].kind != record_type() || names[type].declaration != builder) return false;
+                (buffer <- true):void
+            };
+            target <- single_forward(nodes, names, writer, entry.item, sites.formal);
+            if (target >= used || (result.relay != no_node() && result.relay != target)) return false;
+            (result.relay <- target):void
+        } else {
+            if (result.bound != no_node() ||
+                inspect_signature(nodes, revision, used, method.signature, signature) != OwnerSignatureClause ||
+                !signature.readonly) return false;
+            parameter <- signature.previous;
+            bound <- type_parameter_bound(nodes, revision, parameter);
+            if (bound >= used || names[bound].kind != abstract_type_binding() ||
+                inspect_signature(nodes, revision, used, parameter, signature) != TypeSignatureClause ||
+                inspect_signature(nodes, revision, used, signature.previous, signature) != ValueResultClause ||
+                signature.annotation >= used || names[signature.annotation].kind != builtin_void() ||
+                inspect_signature(nodes, revision, used, signature.previous, signature) != SignatureHead ||
+                !first_sequence_entry(nodes, revision, used, signature.parameter_tail, FormalSequence, formal) ||
+                formal >= used || work[formal].next != no_node() || formal_raw_target(nodes, revision, used, formal)) return false;
+            type <- readonly_formal_marker(nodes, names, formal, method.signature, used, revision);
+            if (type >= used || names[type].kind != type_parameter_binding() || names[type].declaration != parameter ||
+                inspect_invocation(nodes, revision, used, entry.item, call) != OrdinaryInvocation ||
+                call.arguments != no_node() || !inspect_field_selection(nodes, revision, used, call.callee, field) ||
+                names[field.receiver].kind != formal_binding() || names[field.receiver].declaration != formal ||
+                name_syntax(nodes, used, field.field) != OrdinaryName) return false;
+            result.bound <- names[bound].declaration;
+            (result.member <- field.field):void
+        };
+        at <- work[at].next_method
+    };
+    return at == no_node() && text && buffer && result.bound < used
+}
+
+func append_display_pair(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
+    work:const NameWork in L, imported:const ModuleInterfaces in G, interfaces:ModuleInterfaces in I,
+    writer:RecipeWriter in W, site:UInt64, callable:const CallableSites in C, formals:UInt64,
+    destination:UInt64, builder:UInt64) -> bool
+    where {const owner N, const owner B, const owner E, const owner L, const owner G, owner I, owner W, const owner C} {
+    val used <- writer.used;
+    val revision <- writer.revision;
+    ref tail = make UInt64 { no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref result = make UInt64 { no_node() };
+    if (!block_tail(nodes, revision, used, callable.body, tail) || is_scope_block(nodes, callable.body) ||
+        inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
+        completion_syntax(nodes, entry.item) != ReturnCompletion ||
+        !completion_operand(nodes, revision, used, entry.item, result) || result >= used) return false;
+    tail <- entry.previous;
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    val marker <- lexical_result_export();
+    for (step in 0:UInt64 .. 2:UInt64) {
+        if (inspect_invocation(nodes, revision, used, result, call) != OrdinaryInvocation ||
+            names[call.callee].kind != ordinary_selection() || names[call.callee].declaration >= used ||
+            names[names[call.callee].declaration].imported_kind != marker ||
+            inspect_sequence_entry(nodes, revision, used, call.arguments, entry) != ArgumentSequence ||
+            entry.previous != no_node() || checked_ref_argument(nodes, call.arguments) ||
+            argument_expansion_at(nodes, call.arguments) != no_node()) return false;
+        result <- entry.item;
+        marker <- display_operands_export()
+    };
+    ref copy = make ConstructionSites {
+        requested <- no_node(); queried_operand <- no_node(); placement <- no_node(); initializer <- no_node(); contents <- no_node()
+    };
+    if (inspect_construction(nodes, revision, used, result, copy) != PositionalConstruction ||
+        copy.requested >= used || names[copy.requested].kind != record_type() || names[copy.requested].declaration != builder ||
+        copy.placement >= used || names[copy.placement].kind != owner_binding() || names[copy.placement].declaration != destination ||
+        inspect_sequence_entry(nodes, revision, used, copy.contents, entry) != ArgumentSequence ||
+        checked_ref_argument(nodes, copy.contents) || argument_expansion_at(nodes, copy.contents) != no_node() ||
+        literal_rune_count(nodes, used, entry.item) != 0:UInt64) return false;
+    val first <- entry.previous;
+    if (inspect_sequence_entry(nodes, revision, used, first, entry) != ArgumentSequence ||
+        checked_ref_argument(nodes, first) || argument_expansion_at(nodes, first) != no_node() ||
+        entry.previous != no_node() || names[entry.item].kind != local_binding()) return false;
+    ref scope = make WriterScope {
+        builder <- no_node(); output <- no_node(); creation <- no_node(); first <- no_node(); second <- no_node()
+    };
+    if (!private_writer_scope(nodes, names, selected, imported, writer, tail, names[entry.item].declaration, true, scope) ||
+        scope.builder != builder) return false;
+    ref left = make UInt64 { no_node() };
+    if (!first_sequence_entry(nodes, revision, used, formals, FormalSequence, left) || left >= used ||
+        work[left].next >= used || work[work[left].next].next != no_node()) return false;
+    # Selection checks binder order against the published type terms. Each
+    # borrow has its own readonly role, independent of the result owner.
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal };
     ref binding = make BindingSites {
         name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
     };
-    if (inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
-        entry.previous != no_node() || entry.item != scratch ||
-        !inspect_local_binding(nodes, revision, used, scratch, local) || local.mode != ReferenceLocal ||
-        !local.declaration_const || inspect_binding(nodes, revision, used, local.binding, binding) != BareBinding ||
-        inspect_construction(nodes, revision, used, local.initializer, construction) != PositionalConstruction ||
-        construction.contents != no_node() || construction.placement != no_node() ||
-        construction.requested >= used || names[construction.requested].kind != record_type() ||
-        !is_lexical_builder(nodes, names, construction.requested, revision, used)) return false;
-    val builder <- names[construction.requested].declaration;
-    if (!block_tail(nodes, revision, used, scope, tail) ||
-        inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence) return false;
-    val member <- entry.item;
-    tail <- entry.previous;
-    if (inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
-        entry.previous != no_node()) return false;
-    val output_symbol <- case nodes[entry.item:AstRow] of {
-        Occupied { val syntax <- node, } -> case syntax.payload of {
-            BindSymbolEffect { val name <-, val input <-, } |
-                published_syntax_id(nodes, revision, entry.item, name) && published_syntax_id(nodes, revision, entry.item, input) &&
-                names[name.index].kind == reference_symbol_binding() &&
-                names[input.index].kind == local_binding() && names[input.index].declaration == scratch ->
-                    (names[name.index].declaration);
-            _ -> no_node()
-        };
-        _ -> no_node()
+    ref role = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
     };
-    ref declared = make DeclarationSites {
-        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
-        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    val input <- left;
+    val previous <- no_node();
+    if (first_parameter_default(nodes, revision, used, callable.signature) != no_node()) return false;
+    for (position in 0:UInt64 .. 2:UInt64) {
+        if (inspect_formal(nodes, revision, used, input, formal) != OrdinaryFormal ||
+            formal.mode != ReferenceFormal || formal_variadic_at(nodes, revision, used, input) != no_node() ||
+            formal_raw_target(nodes, revision, used, input) ||
+            inspect_binding(nodes, revision, used, formal.binding, binding) != TypedBinding ||
+            !binding.readonly || binding.owner_name >= used || names[binding.owner_name].kind != owner_binding() ||
+            names[binding.owner_name].declaration == previous ||
+            names[binding.owner_name].declaration == destination) return false;
+        previous <- names[binding.owner_name].declaration;
+        if (inspect_signature(nodes, revision, used, previous, role) != OwnerSignatureClause || !role.readonly) return false;
+        input <- work[input].next
     };
-    if (inspect_declaration(nodes, revision, used, output_symbol, declared) != ReferenceSymbolDeclaration ||
-        declared.readonly || declared.nullable || declared.value_type >= used ||
-        !lexical_builder_conforms(nodes, names, selected, imported, writer.published, 0:UInt64, builder,
-            type_module(names, selected, declared.value_type, 0:UInt64), type_identity(names, selected, declared.value_type),
-            used, revision)) return false;
-    return append_recipe(interfaces, writer, scratch, 0:UInt64, 0:UInt64, make RecipeBodyCollector {
-        builder <- builder; output_symbol <- output_symbol; owner_role <- destination;
-        create_at <- syntax_first(nodes, used, local.initializer); freeze_at <- syntax_first(nodes, used, freeze)
-    }) && append_body_member(nodes, names, interfaces, writer, member, no_node()) &&
-        append_body_end(interfaces, writer, callable.body)
+    val family <- single_forward(nodes, names, writer, scope.first, left);
+    ref helpers = make DisplayHelpers { relay <- no_node(); bound <- no_node(); member <- no_node() };
+    if (family != single_forward(nodes, names, writer, scope.second, work[left].next) ||
+        !display_helpers(nodes, names, work, writer, family, builder, helpers)) return false;
+    return append_recipe(interfaces, writer, site, syntax_first(nodes, used, helpers.member), syntax_past(nodes, used, helpers.member),
+        make DisplayPair {
+            builder <- builder; output_symbol <- scope.output; relay <- helpers.relay; bound <- helpers.bound;
+            create_at <- syntax_first(nodes, used, scope.creation); copy_at <- syntax_first(nodes, used, result)
+        })
 }
 
 func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
@@ -3743,6 +3947,11 @@ func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes 
         if (count == 0:UInt64 && callable.function_form &&
             append_builder_pair(nodes, names, selected, work, interfaces, writer, site, callable,
                 names[builder_result].declaration, origin, identity)) {
+            (method_exit <- FieldOperationsBody):void
+        };
+        if (count == 2:UInt64 && !callable.function_form && !builder.readonly && origin == writer.module &&
+            append_display_pair(nodes, names, selected, work, imported, interfaces, writer, site,
+                callable, formals, names[builder_result].declaration, identity)) {
             (method_exit <- FieldOperationsBody):void
         };
         if (writer.exhausted) return false;

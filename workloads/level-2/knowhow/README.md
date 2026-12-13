@@ -421,3 +421,13 @@ To check that the compiler respects the producer body, swap the two operands of 
 [Concat](rendering/Concat.cod) selects only `(++)` from string. The function combines two Strings, widens a CString before a builder, joins two builders and appends a String to that result. Expect 41 after checking every byte of `2:1..2:1\0界`. The embedded zero must survive. The CString terminator must stay outside the range.
 
 To check method selection, use a private copy of string and move the general procedure to the start of the family, keeping the export on its first declaration. Expect the same bytes. Reversing the first function’s two inputs in its construction should instead give a located limitation at the call. The other methods cannot replace that selected function.
+
+### Display concatenation
+
+[Preparing display operands](https://github.com/e-wrks/cod-lang/blob/ad6d3dbe81b3d374f0057580393b5783e4c341d6/design/StringBuilding.md#preparing-display-operands) describes the procedural overload of `(++)`. Run these with the booter at both pointer widths.
+
+* [DisplayPair](rendering/DisplayPair.cod) imports only the operator from string. Expect 41 for `at 2:1 97/17 2:1`. The first call holds a loan of the live scalar across the update. Grouping the scalar copies its bits before the update. Both positions use the selected SourcePosition display method.
+* [DisplayEffects](rendering/DisplayEffects.cod) checks `abx17ab17abcf` and prints 41. The operand calls write `ab` to the outer writer. The saved result reaches it after `x`, and the second result goes straight into emit. On the final attempt the right operand fails after writing `b`. Only the catch and finally writes follow.
+* [DisplayFailure](rendering/DisplayFailure.cod) uses the same `link-copy` wrapper as CopyFailure. Run separately with `REFUSE_CREATE=1`, `REFUSE_WRITE=1` and `REFUSE_COPY=1`. Refusing scratch creation leaves nothing to release. Refusing the first write or the fourth builder creation (the caller’s copy) must release scratch once. Each run prints 41 after checking `cfab` in the outer writer, including the first result from before the failure.
+
+The trusted seed can read the private piece writer family for bootstrap. Reaching that bounded overload set remains a located seed limitation. The booter checks the conditional display call and runs these clients.

@@ -1,9 +1,9 @@
 using "./../graph/ModuleExportStorage.cod" { SymbolNeedKind { ScalarNeed, HereNeed } };
 using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, SymbolRequirementId };
-using "./../graph/ModuleExportStorage.cod" BackedLayout;
+using "./../graph/ModuleExportStorage.cod" { BackedLayout, InterfacePayload { DisplayPair } };
 using "./../semantics/OperandChecking.cod" { CallTarget, CallTargets };
 using "./../semantics/OperandChecking.cod" {
-    static_function_value, StaticFunctionValue { UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation }
+    static_function_value, CallableEvidence { UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DisplayPairInvocation }
 };
 using "./../semantics/NameResolution.cod" { enclosing_callable, implicit_receiver_binding, named_member_call_head };
 using "./../semantics/OperandChecking.cod" scalar_rune;
@@ -2899,7 +2899,7 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
         };
         if (!state.live || plan.diagnostic != 0:UInt8) return
     };
-    case facts[at].function_value of {
+    case facts[at].callable of {
         FunctionValueInvocation { val callee <-, val argument <-, } -> {
             lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, callee);
             if (!state.live || plan.diagnostic != 0:UInt8) return;
@@ -2913,7 +2913,7 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
         };
         _ -> {}
     };
-    val direct <- case facts[at].function_value of {
+    val direct <- case facts[at].callable of {
         UnaryFunctionValue { val method <-, } -> method;
         _ -> (no_node()):InterfaceRow
     };
@@ -9959,12 +9959,15 @@ func copy_region_text(code:NativeCommands in C, plan:NativePlan in P, state:Lowe
 # evaluated slot. The low bit selects the builder control block.
 func builder_piece(facts:const OperandFacts in F, plan:NativePlan in P, piece:UInt64) -> UInt64
     where {const owner F, owner P} {
-    val index <- slot(piece);
+    return encoded_piece(plan, slot(piece), facts[piece].kind == source_builder_loan())
+}
+
+func encoded_piece(plan:NativePlan in P, index:UInt64, builder:bool) -> UInt64 where {owner P} {
     if (index >= no_node() / 2:UInt64) {
         plan.diagnostic <- native_command_capacity();
         return 0:UInt64
     };
-    return (index + 1:UInt64) * 2:UInt64 + (if (facts[piece].kind == source_builder_loan()) { 1:UInt64 } else { 0:UInt64 })
+    return (index + 1:UInt64) * 2:UInt64 + (if (builder) { 1:UInt64 } else { 0:UInt64 })
 }
 
 func lower_builder_creation(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -9987,11 +9990,125 @@ func lower_builder_creation(nodes:const ExprNodes in N, names:const NameBindings
     lower_builder_sites(nodes, names, links, interfaces, facts, sites, code, plan, state, at, left, right, owner_site, source_at)
 }
 
+# Prepare each target exactly once under the caller's current effects.
+# A prepared scalar word gets a lexical place. A selected place stays live.
+func prepare_display_piece(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64) -> UInt64
+    where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
+    if (facts[at].kind == scalar_u64() && facts[at].reception == independent_value()) {
+        lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, at);
+        if (!state.live || plan.diagnostic != 0:UInt8) return no_node();
+        val target <- new_slot(plan);
+        emit(code, plan, place_address(), target, slot(at));
+        return target
+    };
+    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, at);
+    if (!state.live || plan.diagnostic != 0:UInt8) return no_node();
+    if (facts[at].kind != source_builder_loan()) {
+        if (moving_array_owner(state, facts[at].owner)) { plan.diagnostic <- native_unsupported(); return no_node() };
+        retain_storage_address(facts, code, plan, state, facts[at].owner, slot(at))
+    };
+    return slot(at)
+}
+
+func invoke_display_piece(nodes:const ExprNodes in N, interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    method:InterfaceRow, at:UInt64, target:UInt64) -> void
+    where {const owner N, const owner EC, const owner F, owner C, owner P, owner R} {
+    # Text relays take a live address. Record members take the saved
+    # locator and its owner view. Reacquire each loan only at its use.
+    if (immutable_text_kind(facts[at].kind) ||
+        (facts[at].kind == scalar_u64() && facts[at].reception != independent_value() &&
+            !interfaces[method].storage_locator)) {
+        resolve_storage_address(facts, code, plan, state, facts[at].owner, target, 8:UInt64)
+    };
+    val view <- no_node();
+    if (interfaces[method].native_passes_owner != 0:UInt8) {
+        view <- new_slot(plan);
+        prepare_storage_owner_view(nodes, facts, code, plan, state, facts[at].owner, view)
+    };
+    val completion <- new_slot(plan);
+    emit(code, plan, pass_argument(), target, 0:UInt64);
+    if (view != no_node()) { emit(code, plan, pass_argument(), view, 0:UInt64) };
+    command(code, plan, invoke_function(), interfaces[method].native_function, completion, call_category(), call_site());
+    propagate_invocation_failure(code, plan, state, completion, no_node())
+}
+
+func lower_display_pair(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    at:UInt64, left:UInt64, right:UInt64, owner_site:UInt64, source_at:UInt64, recipe:InterfaceRow,
+    first:InterfaceRow, second:InterfaceRow) -> void
+    where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
+    if (recipe >= interfaces.size || first >= interfaces.size || second >= interfaces.size ||
+        left >= at || right >= at) { plan.diagnostic <- invalid_native_module(); return };
+    val a <- prepare_display_piece(nodes, names, links, interfaces, facts, sites, code, plan, state, left);
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    val b <- prepare_display_piece(nodes, names, links, interfaces, facts, sites, code, plan, state, right);
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    val output_symbol <- no_node();
+    # Both inline acquisitions belong to this use. The declaration
+    # offsets on the recipe are relative to another source unit.
+    case interfaces[recipe].payload of {
+        DisplayPair { val output <- output_symbol, } -> { (output_symbol <- output):void };
+        _ -> { plan.diagnostic <- invalid_native_module(); return }
+    };
+    ref writer = make PrivateWriter {
+        chain <- no_node(); scratch <- no_node(); target <- no_node(); actual <- no_node();
+        previous <- no_node(); previous_owner <- no_node()
+    };
+    open_writer(code, plan, state, writer, interfaces[recipe].defining_module, output_symbol, source_at);
+    val failed <- new_block(plan);
+    val release_failure <- new_block(plan);
+    val ready <- new_block(plan);
+    val outer <- state.exception_target;
+    val actor <- state.actor_target;
+    state.exception_target <- failed;
+    if (actor != no_node()) { (state.actor_target <- failed):void };
+    invoke_display_piece(nodes, interfaces, facts, code, plan, state, first, left, a);
+    invoke_display_piece(nodes, interfaces, facts, code, plan, state, second, right, b);
+    state.exception_target <- release_failure;
+    state.actor_target <- actor;
+    restore_writer(code, plan, writer);
+    val destination <- new_slot(plan);
+    prepare_owner_address(nodes, facts, code, plan, state, owner_site, destination);
+    # The second argument is the checked empty String. Its complete
+    # representation is just the zero length word.
+    val zero <- new_slot(plan);
+    val empty <- new_slot(plan);
+    emit(code, plan, word_constant(), zero, 0:UInt64);
+    emit(code, plan, place_address(), empty, zero);
+    val initial <- encoded_piece(plan, writer.scratch, true);
+    val suffix <- encoded_piece(plan, empty, false);
+    command(code, plan, create_builder(), slot(at), destination, initial, suffix);
+    guard_word(code, plan, state, slot(at), true, out_of_memory_identity(), source_at);
+    emit(code, plan, text_release(), writer.chain, 0:UInt64);
+    finish_block(code, plan, state, ready);
+    position(code, plan, state, failed);
+    restore_writer(code, plan, writer);
+    finish_block(code, plan, state, release_failure);
+    position(code, plan, state, release_failure);
+    emit(code, plan, text_release(), writer.chain, 0:UInt64);
+    divert_actor_completion(code, plan, state, called_actor_completion(), actor);
+    finish_block(code, plan, state, outer);
+    position(code, plan, state, ready);
+    (state.exception_target <- outer):void
+}
+
 func lower_builder_sites(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
     at:UInt64, left:UInt64, right:UInt64, owner_site:UInt64, source_at:UInt64) -> void
     where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
+    case facts[at].callable of {
+        DisplayPairInvocation { val recipe <-, val a <- left, val b <- right, } -> {
+            lower_display_pair(nodes, names, links, interfaces, facts, sites, code, plan, state,
+                at, left, right, owner_site, source_at, recipe, a, b);
+            return
+        };
+        _ -> {}
+    };
     val first <- 0:UInt64;
     val second <- 0:UInt64;
     if (left != no_node() || right != no_node()) {
@@ -10627,7 +10744,7 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
         emit(code, plan, word_constant(), slot(at), facts[at].value_bits);
         return
     };
-    case facts[at].function_value of {
+    case facts[at].callable of {
         SelectedFunctionValue { val definition <-, val method <-, } -> {
             command(code, plan, function_value_entry(), slot(at),
                 if (definition != no_node()) { plan.function_base + definition } else { (interfaces[method].native_function) },
@@ -13655,12 +13772,13 @@ func start_activation(code:NativeCommands in C, plan:NativePlan in P, state:Lowe
 
 # The checked collector wraps exactly one member call. Both exits restore
 # the previous target and owner. Only normal delivery freezes the bytes.
-func lower_text_collector(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    frame:const GenericFrame in F, call:const GenericMemberCall in M, argument:UInt64,
-    module:UInt64, output_symbol:UInt64, create_at:UInt64, freeze_at:UInt64) -> void
-    where {owner C, owner P, owner R, const owner F, const owner M} {
-    val view <- new_slot(plan);
-    emit(code, plan, receive_parameter(), view, argument);
+data PrivateWriter {
+    chain:UInt64, scratch:UInt64, target:UInt64, actual:UInt64, previous:UInt64, previous_owner:UInt64,
+}
+
+func open_writer(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    writer:PrivateWriter in W, module:UInt64, output_symbol:UInt64, create_at:UInt64) -> void
+    where {owner C, owner P, owner R, owner W} {
     val chain <- new_slot(plan);
     val owner <- new_slot(plan);
     val scratch <- new_slot(plan);
@@ -13676,6 +13794,31 @@ func lower_text_collector(code:NativeCommands in C, plan:NativePlan in P, state:
     emit(code, plan, load_target(), previous_owner, actual);
     emit(code, plan, store_target(), target, scratch);
     emit(code, plan, store_target(), actual, owner);
+    writer.chain <- chain;
+    writer.scratch <- scratch;
+    writer.target <- target;
+    writer.actual <- actual;
+    writer.previous <- previous;
+    (writer.previous_owner <- previous_owner):void
+}
+
+func restore_writer(code:NativeCommands in C, plan:NativePlan in P, writer:const PrivateWriter in W) -> void
+    where {owner C, owner P, const owner W} {
+    emit(code, plan, store_target(), writer.target, writer.previous);
+    emit(code, plan, store_target(), writer.actual, writer.previous_owner)
+}
+
+func lower_text_collector(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    frame:const GenericFrame in F, call:const GenericMemberCall in M, argument:UInt64,
+    module:UInt64, output_symbol:UInt64, create_at:UInt64, freeze_at:UInt64) -> void
+    where {owner C, owner P, owner R, const owner F, const owner M} {
+    val view <- new_slot(plan);
+    emit(code, plan, receive_parameter(), view, argument);
+    ref writer = make PrivateWriter {
+        chain <- no_node(); scratch <- no_node(); target <- no_node(); actual <- no_node();
+        previous <- no_node(); previous_owner <- no_node()
+    };
+    open_writer(code, plan, state, writer, module, output_symbol, create_at);
     val failed <- new_block(plan);
     val release <- new_block(plan);
     val outer <- state.exception_target;
@@ -13685,18 +13828,16 @@ func lower_text_collector(code:NativeCommands in C, plan:NativePlan in P, state:
     lower_generic_member(code, plan, state, frame, call, no_node());
     state.exception_target <- release;
     state.actor_target <- actor;
-    emit(code, plan, store_target(), target, previous);
-    emit(code, plan, store_target(), actual, previous_owner);
+    restore_writer(code, plan, writer);
     val destination <- descriptor_load(code, plan, view, 1:UInt64);
-    command(code, plan, text_allocate(), returned_word(), scratch, destination, 1:UInt64);
+    command(code, plan, text_allocate(), returned_word(), writer.scratch, destination, 1:UInt64);
     guard_word(code, plan, state, returned_word(), true, out_of_memory_identity(), freeze_at);
     finish_block(code, plan, state, release);
     position(code, plan, state, failed);
-    emit(code, plan, store_target(), target, previous);
-    emit(code, plan, store_target(), actual, previous_owner);
+    restore_writer(code, plan, writer);
     finish_block(code, plan, state, release);
     position(code, plan, state, release);
-    emit(code, plan, text_release(), chain, 0:UInt64);
+    emit(code, plan, text_release(), writer.chain, 0:UInt64);
     (state.exception_target <- outer):void
 }
 

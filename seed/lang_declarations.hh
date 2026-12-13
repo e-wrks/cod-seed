@@ -156,6 +156,25 @@ class ModuleBinder {
     return !method.input_parameters().empty() && method.input_parameters().back().variadic;
   }
 
+  // The string library declares a private piece writer with concrete
+  // loans and a bounded alternative. Bootstrap reads but never calls it.
+  static bool unary_loan_procedure(const CheckedMethod &method) {
+    const auto &form = *method.source;
+    if (form.kind != Form::Kind::procedure || !form.body || form.symbolic || form.named_receiver ||
+        form.c_linkage || !method.operation.empty() || !method.here.empty() ||
+        method.result.type != Type::void_type || method.parameters.size() != 1 ||
+        method.input_owners().size() != 1 || !method.input_owners().front().read_only ||
+        !method.slice_parameters.empty() || !method.throws_types.empty() || !method.throws_categories.empty())
+      return false;
+    const auto &input = method.input_parameters().front();
+    return argument_mode(input) == ArgumentMode::borrowed_ref && input.read_only && !input.variadic &&
+        !input.selects_caller_place() && input.owner == method.input_owners().front().name &&
+        !input.default_initializer && !input.automatic_conversion && !input.raw_target &&
+        (method.type_parameters.empty() ||
+         (method.type_parameters.size() == 1 && method.type_bounds.size() == 1 &&
+          method.type_bounds.front().second.kind == Type::abstract_type && binder(method, input.type) == 0));
+  }
+
   void check_variadic_family_member(std::span<const size_t> members, const CheckedMethod &addition,
                                     const Location &at) const {
     if (!variadic(addition)) return;
@@ -2966,6 +2985,8 @@ class ModuleBinder {
         if (!prepared.type_bounds.empty() || !definition.type_bounds.empty()) {
           if (prepared.fixed_generator() && definition.fixed_generator() &&
               prepared.input_parameters().size() != definition.input_parameters().size()) continue;
+          if (prepared.module == definition.module && prepared.type_bounds.empty() != definition.type_bounds.empty() &&
+              unary_loan_procedure(prepared) && unary_loan_procedure(definition)) continue;
           implementation_gap(form->at, "overload selection with bounded type parameters");
         }
         if (variadic(prepared) == variadic(definition) &&

@@ -4247,6 +4247,10 @@ class BodyExtraction {
       std::vector<size_t> candidates;
       for (const auto id : family.methods) {
         const auto &method = definition(id);
+        // A concrete loan alone cannot settle a family with a bounded
+        // alternative. Do not discard that alternative during filtering.
+        if (family.methods.size() > 1 && !method.type_bounds.empty() && method.here.empty())
+          implementation_gap(expr.at, "overload selection with bounded type parameters");
         if (std::ranges::any_of(method.input_parameters(), &Parameter::variadic)) continue;
         if (method.here.empty() && method.parameters.size() == prepared_arity.value_or(expr.children.size()))
           candidates.push_back(id);

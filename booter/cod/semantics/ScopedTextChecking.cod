@@ -1,4 +1,7 @@
-using "./OperandChecking.cod" { operand_text_intrinsic };
+using "./OperandChecking.cod" { operand_text_intrinsic, displays_pair };
+using "./../syntax/ParserStorage.cod" {
+    BinarySites, inspect_binary, BinarySyntax { ConcatBinary }, ArithmeticOperation { Addition }, ComparisonRelation { Equal }
+};
 using "containers/deque" { QueueStore, deque, push_back, pop_back };
 using "./../syntax/ParserStorage.cod" {
     AstRow, ExprNodes, no_node, published_syntax_id, CallableSites, inspect_callable,
@@ -178,10 +181,56 @@ func bind_local_text_use(views:const SuppliedViews in V, facts:const OperandFact
     }
 }
 
+func checked_concat(nodes:const ExprNodes in N, facts:const OperandFacts in F, site:UInt64, used:UInt64,
+    revision:UInt64, binary:BinarySites in B) -> bool where {const owner N, const owner F, owner B} {
+    return site < used && facts[site].kind == source_builder_loan() && facts[site].allocation_owner != no_node() &&
+        inspect_binary(nodes, revision, used, site, binary) == ConcatBinary
+}
+
+# Keep each binary on the stack until both inputs and the call itself
+# have completed. A renderer runs under its private writer only then.
+func record_text_input(nodes:const ExprNodes in N, links:const NameWork in L,
+    facts:const OperandFacts in F, sites:const CompletionSites in X, uses:TextUses in U,
+    input:UInt64, prefix:UInt64, used:UInt64, revision:UInt64) -> bool
+    where {const owner N, const owner L, const owner F, const owner X, owner U} {
+    ref binary = make BinarySites {
+        left_operand <- no_node(); right_operand <- no_node(); operator_at <- 0:UInt64; arithmetic <- Addition; relation <- Equal
+    };
+    if (!checked_concat(nodes, facts, input, used, revision, binary))
+        return record_simple_input(nodes, links, facts, sites, uses, input, prefix, used, revision);
+    ref later = make deque[UInt64]() in (here:QueueStore { noreuse as reuser });
+    val at <- input;
+    val complete <- false;
+    val marker <- no_node();
+    # Syntax sites and completion marks occupy disjoint ranges.
+    if (used > no_node() / 2:UInt64) return false;
+    while (at < used) {
+        if (sites[at].event == skipped_operand()) return true;
+        if (!complete && checked_concat(nodes, facts, at, used, revision, binary)) {
+            marker <- used + at;
+            push_back(later, marker);
+            push_back(later, binary.right_operand);
+            (at <- ungrouped(nodes, revision, used, binary.left_operand)):void
+        } else {
+            if (!complete && !record_simple_input(nodes, links, facts, sites, uses, at, prefix, used, revision))
+                return false;
+            if (!can_continue(sites, at)) return true;
+            case pop_back(later) of {
+                (null) -> { return true };
+                (ref next:UInt64 in here) -> {
+                    complete <- next >= used;
+                    (at <- if (complete) { next - used } else { ungrouped(nodes, revision, used, next) }):void
+                }
+            }
+        }
+    };
+    return false
+}
+
 # A direct scalar call used as a receiver or argument has its own
 # incoming needs. Only its normal exit leads to the next preparation.
 # This profile admits ordinary local calls with passive inputs here.
-func record_text_input(nodes:const ExprNodes in N, links:const NameWork in L,
+func record_simple_input(nodes:const ExprNodes in N, links:const NameWork in L,
     facts:const OperandFacts in F, sites:const CompletionSites in X, uses:TextUses in U,
     input:UInt64, prefix:UInt64, used:UInt64, revision:UInt64) -> bool
     where {const owner N, const owner L, const owner F, const owner X, owner U} {
@@ -241,7 +290,7 @@ func record_text_call_prefix(nodes:const ExprNodes in N, links:const NameWork in
     };
     if (argument != call.arguments ||
         (facts[at].call_definition == no_node() && facts[at].text_method == no_node() &&
-         !caller_text_result(facts, at) && operand_text_intrinsic(facts, at) == 0:UInt64) ||
+         !caller_text_result(facts, at) && !displays_pair(facts, at) && operand_text_intrinsic(facts, at) == 0:UInt64) ||
         !invocation_reached(nodes, sites, at, used, revision)) return false;
     uses[at].installation_prefix <- prefix;
     return true
@@ -328,7 +377,12 @@ func record_text_statement(nodes:const ExprNodes in N, names:const NameBindings 
     if (inspect_local_binding(nodes, revision, used, expression, local) &&
         local.mode == ReferenceLocal && local.declaration_const) {
         val value <- ungrouped(nodes, revision, used, local.initializer);
-        return value < used && caller_text_result(facts, value) &&
+        ref binary = make BinarySites {
+            left_operand <- no_node(); right_operand <- no_node(); operator_at <- 0:UInt64; arithmetic <- Addition; relation <- Equal
+        };
+        if (checked_concat(nodes, facts, value, used, revision, binary))
+            return record_text_input(nodes, links, facts, sites, uses, value, prefix, used, revision);
+        return value < used && (caller_text_result(facts, value) || displays_pair(facts, value)) &&
             record_text_installation_uses(nodes, links, facts, sites, uses, value, prefix, used, revision)
     };
     ref transfer = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- no_node() };
