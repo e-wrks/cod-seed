@@ -150,6 +150,19 @@ Run `CheckLabelHints.cod` with `--check-declarations` and `--run`. It needs no s
 
 Run [CheckOptionalCall.cod](CheckOptionalCall.cod) the same way. It prints `1` at each width. A child that consumes `(` and then fails returns `Failed` at byte 1. Under `attempt`, the same child returns `Absent` at byte zero and leaves its farther error out of the hints. A successful empty child returns `Present`. The rollback grows the run region before writing through the retained run, then discards the tentative publication and registration while retaining the earlier diagnostic. A separate label writes to the original cell after its root is rebound and its backing moves. With the shared movement observer, expect two `result region moved` lines before each `1`.
 
+Run [CheckLinePast.cod](CheckLinePast.cod) with `--check-declarations` and
+`--run` without the archive. Expect five lines of `41`. The cost grammar
+and the [counted payload](../transfer-manifest/InlineFrame.cod) use
+`try_line_past(source, lines, offset, past)` to find the byte offset of
+LF or EOF. For `a\n\n界\n`, bytes 3 through 6 share the boundary at 6.
+The empty final line has boundary 7. Both an empty indexed source and
+an initial LF have a valid boundary at zero.
+
+A missing row or gap leaves `past` unchanged. The cost grammar then uses
+the ordinary expression parser and checks its delimiter directly.
+Recovery requires a covering row. On a miss it leaves the cursor and
+registered diagnostics unchanged and reports `EmptyFailure`.
+
 Run `CheckLineTrivia.cod` the same way. It prints `1` at each width. It checks a partial comment prefix at a supplied limit, a complete comment ending at the limit or LF, disabled comments and invalid bounds. A predicate departure preserves the cursor and live decimal hint. Advancing trivia discards the hint. At the same offset, `session.move_cursor` and `session.finish_error` preserve it while `session.restore_choice_entry` clears it. [Trivia state witness](CheckLineTrivia.cod)
 
 Run `CheckRegionalText.cod` the same way. It prints `1` for each of two region widths after checking empty text and text with an interior NUL. After both snapshots, `builder.append("界1234")` takes the buffer to ten bytes. A second binding selects the same builder for `builder.append(mirror)`. Each half of the resulting twenty bytes must still match the original ten. The test grows the result region before reading all three snapshots. [Regional text witness](CheckRegionalText.cod) · [Force buffer movement](../../level-2/knowhow/README.md#observing-writer-growth-and-refusal)
