@@ -793,6 +793,23 @@ class ModuleBinder {
     }
   }
 
+  // Registration has already tied a borrowed slot to the receiver
+  // and the readonly key to a different owner. Admit the two access
+  // variants only for the same receiver application, key and value.
+  static bool slot_pair(const CheckedMethod &a, const CheckedMethod &b) {
+    const auto slot = [](const CheckedMethod &method) {
+      const auto inputs = method.input_parameters();
+      return method.parameters.size() == 2 && method.result.nullable() &&
+          argument_mode(inputs[1]) == ArgumentMode::borrowed_ref && inputs[1].read_only &&
+          method.result.read_only == inputs[0].read_only && method.result.owner == inputs[0].owner &&
+          std::ranges::all_of(method.input_owners(), [](const auto &owner) { return owner.read_only; });
+    };
+    return slot(a) && slot(b) && a.result.read_only != b.result.read_only &&
+        rigid_type(a, a.parameters[0]) == rigid_type(b, b.parameters[0]) &&
+        rigid_type(a, a.parameters[1]) == rigid_type(b, b.parameters[1]) &&
+        rigid_type(a, *a.result.type) == rigid_type(b, *b.result.type);
+  }
+
   void register_named_receiver(CheckedMethod method, size_t first_local_abstract) {
     const auto &source = *method.source;
     if (!method.result.type || method.parameters.empty())
@@ -819,10 +836,17 @@ class ModuleBinder {
               return owner.name == input.owner && owner.read_only;
             });
       };
+      // A table lends its own slot. A scalar selector has no owner
+      // of its own, while a borrowed key still requires a second role.
+      const bool slot = product && !procedure && takes_item && method.result.nullable() &&
+                        method.result.owner == self.owner && method.result.read_only == self.read_only;
+      const bool scalar_key = slot && !text_key && receiver.parameters.size() == 1 &&
+                              method.parameters[item_index] == Type::uint64 &&
+                              argument_mode(source.parameters[item_index]) == ArgumentMode::value;
       const bool writable = !self.read_only && argument_mode(self) == ArgumentMode::borrowed_ref &&
                             (product || (takes_item && method.result.type == Type::boolean));
       if (method.parameters.size() > item_index + 1 || !self.fixed_binding || (!writable && !readonly_loan(self)) ||
-          source.owner_parameters.size() != (takes_item ? 2u : 1u) || !method.type_bounds.empty() ||
+          source.owner_parameters.size() != (takes_item && !scalar_key ? 2u : 1u) || !method.type_bounds.empty() ||
           receiver.parameters.size() != method.type_parameters.size() + fixed ||
           (text_key && (procedure || !takes_item || receiver.parameters.size() > 2)))
         implementation_gap(source.at, "generic method needs a fixed receiver loan and independent owner roles");
@@ -836,12 +860,16 @@ class ModuleBinder {
         implementation_gap(source.at, "product procedure needs a writable receiver, a count and a void result");
       if (takes_item) {
         const auto &item = source.parameters[item_index];
-        const bool supported_result = (writable && !text_key && method.result.type == Type::void_type) ||
-                                      (!procedure && method.result.type == Type::boolean);
-        if (!readonly_loan(item) || item.owner == self.owner || item.variadic || item.default_initializer ||
-            receiver.parameters.empty() || method.parameters[item_index] != receiver.parameters.front() ||
-            !supported_result || method.result.borrowed())
-          implementation_gap(item.at, "generic method needs a readonly element and a supported independent result");
+        const bool independent = !method.result.borrowed() &&
+            ((writable && !text_key && method.result.type == Type::void_type) ||
+             (!procedure && method.result.type == Type::boolean));
+        const bool borrowed_key = readonly_loan(item) && item.owner != self.owner && !receiver.parameters.empty() &&
+                                  method.parameters[item_index] == receiver.parameters.front();
+        const bool borrowed_slot = slot && receiver.parameters.size() == (scalar_key ? 1u : 2u) &&
+                                   method.result.type == receiver.parameters.back();
+        if (item.variadic || item.default_initializer || (!scalar_key && !borrowed_key) ||
+            (!independent && !borrowed_slot))
+          implementation_gap(item.at, "generic method needs a supported element and result contract");
       } else if (writable && !procedure && (!method.result.nullable() || method.result.owner != self.owner ||
                                             receiver.parameters.empty() || method.result.type != receiver.parameters.front())) {
         implementation_gap(source.at, "niladic writable method needs an element pointer in the receiver owner");
@@ -904,8 +932,9 @@ class ModuleBinder {
       for (const auto id : existing.methods) {
         const auto &other = program_.methods.at(id);
         if (builder && other.parameters == method.parameters) fail(source.at, "duplicate builder member signature");
-        if (product && (declared_mode_domain(method, 0) & declared_mode_domain(other, 0)))
-          implementation_gap(source.at, "product overloads require disjoint first element modes");
+        if (product && (declared_mode_domain(method, 0) & declared_mode_domain(other, 0)) &&
+            !slot_pair(method, other))
+          implementation_gap(source.at, "product overloads need disjoint element modes or paired slot access");
         if (other.source->exporting != source.exporting)
           implementation_gap(source.at, "mixed visibility in a member family");
       }

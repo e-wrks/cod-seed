@@ -4374,6 +4374,15 @@ class BodyExtraction {
         return !matches_fixed_inputs(declarations.declarations_, candidate.signature, types, true, &expr, &numerals);
       });
       if (applicable.empty()) no_match();
+      // Only the access pair admitted on the named product can have
+      // both variants here. Choose before the result is consumed.
+      if (prepared_first && !actual.read_only && applicable.size() == 2 &&
+          applicable.front().signature.source->named_receiver && applicable.back().signature.source->named_receiver &&
+          applicable.front().signature.result.nullable() && applicable.back().signature.result.nullable() &&
+          applicable.front().signature.result.read_only != applicable.back().signature.result.read_only)
+        std::erase_if(applicable, [](const auto &candidate) {
+          return candidate.signature.input_parameters().front().read_only;
+        });
       if (applicable.size() != 1) implementation_gap(expr.at, "overlapping nominal receiver overloads");
       auto &selected = applicable.front();
       for (const auto &[i, numeral] : numerals)
