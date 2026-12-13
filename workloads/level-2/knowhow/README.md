@@ -331,13 +331,16 @@ in independent modules.
 
 ## Readonly procedures and the current writer
 
-The [rendering rules](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/String.md#building-and-rendering) give display and diagnostic output separate nominal requirements. The modules under `rendering/` exercise the member declarations before the bundled API migration. Their methods call the installed free renderers. Each constrained helper invokes one readonly method and returns void.
+The [rendering rules](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/String.md#building-and-rendering) give display and diagnostic output separate nominal requirements. The modules under `rendering/` use the bundled String and UInt64 views for direct calls. The collectors select the builtin implementations through their respective constraints. A caller can select just `str` and `repr` for those collections.
 
 Use `--check-declarations` and `--run` with both `--ptr-bits 32` and `--ptr-bits 64`.
 
 | Entry | Observation |
 | --- | --- |
 | [Writers](rendering/Writers.cod) | The renamed builder accepts both pieces through `writeUtf8`. Nested `emit` calls write 界 to the inner builder, restore the outer writer and leave it with the eight bytes of `ab界界`. Expect 41. |
+| [CollectText](rendering/CollectText.cod) | With only the two collectors selected from string, compare both renderings of 7, the three raw bytes of `a\0b`, its escaped representation and the quoted form of a quote followed by LF. Expect 41. |
+| [CollectPosition](rendering/CollectPosition.cod) | A renamed SourcePosition displays as `<unknown>` only at (0,0). Its diagnostic always includes both fields. Expect 41 three times. |
+| [ReportPath](rendering/ReportPath.cod) | Compare each full report, then read the caught exception's byte offset. Expect 3 for the separator after 图, 1 for the embedded NUL and 0 for the empty component. |
 | Kinds | The concrete procedure prints 7. A function calls the effect-free implementation under the same procedure ceiling and returns 41. |
 | Compare | The direct calls then the constrained calls each write decimal bytes 34, 10, 34, 92, 34, 92, 110, 34, 55. Each group contains the quote and LF, their quoted representation, then 7 without a newline. |
 | Warm | Outer and inner writers receive 3 and 2 bytes. Both last bytes are 55. The inner call through Relay inherits the current writer. |
@@ -373,7 +376,7 @@ Each compiler width runs the self-append twice, once per region width. Each tria
 
 [Copy](rendering/Copy.cod) isolates the nongeneric storage and writer operations used by the collectors. [CheckCopy](rendering/CheckCopy.cod) should print 41. Its first two results share the outer lexical lifetime. The third copy uses the inner full scope. The explicit `emit(inner)` sends the copy to the restored outer writer, giving hex `61 61 00 62 62` including the embedded zero.
 
-[CopyFailure](rendering/CopyFailure.cod) uses a [Linux link observer](rendering/observe_copy.c) to refuse the write or freeze of the second copy. Run from the checkout root with a scratch directory in `stage`.
+[CopyFailure](rendering/CopyFailure.cod) and [ReportFailure](rendering/ReportFailure.cod) use a [Linux link observer](rendering/observe_copy.c) to refuse scratch creation, writing or freezing during the second collection. ReportFailure collects a caught path exception after a successful numeric collection. Run from the checkout root with a scratch directory in `stage`.
 
 ```sh
 export PCL_WORKLOAD_CLANG="$PWD/.deps/llvm/bin/clang"
@@ -386,10 +389,13 @@ exec "$PCL_WORKLOAD_CLANG" -Wl,--wrap=free,--wrap=cod_lang_builder_append_text \
 SH
 chmod +x "$stage/link-copy"
 for width in 32 64; do
-    client=workloads/level-2/knowhow/rendering/CopyFailure.cod
-    CC="$stage/link-copy" build/checked/bin/cod-booter --ptr-bits "$width" --run "$client"
-    CC="$stage/link-copy" REFUSE_WRITE=1 build/checked/bin/cod-booter --ptr-bits "$width" --run "$client"
+    for name in CopyFailure ReportFailure; do
+        client=workloads/level-2/knowhow/rendering/$name.cod
+        CC="$stage/link-copy" build/checked/bin/cod-booter --ptr-bits "$width" --run "$client"
+        CC="$stage/link-copy" REFUSE_WRITE=1 build/checked/bin/cod-booter --ptr-bits "$width" --run "$client"
+        CC="$stage/link-copy" REFUSE_CREATE=1 build/checked/bin/cod-booter --ptr-bits "$width" --run "$client"
+    done
 done
 ```
 
-Expect `refused freeze` or `refused write`, one `released scratch` and 41. The second result stays unpublished. The catch and finally write `cf` to the outer writer and the first result remains readable.
+Expect `refused freeze` or `refused write`, one `released scratch` and 41. For `refused creation` expect 41 with no scratch to release. The second result stays unpublished. The catch and finally write `cf` to the outer writer and the first result remains readable.
