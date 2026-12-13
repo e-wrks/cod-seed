@@ -24,3 +24,17 @@ transaction even with Inventory in scope. The selected free count gives 97.
 
 These check the concrete receivers. Calling through an abstract map
 requirement needs a separate test.
+
+## Applied requirement
+
+[Counts](Counts.cod) declares a procedure on an abstract table. It has a
+readonly receiver, two type parameters and an independent UInt64 result.
+The table exposes no free `len`. [Orders](Orders.cod) reverses its own
+parameters when it names that parent. It supplies no count body.
+
+Check and run [CheckOrders](CheckOrders.cod) with both booter widths.
+Expect 41 twice. The helper requires a table from String to UInt64 and
+does not call the method. Changing the actual to `Orders[String,UInt64]`
+must fail at admission. Changing just the return in the driver to
+`return pending.len()` demands the missing implementation. Selecting
+`len` alone from Counts must also fail.

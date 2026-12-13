@@ -790,23 +790,33 @@ class ModuleBinder {
     }
   }
 
-  void register_named_receiver(CheckedMethod method) {
+  void register_named_receiver(CheckedMethod method, size_t first_local_abstract) {
     const auto &source = *method.source;
     if (!method.result.type || method.parameters.empty())
       implementation_gap(source.at, "named receiver method without a receiver or result");
     const auto &receiver = method.parameters.front();
     const bool product = receiver.kind == Type::product_application;
-    if (product) {
+    const bool abstract = receiver.kind == Type::abstract_application;
+    if (product || abstract) {
       const auto &self = source.parameters.front();
-      if (program_.product_templates.at(receiver.identity).module != module_ ||
-          source.kind != Form::Kind::function || !self.read_only || !self.fixed_binding ||
+      if (method.parameters.size() != 1 || !self.read_only || !self.fixed_binding ||
           argument_mode(self) != ArgumentMode::borrowed_ref || source.owner_parameters.size() != 1 ||
           source.owner_parameters.front().name != self.owner || !source.owner_parameters.front().read_only ||
           !method.type_bounds.empty() || receiver.parameters.size() != method.type_parameters.size())
-        implementation_gap(source.at, "product method outside a local readonly query");
+        implementation_gap(source.at, "generic receiver outside a readonly query");
       for (size_t i = 0; i < receiver.parameters.size(); ++i)
         if (binder(method, receiver.parameters[i]) != i)
-          implementation_gap(self.at, "product method needs the type parameters in declaration order");
+          implementation_gap(self.at, "receiver needs the type parameters in declaration order");
+      if (abstract) {
+        // The abstract operation constrains implementations. It has no
+        // executable entry and introduces no ordinary callable binding.
+        if (source.body || !source.exporting || receiver.identity < first_local_abstract ||
+            method.result.type != Type::uint64 || method.result.borrowed())
+          implementation_gap(source.at, "generic receiver outside a local count requirement");
+        return;
+      }
+      if (program_.product_templates.at(receiver.identity).module != module_ || source.kind != Form::Kind::function)
+        implementation_gap(source.at, "product method outside a locally defined function");
     } else if (!method.type_parameters.empty())
       implementation_gap(source.at, "named receiver method outside a closed signature");
     const bool builder = program_.builder_type(receiver);
@@ -2920,7 +2930,7 @@ class ModuleBinder {
       }
       check_aggregate_owner_roles(prepared, prepared.parameters);
       if (form->named_receiver) {
-        register_named_receiver(std::move(prepared));
+        register_named_receiver(std::move(prepared), first_local_abstract);
         continue;
       }
       const auto nominal = module_names().types.find(form->name);
