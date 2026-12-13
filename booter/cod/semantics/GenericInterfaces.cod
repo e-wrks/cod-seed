@@ -89,7 +89,7 @@ using "./NativeDeclarations.cod" { NativeDeclarationResult, SuppliedViews, Suppl
 using "./../syntax/ParserStorage.cod" labelled_yield_formal;
 using "./NameResolution.cod" source_call_scalar;
 using "./../graph/ModuleExportStorage.cod" {
-    InterfaceRow, find_interface, enum_type,
+    InterfaceRow, find_interface, enum_type, interface_pointer_mode, begins_generic_body,
     knowhow_interface, knowhow_operation_interface, knowhow_implementation_interface,
     ModuleInterfaces, write_payload_row, recipe_entry, generic_product_interface, generic_array_interface, generic_abstract_interface, generic_sum_interface,
     generic_callable_interface, receiver_call_interface, ordinary_here_interface, closed_member_term_interface, published_region_root,
@@ -4091,24 +4091,111 @@ func first_element_modes(rows:const ModuleInterfaces in I, header:InterfaceRow) 
     return 0:UInt8
 }
 
-# Keep one name link on the product. The two vector growth procedures
-# differ on the first element mode and use the ordinary method chain.
+# A paired lookup lends V from the receiver's owner. Product receiver
+# publication has already matched the ordered parameters of the defining
+# family, either [K,V] or [String,V]. Compare the key and result against
+# those actual terms, regardless of the names of the two owner roles.
+func lookup_term(rows:const ModuleInterfaces in I, declared:UInt64, actual:UInt64) -> bool where {const owner I} {
+    return case rows[declared:InterfaceRow].payload of {
+        RecipeTypeParameter { val binder <-, val mode <-, } -> mode == 0:UInt8 &&
+            case rows[actual:InterfaceRow].payload of {
+                RecipeTypeParameter { val target <- binder, val access <- mode, } -> target == binder && access == mode;
+                _ -> false
+            };
+        RecipeBuiltin { val kind <-, val mode <-, } -> kind == builtin_string() && mode == 0:UInt8 &&
+            case rows[actual:InterfaceRow].payload of {
+                RecipeBuiltin { val target <- kind, val access <- mode, } -> target == kind && access == mode;
+                _ -> false
+            };
+        _ -> false
+    }
+}
+
+func lookup_signature(rows:const ModuleInterfaces in I, header:InterfaceRow, arity:UInt64, readonly:bool)
+    -> bool where {const owner I} {
+    if (arity != 1:UInt64 && arity != 2:UInt64) return false;
+    val first <- header:UInt64 + 1:UInt64;
+    val past <- first + rows[header].entry_count;
+    val result <- no_node();
+    val receiver <- first;
+    val owners <- 0:UInt64;
+    while (receiver < past && !(case rows[receiver:InterfaceRow].payload of { RecipeFormal -> true; _ -> false })) {
+        case rows[receiver:InterfaceRow].payload of {
+            RecipeOwner { val access <- readonly, } -> {
+                if (!access) return false;
+                (owners <- owners + 1:UInt64):void
+            };
+            RecipeParameter { val modes <-, val default_terms <-, val bits_required <-, val formal_pack <-, } -> {
+                if (modes != 0:UInt8 || default_terms != 0:UInt64 || bits_required || formal_pack) return false
+            };
+            RecipeResult { val mode <-, val access <- readonly, } -> {
+                if (mode != PointerRecipe || access != readonly || result != no_node()) return false;
+                result <- receiver;
+                (receiver <- receiver + 1:UInt64):void
+            };
+            _ -> { return false }
+        };
+        (receiver <- receiver + 1:UInt64):void
+    };
+    # Receiver and two terms followed by one independent explicit key.
+    if (owners != 2:UInt64 || result == no_node() || receiver >= past || past - receiver < 6:UInt64 ||
+        (past - receiver > 6:UInt64 && !begins_generic_body(rows, receiver + 6:UInt64))) return false;
+    val key <- receiver + 4:UInt64;
+    val role <- signature_role(rows, receiver);
+    val other <- signature_role(rows, key);
+    if (role == other || signature_role(rows, result) != role ||
+        owner_access(rows, first, receiver, role) != 1:UInt8 || owner_access(rows, first, receiver, other) != 1:UInt8)
+        return false;
+    return (case rows[receiver:InterfaceRow].payload of {
+            RecipeFormal { val mode <-, val access <- readonly, val fixed <-, val raw_target <-, } ->
+                mode == ReferenceFormal && fixed && access == readonly && !raw_target;
+            _ -> false
+        }) && (case rows[(receiver + 1:UInt64):InterfaceRow].payload of {
+            RecipeApplication { val arguments <-, val mode <-, } -> arguments == 2:UInt64 && mode == 0:UInt8;
+            _ -> false
+        }) && (case rows[key:InterfaceRow].payload of {
+            RecipeFormal { val mode <-, val access <- readonly, val fixed <-, val raw_target <-, } ->
+                mode == ReferenceFormal && access && !fixed && !raw_target;
+            _ -> false
+        }) && lookup_term(rows, receiver + 2:UInt64, key + 1:UInt64) &&
+        lookup_term(rows, receiver + 3:UInt64, result + 1:UInt64)
+}
+
+# Keep one name link on the product. Disjoint vector modes and map
+# slot access pairs are independent cases of a two-method family.
 func link_product_modes(rows:ModuleInterfaces in I, head:InterfaceRow, sibling:InterfaceRow) -> bool
     where {owner I} {
-    # Admit exactly one val and one ref domain, in either source order.
-    val left <- first_element_modes(rows, head);
-    val right <- first_element_modes(rows, sibling);
-    if (!((left == 1:UInt8 && right == 2:UInt8) || (left == 2:UInt8 && right == 1:UInt8))) return false;
+    val lookup <- false;
     val arity <- case rows[sibling].payload of {
-        GenericCallable { val parameters <-, val function_form <-, } | !function_form -> parameters;
+        GenericCallable { val parameters <-, val function_form <-, val next_method <-, } | next_method == no_node() -> {
+            lookup <- function_form;
+            parameters
+        };
         _ -> 0:UInt64
+    };
+    if (arity == 0:UInt64) return false;
+    val readonly <- false;
+    if (lookup) {
+        readonly <- lookup_signature(rows, head, arity, true);
+        if ((!readonly && !lookup_signature(rows, head, arity, false)) ||
+            !lookup_signature(rows, sibling, arity, !readonly)) return false
+    } else {
+        val left <- first_element_modes(rows, head);
+        val right <- first_element_modes(rows, sibling);
+        if (!((left == 1:UInt8 && right == 2:UInt8) || (left == 2:UInt8 && right == 1:UInt8))) return false
     };
     return case rows[head].payload of {
         GenericCallable {
             val parameters <-, val constructor_of <-, val function_form <-, val field_initialization <-,
             val method_exit <-, val source_bytes <-, val calls_member <-, val dependency_sites <-,
             val next_method <-, val first_promise <-,
-        } | !function_form && parameters == arity && arity != 0:UInt64 && next_method == no_node() -> {
+        } | function_form == lookup && parameters == arity && next_method == no_node() -> {
+            if (lookup) {
+                rows[head].native_reception <- interface_pointer_mode();
+                rows[sibling].native_reception <- interface_pointer_mode();
+                rows[head].target_readonly <- if (readonly) { 1:UInt8 } else { 0:UInt8 };
+                (rows[sibling].target_readonly <- 1:UInt8 - rows[head].target_readonly):void
+            };
             rows[head].payload <- make GenericCallable {
                 parameters <- parameters; constructor_of <- constructor_of; function_form <- function_form;
                 field_initialization <- field_initialization; method_exit <- method_exit; source_bytes <- source_bytes;
@@ -4250,7 +4337,11 @@ func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes 
         return true
     };
     if (constructor_of == no_node()) {
-        method_exit <- append_method_exit(nodes, names, interfaces, writer, callable.body);
+        # A product function needs an executable body even when its
+        # only return is null. The body checker verifies the written role.
+        if (names[site].kind != named_member_binding() || !callable.function_form) {
+            (method_exit <- append_method_exit(nodes, names, interfaces, writer, callable.body)):void
+        };
         if (method_exit == UnprovedMethodBody) {
             ref result = make UInt64 { no_node() };
             val collector <- !callable.function_form && count == 1:UInt64 &&

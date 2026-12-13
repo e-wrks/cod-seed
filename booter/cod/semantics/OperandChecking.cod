@@ -4112,14 +4112,19 @@ func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, sele
     facts[at].reservation <- facts[initializer].reservation;
     set_byte_place(facts, at, has_byte_place(facts, initializer));
     set_region_scalar_bytes(facts, at, region_scalar_bytes(facts, initializer));
-    if (placed_scalar_loan_bytes(facts, initializer) != 0:UInt64) { mark_storage_locator_operand(facts, at) };
+    # A typed regional pointer keeps the same locator representation
+    # when it starts empty and later receives a live slot.
+    val regional_word <- pointer && kind == scalar_u64() && !local.declaration_const &&
+        required_owner < used && region_placement_access(nodes, required_owner) != NotRegionHolder;
+    if (placed_scalar_loan_bytes(facts, initializer) != 0:UInt64 ||
+        (regional_word && facts[initializer].kind == null_literal())) { mark_storage_locator_operand(facts, at) };
     if (immutable_text_kind(kind) && !local.declaration_const && region_placement_access(nodes, owner_site) != NotRegionHolder) {
         set_operand_text_nul(facts, at, 0:UInt64)
     } else {
         set_operand_text_nul(facts, at, operand_text_nul(facts, initializer))
     };
     if (pointer) {
-        facts[at].target_presence <- facts[initializer].target_presence;
+        facts[at].target_presence <- if (regional_word) { unknown_target() } else { (facts[initializer].target_presence) };
         val selection <- facts[initializer].selection;
         (facts[at].selection <- if (selection == no_node()) { at } else { selection }):void;
     } else { if (local.declaration_const && scalar_kind(kind) && facts[initializer].reception == borrowed_ref()) {
@@ -5772,6 +5777,8 @@ func check_local_rebind(nodes:const ExprNodes in N, names:const NameBindings in 
     };
     val mode <- facts[destination].reception;
     val pointer <- mode == nullable_ptr();
+    val regional_word <- pointer && !record_formal && placed_word_loan(facts, declaration) &&
+        facts[declaration].owner < used && region_placement_access(nodes, facts[declaration].owner) != NotRegionHolder;
     if (!borrowed_reception(mode) || facts[destination].reservation != no_node())
         return expected_writable_place();
     if (record_formal) {
@@ -5783,11 +5790,11 @@ func check_local_rebind(nodes:const ExprNodes in N, names:const NameBindings in 
         if (!inspect_returning(nodes, revision, used, test, pattern) || pattern.declaration_const)
             return expected_writable_place()
     } else {
-        val aggregate_pointer <- pointer &&
+        val pointer_binding <- regional_word || pointer &&
             (facts[destination].kind == source_sum_target() || facts[destination].kind == source_product_loan() ||
              facts[destination].kind == generic_member_loan());
-        val required_mode <- if (aggregate_pointer) { PointerLocal:LocalMode } else { ReferenceLocal:LocalMode };
-        if (!case_record && ((pointer && !aggregate_pointer) || facts[destination].kind == product_kind() ||
+        val required_mode <- if (pointer_binding) { PointerLocal:LocalMode } else { ReferenceLocal:LocalMode };
+        if (!case_record && ((pointer && !pointer_binding) || facts[destination].kind == product_kind() ||
             !inspect_local_binding(nodes, revision, used, declaration, local) ||
             local.mode != required_mode || local.declaration_const)) return expected_writable_place()
     } };
@@ -5798,6 +5805,7 @@ func check_local_rebind(nodes:const ExprNodes in N, names:const NameBindings in 
     if (case_place_requires_read(facts, input)) return unproved_case_place_lifetime();
     val null_input <- pointer && facts[input].kind == null_literal();
     if (!null_input) {
+        if (regional_word && !placed_word_loan(facts, input)) return unproved_operand();
         val supplied <- facts[input].reception;
         if (binds_local_storage(nodes, input) || facts[input].reservation != no_node() ||
             (supplied != borrowed_ref() && supplied != local_place() && !(pointer && supplied == nullable_ptr())) ||
@@ -5815,6 +5823,7 @@ func check_local_rebind(nodes:const ExprNodes in N, names:const NameBindings in 
     facts[at].identity_module <- facts[destination].identity_module;
     set_byte_place(facts, at, has_byte_place(facts, destination));
     set_region_scalar_bytes(facts, at, region_scalar_bytes(facts, destination));
+    if (regional_word) { mark_storage_locator_operand(facts, at) };
     if (pointer) { (facts[at].target_presence <- facts[input].target_presence):void };
     (facts[at].target_readonly <- facts[destination].target_readonly):void;
     return 0:UInt8
@@ -24199,6 +24208,8 @@ func select_generic_mode_method(interfaces:const ModuleInterfaces in I, publishe
         return select_reexported_mode_method(interfaces, published, head, members, anchor, actual,
             supplier_offers, target_readonly, arguments_at)
     };
+    val slot_pair <- interfaces[head:InterfaceRow].interface_kind == generic_callable_interface() &&
+        interfaces[head:InterfaceRow].native_reception == nullable_ptr();
     val module <- interfaces[head:InterfaceRow].defining_module;
     val candidate <- head;
     val next <- no_node();
@@ -24225,15 +24236,21 @@ func select_generic_mode_method(interfaces:const ModuleInterfaces in I, publishe
             parameters, members, anchor, actual);
         if (begin == unrepresented_promise_term()) return unrepresented_promise_term();
         if (begin != no_node()) {
-            if (supplier_offers != no_node()) {
+            if (slot_pair) {
+                if (supplier_offers != no_node() || interfaces[candidate:InterfaceRow].native_reception != nullable_ptr())
+                    return unrepresented_promise_term();
+                (access <- if (interfaces[candidate:InterfaceRow].target_readonly != 0:UInt8) {
+                    1:UInt8
+                } else { if (target_readonly) { 0:UInt8 } else { 2:UInt8 } }):void
+            } else { if (supplier_offers != no_node()) {
                 (access <- supplied_receiver_access(interfaces, candidate, candidate + 1:UInt64 + entries,
                     supplier_offers, target_readonly, signature_end)):void;
                 if (access == 3:UInt8) return unrepresented_promise_term()
-            };
+            } };
             if (access != 0:UInt8) {
                 if (winner != no_node()) {
                     if (access == selected_access) return unrepresented_promise_term();
-                    if (!(if (access > selected_access) {
+                    if (!slot_pair && !(if (access > selected_access) {
                         same_supplied_receiver(interfaces, candidate, winner, signature_end, selected_end)
                     } else {
                         same_supplied_receiver(interfaces, winner, candidate, selected_end, signature_end)
@@ -27810,6 +27827,9 @@ func stage_selected_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64
     next:UInt64 in R, used:UInt64 in R, capacity:UInt64 in R, site:UInt64, imported:bool,
     suppliers:UInt64, supplier_offers:UInt64, receiver_readonly:bool, carries_keys:bool, requirement:InterfaceRow) -> bool
     where {const owner I, const owner M, const owner A, const owner Q, owner P, owner R} {
+    # Forwarded lookups still need the receiver access at the written use.
+    if (rows[header].interface_kind == generic_callable_interface() &&
+        rows[header].native_reception == nullable_ptr()) return false;
     val product <- actual.identity;
     val array <- if (actual.category == ConcreteArrayType) { actual.identity } else { no_node() };
     ref anchor = make GenericActualMember {
