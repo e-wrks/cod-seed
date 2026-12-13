@@ -126,3 +126,12 @@ The staged containers entry selects the four Rune producers as
 one `zip` family. Test the same prefix through `using "containers" zip;`
 and the three-way case with a middle empty array. Even if testing
 the third cursor would fail, the middle cursor ends the group.
+
+## Selecting yielded values
+
+Run `RunReceiving.cod` against the staged containers aggregate. Expect
+41. The first loop receives two of three offers in reverse order. The
+second binds the first offer twice and the second once. The producer
+still prepares the entire group once, including any omitted value.
+The receiving names must be distinct. See [CoD Iteration, Generator and
+loop body](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Iteration.md#generator-and-loop-body).
