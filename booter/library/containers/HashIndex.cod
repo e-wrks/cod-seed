@@ -1,7 +1,8 @@
-"""Store String keys in insertion order with a reusable bucket index."""
+"""Store immutable key spellings in insertion order with a reusable bucket index."""
 default {}
 
-using "./interfaces" String;
+using "./interfaces" { String, Hashable };
+using "cod/operators" (==);
 using "std:text-storage" { utf8_size, utf8_byte };
 using "cod/lang" Reuse;
 using "./Backing.cod" VectorCells;
@@ -76,8 +77,7 @@ proc claim_counted(manager:SizeClassReuse in O, count:UInt64) -> raw ptr VectorC
     }
 }
 
-func hash_key(key:const String in S) -> UInt64 where {const owner S} { return key.hash() }
-
+# The builtin String comparison checks all bytes after a hash match.
 func equal_text(left:const String in L, right:const String in R) -> bool where {const owner L, const owner R} {
     val length <- utf8_size(left);
     if (length != utf8_size(right)) return false;
@@ -89,17 +89,17 @@ func equal_text(left:const String in L, right:const String in R) -> bool where {
 
 # A deleted entry remains available to previous value-slot loans. Its bucket
 # is a tombstone until a new key uses that slot or the index is rebuilt.
-func find_slot(buckets:const VectorCells[ptr Entry[String,V], UInt64] in O, key:const String in S, hash:UInt64)
-    -> UInt64 where {V,const owner O,const owner S} {
+func find_slot(buckets:const VectorCells[ptr Entry[K,V], UInt64] in O, key:const K in S, hash:UInt64)
+    -> UInt64 where {K,V,const owner O,const owner S} {
     val capacity <- buckets.size;
     val slot <- hash % capacity;
     val vacant <- capacity;
     for (probe in 0:UInt64 .. capacity) {
         case buckets[slot] of {
             null -> { return if (vacant == capacity) { slot } else { vacant } };
-            ref entry:const Entry[String,V] in O -> {
+            ref entry:const Entry[K,V] in O -> {
                 if (entry.linked) {
-                    if (entry.hash == hash && equal_text(entry.key, key)) return slot
+                    if (entry.hash == hash && entry.key == key) return slot
                 } else {
                     if (vacant == capacity) { (vacant <- slot):void }
                 }
@@ -196,43 +196,44 @@ func grow_index(table:HashIndex[K,V] in O, manager:Reuse in O,
     }
 }
 
-func insert_entry(table:HashIndex[String,V] in O, manager:Reuse in O,
-    key:const String in S, value:V, hash:UInt64) -> void
-    where {V,owner O,const owner S} {
-    const ref stored = make String(key) in O;
-    ref added = make Entry[String,V] in O by manager {
-        key = stored;
+func insert_entry(table:HashIndex[K,V] in O, manager:Reuse in O,
+    key:const K in S, value:V, hash:UInt64, slot:UInt64) -> void
+    where {K,V,owner O,const owner S} {
+    const ref stored = make String(key:String) in O;
+    ref added = make Entry[K,V] in O by manager {
+        key = stored:K;
         value <- value;
         hash <- hash;
         linked <- true;
         previous = table.last;
         next = null
     };
-    val slot <- 0:UInt64;
     case table.buckets of {
         null -> { install_first_entry(table, manager, added, hash) };
-        ref previous:VectorCells[ptr Entry[String,V], UInt64] in O -> {
+        ref previous:VectorCells[ptr Entry[K,V], UInt64] in O -> {
             if (table.length >= previous.size / 2:UInt64) {
                 grow_index(table, manager, previous, added, hash)
             } else {
-                (slot <- find_slot(previous, key, hash)):void;
+                # Neither manager changes the buckets while acquiring the entry.
                 publish_entry(table, previous, added, slot)
             }
         }
     }
 }
 
-export func lookup_index(table:const HashIndex[String,V] in O, key:const String in S) -> ptr const V in O
-    where {V,const owner O,const owner S} {
+export func lookup_index(table:const HashIndex[K,V] in O, key:const K in S) -> ptr const V in O
+    where {K <: Hashable,V,const owner O,const owner S} {
     val slot <- 0:UInt64;
+    val hash <- 0:UInt64;
     case table.buckets of {
         null -> { return null in O };
-        ref buckets:const VectorCells[ptr Entry[String,V], UInt64] in O -> {
-            (slot <- find_slot(buckets, key, hash_key(key))):void;
+        ref buckets:const VectorCells[ptr Entry[K,V], UInt64] in O -> {
+            (hash <- key.hash()):void;
+            (slot <- find_slot(buckets, key, hash)):void;
             if (slot >= buckets.size) return null in O;
             case buckets[slot] of {
                 null -> { return null in O };
-                ref entry:const Entry[String,V] in O -> {
+                ref entry:const Entry[K,V] in O -> {
                     if (entry.linked) return entry.value;
                     return null in O
                 }
@@ -241,19 +242,19 @@ export func lookup_index(table:const HashIndex[String,V] in O, key:const String 
     }
 }
 
-export func update_index(table:HashIndex[String,V] in O, manager:Reuse in O,
-    key:const String in S, value:V, replace:bool) -> bool
-    where {V,owner O,const owner S} {
-    val hash <- hash_key(key);
+export func update_index(table:HashIndex[K,V] in O, manager:Reuse in O,
+    key:const K in S, value:V, replace:bool) -> bool
+    where {K <: Hashable,V,owner O,const owner S} {
+    val hash <- key.hash();
     val slot <- 0:UInt64;
     case table.buckets of {
         null -> {};
-        ref buckets:VectorCells[ptr Entry[String,V], UInt64] in O -> {
+        ref buckets:VectorCells[ptr Entry[K,V], UInt64] in O -> {
             (slot <- find_slot(buckets, key, hash)):void;
             if (slot < buckets.size) {
                 case buckets[slot] of {
                     null -> {};
-                    ref entry:Entry[String,V] in O -> {
+                    ref entry:Entry[K,V] in O -> {
                         if (entry.linked) {
                             if (replace) { (entry.value <- value):void };
                             return false
@@ -263,7 +264,7 @@ export func update_index(table:HashIndex[String,V] in O, manager:Reuse in O,
             }
         }
     };
-    insert_entry(table, manager, key, value, hash);
+    insert_entry(table, manager, key, value, hash, slot);
     return true
 }
 
@@ -303,17 +304,19 @@ func unlink(table:HashIndex[K,V] in O, entry:Entry[K,V] in O) -> void where {K,V
     (table.length <- next_length):void
 }
 
-export func remove_index(table:HashIndex[String,V] in O, key:const String in S) -> bool
-    where {V,const owner O,const owner S} {
+export func remove_index(table:HashIndex[K,V] in O, key:const K in S) -> bool
+    where {K <: Hashable,V,const owner O,const owner S} {
     val slot <- 0:UInt64;
+    val hash <- 0:UInt64;
     case table.buckets of {
         null -> { return false };
-        ref buckets:VectorCells[ptr Entry[String,V], UInt64] in O -> {
-            (slot <- find_slot(buckets, key, hash_key(key))):void;
+        ref buckets:VectorCells[ptr Entry[K,V], UInt64] in O -> {
+            (hash <- key.hash()):void;
+            (slot <- find_slot(buckets, key, hash)):void;
             if (slot >= buckets.size) return false;
             case buckets[slot] of {
                 null -> { return false };
-                ref entry:Entry[String,V] in O -> {
+                ref entry:Entry[K,V] in O -> {
                     if (entry.linked) {
                         unlink(table, entry);
                         return true

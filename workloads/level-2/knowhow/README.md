@@ -343,10 +343,11 @@ changes 23 to 29 without adding a key. Reinserting the first and adding
 a third grows both tables. Both original keys remain present and the
 updated price survives. Expect 41 twice at each compiler width.
 
-The [index](../../../booter/library/containers/HashIndex.cod) selects
-String’s method in its own module and compares all bytes on a hash match.
-These checks cover the String-key implementation. The hash algorithm
-and bucket layout are private.
+The [index](../../../booter/library/containers/HashIndex.cod) uses
+the key operations selected at construction. String compares all bytes
+on a hash match. The [stock scanner](../bin-keys/README.md#selection-and-retention)
+also exercises two equality choices for the same branded key type.
+The hash algorithm and bucket layout are private.
 
 ### A helper selects its bound
 

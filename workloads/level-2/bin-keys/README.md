@@ -19,6 +19,13 @@ Check each driver with `--check-declarations` and `--run`, at both
 | [HashScan](HashScan.cod) | 41 twice | The renamed brand’s own hash and the imported constrained helper agree. A1 and a1 give 12888 while String gives 8696 for A1. Direct and re-exported equality select the same method. Folding continues past an embedded zero and leaves Ä and ä distinct. |
 | [CatchEq](CatchEq.cod) | 41 twice | Even two loans of the same key enter [the chosen comparison](FaultEq.cod). Its failing byte read reaches the catch and leaves the previous Boolean intact. |
 | [Stored](Stored.cod) | 41, 41, 43, 43 twice | [Label](Label.cod) stores a code after a regional link. Both a writable loan and a direct update replace the field with `b` while a saved loan retains `A1`. An out-of-bounds read during replacement leaves the original field in place. |
+| [FirstSpelling](FirstSpelling.cod) | 41 twice | The scanner releases its source, updates the value under another spelling and visits the retained keys. A callback departure leaves membership intact. A writable visit can change a value. |
+| [Tombstones](Tombstones.cod) | 41 twice | Two distinct codes have the same full hash. The dictionary and set probe beyond a deleted entry and preserve both keys on growth. |
+| [Managers](Managers.cod) | 41 twice | Rebinding the manager field affects later constructions. A new dictionary takes a released bucket extent from the second manager. |
+| [GrowthLimit](GrowthLimit.cod) | 41 four times | The third insertion fails, then succeeds with eight more bytes, for each regional pointer width. |
+| [FirstFolded](FirstFolded.cod), [FirstExact](FirstExact.cod) | 41 four times each | One generic probe sees two dictionaries with identical key types and different equality selections, in both call orders. |
+| [FailedHash](FailedHash.cod) | 41 twice | Both fresh misses skip hashing. The first insertion reaches a failing hash and leaves the dictionary empty. |
+| [FailedUpdate](FailedUpdate.cod) | 41 twice | A failing comparison preserves a pending Boolean and the previous entry through lookup, update and removal. |
 | [EmptyTables](EmptyTables.cod) | 41 twice | Both stock tables and the String dictionary start empty. Stock re-exports the ordinary equality contribution for Bin. |
 | [CheckQuery](CheckQuery.cod) | 41 twice | The [query helpers](KeyQuery.cod) infer K from the dictionary or set. The same input `A1` hashes to 12888 as Bin and 8696 as String with the selected implementations. |
 | [CheckAdmission](CheckAdmission.cod) | 41 | The constructor and the nested query each constrain only their second type. Admitted declares Hashable and has no key operations. |
@@ -84,11 +91,28 @@ construction. Reject [NoEquality](NoEquality.cod) at `make dict`. Reject
 [the other scanner](ReplicaEquality.cod) compares codes with the same
 name, representation and folding rule.
 
-The empty tables exercise selection and length. Neither construction nor
-a miss on a fresh table with no buckets calls a key operation. After
-inserting `A1`, probing `a1` with the same hash distinguishes the folded
-and exact equalities. Retaining the first spelling and using the selected
-pair on probes are separate checks for the index implementation.
+## Selection and retention
+
+[ForwardTable](ForwardTable.cod) selects a comparator that would fail on
+the short keys. Its `contains` calls still use each table's original
+comparison. Both tables find `A1`. Only the folded table finds `a1`.
+The same folded hash on both spellings forces the equality test.
+
+[Retaining a key](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#retaining-a-key)
+requires copying the first spelling into the table owner. FirstSpelling
+visits `A1` with value 3 and `B2` with value 2, encoded as 653662. After
+removal and reinsertion it visits `B2` with value 2 and `a1` with value 4,
+encoded as 662974. Reject [ImplicitVisit](ImplicitVisit.cod) at
+`utf8_byte`. Its readonly key still has type Bin.
+
+The collision in Tombstones depends on this implementation's hash.
+Both keys contain a zero byte, and they differ only after that byte.
+GrowthLimit similarly probes the current layout with `noreuse`.
+At limits 304 and 384 bytes for 32- and 64-bit regional pointers,
+the rejected growth preserves the first two values in order (1122).
+At 312 and 392 bytes, all three values are visible (112233).
+
+## Generic key checks
 
 CheckQuery calls the key's own hash method under the helper's ordinary
 `K <: Hashable` bound. It never reads a bucket. Reject
