@@ -26,8 +26,14 @@ expect_error() {
 "$booter" --ptr-bits 0032 --graph-capacity 32M --string-table-cap 8k \
     --max-diagnostics 18446744073709551615 --check-declarations "$probe"
 expect_error 64 'write --ptr-bits followed by 32 or 64 as a separate argument' --ptr-bits=32 --check-declarations "$probe"
-expect_error 7 '--ru: error: source open failed' --check-declarations --ru
-expect_error 7 '--check-declarations-extra: error: source open failed' --check-declarations --check-declarations-extra
+expect_error 64 'write --ptr-bits followed by 32 or 64 as a separate argument' --ptr-bits= --check-declarations "$probe"
+for attached in --project-git-url=example --project-stable-branch=main; do
+    expect_error 64 'with separate nonempty values' "$attached" --check-declarations "$probe"
+done
+# Shorter strings and mismatches at the final required Rune remain operands.
+for operand in --ru --pu --run! --ptr-bit --ptr-bits:32 --ptr-bits界32 --check-declarations-extra; do
+    expect_error 7 "$operand: error: source open failed" --check-declarations "$operand"
+done
 
 for value in '' 0 1K １２ 18446744073709551616 18446744073709551617; do
     expect_error 64 '--max-diagnostics requires one positive integer' --max-diagnostics "$value" --check-declarations "$probe"

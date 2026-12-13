@@ -73,7 +73,7 @@ third module. A free function named iter cannot replace the member.
 ## Traversal through a bound
 
 `CheckTraversal.cod` selects only two helpers. `Traversal.cod` selects the
-standard `Iterable` under a local name. With the staged interfaces module,
+standard `Iterable` under a local name. With the bundled interfaces module,
 the seed translates this C entry at both widths. Link with the same
 `entry.c` as above. The expected 41 requires counts 5, 0 and 3, then
 checks the second scalar in both UTF-8 and ASCII input. Both empty
@@ -84,7 +84,7 @@ For the booter use `--check-declarations` and `--run` on
 declaration also works. Emitting the C-entry object hits the separate
 dependency startup restriction in this booter.
 
-The staged declaration alongside the existing interfaces is
+The interfaces module declares the relation alongside its cursor selection.
 
 ```cod
 using "./RuneArray.cod" RuneArrayIter;
@@ -99,13 +99,13 @@ zipped traversal](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec
 
 ## Two traversal bounds
 
-Use the same staged interfaces and C entry for `CheckPrefix.cod`.
-`Zip.cod` selects only the protocol. Its caller selects the ordinary
-String iterator and the independent relation in `StringRelation.cod`.
-The seed should print 41 at both widths, including after reversing the
-two String selections or the two type clauses. Removing either selection
-must fail. A constrained helper that simply returns 41 needs only the
-relation.
+Use the same C entry for `CheckPrefix.cod`. The independent two-input
+generator in `Zip.cod` selects only the protocol. Its client selects
+`String` from `string` for both the relation and the cursor. Link at
+both widths and expect 41. Reversing the two type clauses preserves
+that answer. Substituting `./StringRelation.cod` for `string` supplies
+only the relation. It permits an unused bound but leaves the generator
+without the cursor it needs.
 
 The final required character distinguishes `--ptr-bits=32` from
 `--ptr-bits:32`. Both inputs produce enough pairs. A mismatch must
@@ -122,14 +122,14 @@ expect 41. For a negative, remove the second argument of the
 two-input call and keep the same receiving list. No method accepts
 that input count.
 
-The staged containers entry selects the four Rune producers as
+The bundled containers entry selects the four Rune producers as
 one `zip` family. Test the same prefix through `using "containers" zip;`
 and the three-way case with a middle empty array. Even if testing
 the third cursor would fail, the middle cursor ends the group.
 
 ## Selecting yielded values
 
-Run `RunReceiving.cod` against the staged containers aggregate. Expect
+Run `RunReceiving.cod` against the bundled containers aggregate. Expect
 41. The first loop receives two of three offers in reverse order. The
 second binds the first offer twice and the second once. The producer
 still prepares the entire group once, including any omitted value.
