@@ -1,6 +1,6 @@
 using "./../syntax/ParserStorage.cod" procedure_activation_name;
 using "./../syntax/ParserStorage.cod" { owner_constraint_syntax, OwnerConstraintSyntax { ReadonlyOwnerConstraint, WritableOwnerConstraint } };
-using "./../syntax/ParserStorage.cod" { inspect_knowhow, KnowhowSites, is_here_formal };
+using "./../syntax/ParserStorage.cod" { inspect_knowhow, KnowhowSites, is_here_formal, labelled_yield_formal };
 using "./../syntax/ParserStorage.cod" CallableSyntax { KnowhowRequirement, KnowhowImplementation };
 using "./../syntax/ParserStorage.cod" inspect_source_callable;
 using "./../graph/ModuleExports.cod" { knowhow_export, knowhow_operation_export };
@@ -8917,11 +8917,48 @@ func owner_bound_receiver(nodes:const ExprNodes in N, receiver:UInt64, revision:
     return inspect_type_annotation(nodes, revision, used, receiver, type) && type.owner_name != no_node()
 }
 
+# Each offered loan comes from the single receiver role. Its type
+# follows the corresponding position in the abstract application.
+func visitor_offers(nodes:const ExprNodes in N, bindings:const NameBindings in B, work:const NameWork in W,
+    used:UInt64, revision:UInt64, first:UInt64, end:UInt64, supplier:UInt64, owner_name:UInt64, readonly:bool)
+    -> bool where {const owner N, const owner B, const owner W} {
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal };
+    ref result = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    ref loan = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    ref offer = make UInt64 { no_node() };
+    if (end >= used || work[end].next != no_node() || owner_name >= used ||
+        owner_constraint_syntax(nodes, end) != ReadonlyOwnerConstraint || bindings[owner_name].declaration != end ||
+        labelled_yield_formal(nodes, supplier) ||
+        inspect_formal(nodes, revision, used, supplier, formal) != HereFormalSyntax ||
+        inspect_signature(nodes, revision, used, formal.signature, result) != ValueResultClause ||
+        result.readonly || result.annotation >= used || bindings[result.annotation].kind != builtin_void() ||
+        inspect_signature(nodes, revision, used, result.previous, result) != SignatureHead ||
+        !first_sequence_entry(nodes, revision, used, result.parameter_tail, FormalSequence, offer)) return false;
+    val binder <- first;
+    for (position in 0:UInt64 .. 2:UInt64) {
+        if (binder == end) return position == 1:UInt64 && readonly && offer == no_node();
+        if (binder >= used || offer >= used || inspect_formal(nodes, revision, used, offer, formal) != OrdinaryFormal ||
+            formal.mode != ReferenceFormal || formal_raw_target(nodes, revision, used, offer) ||
+            formal_variadic_at(nodes, revision, used, offer) != no_node() ||
+            inspect_binding(nodes, revision, used, formal.binding, loan) != TypedBinding ||
+            loan.owner_name >= used || bindings[loan.owner_name].declaration != end ||
+            loan.readonly != (position == 0:UInt64 || readonly) || bindings[loan.target_type].kind != type_parameter_binding() ||
+            bindings[loan.target_type].declaration != binder) return false;
+        binder <- work[binder].next;
+        offer <- work[offer].next
+    };
+    return binder == end && offer == no_node()
+}
+
 # A requirement on an abstract family applies uniformly to its members.
 # Check the receiver terms against the resolved binders in signature order.
 func uniform_receiver(nodes:const ExprNodes in N, bindings:const NameBindings in B,
     work:const NameWork in W, used:UInt64, revision:UInt64, subject:UInt64, target:UInt64, first:UInt64,
-    key:UInt64, owner_name:UInt64)
+    key:UInt64, owner_name:UInt64, readonly:bool)
     -> bool where {const owner N, const owner B, const owner W} {
     ref declaration = make DeclarationSites {
         name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
@@ -8943,6 +8980,8 @@ func uniform_receiver(nodes:const ExprNodes in N, bindings:const NameBindings in
         (item <- work[item].next):void
     };
     if (key == no_node()) return binder == no_node();
+    if (is_here_formal(nodes, used, key))
+        return visitor_offers(nodes, bindings, work, used, revision, first, binder, key, owner_name, readonly);
     # A writable collection names its own role before the independent
     # key loan. Removing an entry need not allocate in that role.
     if (owner_name != no_node()) {
@@ -9048,15 +9087,20 @@ func resolve_named_requirement(source:const SourceBytes in S, nodes:const ExprNo
     };
     val kind <- if (slot) { type_parameter_binding() } else { (bindings[clause.annotation].kind) };
     val scalar_query <- header.readonly && first == no_node() && kind == builtin_u64();
-    val update <- applied && !header.readonly && first < used && kind == builtin_void();
+    val visitor <- applied && is_here_formal(nodes, used, first);
+    if (visitor && (function_form || kind != builtin_void())) {
+        reject_name(state, first, unsupported_named_dotted_method());
+        return
+    };
+    val update <- applied && !header.readonly && first < used && !visitor && kind == builtin_void();
     val keyed <- applied && first < used && (slot || update || kind == builtin_bool());
-    if (!scalar_query && !keyed && (function_form || applied || kind != builtin_void())) {
+    if (!visitor && !scalar_query && !keyed && (function_form || applied || kind != builtin_void())) {
         reject_name(state, header.name, unsupported_named_dotted_method());
         return
     };
     work[definition].value_kind <- kind;
     if (applied) {
-        if (keyed) {
+        if (keyed || visitor) {
             if ((!update && work[first].next != no_node()) || formal_variadic_at(nodes, revision, used, first) != no_node()) {
                 reject_name(state, first, unsupported_named_dotted_method());
                 return
@@ -9065,8 +9109,8 @@ func resolve_named_requirement(source:const SourceBytes in S, nodes:const ExprNo
             if (state.diagnostic != 0:UInt8) return
         };
         if ((update && !map_value_formal(nodes, bindings, work, used, revision, role, work[first].next, receiver.owner_name)) ||
-            (!slot && header.readonly != (receiver.owner_name == no_node())) ||
-            !uniform_receiver(nodes, bindings, work, used, revision, subject, receiver.target_type, role, first, receiver.owner_name)) {
+            (!slot && !visitor && header.readonly != (receiver.owner_name == no_node())) ||
+            !uniform_receiver(nodes, bindings, work, used, revision, subject, receiver.target_type, role, first, receiver.owner_name, header.readonly)) {
             reject_name(state, header.annotation, unsupported_named_dotted_method());
             return
         }
@@ -9105,8 +9149,10 @@ func resolve_named_requirement(source:const SourceBytes in S, nodes:const ExprNo
             # Writer piece types are compared after ordinary formal
             # checks. Slot requirements differ only by receiver access.
             if (inspect_callable(nodes, revision, used, prior, earlier) != ModuleCallablePromise ||
-                !(if (slot) {
-                    work[prior].value_kind == type_parameter_binding() &&
+                !(if (slot || visitor) {
+                    work[prior].value_kind == kind &&
+                        (!visitor || (signature_formals(nodes, revision, used, earlier.signature, parameter) &&
+                            is_here_formal(nodes, used, parameter))) &&
                         find_signature_clause(nodes, revision, used, earlier.signature, SignatureHead, parameter) &&
                         parameter < used && inspect_signature(nodes, revision, used, parameter, clause) == SignatureHead &&
                         clause.readonly != header.readonly

@@ -811,7 +811,7 @@ class ModuleBinder {
   }
 
   // Only declare these suppliers. The bootstrap does not invoke them.
-  static bool product_visitor(const CheckedMethod &method) {
+  static bool collection_visitor(const CheckedMethod &method) {
     if (method.parameters.size() != 1 || method.here.size() != 1 || method.input_owners().size() != 1 ||
         !method.input_owners().front().read_only || method.result.type != Type::void_type ||
         method.result.borrowed()) return false;
@@ -842,9 +842,10 @@ class ModuleBinder {
     const auto &receiver = closed ? *closed : actual;
     const bool product = receiver.kind == Type::product_application;
     const bool abstract = receiver.kind == Type::abstract_application;
-    const bool visitor = product && source.kind == Form::Kind::function && product_visitor(method);
+    const bool visitor = ((product && source.kind == Form::Kind::function) ||
+                          (abstract && source.kind == Form::Kind::procedure)) && collection_visitor(method);
     if (!method.here.empty() && !visitor)
-      implementation_gap(source.at, "named receiver supplier outside a product visitor");
+      implementation_gap(source.at, "named receiver supplier outside a collection visitor");
     if (product || abstract) {
       const auto &self = method.input_parameters().front();
       const bool text_key = product && receiver.parameters.size() == method.type_parameters.size() + 1 &&
@@ -879,7 +880,7 @@ class ModuleBinder {
                             return owner.name == self.owner && !owner.read_only;
                           });
       const bool writable = !self.read_only && argument_mode(self) == ArgumentMode::borrowed_ref &&
-                            (product || slot || update || (takes_item && method.result.type == Type::boolean));
+                            (product || slot || update || visitor || (takes_item && method.result.type == Type::boolean));
       if ((!update && method.parameters.size() > item_index + 1) || !self.fixed_binding || (!writable && !readonly_loan(self)) ||
           source.owner_parameters.size() != (takes_item && !scalar_key ? 2u : 1u) || !method.type_bounds.empty() ||
           receiver.parameters.size() != method.type_parameters.size() + fixed ||
@@ -913,7 +914,7 @@ class ModuleBinder {
         // The abstract operation constrains implementations. It has no
         // executable entry and introduces no ordinary callable binding.
         if (source.body || !source.exporting || receiver.identity < first_local_abstract ||
-            (!takes_item && (method.result.type != Type::uint64 || method.result.borrowed())))
+            (!takes_item && !visitor && (method.result.type != Type::uint64 || method.result.borrowed())))
           implementation_gap(source.at, "generic receiver outside a local query requirement");
         return;
       }
@@ -968,7 +969,7 @@ class ModuleBinder {
         const auto &other = program_.methods.at(id);
         if (builder && other.parameters == method.parameters) fail(source.at, "duplicate builder member signature");
         if (product && (declared_mode_domain(method, 0) & declared_mode_domain(other, 0)) &&
-            !slot_pair(method, other) && !(visitor && product_visitor(other) &&
+            !slot_pair(method, other) && !(visitor && collection_visitor(other) &&
                 method.input_parameters().front().read_only != other.input_parameters().front().read_only))
           implementation_gap(source.at, "product overloads need disjoint element modes or paired receiver access");
         if (other.source->exporting != source.exporting)
