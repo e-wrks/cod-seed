@@ -2798,8 +2798,11 @@ class ModuleBinder {
       std::optional<size_t> replaced;
       for (const auto other : family) {
         const auto &definition = program_.methods[other];
-        if (!prepared.type_bounds.empty() || !definition.type_bounds.empty())
+        if (!prepared.type_bounds.empty() || !definition.type_bounds.empty()) {
+          if (prepared.fixed_generator() && definition.fixed_generator() &&
+              prepared.input_parameters().size() != definition.input_parameters().size()) continue;
           implementation_gap(form->at, "overload selection with bounded type parameters");
+        }
         if (variadic(prepared) == variadic(definition) &&
             implies(prepared, definition) && implies(definition, prepared) && same_here_signature(prepared, definition)) {
           const auto inputs = prepared.input_parameters();

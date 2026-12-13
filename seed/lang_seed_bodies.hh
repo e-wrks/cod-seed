@@ -4360,6 +4360,22 @@ class BodyExtraction {
     size_t select_supplied_overload(const Expression &expr, const CheckedFamily &family,
                                     std::vector<const CheckedOperation *> &operands) {
       const auto &supplier = *expr.children.back();
+      if (supplier.receiving && supplier.receiving->from_for &&
+          extraction_.declarations_.method(family.methods.front()).fixed_generator()) {
+        // The attached supplier is not an ordinary input. Bind its
+        // receiving list only after selecting the producer.
+        std::optional<size_t> selected;
+        for (const auto id : family.methods) {
+          const auto &method = extraction_.declarations_.method(id);
+          if (!method.fixed_generator())
+            implementation_gap(expr.at, "overloaded for with a non-fixed generator family");
+          if (method.input_parameters().size() != expr.children.size() - 1) continue;
+          if (selected) implementation_gap(expr.at, "overloaded generators with the same input count");
+          selected = id;
+        }
+        expect(selected.has_value(), expr.at, "no generator with this number of inputs");
+        return *selected;
+      }
       expect(expr.children.size() == 2 && supplier.definition && supplier.receiving &&
              supplier.receiving->shape == ReceivingHeader::Shape::ordered,
              supplier.at, "seed needs an ordered supplier and one ordinary operand for this overload");

@@ -111,3 +111,18 @@ The final required character distinguishes `--ptr-bits=32` from
 `--ptr-bits:32`. Both inputs produce enough pairs. A mismatch must
 leave the loop immediately. The counter counts equal Runes, so
 `a界` uses two pairs and the remaining rocket is outside the prefix.
+
+## Overloaded generators
+
+`CheckEndpoints.cod` selects one family under a new name. Both
+producers in `Endpoints.cod` yield the same labels. The two-input
+call receives a and b. The three-input call receives a and c.
+Both receivers put the last item first. Link with `entry.c` and
+expect 41. For a negative, remove the second argument of the
+two-input call and keep the same receiving list. No method accepts
+that input count.
+
+The staged containers entry selects the four Rune producers as
+one `zip` family. Test the same prefix through `using "containers" zip;`
+and the three-way case with a middle empty array. Even if testing
+the third cursor would fail, the middle cursor ends the group.

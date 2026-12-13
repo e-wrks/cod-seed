@@ -792,6 +792,11 @@ struct CheckedMethod {
     if (scope_inputs) return scope_inputs->parameters;
     return std::span<const Parameter>(source->parameters).subspan(here.size());
   }
+  bool fixed_generator() const {
+    // Declaration preparation already excludes parameter defaults.
+    return here.size() == 1 && here.front().labelled &&
+        (input_parameters().empty() || !input_parameters().back().variadic);
+  }
   bool string_place_transfer() const {
     return operation == "<-" && parameters.size() == 2 && parameters.front() == Type::string &&
         input_parameters().front().selects_caller_place();
