@@ -808,7 +808,7 @@ class ModuleBinder {
     if (product || abstract) {
       const auto &self = source.parameters.front();
       const bool text_key = product && receiver.parameters.size() == method.type_parameters.size() + 1 &&
-                            !receiver.parameters.empty() && receiver.parameters.front() == Type::string;
+                            receiver.parameters.front() == Type::string;
       const size_t fixed = text_key ? 1 : 0;
       const bool procedure = product && source.kind == Form::Kind::procedure;
       const size_t item_index = procedure ? 2 : 1;
@@ -823,7 +823,7 @@ class ModuleBinder {
       if (method.parameters.size() > item_index + 1 || !self.fixed_binding || (!writable && !readonly_loan(self)) ||
           source.owner_parameters.size() != (takes_item ? 2u : 1u) || !method.type_bounds.empty() ||
           receiver.parameters.size() != method.type_parameters.size() + fixed ||
-          (text_key && (!self.read_only || procedure || !takes_item || receiver.parameters.size() > 2)))
+          (text_key && (procedure || !takes_item || receiver.parameters.size() > 2)))
         implementation_gap(source.at, "generic method needs a fixed receiver loan and independent owner roles");
       for (size_t i = fixed; i < receiver.parameters.size(); ++i)
         if (binder(method, receiver.parameters[i]) != i - fixed)
@@ -835,9 +835,11 @@ class ModuleBinder {
         implementation_gap(source.at, "product procedure needs a writable receiver, a count and a void result");
       if (takes_item) {
         const auto &item = source.parameters[item_index];
+        const bool supported_result = (writable && !text_key && method.result.type == Type::void_type) ||
+                                      (!procedure && method.result.type == Type::boolean);
         if (!readonly_loan(item) || item.owner == self.owner || item.variadic || item.default_initializer ||
             receiver.parameters.empty() || method.parameters[item_index] != receiver.parameters.front() ||
-            method.result.type != (writable ? Type::void_type : Type::boolean) || method.result.borrowed())
+            !supported_result || method.result.borrowed())
           implementation_gap(item.at, "generic method needs a readonly element and a supported independent result");
       } else if (writable && !procedure && (!method.result.nullable() || method.result.owner != self.owner ||
                                             receiver.parameters.empty() || method.result.type != receiver.parameters.front())) {
