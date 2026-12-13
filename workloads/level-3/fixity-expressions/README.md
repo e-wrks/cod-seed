@@ -152,7 +152,7 @@ Run [CheckOptionalCall.cod](CheckOptionalCall.cod) the same way. It prints `1` a
 
 Run `CheckLineTrivia.cod` the same way. It prints `1` at each width. It checks a partial comment prefix at a supplied limit, a complete comment ending at the limit or LF, disabled comments and invalid bounds. A predicate departure preserves the cursor and live decimal hint. Advancing trivia discards the hint. At the same offset, `session.move_cursor` and `session.finish_error` preserve it while `session.restore_choice_entry` clears it. [Trivia state witness](CheckLineTrivia.cod)
 
-Run `CheckRegionalText.cod` the same way. It prints `1` at each width after checking empty text and text with an interior NUL. It appends to the builder after taking both snapshots, then grows the incoming result owner before reading them. [Regional text witness](CheckRegionalText.cod)
+Run `CheckRegionalText.cod` the same way. It prints `1` for each of two region widths after checking empty text and text with an interior NUL. After both snapshots, `builder.append("界1234")` takes the buffer to ten bytes. A second binding selects the same builder for `builder.append(mirror)`. Each half of the resulting twenty bytes must still match the original ten. The test grows the result region before reading all three snapshots. [Regional text witness](CheckRegionalText.cod) · [Force buffer movement](../../level-2/knowhow/README.md#observing-writer-growth-and-refusal)
 
 ## Tooling recovery
 

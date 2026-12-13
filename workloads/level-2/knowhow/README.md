@@ -337,6 +337,7 @@ Use `--check-declarations` and `--run` with both `--ptr-bits 32` and `--ptr-bits
 
 | Entry | Observation |
 | --- | --- |
+| [Writers](rendering/Writers.cod) | The renamed builder accepts both pieces through `writeUtf8`. Nested `emit` calls write 界 to the inner builder, restore the outer writer and leave it with the eight bytes of `ab界界`. Expect 41. |
 | Kinds | The concrete procedure prints 7. A function calls the effect-free implementation under the same procedure ceiling and returns 41. |
 | Compare | The direct calls then the constrained calls each write decimal bytes 34, 10, 34, 92, 34, 92, 110, 34, 55. Each group contains the quote and LF, their quoted representation, then 7 without a newline. |
 | Warm | Outer and inner writers receive 3 and 2 bytes. Both last bytes are 55. The inner call through Relay inherits the current writer. |
@@ -344,3 +345,26 @@ Use `--check-declarations` and `--run` with both `--ptr-bits 32` and `--ptr-bits
 | Unwind | An invalid indexed read after writing x leaves x in the inner writer. The catch and finally write c and f to the restored outer writer. Expect 2, 1, 99, 102, 120. |
 
 Both modes reject `DirectInFunc` and `ProcInFunc` for attempting to use the concrete procedure inside a function. `UnrelatedUse` lacks the second nominal conformance despite an identical method spelling and an installed writer. `MissingDirect`, `Unsupplied` and `Across` leave the required writer unsupplied at the entry. The last case selects an implementation already used under an installation in another module.
+
+### Observing writer growth and refusal
+
+[Refusal](rendering/Refusal.cod) needs the optional Linux [growth observer](rendering/observe_growth.c). Run from the checkout root with a scratch directory in `stage`. The observer follows the first 16-byte buffer in each trial. It forces a different address or refuses the request for 32 bytes.
+
+```sh
+export PCL_WORKLOAD_CLANG="$PWD/.deps/llvm/bin/clang"
+export GROWTH_OBJECT="$stage/observe_growth.o"
+"$PCL_WORKLOAD_CLANG" -c workloads/level-2/knowhow/rendering/observe_growth.c -o "$GROWTH_OBJECT"
+cat >"$stage/link-growth" <<'SH'
+#!/bin/sh
+exec "$PCL_WORKLOAD_CLANG" -Wl,--wrap=realloc,--wrap=free "$@" "$GROWTH_OBJECT"
+SH
+chmod +x "$stage/link-growth"
+for width in 32 64; do
+    CC="$stage/link-growth" build/checked/bin/cod-booter --ptr-bits "$width" --run \
+        workloads/level-3/fixity-expressions/CheckRegionalText.cod
+    CC="$stage/link-growth" REFUSE_APPEND=1 build/checked/bin/cod-booter --ptr-bits "$width" --run \
+        workloads/level-2/knowhow/rendering/Refusal.cod
+done
+```
+
+Each compiler width runs the self-append twice, once per region width. Each trial reports `moved buffer`, one `released buffer` and 1. For refusal expect `refused growth`, one `released buffer` and 41. The catch and finally write `cf` to the restored outer writer. The inner builder retains its original ten bytes.
