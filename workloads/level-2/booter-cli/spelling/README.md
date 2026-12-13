@@ -76,7 +76,13 @@ third module. A free function named iter cannot replace the member.
 standard `Iterable` under a local name. With the staged interfaces module,
 the seed translates this C entry at both widths. Link with the same
 `entry.c` as above. The expected 41 requires counts 5, 0 and 3, then
-checks the second scalar in both UTF-8 and ASCII input.
+checks the second scalar in both UTF-8 and ASCII input. Both empty
+and singleton inputs must return false without reading past the end.
+
+For the booter use `--check-declarations` and `--run` on
+`RunTraversal.cod`. Expect 5, 0, 3 and 41. The checked C-provider
+declaration also works. Emitting the C-entry object hits the separate
+dependency startup restriction in this booter.
 
 The staged declaration alongside the existing interfaces is
 

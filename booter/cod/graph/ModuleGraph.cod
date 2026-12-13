@@ -14,7 +14,7 @@ using "./StableActionSelections.cod" {
     RecordActionSelection, read_record_action_selection, is_action_print, action_receiver_record, action_receiver_field_type,
     PreparedProjectionAction, PreparedProjectionActions, PreparedForwardingAction, PreparedForwardingActions, PreparedDbmrActions
 };
-using "./../semantics/NameResolution.cod" { array_type, abstract_type_binding, brand_type, numeric_brand_type, builtin_u64, builtin_u32, builtin_string };
+using "./../semantics/NameResolution.cod" { static_array_literal_binding, array_type, abstract_type_binding, brand_type, numeric_brand_type, builtin_u64, builtin_u32, builtin_string };
 using "./ModuleExportStorage.cod" InterfacePayload { FixedValueField, RecipeActionSymbol };
 using "./ModuleExportStorage.cod" InterfaceCallableKind { CheckedFunction };
 using "./../object/NativeCommands.cod" {
@@ -34,7 +34,7 @@ using "./ModuleExportStorage.cod" { receiver_call_interface, ordinary_here_inter
 using "./../semantics/OperandChecking.cod" publish_ordinary_here_parameters;
 using "./../semantics/OperandChecking.cod" { published_rune_iterator, append_lexical_record_shapes, has_public_named_members, append_named_members, bind_fixed_text_member, bind_fixed_rune_pair };
 using "./ModuleExportStorage.cod" {
-    named_member_interface, member_receiver_kind, interface_string_loan, intrinsic_type_view_interface, BuiltinViews, BuiltinMembers, InterfacePayload { NamedMember, RecipeBodyMember, RecipeBodyFamilyCall, AppliedConformance, AbstractView },
+    named_member_interface, member_receiver_kind, interface_string_loan, intrinsic_type_view_interface, BuiltinViews, BuiltinMembers, InterfacePayload { NamedMember, RecipeBodyMember, RecipeBodyFamilyCall, AppliedConformance, AbstractView, GenericAbstract },
 };
 using "./BuiltinMemberViews.cod" { BuiltinViewConflict, builtin_member_capacity, stage_builtin_members };
 using "./../NativeDiagnostics.cod" report_text_note;
@@ -3894,6 +3894,24 @@ func has_entry_procedure(defaults:const EntryProcedureDefaults in D, used:UInt64
     return false
 }
 
+# A previously visited provider is insufficient. Its cursor must be
+# selected in the interpretation that declares the array relation.
+func selected_array_iterator(selections:const CheckedSelections in E, count:UInt64,
+    rows:const ModuleInterfaces in I, published:UInt64, method:UInt64) -> UInt64
+    where {const owner E, const owner I} {
+    if (method >= published) return no_node();
+    const ref member = rows[method:InterfaceRow];
+    for (at in 0:UInt64 .. count) {
+        if (case selections[at] of {
+            SelectedResource { val mode <-, val kind <- export_kind, val origin <- defining_module, val identity <-, } ->
+                (mode == UseResource || mode == ImportResource) && kind == lexical_record_export() &&
+                origin == member.type_module && identity == member.type_identity;
+            _ -> false
+        }) return method
+    };
+    return no_node()
+}
+
 func select_entry_procedure_defaults(selections:const CheckedSelections in E, selected_used:UInt64,
     imported:const ModuleInterfaces in I, interface_count:UInt64, defaults:EntryProcedureDefaults in D)
     -> UInt64 where {const owner E, const owner I, const owner D} {
@@ -4333,11 +4351,13 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
     val member_capacity <- 0:UInt64;
     val needs_action_arguments <- false;
     val operation_arguments <- 0:UInt64;
+    val static_array <- false;
     if (has_member_requests) {
         if (interface_allowance > no_node() - interface_count) return ScratchFailed;
         (member_capacity <- interface_allowance + interface_count):void
     } else {
         for (site in 0:UInt64 .. used) {
+            static_array <- static_array || names[site].kind == static_array_literal_binding();
             needs_action_arguments <- needs_action_arguments || names[site].kind == action_signature_type() ||
                 names[site].kind == action_local_binding();
             if (names[site].kind == ordinary_selection() && names[site].declaration < used &&
@@ -4364,7 +4384,11 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
         backed <- make BackedLayout { size32 <- 0:UInt64; align32 <- 0:UInt64; offset32 <- 0:UInt64;
             size64 <- 0:UInt64; align64 <- 0:UInt64; offset64 <- 0:UInt64 }
     });
-    ref array_members = make ArrayMembers(member_capacity, make ArrayMember {
+    # A knowhow-only caller can supply a static Rune spelling. All
+    # occurrences share one intrinsic member with two argument keys.
+    val spelling <- static_array && operation_arguments != 0:UInt64 && member_capacity == 0:UInt64;
+    if (spelling && operation_arguments > no_node() - 2:UInt64) return ScratchFailed;
+    ref array_members = make ArrayMembers(if (spelling) { 1:UInt64 } else { member_capacity }, make ArrayMember {
         module <- 0:UInt64; declaration <- no_node(); arguments <- no_node(); arity <- 0:UInt64; complete <- false;
         index <- make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
         element <- make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() }
@@ -4391,7 +4415,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
     # An operation-only import can select a private one-parameter
     # implementation without constructing a generic product or array.
     val argument_capacity <- if (member_capacity != 0:UInt64) { member_capacity } else {
-        if (needs_action_arguments) { used } else { operation_arguments }
+        if (needs_action_arguments) { used } else { if (spelling) { operation_arguments + 2:UInt64 } else { operation_arguments } }
     };
     ref member_arguments = make TypeKeys(argument_capacity, make TypeKey {
         category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
@@ -5097,6 +5121,15 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
         if (staged_interfaces[index:InterfaceRow].defining_module == publication.module_identity) {
             if (index < generic_prefix) {
                 case staged_interfaces[index:InterfaceRow].payload of {
+                    GenericAbstract { val parameters <-, val required <-, val defaults <-, val array_element <-, }
+                        | array_element != 0:UInt8 -> {
+                        (staged_interfaces[index:InterfaceRow].payload <- make GenericAbstract {
+                            parameters <- parameters; required <- required; defaults <- defaults;
+                            array_element <- array_element;
+                            iterator <- selected_array_iterator(checked_selections, checked_used,
+                                published_interfaces, interface_count, graph.rune_iterator)
+                        }):void
+                    };
                     RecipeBodyFamilyCall { val module <-, val family <-, val rune_pair <-, } | rune_pair ->
                         bind_fixed_rune_pair(published_interfaces, interface_count, members, staged_interfaces,
                             index:InterfaceRow, module, family);
