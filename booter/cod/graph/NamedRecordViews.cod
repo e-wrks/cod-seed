@@ -1,4 +1,4 @@
-using "./../semantics/NameResolution.cod" { NameWork, abstract_type_binding };
+using "./../semantics/NameResolution.cod" { NameWork, record_type, abstract_type_binding };
 using "./ModuleExports.cod" { CheckedSelections, CheckedSelection { SelectedResource }, record_export, nominal_exception_export };
 using "./ModuleExportStorage.cod" {
     ExportRow, ModuleExports, ModuleInterfaces, InterfaceRow, RecordViews, ParentInput, ParentInputs, named_member_interface, record_relation_interface,
@@ -301,6 +301,58 @@ export func complete_parent_inputs(selections:const CheckedSelections in C, coun
     return true
 }
 
+# The receiver of a defining module's own relation becomes available
+# once its record header has been staged. Its abstract parents here
+# are checked imports. Their paths belong to the published graph.
+export func local_parent_inputs(rows:const ModuleInterfaces in I, published:UInt64,
+    staged:const ModuleInterfaces in S, past:UInt64, module:UInt64, links:const NameWork in L,
+    local_first:UInt64, ref var inputs:ParentInputs in W, count:UInt64 in W) -> UInt64
+    where {const owner I, const owner S, const owner L, owner W} {
+    val local <- local_first;
+    val row <- no_node():InterfaceRow;
+    val base <- no_node():InterfaceRow;
+    val parent <- no_node():InterfaceRow;
+    val defining <- no_node();
+    val first <- count;
+    val seen <- false;
+    while (local != no_node()) {
+        if (local >= links.size || links[local].imported_type_module != module) return local;
+        defining <- links[local].imported_type_identity;
+        row <- find_interface(staged, past, module, defining);
+        if (row >= past || row:UInt64 >= no_node() - published ||
+            staged[row].interface_kind != record_type() || staged[row].exception_schema != OrdinarySchema)
+            return local;
+        base <- (published + row:UInt64):InterfaceRow;
+        seen <- false;
+        for (i in first .. count) {
+            if (inputs[i].base == base) { (seen <- true):void }
+        };
+        if (!seen) {
+            parent <- case staged[row].payload of {
+                RecordConformance { val home <- parent_module, val type <- parent, } ->
+                    find_interface(rows, published, home, type);
+                _ -> published:InterfaceRow
+            };
+            if (parent:UInt64 != published && (parent >= published || rows[parent].interface_kind != abstract_type_binding() ||
+                !add_input(inputs, count, base, parent, defining, base, no_node()))) return local
+        };
+        parent <- links[local].imported_interface;
+        if (parent >= published || rows[parent].interface_kind != abstract_type_binding() ||
+            !add_input(inputs, count, base, parent, local, no_node():InterfaceRow, no_node())) return local;
+        local <- links[local].next_specialization
+    };
+    return no_node()
+}
+
+func identifies_record(published:const ModuleInterfaces in P, prefix:UInt64,
+    rows:const ModuleInterfaces in I, base:InterfaceRow, home:UInt64, identity:UInt64) -> bool
+    where {const owner P, const owner I} {
+    if (base < prefix)
+        return published[base].defining_module == home && published[base].declaration == identity;
+    val row <- (base:UInt64 - prefix):InterfaceRow;
+    return rows[row].defining_module == home && rows[row].declaration == identity
+}
+
 func append_link(rows:ModuleInterfaces in I, next:UInt64, module:UInt64, method:InterfaceRow)
     -> void where {owner I} {
     write_payload_row(rows, next, module, no_node(), 0:UInt8, 0:UInt64, 0:UInt64, 0:UInt64,
@@ -316,7 +368,7 @@ func append_link(rows:ModuleInterfaces in I, next:UInt64, module:UInt64, method:
 export func publish_record_views(exports:ModuleExports in E, count:UInt64, module:UInt64,
     views:const RecordViews in V, parents:const ParentInputs in V, parent_count:UInt64,
     published:const ModuleInterfaces in P, prefix:UInt64,
-    rows:ModuleInterfaces in I, first:UInt64, past:UInt64) -> UInt64
+    rows:ModuleInterfaces in I, first:UInt64, past:UInt64, has_local:bool) -> UInt64
     where {owner E, const owner V, const owner P, owner I} {
     val next <- past;
     val head <- no_node();
@@ -333,7 +385,7 @@ export func publish_record_views(exports:ModuleExports in E, count:UInt64, modul
         home <- exports[index:ExportRow].origin_module;
         identity <- exports[index:ExportRow].identity;
         kind <- exports[index:ExportRow].kind;
-        if ((kind == record_export() || kind == nominal_exception_export()) && home != module) {
+        if ((kind == record_export() || kind == nominal_exception_export()) && (home != module || has_local)) {
             # Repeated exports inherit the first publication of this identity.
             old <- 0:UInt64;
             while (old < index && (exports[old:ExportRow].kind != kind ||
@@ -346,34 +398,37 @@ export func publish_record_views(exports:ModuleExports in E, count:UInt64, modul
             } else {
                 head <- next;
                 next <- next + 1:UInt64;
-                for (row in 0:UInt64 .. views.count) {
-                    method <- views.methods[row];
-                    if (record_method(published, method, home, identity)) {
-                        if (next >= rows.size) return no_node();
-                        append_link(rows, next, module, method);
-                        (next <- next + 1:UInt64):void
-                    }
-                };
-                for (row in first .. past) {
-                    if (record_method(rows, row:InterfaceRow, home, identity)) {
-                        if (next >= rows.size) return no_node();
-                        append_link(rows, next, module, (prefix + row):InterfaceRow);
-                        (next <- next + 1:UInt64):void
-                    }
+                # A defining module's named methods already belong
+                # to the header. Only a foreign view links extensions.
+                if (home != module) {
+                    for (row in 0:UInt64 .. views.count) {
+                        method <- views.methods[row];
+                        if (record_method(published, method, home, identity)) {
+                            if (next >= rows.size) return no_node();
+                            append_link(rows, next, module, method);
+                            (next <- next + 1:UInt64):void
+                        }
+                    };
+                    for (row in first .. past) {
+                        if (record_method(rows, row:InterfaceRow, home, identity)) {
+                            if (next >= rows.size) return no_node();
+                            append_link(rows, next, module, (prefix + row):InterfaceRow);
+                            (next <- next + 1:UInt64):void
+                        }
+                    };
                 };
                 # Publish the completed direct order, never the order in
                 # which the dependencies happened to enter the graph.
                 width <- 0:UInt64;
                 for (i in 0:UInt64 .. parent_count) {
                     base <- parents[i].base;
-                    if (published[base].defining_module == home && published[base].declaration == identity &&
+                    if (identifies_record(published, prefix, rows, base, home, identity) &&
                         parents[i].rank < parent_count) { (width <- width + 1:UInt64):void }
                 };
                 for (rank in 0:UInt64 .. width) {
                     position <- 0:UInt64;
                     while (position < parent_count && (parents[position].rank != rank ||
-                        published[parents[position].base].defining_module != home ||
-                        published[parents[position].base].declaration != identity)) { (position <- position + 1:UInt64):void };
+                        !identifies_record(published, prefix, rows, parents[position].base, home, identity))) { (position <- position + 1:UInt64):void };
                     if (position >= parent_count) return no_node();
                     method <- parents[position].relation;
                     if (method == no_node():InterfaceRow) {

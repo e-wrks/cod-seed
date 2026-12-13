@@ -481,17 +481,22 @@ The trusted seed can read the private piece writer family for bootstrap. Reachin
 
 ## Readonly receipt renderer
 
-[Price](rendering/Price.cod) implements display with a short readonly
-procedure under [Calls § Short and explicit instance receivers](https://github.com/e-wrks/cod-lang/blob/618ca6d22e9882f3108886ec8a249d868da716ee/spec/Calls.md#short-and-explicit-instance-receivers).
+[Price](rendering/Price.cod) declares display on the record and adds
+diagnostic rendering in the same module under
+[Modules § A type in the receiving module world](https://github.com/e-wrks/cod-lang/blob/97635958d5889efcb557427d57b345ae61f46c28/spec/Modules.md#a-type-in-the-receiving-module-world).
+Both procedures use [short readonly receivers](https://github.com/e-wrks/cod-lang/blob/618ca6d22e9882f3108886ec8a249d868da716ee/spec/Calls.md#short-and-explicit-instance-receivers).
 Run [CheckPrice](rendering/CheckPrice.cod) through declaration checking
 and hosting at both widths. Expect 41 twice. The client imports Price
 under an alias and uses the field type to interpret the bare amount.
-Both the collector and the direct method under the installed writer
-must produce all ten bytes of `4200 cents`.
+Both `str` and the direct method under the installed writer must produce
+all ten bytes of `4200 cents`. The same alias must also admit `repr`
+and produce all 17 bytes of `Price(cents=4200)`.
 
 Check the following changes independently.
 
-- Replace the head with
+- Remove just the diagnostic conformance. Keeping the method alone must
+  leave `repr` without its required nominal bound.
+- Replace the display head with
   `export proc (const Price in P).emitStr() -> void where {const owner P}`.
   Both receipts stay the same.
 - Removing the caller's installation leaves the direct call without a
