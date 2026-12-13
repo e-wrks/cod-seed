@@ -2,7 +2,7 @@
 
 A carrier publishes a minimum price before it has an order. These small
 modules distinguish method selection from constructing or borrowing a parcel.
-See [type-qualified methods and C3](https://github.com/e-wrks/cod-lang/blob/4853d582f7c89c488d4cea065dbfb95de9fbb6fd/spec/Calls.md#type-qualified-methods).
+See [type-qualified methods and C3](https://github.com/e-wrks/cod-lang/blob/97635958d5889efcb557427d57b345ae61f46c28/spec/Calls.md#c3-for-type-qualified-calls).
 
 Run from this directory with a matching booter and library. Repeat at 32 and
 64 pointer bits. Use both commands for rejection cases too.
@@ -131,16 +131,30 @@ types. Run each client from there with the same commands.
   separate families. Conflict must diagnose both introductions at the
   demand through Special, even with a 300 implementation on the join.
 
-The public/parcel clients select independent conformances of one Parcel.
-The adapters import the record and use the abstract types from Rates.
+## Receiving-world acceptance
 
-* Offer prints 130. Derived prints 130 twice because ViaBase inherits
-  BaseRate's default and Handling supplies a more specific body.
-* Unused reads 17 from Parcel. Both and Reverse diagnose ambiguity only
-  when the method is called. Import order gives neither default priority.
-* Three identifies Peak and ExpressHandling. The original Handling body
-  is less specific than ExpressHandling. Winner instead selects the later
-  CombinedService and prints 230 twice.
+The [parcel clients](public/parcel) select views of one Parcel.
+Under [Modules § A type in the receiving module world](https://github.com/e-wrks/cod-lang/blob/97635958d5889efcb557427d57b345ae61f46c28/spec/Modules.md#a-type-in-the-receiving-module-world)
+all aliases share a final list of abstract parents. Repeat Both and
+Reverse with `import` in place of each Parcel `using`. Keep the aliases.
+Run both commands at both widths.
+
+* Offer prints 130. Derived prints 130 twice because ViaBase contributes
+  no body before Handling in the C3 order. Unused reads 17 from Parcel.
+* Both prints 130 twice. Reverse prints 200 twice. The first eligible
+  parent in written order comes first in the final list.
+* Three prints 200 twice. Peak remains first and ExpressHandling must
+  precede Handling.
+* Winner must reject the composition even with the two calls removed.
+  Its list is CombinedService, Peak, Handling. CombinedService requires
+  Handling before Peak. Its own body cannot resolve this conflict.
+* [Consistent](public/parcel/Consistent.cod) exchanges only the first
+  two selections. Its list is CombinedService, Handling, Peak and both
+  calls print 230.
 * ReadOnly must reject the attempted extension through a using selection.
 * local/Published prints 130 then 100. The adapter's private conformance
   applies to its own earlier call. Its client selects the original Parcel.
+
+The compiler at b8bfec2 still reports ambiguity for Both, Reverse and
+Three and accepts Winner with or without calls. These are open #56
+implementation cases.
