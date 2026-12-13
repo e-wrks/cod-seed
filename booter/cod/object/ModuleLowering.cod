@@ -2880,6 +2880,11 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
                 plan:NativePlan in P, state:LoweringState in R, at:UInt64, arguments:UInt64, first:UInt64,
                 symbolic:bool, callee:UInt64) -> void
     where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
+    if (facts[at].kind == source_builder_loan() && facts[at].allocation_owner != no_node()) {
+        lower_builder_creation(nodes, names, links, interfaces, facts, sites, code, plan, state,
+            at, arguments, facts[at].allocation_owner, first);
+        return
+    };
     val here <- planned_here_call(state, at);
     val receiver <- if (here == no_node()) {
         named_call_receiver(nodes, names, facts, callee, state.syntax_revision, state.syntax_used)
@@ -9962,6 +9967,44 @@ func builder_piece(facts:const OperandFacts in F, plan:NativePlan in P, piece:UI
     return (index + 1:UInt64) * 2:UInt64 + (if (facts[piece].kind == source_builder_loan()) { 1:UInt64 } else { 0:UInt64 })
 }
 
+func lower_builder_creation(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    at:UInt64, arguments:UInt64, owner_site:UInt64, source_at:UInt64) -> void
+    where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
+    val first <- 0:UInt64;
+    val second <- 0:UInt64;
+    if (arguments != no_node()) {
+        ref pieces = make SequenceEntry { previous <- no_node(); item <- no_node() };
+        if (inspect_sequence_entry(nodes, state.syntax_revision, state.syntax_used,
+            arguments, pieces) != ArgumentSequence || pieces.previous == no_node()) {
+            plan.diagnostic <- invalid_native_module();
+            return
+        };
+        val left <- ordinary_argument_value(nodes, state.syntax_used, state.syntax_revision, pieces.previous);
+        val right <- ordinary_argument_value(nodes, state.syntax_used, state.syntax_revision, arguments);
+        if (left >= at || right >= at) { plan.diagnostic <- invalid_native_module(); return };
+        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, left);
+        if (!state.live || plan.diagnostic != 0:UInt8) return;
+        # Retain the first target across right-side growth or rebinding.
+        # A builder already denotes its stable control block.
+        if (immutable_text_kind(facts[left].kind)) {
+            retain_storage_address(facts, code, plan, state, facts[left].owner, slot(left))
+        };
+        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, right);
+        if (!state.live || plan.diagnostic != 0:UInt8) return;
+        if (immutable_text_kind(facts[left].kind)) {
+            resolve_storage_address(facts, code, plan, state, facts[left].owner, slot(left), 8:UInt64)
+        };
+        first <- builder_piece(facts, plan, left);
+        (second <- builder_piece(facts, plan, right)):void
+    };
+    val allocation_head <- new_slot(plan);
+    prepare_owner_address(nodes, facts, code, plan, state, owner_site, allocation_head);
+    command(code, plan, create_builder(), slot(at), allocation_head, first, second);
+    guard_word(code, plan, state, slot(at), true, out_of_memory_identity(), source_at);
+}
+
 func lower_construction(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
                         facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
                         plan:NativePlan in P, state:LoweringState in R, at:UInt64, reservation:bool,
@@ -9971,37 +10014,8 @@ func lower_construction(nodes:const ExprNodes in N, names:const NameBindings in 
         val owner_site <- facts[at].allocation_owner;
         val source_at <- syntax_first(nodes, state.syntax_used, at);
         if (facts[at].kind == source_builder_loan()) {
-            val first <- 0:UInt64;
-            val second <- 0:UInt64;
-            if (construction.contents != no_node()) {
-                ref pieces = make SequenceEntry { previous <- no_node(); item <- no_node() };
-                if (inspect_sequence_entry(nodes, state.syntax_revision, state.syntax_used,
-                    construction.contents, pieces) != ArgumentSequence || pieces.previous == no_node()) {
-                    plan.diagnostic <- invalid_native_module();
-                    return
-                };
-                val left <- ordinary_argument_value(nodes, state.syntax_used, state.syntax_revision, pieces.previous);
-                val right <- ordinary_argument_value(nodes, state.syntax_used, state.syntax_revision, construction.contents);
-                if (left >= at || right >= at) { plan.diagnostic <- invalid_native_module(); return };
-                lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, left);
-                if (!state.live || plan.diagnostic != 0:UInt8) return;
-                # Retain the first target across right-side growth or rebinding.
-                # A builder already denotes its stable control block.
-                if (immutable_text_kind(facts[left].kind)) {
-                    retain_storage_address(facts, code, plan, state, facts[left].owner, slot(left))
-                };
-                lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, right);
-                if (!state.live || plan.diagnostic != 0:UInt8) return;
-                if (immutable_text_kind(facts[left].kind)) {
-                    resolve_storage_address(facts, code, plan, state, facts[left].owner, slot(left), 8:UInt64)
-                };
-                first <- builder_piece(facts, plan, left);
-                (second <- builder_piece(facts, plan, right)):void
-            };
-            val allocation_head <- new_slot(plan);
-            prepare_owner_address(nodes, facts, code, plan, state, owner_site, allocation_head);
-            command(code, plan, create_builder(), slot(at), allocation_head, first, second);
-            guard_word(code, plan, state, slot(at), true, out_of_memory_identity(), source_at);
+            lower_builder_creation(nodes, names, links, interfaces, facts, sites, code, plan, state,
+                at, construction.contents, owner_site, source_at);
             return
         };
         ref argument = make SequenceEntry { previous <- no_node(); item <- no_node(); };

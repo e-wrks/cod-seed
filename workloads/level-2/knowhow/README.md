@@ -410,3 +410,10 @@ The [String building contract](https://github.com/e-wrks/cod-lang/blob/0871cf38f
 * [PairOrder](rendering/PairOrder.cod) prints `1 41`, `1 2 41`, then `1 2 4`. Each reached argument prints its position. A departure before either argument completes skips construction. The final successful call returns the UTF-8 byte count.
 
 Use the growth observer above with [GrownBuilder](rendering/GrownBuilder.cod) and [RefusedPair](rendering/RefusedPair.cod). The former grows the first builder while evaluating the second operand. Expect a moved buffer, one release and 41. With `REFUSE_APPEND=1` the latter should report refused growth on the second piece, one release of the partial buffer and 41 from the handler.
+
+[BuilderPairs](rendering/BuilderPairs.cod) gives the four functions separate names so the caller can test the lifetime of the result independently of overload selection. The result belongs to the full scope containing the call. Both clients should print 41.
+
+* [OnlyJoin](rendering/OnlyJoin.cod) selects just the renamed function and freezes its result without selecting the builder type.
+* [Join](rendering/Join.cod) passes one result straight into another call, uses the same input for both roles, mutates the input and one result, then checks every byte.
+
+To check that the compiler respects the producer body, swap the two operands of the first construction in a disposable copy. The producer still type-checks. The current compiler cannot deliver that different body across the import and must diagnose the unsupported call. It must never silently return the original bytes.
