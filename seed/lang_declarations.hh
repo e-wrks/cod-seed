@@ -1090,12 +1090,13 @@ class ModuleBinder {
   }
 
   Type register_enum(const Form &form, const Type &backing) {
-    if (!integral(backing)) fail(form.at, "enum backing type must be a fixed-width integer");
+    if (!integral(backing) && backing != Type::int8_backing) fail(form.at, "enum backing type must be a fixed-width integer");
     auto type = Type{Type::enumeration, form.name, program_.enums.size()};
     type.scalar_backing = backing.kind;
     auto &domain = program_.enums.emplace_back(CheckedEnum{&form, backing, {}, {}});
-    const bool signed_backing = backing == Type::integer;
-    const auto maximum = backing == Type::uint8 ? std::uint64_t{UINT8_MAX}
+    const bool signed_backing = backing == Type::integer || backing == Type::int8_backing;
+    const auto maximum = backing == Type::int8_backing ? std::uint64_t{INT8_MAX}
+        : backing == Type::uint8 ? std::uint64_t{UINT8_MAX}
         : backing == Type::uint32 ? std::uint64_t{UINT32_MAX}
         : signed_backing ? std::uint64_t{INT64_MAX} : std::uint64_t{UINT64_MAX};
     std::optional<std::uint64_t> previous;
@@ -1813,6 +1814,11 @@ class ModuleBinder {
       fail(parameter.at, "native owner role '" + parameter.owner + "' requires one CType, found '" +
            program_.schemas.at(known->second).source->name + "' and '" + program_.schemas.at(owner).source->name + "'");
   }
+  static void check_native_enum(const Type &type, const Location &at) {
+    if (type.kind == Type::enumeration && type.scalar_backing == Type::int8_backing)
+      implementation_gap(at, "an Int8-backed enum at a C boundary");
+  }
+
   std::vector<CheckedNativeInput> checked_native_inputs(const Form &form, const std::string &boundary,
                                                         bool readonly_views = false,
                                                         std::optional<size_t> retained_parent = {},
@@ -1827,6 +1833,7 @@ class ModuleBinder {
       if (parameter.here || parameter.variadic || parameter.automatic_conversion)
         implementation_gap(parameter.at, "here, variadic or conversion parameters of a " + boundary);
       const auto type = resolve_type(parameter.type);
+      check_native_enum(type, parameter.at);
       std::optional<size_t> role;
       const bool handle = parameter.declaration_kind == "handle";
       const bool view = readonly_views && parameter.declaration_kind == "ref" &&
@@ -1922,6 +1929,7 @@ class ModuleBinder {
   }
   void add_native_operation(CheckedNativeOperation native) {
     const auto &form = *native.contract.source;
+    check_native_enum(*native.contract.result.type, form.at);
     if (!module_names().native_operations.emplace(form.name, program_.native_operations.size()).second)
       fail(form.at, "conflicting native provider name '" + form.name + "'");
     program_.native_operations.push_back(std::move(native));
@@ -2787,6 +2795,7 @@ class ModuleBinder {
       }
       const auto id = program_.methods.size();
       if (form->c_linkage) {
+        check_native_enum(*prepared.result.type, form->at);
         if (branded(*prepared.result.type) || (!scalar_type(*prepared.result.type) && *prepared.result.type != Type::void_type))
           implementation_gap(form->at, "C entry results other than direct scalars or void");
         program_.native_entries.push_back({id, std::move(native_inputs), *prepared.result.type});

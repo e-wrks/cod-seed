@@ -248,7 +248,7 @@ struct Type {
               exception, never, c_type_marker, native_handle, exception_holder, enumeration, string, c_string, builder_storage,
               sum, product_template, product_application, sum_template, sum_application, numeric_brand, opaque_brand,
               array_template, array_application, int32, raw_extent, abstract_template, abstract_application,
-              selector_field, rune, lexical_record };
+              selector_field, rune, lexical_record, int8_backing };
   Kind kind;
   std::string name;
   size_t identity = 0;
@@ -378,6 +378,7 @@ inline std::string type_name(const Type &type) {
   case Type::native_handle: return (type.owned ? "own handle " : "handle ") + type.name;
   case Type::integer: return "Int64";
   case Type::int32: return "Int32";
+  case Type::int8_backing: return "Int8";
   case Type::uint8: return "UInt8";
   case Type::uint32: return "UInt32";
   case Type::rune: return "Rune";
@@ -827,7 +828,7 @@ inline std::optional<Type::Kind> builtin_numeric_type(std::string_view name) {
 }
 
 inline bool intrinsic_name(std::string_view name) {
-  return name == "region" || name == "deref" || name == "scalar" ||
+  return name == "region" || name == "deref" || name == "scalar" || name == "Int8" ||
          builtin_numeric_type(name).has_value();
 }
 
@@ -4227,7 +4228,8 @@ public:
         form->kind = Form::Kind::enumeration;
         form->name = ordinary_name().text;
         type_separator();
-        form->result_type = parse_type();
+        // Signed-byte storage is supported for enums only.
+        form->result_type = take("Int8") ? Type{Type::int8_backing} : parse_type();
         expect("{");
         while (!take("}")) {
           skip_member_doclet();

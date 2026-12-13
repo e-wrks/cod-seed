@@ -135,3 +135,13 @@ second binds the first offer twice and the second once. The producer
 still prepares the entire group once, including any omitted value.
 The receiving names must be distinct. See [CoD Iteration, Generator and
 loop body](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Iteration.md#generator-and-loop-body).
+
+## Signed comparison result
+
+Translate `CheckOrder.cod` with the seed at both widths and link
+with the same C observer. Expect 41. The imported comparison updates
+an Ordering local initially set to EQ. In the emitted LLVM, its
+one-byte load sign-extends to the call word. The separate UInt8 load
+zero-extends. The low-end alias leaves the next canonical value at 0.
+Making the last canonical code 127 and adding an implicit successor
+must fail. See [Source, Typed enum domains](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Source.md#typed-enum-domains).

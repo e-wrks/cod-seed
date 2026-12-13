@@ -419,7 +419,7 @@ class LLVMEmission {
     if (branded(type)) return native_type(brand_backing(type));
     switch (type.kind) {
     case Type::integer: case Type::uint64: case Type::procedure: return b_.getInt64Ty();
-    case Type::uint8: return b_.getInt8Ty();
+    case Type::uint8: case Type::int8_backing: return b_.getInt8Ty();
     case Type::uint32: case Type::int32: case Type::rune: return b_.getInt32Ty();
     case Type::boolean: return b_.getInt1Ty(); case Type::float32: return b_.getFloatTy();
     case Type::float64: return b_.getDoubleTy();
@@ -1510,7 +1510,11 @@ class LLVMEmission {
     }
     const auto backing = brand_backing(type);
     if (floating(backing)) value = builder.CreateBitCast(value, builder.getIntNTy(backing == Type::float32 ? 32 : 64));
-    value = builder.CreateZExtOrTrunc(value, builder.getInt64Ty());
+    // StorageFormat retains the domain identity, including on a reload.
+    const bool signed_byte = type.kind == Type::enumeration &&
+        program_->enums.at(type.identity).backing == Type::int8_backing;
+    value = signed_byte ? builder.CreateSExtOrTrunc(value, builder.getInt64Ty())
+                        : builder.CreateZExtOrTrunc(value, builder.getInt64Ty());
     auto *result = builder.CreateInsertValue(empty_scalar(), value, 0);
     return builder.CreateInsertValue(result, builder.getInt32(tag(type)), 1);
   }
