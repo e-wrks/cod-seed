@@ -1,15 +1,16 @@
 using "./../SourceStorage.cod" SourceBytes;
 using "./../syntax/Lexer.cod" source_spelling_is;
-using "./../syntax/ParserStorage.cod" no_node;
-using "./../semantics/NameResolution.cod" { abstract_type_binding, callable_binding };
-using "./../semantics/GenericTypes.cod" matches_member_application;
+using "./../syntax/ParserStorage.cod" { no_node, ExprNodes, syntax_first, syntax_past, ComparisonRelation { Equal } };
+using "./../semantics/NameResolution.cod" { abstract_type_binding, callable_binding, definition_name, NameBindings };
+using "./../semantics/GenericTypes.cod" { matches_member_application, generic_receiver_formal };
 using "./ModuleExports.cod" { SelectedExport, callable_export };
 using "./ModuleExportStorage.cod" {
     ModuleInterfaces, InterfaceRow, find_interface, named_requirement_interface, interface_u64_word,
     generic_product_interface, generic_callable_interface, FamilyMembership { PromiseOnly },
-    InterfaceCallableKind { CheckedFunction }, RecipeResultMode { ReferenceRecipe },
+    RecipeExtentPart { NoExtentPart }, GenericMethodExit { FieldOperationsBody }, InterfaceCallableKind { CheckedFunction }, RecipeResultMode { ReferenceRecipe },
     InterfacePayload { BuiltinEquality, GenericProduct, GenericCallable, NamedMember, RecipeParameter,
-        RecipeUpperBound, RecipeNominal, RecipeResult, RecipeKnowhow, RecipeFormal, RecipeHereFormal },
+        RecipeBodyMember, RecipeBodyKeyEquality, RecipeBodyRelation, RecipeBodyWord, RecipeBodyWordProjection,
+        RecipeBodyOperand, RecipeBodyCase, RecipeBodyRefArm, RecipeBodyIndex, RecipeField, RecipeTypeParameter, RecipeUpperBound, RecipeNominal, RecipeResult, RecipeKnowhow, RecipeFormal, RecipeHereFormal },
 };
 
 # The constructor selects the vocabulary. Only a constructing client can
@@ -37,6 +38,47 @@ func hash_requirement(rows:const ModuleInterfaces in G, count:UInt64, spellings:
     }
 }
 
+func builtin_equality(published:const ModuleInterfaces in G, count:UInt64, vocabulary:const SelectedExport in V)
+    -> InterfaceRow where {const owner G, const owner V} {
+    if (vocabulary.kind != callable_export()) return no_node():InterfaceRow;
+    val equality <- find_interface(published, count, vocabulary.origin_module, vocabulary.identity);
+    if (equality >= count || published[equality].interface_kind != callable_binding() ||
+        published[equality].membership != PromiseOnly ||
+        !(case published[equality].payload of { BuiltinEquality -> true; _ -> false })) return no_node():InterfaceRow;
+    return equality
+}
+
+func product_field(source:const SourceBytes in S, rows:const ModuleInterfaces in I,
+    product:UInt64, name:const String in L) -> UInt64 where {const owner S, const owner I, const owner L} {
+    val first <- product + 1:UInt64;
+    for (at in first .. first + rows[product:InterfaceRow].entry_count) {
+        if ((case rows[at:InterfaceRow].payload of { RecipeField -> true; _ -> false }) &&
+            source_spelling_is(source, rows[at:InterfaceRow].name_first, rows[at:InterfaceRow].name_past, name))
+            return rows[at:InterfaceRow].declaration
+    };
+    return no_node()
+}
+
+# Field operands in a defining recipe use resolved declaration identities.
+# Only projections of the standard table's index and the index's buckets
+# can transmit selected methods. The receiver is checked per request.
+func mark_key_link(rows:ModuleInterfaces in I, limit:UInt64, module:UInt64, projection:UInt64)
+    -> bool where {owner I} {
+    if (projection == no_node()) return false;
+    for (at in 0:UInt64 .. limit) {
+        case rows[at:InterfaceRow].payload of {
+            RecipeBodyOperand { val binding <-, val field <-, val owner_role <-, }
+                | field == projection && rows[at:InterfaceRow].defining_module == module -> {
+                (rows[at:InterfaceRow].payload <- make RecipeBodyOperand {
+                    binding <- binding; field <- field; owner_role <- owner_role; key_link <- true
+                }):void
+            };
+            _ -> {}
+        }
+    };
+    return true
+}
+
 # Called only for the installed defining modules. Require the public product's
 # own niladic constructor and its first binder in the result application.
 export func bind_key_contract(source:const SourceBytes in S, dictionary:bool, module:UInt64,
@@ -54,7 +96,7 @@ export func bind_key_contract(source:const SourceBytes in S, dictionary:bool, mo
             (matched <- true):void
         } else { (product <- product + 1:UInt64 + rows[product:InterfaceRow].entry_count):void }
     };
-    if (!matched) return false;
+    if (!matched || !mark_key_link(rows, limit, module, product_field(source, rows, product, "index"))) return false;
     site <- rows[product:InterfaceRow].declaration;
     val constructor <- case rows[product:InterfaceRow].payload of {
         GenericProduct { val parameters <-, val constructor <-, } | parameters == arity -> constructor;
@@ -69,11 +111,8 @@ export func bind_key_contract(source:const SourceBytes in S, dictionary:bool, mo
             _ -> false
         })) return false;
     site <- constructor;
-    if (vocabulary.kind != callable_export()) return false;
-    val equality <- find_interface(published, count, vocabulary.origin_module, vocabulary.identity);
-    if (equality >= count || published[equality].interface_kind != callable_binding() ||
-        published[equality].membership != PromiseOnly ||
-        !(case published[equality].payload of { BuiltinEquality -> true; _ -> false })) return false;
+    val equality <- builtin_equality(published, count, vocabulary);
+    if (equality >= count) return false;
     val first <- head:UInt64 + 1:UInt64;
     val past <- first + rows[head].entry_count;
     val bound <- no_node():InterfaceRow;
@@ -111,4 +150,170 @@ export func bind_key_contract(source:const SourceBytes in S, dictionary:bool, mo
         terms <- 1:UInt64; ordinal <- 0:UInt64; hash_requirement <- requirement; equality_family <- equality
     };
     return true
+}
+
+# Only the checked bundled index can route its query through the table.
+# Record the abstract requirement at this member use, leaving ordinary calls
+# (including those in generic clients taking a table) on their own views.
+export func bind_index_contract(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    used:UInt64, revision:UInt64, module:UInt64,
+    rows:ModuleInterfaces in I, limit:UInt64, published:const ModuleInterfaces in G,
+    count:UInt64, spellings:const SourceBytes in G, interfaces:UInt64, vocabulary:const SelectedExport in V,
+    site:UInt64 in R) -> bool where {const owner S, const owner N, const owner B, owner I, const owner G, const owner V, owner R} {
+    val index <- no_node();
+    val lookup <- no_node():InterfaceRow;
+    val slot <- no_node():InterfaceRow;
+    val key <- no_node();
+    val buckets <- no_node();
+    val row <- 0:UInt64;
+    while (row < limit) {
+        if (rows[row:InterfaceRow].entry_count >= limit - row) return false;
+        if (rows[row:InterfaceRow].defining_module == module) {
+            if (rows[row:InterfaceRow].interface_kind == generic_product_interface() &&
+                source_spelling_is(source, rows[row:InterfaceRow].name_first, rows[row:InterfaceRow].name_past, "HashIndex")) {
+                buckets <- product_field(source, rows, row, "buckets");
+                (index <- rows[row:InterfaceRow].declaration):void
+            };
+            if (rows[row:InterfaceRow].interface_kind == generic_product_interface() &&
+                source_spelling_is(source, rows[row:InterfaceRow].name_first, rows[row:InterfaceRow].name_past, "Entry")) {
+                (key <- product_field(source, rows, row, "key")):void
+            };
+            if (rows[row:InterfaceRow].interface_kind == generic_callable_interface() &&
+                source_spelling_is(source, rows[row:InterfaceRow].name_first, rows[row:InterfaceRow].name_past, "find_slot")) {
+                if (slot < limit) return false;
+                (slot <- row:InterfaceRow):void
+            };
+            if (rows[row:InterfaceRow].interface_kind == generic_callable_interface() &&
+                source_spelling_is(source, rows[row:InterfaceRow].name_first, rows[row:InterfaceRow].name_past, "lookup_index")) {
+                if (lookup < limit) return false;
+                (lookup <- row:InterfaceRow):void
+            }
+        };
+        (row <- row + rows[row:InterfaceRow].entry_count + 1:UInt64):void
+    };
+    if (lookup >= limit || index == no_node()) return false;
+    site <- rows[lookup].declaration;
+    # The earlier String-only library uses ordinary fixed text calls.
+    if (case rows[lookup].payload of { GenericCallable { val parameters <-, } -> parameters == 1:UInt64; _ -> false })
+        return true;
+    val equality <- builtin_equality(published, count, vocabulary);
+    if (equality >= count || !(case rows[lookup].payload of {
+        GenericCallable { val parameters <-, val function_form <-, val method_exit <-, val next_method <-, } ->
+            parameters == 2:UInt64 && function_form && method_exit == FieldOperationsBody && next_method == no_node();
+        _ -> false
+    })) return false;
+    val first <- lookup:UInt64 + 1:UInt64;
+    val past <- first + rows[lookup].entry_count;
+    val table <- generic_receiver_formal(rows, first, past);
+    if (table >= past || !matches_member_application(rows, first, past, table + 1:UInt64, module, index, 2:UInt64))
+        return false;
+    val query <- generic_receiver_formal(rows, table + 1:UInt64, past);
+    if (query >= past - 1:UInt64 || generic_receiver_formal(rows, query + 1:UInt64, past) != no_node()) return false;
+    val requirement <- no_node():InterfaceRow;
+    for (term in first .. table) {
+        case rows[term:InterfaceRow].payload of {
+            RecipeUpperBound { val ordinal <-, val terms <-, } -> {
+                if (ordinal != 0:UInt64 || terms != 1:UInt64 || term + 1:UInt64 >= table || requirement < count ||
+                    !(case rows[(query + 1:UInt64):InterfaceRow].payload of {
+                        RecipeTypeParameter { val binder <-, val mode <-, } ->
+                            binder == rows[term:InterfaceRow].declaration && mode == 0:UInt8;
+                        _ -> false
+                    })) return false;
+                (requirement <- case rows[(term + 1:UInt64):InterfaceRow].payload of {
+                    RecipeNominal { val defining_module <-, val declaration <-, val mode <-, }
+                        | defining_module == interfaces && mode == 0:UInt8 ->
+                        hash_requirement(published, count, spellings, interfaces, declaration);
+                    _ -> no_node():InterfaceRow
+                }):void
+            };
+            _ -> {}
+        }
+    };
+    if (requirement >= count) return false;
+    val marked <- false;
+    for (entry in query + 2:UInt64 .. past) {
+        case rows[entry:InterfaceRow].payload of {
+            RecipeBodyMember { val receiver <-, val binding <-, } | receiver == rows[query:InterfaceRow].declaration &&
+                source_spelling_is(source, rows[entry:InterfaceRow].name_first, rows[entry:InterfaceRow].name_past, "hash") -> {
+                if (marked) return false;
+                rows[entry:InterfaceRow].payload <- make RecipeBodyMember {
+                    receiver <- receiver; binding <- binding; fixed_text <- false; method <- requirement
+                };
+                (marked <- true):void
+            };
+            _ -> {}
+        }
+    };
+    if (!marked || slot >= limit || key == no_node() || !mark_key_link(rows, limit, module, buckets)) return false;
+    site <- rows[slot].declaration;
+    val text <- no_node();
+    val name <- no_node();
+    for (at in 0:UInt64 .. used) {
+        if (names[at].kind == callable_binding() && names[at].declaration == at) {
+            name <- definition_name(nodes, revision, used, at);
+            if (name < used && source_spelling_is(source, syntax_first(nodes, used, name), syntax_past(nodes, used, name), "equal_text")) {
+                if (text != no_node()) return false;
+                (text <- at):void
+            }
+        }
+    };
+    return text < used && bind_slot_equality(rows, slot, key, text, equality)
+}
+
+# The comparison is a predicate in the matched bucket arm. Keep its position
+# under linked and hash checks, including the ordinary short-circuit branch.
+func bind_slot_equality(rows:ModuleInterfaces in I, slot:InterfaceRow, key:UInt64, text:UInt64,
+    equality:InterfaceRow) -> bool where {owner I} {
+    if (!(case rows[slot].payload of {
+        GenericCallable { val parameters <-, val function_form <-, val method_exit <-, val next_method <-, } ->
+            parameters == 2:UInt64 && function_form && method_exit == FieldOperationsBody && next_method == no_node();
+        _ -> false
+    })) return false;
+    val first <- slot:UInt64 + 1:UInt64;
+    val past <- first + rows[slot].entry_count;
+    val buckets <- generic_receiver_formal(rows, first, past);
+    if (buckets >= past) return false;
+    val query <- generic_receiver_formal(rows, buckets + 1:UInt64, past);
+    if (query >= past) return false;
+    val received <- no_node();
+    val subject <- no_node();
+    val marked <- false;
+    for (row in query .. past) {
+        case rows[row:InterfaceRow].payload of {
+            RecipeBodyRefArm { val binding <-, val subject_distance <-, }
+                | subject_distance > 0:UInt64 && subject_distance < row - query -> {
+                subject <- row - subject_distance;
+                if ((case rows[(subject - 1:UInt64):InterfaceRow].payload of {
+                    RecipeBodyCase { val concrete <-, val binds_present <-, } -> !concrete && binds_present;
+                    _ -> false
+                }) && (case rows[subject:InterfaceRow].payload of {
+                    RecipeBodyIndex { val cells <- binding, val field <-, } ->
+                        cells == rows[buckets:InterfaceRow].declaration && field == no_node();
+                    _ -> false
+                })) { (received <- binding):void }
+            };
+            RecipeBodyRelation { val relation <-, } | relation == Equal && received != no_node() &&
+                past - row > 2:UInt64 && (case rows[(row + 1:UInt64):InterfaceRow].payload of {
+                    RecipeBodyWordProjection { val binding <-, val field <-, val array_count <-, } ->
+                        binding == received && field == key && !array_count;
+                    _ -> false
+                }) -> {
+                if (marked || !(case rows[(row + 2:UInt64):InterfaceRow].payload of {
+                    RecipeBodyWord { val binding <-, val extent_part <-, } ->
+                        binding == rows[query:InterfaceRow].declaration && extent_part == NoExtentPart;
+                    _ -> false
+                })) return false;
+                rows[row:InterfaceRow].payload <- make RecipeBodyKeyEquality { text_family <- text; equality_family <- equality };
+                rows[(row + 1:UInt64):InterfaceRow].payload <- make RecipeBodyOperand {
+                    key_link <- false; binding <- received; field <- key; owner_role <- no_node()
+                };
+                rows[(row + 2:UInt64):InterfaceRow].payload <- make RecipeBodyOperand {
+                    key_link <- false; binding <- rows[query:InterfaceRow].declaration; field <- no_node(); owner_role <- no_node()
+                };
+                (marked <- true):void
+            };
+            _ -> {}
+        }
+    };
+    return marked
 }
