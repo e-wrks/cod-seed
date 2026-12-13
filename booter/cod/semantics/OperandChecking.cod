@@ -6,8 +6,8 @@ using "./NativeDeclarations.cod" { published_procedure_symbol_shape, SuppliedVie
 using "./DeclarationTypes.cod" qualified_scalar_entry;
 using "./NameResolution.cod" imported_qualified_use;
 using "./../syntax/ParserStorage.cod" { collection_membership_call, ExprPayload { QualifiedTarget } };
-using "./../graph/ModuleExportStorage.cod" { AncestorHeaders, ParentInputs, RecordMethodRows, record_relation_interface, InterfacePayload { AbstractView, RecordRelation } };
-using "./QualifiedImports.cod" { record_bound, BoundPath, BoundPath { BoundFound, BoundAbsent }, collect_defaults, prepare_family_steps, select_qualified, DefaultChoice, DefaultChoices, FamilyStep, FamilySteps, QualifiedConflict };
+using "./../graph/ModuleExportStorage.cod" { AncestorHeaders, ParentInputs, RecordMethodRows, record_relation_interface, InterfacePayload { AbstractView, RecordRelation, RecipeBodyQualified } };
+using "./QualifiedImports.cod" { record_bound, joined_bound, qualified_recipe, BoundPath, BoundPath { BoundFound, BoundAbsent, BoundJoin }, collect_defaults, prepare_family_steps, select_qualified, DefaultChoice, DefaultChoices, FamilyStep, FamilySteps, QualifiedConflict };
 using "./../graph/KnowhowViews.cod" { implements_head, fulfilled_entry, comparison_for_head, operation_head, supplies_head, supplied_operation };
 using "./../graph/ModuleExportStorage.cod" {
     knowhow_operation_interface, InterfacePayload { KnowhowHead, KnowhowSignature, BoundedArgument },
@@ -21472,6 +21472,9 @@ array PreparedGenericOwners[UInt64]:PreparedGenericOwner;
 array ScalarGenericBinders[UInt64]:UInt64;
 
 data GenericBodyRequest {
+    # Only a selected unary record call can postpone a known graph
+    # join. Its exact bound belongs to the signature at first..body.
+    pending_join:InterfaceRow,
     hash_method:InterfaceRow, equality:InterfaceRow,
     requirement:UInt64,
     implementation:InterfaceRow,
@@ -21566,6 +21569,7 @@ func retain_generic_body(interfaces:const ModuleInterfaces in I, owners:const Pr
         }
     };
     (work.requests[work.calls] <- make GenericBodyRequest {
+        pending_join <- no_node():InterfaceRow;
         hash_method <- no_node():InterfaceRow; equality <- no_node():InterfaceRow;
         requirement <- requirement; implementation <- implementation;
         site <- site; first <- first; body <- body; past <- past;
@@ -21585,6 +21589,7 @@ func retain_managed_generic_body(work:GenericCallWork in W, first:UInt64, body:U
     work.owners[owner_binding] <- make GenericOwnerMapping { role <- owner_role; actual <- actual_owner };
     work.bindings <- owner_binding + 1:UInt64;
     work.requests[work.calls] <- make GenericBodyRequest {
+        pending_join <- no_node():InterfaceRow;
         hash_method <- no_node():InterfaceRow; equality <- no_node():InterfaceRow;
         requirement <- no_node(); implementation <- no_node():InterfaceRow;
         site <- site; first <- first; body <- body; past <- past;
@@ -21835,7 +21840,8 @@ func display_piece(nodes:const ExprNodes in N, facts:OperandFacts in F, members:
             (receiver <- scalar_u64()):void
         } else {
             if (!record_loan_operand(facts, input) || home == 0:UInt64) return unsupported_imported_call();
-            val parent_issue <- check_record_parent(rows, count, members, home, identity, bound);
+            ref join = make UInt64 { no_node() };
+            val parent_issue <- check_record_parent(rows, count, members, home, identity, bound, false, join);
             if (parent_issue != 0:UInt8) return parent_issue
         };
         if (!temporary && (facts[input].target_presence != present_target() || facts[input].reservation != no_node()))
@@ -23124,6 +23130,7 @@ func retain_action_entry(work:GenericCallWork in W, product:const Product in M,
     where {owner W, const owner M} {
     if (work.calls >= work.requests.size) return operand_storage_exhausted();
     work.requests[work.calls] <- make GenericBodyRequest {
+        pending_join <- no_node():InterfaceRow;
         hash_method <- no_node():InterfaceRow; equality <- no_node():InterfaceRow;
         requirement <- no_node(); implementation <- no_node():InterfaceRow;
         site <- site; first <- first; body <- body; past <- past;
@@ -26483,7 +26490,8 @@ func check_constructor_bound(rows:const ModuleInterfaces in I, limit:UInt64,
     if (ordinal >= product.arity || product.arguments >= members.argument_count ||
         ordinal >= members.argument_count - product.arguments) return unsupported_generic_type();
     val argument <- product.arguments + ordinal;
-    val issue <- check_plain_parent(rows, bound:UInt64 + 1:UInt64, contracts, count, members, argument);
+    ref join = make UInt64 { no_node() };
+    val issue <- check_plain_parent(rows, bound:UInt64 + 1:UInt64, contracts, count, members, argument, false, join);
     if (issue != 0:UInt8) return issue;
     return case rows[bound].payload of {
         RecipeUpperBound { val hash_requirement <-, val equality_family <-, }
@@ -26514,12 +26522,13 @@ func check_application_bound(rows:const ModuleInterfaces in I, first:UInt64, pas
         anchor.arity > members.argument_count - anchor.first ||
         receiver_modes(rows, first, signature.first_formal, members.arguments, anchor.first, anchor.arity) != anchor.first)
         return unsupported_generic_type();
-    return check_plain_parent(rows, bound + 1:UInt64, contracts, count, members, anchor.first + position)
+    ref join = make UInt64 { no_node() };
+    return check_plain_parent(rows, bound + 1:UInt64, contracts, count, members, anchor.first + position, false, join)
 }
 
 func check_plain_parent(rows:const ModuleInterfaces in I, term:UInt64,
     contracts:const ModuleInterfaces in C, contract_count:UInt64, members:const ConcreteMembers in M,
-    argument:UInt64) -> UInt8 where {const owner I, const owner C, const owner M} {
+    argument:UInt64, defer_join:bool, join:UInt64 in J) -> UInt8 where {const owner I, const owner C, const owner M, owner J} {
     const ref actual = members.arguments[argument];
     val required <- case rows[term:InterfaceRow].payload of {
         RecipeNominal { val defining_module <-, val declaration <-, val mode <-, } | mode == 0:UInt8 ->
@@ -26543,13 +26552,14 @@ func check_plain_parent(rows:const ModuleInterfaces in I, term:UInt64,
             return check_declared_parent(contracts, header, required)
         };
         if (actual.type_kind != record_type()) return wrong_operand_type();
-        return check_record_parent(contracts, contract_count, members, actual.module, actual.identity, required)
+        return check_record_parent(contracts, contract_count, members, actual.module, actual.identity, required, defer_join, join)
     }
     return 0:UInt8
 }
 
 func check_record_parent(contracts:const ModuleInterfaces in C, contract_count:UInt64, members:const ConcreteMembers in M,
-    module:UInt64, identity:UInt64, required:InterfaceRow) -> UInt8 where {const owner C, const owner M} {
+    module:UInt64, identity:UInt64, required:InterfaceRow, defer_join:bool, join:UInt64 in J)
+    -> UInt8 where {const owner C, const owner M, owner J} {
     val record <- find_interface(contracts, contract_count, module, identity);
     if (record:UInt64 >= contract_count || contracts[record].interface_kind != record_type())
         return unsupported_generic_type();
@@ -26575,7 +26585,8 @@ func check_record_parent(contracts:const ModuleInterfaces in C, contract_count:U
     };
     if (parent == required) return 0:UInt8;
     val path <- record_bound(contracts, contract_count, record, parent, required,
-        members.parents, members.parent_count, members.paths);
+        members.parents, members.parent_count, members.paths, join);
+    if (path == (BoundJoin:BoundPath) && defer_join) return 0:UInt8;
     if (path == (BoundFound:BoundPath)) return 0:UInt8;
     if (path == (BoundAbsent:BoundPath)) return missing_nominal_bound();
     return unsupported_generic_type()
@@ -26918,6 +26929,7 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     };
     val argument_first <- chosen_arguments;
     val arity <- signature.count;
+    ref pending_join = make UInt64 { no_node() };
     if (bound != no_node() && signature.here_count != 0:UInt64) {
         if (has_receiver || local || scalar_family) return unsupported_generic_type();
         val bounds <- check_generator_bounds(interfaces, first, past, signature, contracts, contract_count,
@@ -26988,7 +27000,13 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
             val bound_issue <- if (terms == 2:UInt64) {
                 check_applied_parent(interfaces, bound + 1:UInt64, contracts, contract_count, members, argument_first)
             } else {
-                check_plain_parent(interfaces, bound + 1:UInt64, contracts, contract_count, members, argument_first)
+                check_plain_parent(interfaces, bound + 1:UInt64, contracts, contract_count, members, argument_first,
+                    !scalar_family && !exception && !fixed_generator && method == header && arity == 1:UInt64 &&
+                    signature.formal_count == 1:UInt64 && signature.exit == FieldOperationsBody &&
+                    (case interfaces[header:InterfaceRow].payload of {
+                        GenericCallable { val next_method <-, } -> next_method == no_node();
+                        _ -> false
+                    }), pending_join)
             };
             if (rejected_nominal_bound(bound_issue)) { (work.rejected_bound <- bound:InterfaceRow):void };
             if (bound_issue != 0:UInt8) return bound_issue
@@ -27060,6 +27078,7 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
         }
     };
     if (argument != no_node()) return wrong_argument_count();
+    if (abrupt && pending_join != no_node()) return unsupported_generic_type();
     if (abrupt) { set_result(facts, at, never_result()); return 0:UInt8 };
     ref received = make HereContract {
         first_parameter <- no_node(); result_kind <- 0:UInt8; result_module <- 0:UInt64;
@@ -27100,6 +27119,13 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     diagnostic <- apply_generic_result(nodes, names, links, facts, interfaces, contracts, contract_count, local_interfaces, local_count,
         members, schemas, owners, at, first, past, signature, argument_first, arity, first_argument, object, local, work);
     if (diagnostic != 0:UInt8) return diagnostic;
+    if (pending_join != no_node()) {
+        if (work.calls != request + 1:UInt64 || work.requests[request].site != at || work.requests[request].local ||
+            work.requests[request].first != first || work.requests[request].body != signature.body ||
+            work.requests[request].argument_first != argument_first || work.requests[request].arity != 1:UInt64)
+            return unsupported_generic_type();
+        (work.requests[request].pending_join <- pending_join:InterfaceRow):void
+    };
     # A fixed table loan keeps the selected make through grouping and aliases.
     # An incoming parameter or a returned table has no such local evidence.
     val origin <- facts[first_actual].selection;
@@ -27799,6 +27825,7 @@ func stage_selected_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64
     if (promise_identity != no_node() && promises == no_node()) return false;
     capacity <- capacity + (signature.body - first);
     requests[used] <- make GenericBodyRequest {
+        pending_join <- no_node():InterfaceRow;
         hash_method <- if (carries_keys) { (parent.hash_method) } else { no_node():InterfaceRow };
         equality <- if (carries_keys) { (parent.equality) } else { no_node():InterfaceRow };
         requirement <- signature.requirement; implementation <- signature.implementation;
@@ -27979,8 +28006,57 @@ func stage_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64, importe
             next, used, capacity, site, true, count_supplied, offers, readonly, carries_keys)
 }
 
+# The sole plain record binder has already been inferred. Keep its
+# declaration distinct from the selected abstract type and record.
+func record_request_bound(rows:const ModuleInterfaces in I, count:UInt64,
+    request:const GenericBodyRequest in Q, bound:UInt64) -> InterfaceRow
+    where {const owner I, const owner Q} {
+    val absent <- no_node():InterfaceRow;
+    if (request.local || request.arity != 1:UInt64 || bound < request.first ||
+        bound >= request.body || request.body - bound < 2:UInt64 || request.past > count ||
+        !(case rows[bound:InterfaceRow].payload of {
+            RecipeUpperBound { val terms <-, val ordinal <-, } -> terms == 1:UInt64 && ordinal == 0:UInt64;
+            _ -> false
+        })) return absent;
+    return case rows[(bound + 1:UInt64):InterfaceRow].payload of {
+        RecipeNominal { val defining_module <-, val declaration <-, val mode <-, } | mode == 0:UInt8 ->
+            find_interface(rows, count, defining_module, declaration);
+        _ -> absent
+    }
+}
+
+# A qualified operation has no child generic request. Its member is
+# the original selected declaration, even when the record only inherits it.
+func stage_qualified_site(rows:const ModuleInterfaces in I, count:UInt64,
+    ancestors:const AncestorHeaders in I, ancestor_count:UInt64, spellings:const SourceBytes in I,
+    members:const ConcreteMembers in M, request:const GenericBodyRequest in Q,
+    site:UInt64, edge:GenericRecipeSite in E) -> bool
+    where {const owner I, const owner M, const owner Q, owner E} {
+    if (request.local || request.past > count || request.argument_first >= members.argument_count) return false;
+    val bound <- generic_bound_row(rows, request.first, request.body);
+    val required <- record_request_bound(rows, count, request, bound);
+    if (required >= count || !(case rows[site:InterfaceRow].payload of {
+        RecipeBodyQualified { val binder <-, } -> binder == rows[bound:InterfaceRow].declaration;
+        _ -> false
+    })) return false;
+    const ref actual = members.arguments[request.argument_first];
+    if (actual.type_kind != record_type()) return false;
+    val head <- find_interface(rows, count, actual.module, actual.identity);
+    ref missing = make UInt64 { no_node() };
+    val method <- qualified_recipe(rows, count, spellings, ancestors, ancestor_count, head, required,
+        rows[site:InterfaceRow].name_first, rows[site:InterfaceRow].name_past,
+        members.parents, members.parent_count, members.paths, missing);
+    edge.recipe <- site;
+    edge.request <- no_node();
+    edge.member <- method:UInt64;
+    edge.missing_member <- missing:InterfaceRow;
+    edge.ready <- method < count;
+    return true
+}
+
 func collect_body_dependencies(rows:const ModuleInterfaces in I, published:UInt64, imported:const ModuleInterfaces in J,
-    imported_count:UInt64, members:const ConcreteMembers in M,
+    imported_count:UInt64, ancestors:const AncestorHeaders in J, ancestor_count:UInt64,
+    spellings:const SourceBytes in J, members:const ConcreteMembers in M,
     parent:const GenericBodyRequest in Q, requests:GenericBodyRequests in P, managed:GenericRecipeSites in P,
     next:UInt64 in R, used:UInt64 in R, capacity:UInt64 in R) -> bool
     where {const owner I, const owner J, const owner M, const owner Q, owner P, owner R} {
@@ -28007,6 +28083,11 @@ func collect_body_dependencies(rows:const ModuleInterfaces in I, published:UInt6
     val target_arguments <- no_node();
     ref matched_past = make UInt64 { no_node() };
     for (row in parent.body .. past) {
+        if (case rows[row:InterfaceRow].payload of { RecipeBodyQualified -> true; _ -> false }) {
+            if (next >= managed.size || !stage_qualified_site(imported, imported_count, ancestors,
+                ancestor_count, spellings, members, parent, row, managed[next])) return false;
+            (next <- next + 1:UInt64):void
+        };
         nested <- case rows[row:InterfaceRow].payload of {
             RecipeBodyNestedCall -> true;
             RecipeBodyFamilyCall { val rune_pair <-, } -> !parent.local && (rune_pair || parent.implementation < published);
@@ -28049,6 +28130,7 @@ func collect_body_dependencies(rows:const ModuleInterfaces in I, published:UInt6
                     capacity <- capacity + formals;
                     child <- used;
                     requests[child] <- make GenericBodyRequest {
+                        pending_join <- no_node():InterfaceRow;
                         hash_method <- no_node():InterfaceRow; equality <- no_node():InterfaceRow;
                         requirement <- no_node(); implementation <- no_node():InterfaceRow;
                         site <- parent.site; first <- claim_recipe.first; body <- claim_recipe.body;
@@ -28108,6 +28190,7 @@ proc reserve_recipe_storage(ref var requests:GenericBodyRequests in P, ref var d
         const ref previous = requests;
         ref replacement = make GenericBodyRequests(generic_demand_capacity(previous.size, request_needed),
             make GenericBodyRequest {
+                pending_join <- no_node():InterfaceRow;
                 hash_method <- no_node():InterfaceRow; equality <- no_node():InterfaceRow;
                 requirement <- no_node(); implementation <- no_node():InterfaceRow;
                 site <- no_node(); first <- no_node(); body <- no_node(); past <- no_node(); argument_first <- no_node();
@@ -28135,10 +28218,11 @@ proc reserve_recipe_storage(ref var requests:GenericBodyRequests in P, ref var d
 # Expand each selected defining recipe once. No body checking happens here.
 # Root request positions stay available to the caller-specific owner checks.
 proc collect_dependency_sites(rows:const ModuleInterfaces in I, published:UInt64,
-    local:const ModuleInterfaces in J, local_count:UInt64, members:const ConcreteMembers in M,
+    ancestors:const AncestorHeaders in I, ancestor_count:UInt64, spellings:const SourceBytes in I,
+    report:OperandCheckResult in F, local:const ModuleInterfaces in J, local_count:UInt64, members:const ConcreteMembers in M,
     ref var requests:GenericBodyRequests in P, ref var managed:GenericRecipeSites in P,
     root_count:UInt64, used:UInt64 in R, edges:UInt64 in R, bad:UInt64 in R, member_needs:bool in R) -> UInt64
-    where {const owner I, const owner J, const owner M, owner P, owner R} {
+    where {const owner I, const owner J, const owner M, owner P, owner R, owner F} {
     ref next = make UInt64 { 0:UInt64 };
     ref capacity = make UInt64 { 0:UInt64 };
     ref staged_used = make UInt64 { root_count };
@@ -28147,6 +28231,9 @@ proc collect_dependency_sites(rows:const ModuleInterfaces in I, published:UInt64
     val completed <- false;
     val site <- no_node();
     val method <- no_node():InterfaceRow;
+    val bound <- no_node();
+    val required <- no_node():InterfaceRow;
+    val path <- (BoundAbsent:BoundPath);
     for (call in 0:UInt64 .. no_node()) {
         if (call == staged_used) {
             used <- staged_used;
@@ -28154,6 +28241,23 @@ proc collect_dependency_sites(rows:const ModuleInterfaces in I, published:UInt64
             return capacity
         };
         bad <- requests[call].site;
+        # Discharge the original caller's join before looking for a
+        # representative, even for a constant body without any sites.
+        if (requests[call].pending_join != no_node():InterfaceRow) {
+            if (call >= root_count || requests[call].body >= published) return no_node();
+            bound <- generic_bound_row(rows, requests[call].first, requests[call].body);
+            required <- record_request_bound(rows, published, requests[call], bound);
+            if (required >= published || rows[required].interface_kind != abstract_type_binding()) return no_node();
+            path <- joined_bound(rows, published, ancestors, ancestor_count, requests[call].pending_join, required);
+            if (path == (BoundAbsent:BoundPath)) {
+                report.required_contract <- bound:InterfaceRow;
+                report.node <- bad;
+                report.diagnostic <- missing_nominal_bound();
+                return no_node()
+            };
+            if (path != (BoundFound:BoundPath)) return no_node();
+            (requests[call].pending_join <- no_node():InterfaceRow):void
+        };
         representative <- staged_request_representative(requests, call, members.arguments);
         requests[call].representative <- representative;
         if (representative == call) {
@@ -28174,9 +28278,9 @@ proc collect_dependency_sites(rows:const ModuleInterfaces in I, published:UInt64
                 if (count >= no_node() - staged_used || count >= no_node() - next) return no_node();
                 reserve_recipe_storage(requests, managed, staged_used, staged_used + count, next, next + count);
                 completed <- if (requests[call].local) {
-                    collect_body_dependencies(local, local_count, rows, published, members, requests[call], requests, managed, next, staged_used, capacity)
+                    collect_body_dependencies(local, local_count, rows, published, ancestors, ancestor_count, spellings, members, requests[call], requests, managed, next, staged_used, capacity)
                 } else {
-                    collect_body_dependencies(rows, published, rows, published, members, requests[call], requests, managed, next, staged_used, capacity)
+                    collect_body_dependencies(rows, published, rows, published, ancestors, ancestor_count, spellings, members, requests[call], requests, managed, next, staged_used, capacity)
                 };
                 if (!completed) return no_node()
             } };
@@ -34390,7 +34494,8 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
                                   names:const NameBindings in B, links:NameWork in L,
                                   selected:const SelectedExports in E, module:UInt64,
                                       facts:OperandFacts in F, interfaces:const ModuleInterfaces in I,
-                                      published:UInt64, spellings:const SourceBytes in I, spelling_used:UInt64,
+                                      published:UInt64, ancestors:const AncestorHeaders in I, ancestor_count:UInt64,
+                                      spellings:const SourceBytes in I, spelling_used:UInt64,
                                       local:ModuleInterfaces in J, local_count:UInt64,
                                   owners:CallOwners in O, fields:const CaughtFieldUses in X,
                                       views:const SuppliedViews in H, members:ConcreteMembers in M, schemas:const AggregateFacts in A,
@@ -34753,6 +34858,7 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
         line <- 0:UInt64; column <- 0:UInt64
     });
     ref requests = make GenericBodyRequests(generic_capacity + inherited_capacity, make GenericBodyRequest {
+        pending_join <- no_node():InterfaceRow;
         hash_method <- no_node():InterfaceRow; equality <- no_node():InterfaceRow;
         requirement <- no_node(); implementation <- no_node():InterfaceRow;
         site <- no_node(); first <- no_node(); body <- no_node(); past <- no_node(); argument_first <- no_node(); arity <- 0:UInt64; argument <- no_node(); receiver <- no_node(); local <- false; fitted <- false; inherited <- false;
@@ -34799,9 +34905,13 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     ref edge_count = make UInt64 { 0:UInt64 };
     ref bad_generic = make UInt64 { no_node() };
     ref member_needs = make bool { false };
-    val extra_fields <- collect_dependency_sites(interfaces, published, local, local_count, members,
+    val extra_fields <- collect_dependency_sites(interfaces, published, ancestors, ancestor_count, spellings,
+        report, local, local_count, members,
         prepared, managed, generic.calls, request_count, edge_count, bad_generic, member_needs);
-    if (extra_fields == no_node()) return operand_problem(report, bad_generic, unsupported_generic_type());
+    if (extra_fields == no_node()) {
+        if (report.diagnostic != 0:UInt8) return false;
+        return operand_problem(report, bad_generic, unsupported_generic_type())
+    };
     if (extra_fields >= no_node() - generic.field_capacity) return false;
     ref order = make GenericContractSelections(request_count, no_node());
     val ordered <- order_generic_recipes(prepared, managed, request_count, edge_count, order, bad_generic);

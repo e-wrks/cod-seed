@@ -209,11 +209,11 @@ export func compose_parents(rows:const ModuleInterfaces in I, published:UInt64, 
 # A record with several direct parents already has a checked order.
 # A single abstract parent can instead share its defining module's
 # tail. Keep an unavailable path distinct from a proved absence.
-export enum BoundPath:UInt8 { BoundFound, BoundAbsent, BoundUnavailable }
+export enum BoundPath:UInt8 { BoundFound, BoundAbsent, BoundUnavailable, BoundJoin }
 export func record_bound(rows:const ModuleInterfaces in I, published:UInt64,
     head:InterfaceRow, parent:InterfaceRow, required:InterfaceRow,
-    parents:const ParentInputs in P, count:UInt64, paths:const OrderLinks in P)
-    -> BoundPath where {const owner I, const owner P} {
+    parents:const ParentInputs in P, count:UInt64, paths:const OrderLinks in P, join:UInt64 in J)
+    -> BoundPath where {const owner I, const owner P, owner J} {
     val current <- parent;
     val link <- no_node();
     val i <- 0:UInt64;
@@ -242,9 +242,14 @@ export func record_bound(rows:const ModuleInterfaces in I, published:UInt64,
     while (depth < population && ordinal_of(rows, published, current, home, population) < population) {
         if (current == required) return (BoundFound:BoundPath);
         case rows[current].payload of {
-            AbstractView { val first <-, val size <- count, } -> {
+            AbstractView { val first <-, val size <- count, val past <-, } -> {
                 if (size == 0:UInt64) return (BoundAbsent:BoundPath);
-                if (size != 1:UInt64) return (BoundUnavailable:BoundPath);
+                if (size != 1:UInt64) {
+                    if (size >= population || first >= past || size >= past - first ||
+                        past - first - size > population - depth - 1:UInt64) return (BoundUnavailable:BoundPath);
+                    join <- current:UInt64;
+                    return (BoundJoin:BoundPath)
+                };
                 (current <- first:InterfaceRow):void
             };
             _ -> { return (BoundUnavailable:BoundPath) }
@@ -252,6 +257,30 @@ export func record_bound(rows:const ModuleInterfaces in I, published:UInt64,
         depth <- depth + 1:UInt64
     };
     return (BoundUnavailable:BoundPath)
+}
+
+# The join's published suffix contains its complete ancestor order.
+# Validate it in the original producer before answering the bound.
+export func joined_bound(rows:const ModuleInterfaces in I, published:UInt64,
+    headers:const AncestorHeaders in I, used:UInt64, join:InterfaceRow, required:InterfaceRow)
+    -> BoundPath where {const owner I} {
+    if (join >= published || required >= published || used > headers.size) return (BoundUnavailable:BoundPath);
+    val home <- rows[join].defining_module;
+    val found <- false;
+    case rows[join].payload of {
+        AbstractView { val first <-, val count <-, val past <-, val population <-, } |
+            count > 1:UInt64 && first < past && past <= used && count < past - first &&
+            past - first - count < population && ordinal_of(rows, published, join, home, population) < population -> {
+            for (i in first + count .. past) {
+                if (ordinal_of(rows, published, headers[i], home, population) >= population)
+                    return (BoundUnavailable:BoundPath);
+                if (headers[i] == required) { (found <- true):void }
+            };
+            if (found) return (BoundFound:BoundPath);
+            return (BoundAbsent:BoundPath)
+        };
+        _ -> { return (BoundUnavailable:BoundPath) }
+    }
 }
 
 # A direct member cannot settle two independent introductions. Combine
@@ -491,11 +520,10 @@ func written_qualified_member(source:const SourceBytes in S, first:UInt64, past:
     return absent
 }
 
-# A published recipe already carries interned spelling offsets. The
-# generic reader has the completed receiving order and singleton tails.
-# An abstract join needs its producer's direct edges too. Without the
-# graph pool read_order rejects that demand before choosing a body.
+# The recipe's name is interned in the graph spelling table. Its
+# defining bound and actual type must select the same introduction.
 export func qualified_recipe(rows:const ModuleInterfaces in I, published:UInt64,
+    spellings:const SourceBytes in I, headers:const AncestorHeaders in I, used:UInt64,
     head:InterfaceRow, bound:InterfaceRow, first:UInt64, past:UInt64,
     parents:const ParentInputs in P, parent_count:UInt64, paths:const OrderLinks in P,
     missing:UInt64 in R) -> InterfaceRow where {const owner I, const owner P, owner R} {
@@ -513,9 +541,7 @@ export func qualified_recipe(rows:const ModuleInterfaces in I, published:UInt64,
     ref steps = make FamilySteps(0:UInt64, make FamilyStep { path <- absent; origin <- absent });
     if (!prepare_family_steps(rows, published, choices, count + 1:UInt64, steps)) return absent;
     ref conflict = make QualifiedConflict { qualifier <- no_node(); subject <- head; left <- absent; right <- absent };
-    const ref empty = make SourceBytes(0:UInt64, 0:UInt8);
-    const ref headers = make AncestorHeaders(0:UInt64, absent);
-    val method <- select_qualified(empty, first, past, empty, rows, published, head, headers, 0:UInt64,
+    val method <- select_qualified(spellings, first, past, spellings, rows, published, head, headers, used,
         steps, paths, linear, choices, count, bound, conflict);
     if (method >= published && conflict.left == absent) { (missing <- choices[count].origin:UInt64):void };
     return method

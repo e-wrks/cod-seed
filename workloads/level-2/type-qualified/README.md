@@ -194,3 +194,32 @@ imports only their procedures, so the two views remain separate.
 * With the original body, a single Handling selection gives 130 and
   ViaBase alone inherits 100. Keep [SellAbsent](shop/SellAbsent.cod)
   as the separate missing-implementation check.
+* [Joined](public/parcel/checkout/Joined.cod) prints 230 four times.
+  CombinedService inherits BaseRate through two parents. Both the
+  qualified call and Checkout must enter its override. Keep the result
+  when selecting only CombinedService and using its alias throughout.
+  Substituting a separate hierarchy with identically named types must
+  fail the original BaseRate bound, even for a constant checkout.
+
+## Cooperative tariffs across modules
+
+[Rates](public/cooperative/Rates.cod) calls both the individual and
+combined rates. [Local](public/cooperative/Local.cod) prints 330 and
+490 through the ordinary exported functions. Exchanging their declaration
+order must preserve both results.
+
+[Quote](public/cooperative/Quote.cod) needs 100, 130, 230 and 260 under
+[Calls § C3 for type-qualified calls](https://github.com/e-wrks/cod-lang/blob/97635958d5889efcb557427d57b345ae61f46c28/spec/Calls.md#c3-for-type-qualified-calls).
+The two combined tariffs use the same methods with different successors.
+Calling only Handling and Peak inside Rates must never cause the importer
+to print 130 and 200 for the combined tariffs.
+
+[Failure](public/cooperative/Failure.cod) starts at Handling, then tries
+HolidayParcel. Its second charge must reach the failing Peak operation
+and leave 130 intact. Change the helper in [Chain](public/cooperative/Chain.cod)
+to call HolidayParcel alone or both types. The first charge must still
+succeed and the second must still depart.
+
+The current imported profile rejects the cooperative demands in Quote
+and Failure until it can prove the exact starting type and continuation.
+Run the local Tariff and ChainDeparture alongside these checks.
