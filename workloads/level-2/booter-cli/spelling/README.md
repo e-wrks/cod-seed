@@ -122,8 +122,9 @@ expect 41. For a negative, remove the second argument of the
 two-input call and keep the same receiving list. No method accepts
 that input count.
 
-The bundled containers entry selects the four Rune producers as
-one `zip` family. Test the same prefix through `using "containers" zip;`
+The bundled containers entry exports one `zip` family for two through
+five inputs. Here each input offers a Rune. The [packing slip](../../packing-slip/README.md)
+mixes Rune and UInt64 offers. Test the same prefix through `using "containers" zip;`
 and the three-way case with a middle empty array. Even if testing
 the third cursor would fail, the middle cursor ends the group.
 

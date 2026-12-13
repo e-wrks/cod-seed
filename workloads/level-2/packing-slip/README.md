@@ -11,6 +11,14 @@ both its nominal relation and its own cursor. Removing just the relation
 must fail at the call even though the cursor is still available. Changing
 the second bound to Iterable[Rune] must also fail there.
 
-Use both booter commands at each pointer width. Expect 41 twice when
-running. The trusted seed currently stops at the named array relation.
+[CheckZip](CheckZip.cod) selects only the bundled zip family under a
+rename. It receives the second offer twice, reverses the inputs for the
+prefix, then receives just the third offer with an empty middle cursor.
+Each input supplies its own item type through Iterable. Changing the
+first receiving list to require a Rune for units must fail. Omitting
+the second offer still requires a UInt64 result from the quantity
+cursor.
+
+Use both booter commands at each pointer width. Expect 41 twice for
+each client. The trusted seed currently stops at the named array relation.
 See [Collections, Iterables and zipped traversal](https://github.com/e-wrks/cod-lang/blob/618ca6d22e9882f3108886ec8a249d868da716ee/spec/libraries/Collections.md#iterables-and-zipped-traversal).
