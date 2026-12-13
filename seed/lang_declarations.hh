@@ -802,32 +802,36 @@ class ModuleBinder {
     const bool abstract = receiver.kind == Type::abstract_application;
     if (product || abstract) {
       const auto &self = source.parameters.front();
-      const bool query_key = method.parameters.size() == 2;
+      const bool takes_item = method.parameters.size() == 2;
       const auto readonly_loan = [&](const Parameter &input) {
         return input.read_only && argument_mode(input) == ArgumentMode::borrowed_ref &&
             std::ranges::any_of(source.owner_parameters, [&](const auto &owner) {
               return owner.name == input.owner && owner.read_only;
             });
       };
-      if (method.parameters.size() > 2 || !self.fixed_binding || !readonly_loan(self) ||
+      const bool writable = product && !self.read_only && argument_mode(self) == ArgumentMode::borrowed_ref;
+      if (method.parameters.size() > 2 || !self.fixed_binding || (!writable && !readonly_loan(self)) ||
           source.owner_parameters.size() != method.parameters.size() || !method.type_bounds.empty() ||
           receiver.parameters.size() != method.type_parameters.size())
-        implementation_gap(source.at, "generic receiver outside a readonly query");
+        implementation_gap(source.at, "generic method needs a fixed receiver loan and independent owner roles");
       for (size_t i = 0; i < receiver.parameters.size(); ++i)
         if (binder(method, receiver.parameters[i]) != i)
           implementation_gap(self.at, "receiver needs the type parameters in declaration order");
-      if (query_key) {
-        const auto &key = source.parameters[1];
-        if (!readonly_loan(key) || key.owner == self.owner || key.variadic || key.default_initializer ||
+      if (takes_item) {
+        const auto &item = source.parameters[1];
+        if (!readonly_loan(item) || item.owner == self.owner || item.variadic || item.default_initializer ||
             receiver.parameters.empty() || method.parameters[1] != receiver.parameters.front() ||
-            method.result.type != Type::boolean || method.result.borrowed())
-          implementation_gap(key.at, "generic query needs a readonly key and an independent bool result");
+            method.result.type != (writable ? Type::void_type : Type::boolean) || method.result.borrowed())
+          implementation_gap(item.at, "generic method needs a readonly element and a supported independent result");
+      } else if (writable && (!method.result.nullable() || method.result.owner != self.owner ||
+                             receiver.parameters.empty() || method.result.type != receiver.parameters.front())) {
+        implementation_gap(source.at, "niladic writable method needs an element pointer in the receiver owner");
       }
       if (abstract) {
         // The abstract operation constrains implementations. It has no
         // executable entry and introduces no ordinary callable binding.
         if (source.body || !source.exporting || receiver.identity < first_local_abstract ||
-            (!query_key && (method.result.type != Type::uint64 || method.result.borrowed())))
+            (!takes_item && (method.result.type != Type::uint64 || method.result.borrowed())))
           implementation_gap(source.at, "generic receiver outside a local query requirement");
         return;
       }
