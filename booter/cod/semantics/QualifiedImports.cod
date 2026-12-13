@@ -1,7 +1,8 @@
+using "./../graph/ModuleExportStorage.cod" OrderLinks;
 using "./../SourceStorage.cod" SourceBytes;
 using "./../SourceAccess.cod" same_bytes;
 using "./../syntax/ParserStorage.cod" no_node;
-using "./NativeDeclarations.cod" { OrderLinks, MergeInput, MergeInputs, append_order, merge_parents };
+using "./NativeDeclarations.cod" { MergeInput, MergeInputs, append_order, merge_parents };
 using "./NameResolution.cod" { record_type, abstract_type_binding };
 using "./../graph/ModuleExportStorage.cod" {
     InterfaceRow, ModuleInterfaces, find_interface, ParentInputs, qualified_member_interface,
@@ -205,6 +206,54 @@ export func compose_parents(rows:const ModuleInterfaces in I, published:UInt64, 
     return true
 }
 
+# A record with several direct parents already has a checked order.
+# A single abstract parent can instead share its defining module's
+# tail. Keep an unavailable path distinct from a proved absence.
+export enum BoundPath:UInt8 { BoundFound, BoundAbsent, BoundUnavailable }
+export func record_bound(rows:const ModuleInterfaces in I, published:UInt64,
+    head:InterfaceRow, parent:InterfaceRow, required:InterfaceRow,
+    parents:const ParentInputs in P, count:UInt64, paths:const OrderLinks in P)
+    -> BoundPath where {const owner I, const owner P} {
+    val current <- parent;
+    val link <- no_node();
+    val i <- 0:UInt64;
+    while (i < count && parents[i].base != head) { (i <- i + 1:UInt64):void };
+    if (i < count) {
+        link <- parents[i].linear;
+        if (link != no_node()) {
+            if (link >= paths.size || paths[link].declaration != head:UInt64) return (BoundUnavailable:BoundPath);
+            link <- paths[link].next;
+            while (link != no_node()) {
+                if (link >= paths.size) return (BoundUnavailable:BoundPath);
+                if (paths[link].declaration == required:UInt64) return (BoundFound:BoundPath);
+                link <- paths[link].next
+            };
+            return (BoundAbsent:BoundPath)
+        };
+        current <- parents[i].endpoint
+    };
+    if (current >= published) return (BoundAbsent:BoundPath);
+    val home <- rows[current].defining_module;
+    val population <- case rows[current].payload of {
+        AbstractView { val extent <- population, } -> extent;
+        _ -> 0:UInt64
+    };
+    val depth <- 0:UInt64;
+    while (depth < population && ordinal_of(rows, published, current, home, population) < population) {
+        if (current == required) return (BoundFound:BoundPath);
+        case rows[current].payload of {
+            AbstractView { val first <-, val size <- count, } -> {
+                if (size == 0:UInt64) return (BoundAbsent:BoundPath);
+                if (size != 1:UInt64) return (BoundUnavailable:BoundPath);
+                (current <- first:InterfaceRow):void
+            };
+            _ -> { return (BoundUnavailable:BoundPath) }
+        };
+        depth <- depth + 1:UInt64
+    };
+    return (BoundUnavailable:BoundPath)
+}
+
 # A direct member cannot settle two independent introductions. Combine
 # the identities carried by the actual direct edges, including empty paths.
 func merge_origins(rows:const ModuleInterfaces in I, published:UInt64, header:InterfaceRow,
@@ -285,10 +334,31 @@ export func collect_defaults(rows:const ModuleInterfaces in I, published:UInt64,
     return next
 }
 
+export func prepare_family_steps(rows:const ModuleInterfaces in I, published:UInt64,
+    choices:const DefaultChoices in W, count:UInt64, ref var steps:FamilySteps in W) -> bool
+    where {const owner I, owner W} {
+    val population <- 0:UInt64;
+    for (i in 0:UInt64 .. count) {
+        if (choices[i].start < published) {
+            case rows[choices[i].start].payload of {
+                AbstractView { val extent <- population, } | extent > population -> { (population <- extent):void };
+                _ -> {}
+            }
+        }
+    };
+    if (population > published) return false;
+    if (steps.size < population) {
+        (steps = make FamilySteps(population, make FamilyStep {
+            path <- no_node():InterfaceRow; origin <- no_node():InterfaceRow
+        }) in W):void
+    };
+    return true
+}
+
 func resolve_default(source:const SourceBytes in S, first:UInt64, past:UInt64,
     spellings:const SourceBytes in G, rows:const ModuleInterfaces in I, published:UInt64,
     headers:const AncestorHeaders in G, used:UInt64, steps:FamilySteps in W, choice:DefaultChoice in W,
-    conflict:QualifiedConflict in C) -> bool
+    interned:bool, conflict:QualifiedConflict in C) -> bool
     where {const owner S, const owner G, const owner I, owner W, owner C} {
     val absent <- no_node():InterfaceRow;
     val head <- choice.start;
@@ -310,7 +380,7 @@ func resolve_default(source:const SourceBytes in S, first:UInt64, past:UInt64,
     while (depth != 0:UInt64) {
         depth <- depth - 1:UInt64;
         current <- steps[depth].path;
-        local <- written_qualified_member(source, first, past, spellings, rows, published, current);
+        local <- written_qualified_member(source, first, past, spellings, rows, published, current, interned);
         if (!merge_origins(rows, published, current, headers, used, steps, home, population, local, conflict)) return false;
         # All admitted implementations are functions with the required
         # niladic UInt64 shape, compatible with either promise ceiling.
@@ -329,21 +399,32 @@ func resolve_default(source:const SourceBytes in S, first:UInt64, past:UInt64,
 export func select_qualified(source:const SourceBytes in S, first:UInt64, past:UInt64,
     spellings:const SourceBytes in G, rows:const ModuleInterfaces in I, published:UInt64,
     head:InterfaceRow, headers:const AncestorHeaders in G, used:UInt64, steps:FamilySteps in W,
-    paths:const OrderLinks in P, linear:UInt64, choices:DefaultChoices in W, count:UInt64, conflict:QualifiedConflict in C) -> InterfaceRow
+    paths:const OrderLinks in P, linear:UInt64, choices:DefaultChoices in W, count:UInt64, bound:InterfaceRow, conflict:QualifiedConflict in C) -> InterfaceRow
     where {const owner S, const owner G, const owner I, const owner P, owner W, owner C} {
     val absent <- no_node():InterfaceRow;
     if (head >= published || count == 0:UInt64 || count > choices.size) return absent;
     conflict.subject <- head;
+    val family <- absent;
+    val interned <- bound != absent;
+    if (interned) {
+        # A recipe must identify a family on its declared bound. Use
+        # that introduction even when the bound overrides its parent.
+        if (count >= choices.size || bound >= published) return absent;
+        choices[count].start <- bound;
+        if (!resolve_default(source, first, past, spellings, rows, published, headers, used, steps,
+            choices[count], true, conflict) || choices[count].origin == absent) return absent;
+        family <- choices[count].origin;
+        (choices[count].origin <- absent):void
+    };
     val concrete <- absent;
     if (rows[head].interface_kind == record_type()) {
-        (concrete <- written_qualified_member(source, first, past, spellings, rows, published, head)):void
+        (concrete <- written_qualified_member(source, first, past, spellings, rows, published, head, interned)):void
     };
-    val family <- absent;
     val origin <- absent;
     val best <- no_node();
     for (i in 0:UInt64 .. count) {
         if (!resolve_default(source, first, past, spellings, rows, published, headers, used, steps,
-            choices[i], conflict)) return absent;
+            choices[i], interned, conflict)) return absent;
         origin <- choices[i].origin;
         if (i == 0:UInt64 && origin == absent) { (origin <- concrete):void };
         if (origin != absent) {
@@ -356,7 +437,10 @@ export func select_qualified(source:const SourceBytes in S, first:UInt64, past:U
         };
         if (choices[i].body != absent) { (best <- i):void }
     };
-    if (concrete != absent || best == no_node()) return concrete;
+    if (concrete != absent || best == no_node()) {
+        if (interned && concrete == absent) { (choices[count].origin <- family):void };
+        return concrete
+    };
     if (linear == no_node()) return choices[best].body;
     # Each input's first implementing declaration is its only possible
     # winner. C3 preserves the rest of that input's priority order.
@@ -376,7 +460,7 @@ export func select_qualified(source:const SourceBytes in S, first:UInt64, past:U
 # through an alias. Its field extent excludes the following methods.
 func written_qualified_member(source:const SourceBytes in S, first:UInt64, past:UInt64,
     spellings:const SourceBytes in G, rows:const ModuleInterfaces in I, published:UInt64,
-    head:InterfaceRow) -> InterfaceRow
+    head:InterfaceRow, interned:bool) -> InterfaceRow
     where {const owner S, const owner G, const owner I} {
     val absent <- no_node():InterfaceRow;
     val home <- rows[head].defining_module;
@@ -391,8 +475,12 @@ func written_qualified_member(source:const SourceBytes in S, first:UInt64, past:
         case rows[index:InterfaceRow].payload of {
             QualifiedMember { val owner_type <- subject, } -> {
                 if (owner_type != subject) return absent;
-                if (same_bytes(source, first, past, spellings, rows[index:InterfaceRow].name_first,
-                    rows[index:InterfaceRow].name_past)) {
+                if (if (interned) {
+                    rows[index:InterfaceRow].name_first == first && rows[index:InterfaceRow].name_past == past
+                } else {
+                    same_bytes(source, first, past, spellings, rows[index:InterfaceRow].name_first,
+                        rows[index:InterfaceRow].name_past)
+                }) {
                     return index:InterfaceRow
                 }
             };
@@ -401,4 +489,34 @@ func written_qualified_member(source:const SourceBytes in S, first:UInt64, past:
         index <- index + 1:UInt64
     };
     return absent
+}
+
+# A published recipe already carries interned spelling offsets. The
+# generic reader has the completed receiving order and singleton tails.
+# An abstract join needs its producer's direct edges too. Without the
+# graph pool read_order rejects that demand before choosing a body.
+export func qualified_recipe(rows:const ModuleInterfaces in I, published:UInt64,
+    head:InterfaceRow, bound:InterfaceRow, first:UInt64, past:UInt64,
+    parents:const ParentInputs in P, parent_count:UInt64, paths:const OrderLinks in P,
+    missing:UInt64 in R) -> InterfaceRow where {const owner I, const owner P, owner R} {
+    val absent <- no_node():InterfaceRow;
+    if (first >= past || head >= published || bound >= published ||
+        rows[head].interface_kind != record_type() || rows[bound].interface_kind != abstract_type_binding() ||
+        parent_count >= no_node() - 2:UInt64) return absent;
+    ref choices = make DefaultChoices(parent_count + 2:UInt64, make DefaultChoice {
+        start <- absent; origin <- absent; declaring <- absent; body <- absent
+    });
+    ref linear = make UInt64 { no_node() };
+    val count <- collect_defaults(rows, published, head, parents, parent_count, linear, choices);
+    if (count == 0:UInt64 || count >= choices.size) return absent;
+    choices[count].start <- bound;
+    ref steps = make FamilySteps(0:UInt64, make FamilyStep { path <- absent; origin <- absent });
+    if (!prepare_family_steps(rows, published, choices, count + 1:UInt64, steps)) return absent;
+    ref conflict = make QualifiedConflict { qualifier <- no_node(); subject <- head; left <- absent; right <- absent };
+    const ref empty = make SourceBytes(0:UInt64, 0:UInt8);
+    const ref headers = make AncestorHeaders(0:UInt64, absent);
+    val method <- select_qualified(empty, first, past, empty, rows, published, head, headers, 0:UInt64,
+        steps, paths, linear, choices, count, bound, conflict);
+    if (method >= published && conflict.left == absent) { (missing <- choices[count].origin:UInt64):void };
+    return method
 }

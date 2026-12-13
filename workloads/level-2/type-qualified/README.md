@@ -175,3 +175,22 @@ must survive publication.
 
 These imported bodies are independent niladic functions. The local
 Tariff and ChainDeparture examples exercise cooperative calls separately.
+
+## Generic checkout in two receiving modules
+
+[Checkout](public/parcel/checkout/Checkout.cod) accepts a policy under
+the original BaseRate bound. Both clients pass the same Parcel type.
+Each client selects Handling and Peak in its own order. The command
+imports only their procedures, so the two views remain separate.
+
+* [FirstPacked](public/parcel/checkout/FirstPacked.cod) prints
+  130, 130, 200, 200. [FirstTimed](public/parcel/checkout/FirstTimed.cod)
+  prints 200, 200, 130, 130. Reverse just the order of imports and keep
+  the results in call order. The charge is independent of weight and
+  regional pointer width.
+* Return `77:UInt64` in Checkout. All four charges become 77. Replacing
+  both adapter paths in the second client with `./../Shipment.cod` must
+  still fail at the bound, even after the first client succeeds.
+* With the original body, a single Handling selection gives 130 and
+  ViaBase alone inherits 100. Keep [SellAbsent](shop/SellAbsent.cod)
+  as the separate missing-implementation check.
