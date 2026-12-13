@@ -14,7 +14,7 @@ The lookahead and rewind checks start with `empty` published at `[47,63)`. They 
 
 The manifest supplies a declaration with recovery to `pcl.repeat_to_end`. The shared operation owns EOF and advances by the cursor. The grammar owns where recovery resumes and what a completed declaration publishes. The final route in the boundary fixture ends at EOF without LF. [CoD driver](IndexedManifest.cod) · [Megaparsec production](Reference.hs#L116-L120)
 
-After skipping a malformed declaration, the recovery callback registers its original diagnostic with `pcl.register_diagnostic`. The driver opens a fresh run region with `fresh_run` and supplies the grammar and completion observer to `run_in`. The observer calls `bundle.visit()` to check and render the ordered diagnostics against the indexed source. The recovered manifest reaches EOF with a successful grammar exit and four errors in its report. A clean run has an empty bundle. The result region still holds the completed route after the run region closes.
+After skipping a malformed declaration, the recovery callback registers its original diagnostic with `session.register_diagnostic(issue)`. The driver opens a fresh run region with `fresh_run` and supplies the grammar and completion observer to `run_in`. The observer calls `bundle.visit()` to check and render the ordered diagnostics against the indexed source. The recovered manifest reaches EOF with a successful grammar exit and four errors in its report. A clean run has an empty bundle. The result region still holds the completed route after the run region closes.
 
 `pcl.with_recovery` supplies a readonly reference to the original diagnostic when the parser fails. Update a former `() => {{ ... }}` recovery handler to `(original) => {{ ... }}`. Use `original` to inspect or register the error after a recovery parser reuses the working diagnostic. In [oversize.manifest](oversize.manifest), the route probe expects `route` on `[22,27)`. The handler still registers `payload length exceeds 65535 bytes` at byte 22, skips the invalid line and preserves the recovered route at `[32,52)`. Run `cabal run ./Reference.hs -- --recovery-diagnostic oversize.manifest` for the same probe, error report and route in Megaparsec. [CoD recovery probe](IndexedManifest.cod) · [Recovery rules](https://github.com/e-wrks/cod-lang/blob/4853d582f7c89c488d4cea065dbfb95de9fbb6fd/design/ParserCombinatorLibSupport.md#how-the-combinators-route-control)
 
@@ -55,7 +55,7 @@ In the [space case](end-space.manifest), EOF succeeds without consuming input, s
 
 Use `pcl.continue_with` immediately after a parser or a combined prefix has returned on the same session and working diagnostic. It skips the next step on failure and calls it once on success. Its Boolean result says whether the combined parse succeeded. The session keeps the empty or consumed classification. Use `sequence_with_diagnostics` when supplying both steps together. Both forms combine earlier hints with the next step's empty result before applying the prefix's commitment.
 
-Use `pcl.reject_token(run, source, issue, count, kind, spelling)` when a grammar rule rejects the current token. The manifest uses it for the required gap, the alias separator and the route arrow. It reports up to `count` unexpected bytes, or EOF at the end, and returns an empty failure without advancing. The enclosing `continue_with` commits that failure after a consumed prefix. Use `expected_failure` to construct a diagnostic separately from a parser outcome. [Manifest rules](ManifestTokens.cod) · [Byte parsers](../../../booter/library/pcl/ByteStream.cod)
+Use `pcl.reject_token(run, source, issue, count, kind, spelling)` when a grammar rule rejects the current token. The manifest uses it for the required gap, the alias separator and the route arrow. It reports up to `count` unexpected bytes, or EOF at the end, and returns an empty failure without advancing. The enclosing `continue_with` commits that failure after a consumed prefix. Use `issue.expected_failure(source, offset, count, kind, spelling)` to construct a diagnostic separately from a parser outcome. [Manifest rules](ManifestTokens.cod) · [Byte parsers](../../../booter/library/pcl/ByteStream.cod)
 
 The [frame production](InlineFrame.cod) attempts the name and opening bracket together. A missing bracket permits the [alias](FrameReference.cod). Once the bracket matches, the next step reads the length. The [route](Route.cod) continues after the keyword and name, then after the arrow. Each production can return at the first failed step. [Horizontal trivia](ManifestTokens.cod) keeps the previous outcome and discards the previous hint only if it advances. The raw payload starts immediately after the colon.
 
@@ -94,17 +94,19 @@ exec "$PCL_WORKLOAD_CLANG" -ffunction-sections -fdata-sections -Wl,--gc-sections
 SH
 chmod +x "$stage/link"
 cd workloads/level-3/transfer-manifest
-CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
+CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
     --run IndexedManifest.cod "$stage/source-driver.a"
 ```
 
 Expect twenty lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `21` encodes the two keyword-boundary errors at bytes 0 and 21. `25` reports the leading digit in a frame name, with accepted names `item_2` and `next_3` around the error. `6` reports the missing frame name at EOF. `16` and `17` locate the adjacent and spaced failures after a length. `5473` encodes both short-payload LF errors and the route at `[74,94)` survives. `19` reports EOF inside a partial payload. The next `1` confirms that the space and `#` after the colon are counted payload bytes in ` #x` at `[15,18)`. `37` locates the trailing-junk error after a complete frame prefix and confirms that the preceding frame survives. `1919` checks the two messages at byte 19 and recovery with the combined report. The second `1` checks the rendering of printable and escaped bytes, EOF, and a literal and label with the same spelling. The rendered bytes remain readable after the input region closes. `31` checks the tabbed route and its recovered successor. The `15` checks the colon-only diagnostic and the following route at `[24,44)`. `5213147` combines the four sequence diagnostics above. The `13` checks both error locations, 0 and 13, in the indentation case. The last two `14` results check the different expectations after the space and LF endings. [Name-token input](names.manifest) · [Missing name input](name-at-eof.manifest) · [Short payload at EOF](payload-at-eof.manifest) · [Marked payload](marked-payload.manifest)
 
+[ReadonlySession.cod](ReadonlySession.cod) must reject a write through a readonly session even with a free `move_cursor` available. [ReadonlySnapshotOwner.cod](ReadonlySnapshotOwner.cod) must reject `issue.snapshot_failure()` because the readonly input needs a fresh header and the caller lacks allocation authority in P.
+
 The standalone check exercises imported grammar calls with readonly grammar loans and the run’s writable fixed loans. From the repository root, use the current built booter at both widths.
 
 ```sh
 for width in 32 64; do
-    build/bin/cod-booter --ptr-bits "$width" --check-declarations \
+    build/checked/bin/cod-booter --ptr-bits "$width" --check-declarations \
         workloads/level-3/transfer-manifest/IndexedManifest.cod || exit
 done
 ```

@@ -60,7 +60,9 @@ done
 
 ## Indexed CoD vocabulary
 
-The independent CoD client loads each vocabulary, copies its spellings into the grammar region and validates its complete entry set before publishing the entry count. The client lexer supplies complete symbolic spans to `pcl.infix_at`, which finds exact matches in the immutable table. [IndexedVocabulary.cod](IndexedVocabulary.cod) checks that the table works after the vocabulary file owner closes. It also checks that one available row for two declarations fails before publishing. The configured buffer sizes belong to the workload driver.
+The independent CoD client loads each vocabulary, copies its spellings into the grammar region and validates its complete entry set before publishing the entry count. The client lexer supplies complete symbolic spans to `table.infix_at(source, first, past)`, which finds exact matches in the immutable table. [IndexedVocabulary.cod](IndexedVocabulary.cod) checks that the table works after the vocabulary file owner closes. It also checks that one available row for two declarations fails before publishing. The configured buffer sizes belong to the workload driver.
+
+Run [CheckInfixLoan.cod](CheckInfixLoan.cod) without the archive. It prints `41` twice. The table and source use opposite owner widths. Each bound grows one backing after both loans have been selected. With the [movement observer](../fixity-expressions/README.md#cod-comparison), expect two movement reports before each answer. Lookup matches the two bytes of `·`, rejects `·+` as a whole and also works when both loans share one owner. [WrongInfixLoan.cod](WrongInfixLoan.cod) must reject a distinct byte-array type with the same layout.
 
 Prepare the source driver with the [transfer manifest setup](../transfer-manifest/README.md) through `chmod +x "$stage/link"`. From the repository root run the following.
 
