@@ -4087,6 +4087,11 @@ class BodyExtraction {
       for (size_t i = 1; i < formals.size(); ++i) {
         const auto mode = argument_mode(formals[i]);
         const auto &type = method.parameters[i];
+        // Registration has checked the reference mode and the shared
+        // owner. Substitute the element from the actual receiver first.
+        if (method.source->named_receiver && method.source->kind == Form::Kind::procedure &&
+            formals.size() == 2 && mode == ArgumentMode::borrowed_ref &&
+            Declarations::method_type_parameter(method, type)) continue;
         if ((mode != ArgumentMode::value || (!scalar_type(type) && !Declarations::method_type_parameter(method, type))) &&
             (mode != ArgumentMode::borrowed_ref || !formals[i].read_only || !text_type(type))) return false;
       }

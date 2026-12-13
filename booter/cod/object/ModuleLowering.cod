@@ -116,9 +116,9 @@ using "./../semantics/AggregateSchemas.cod" AggregateFacts;
 using "./../semantics/GenericTypes.cod" ConcreteMembers;
 using "./../semantics/GenericBodyChecking.cod" {
     GenericPlace, GenericWord, GenericIndexedPlace, GenericElementSource,
-    GenericElementSource { IndexedElementSource, BorrowedElementSource },
+    GenericElementSource { IndexedElementSource, ScalarElementSource, BorrowedElementSource },
     GenericObjectBodies, GenericBodyOperations, GenericManagedProduct, GenericBodyOperation { NoGenericOperation, InvokeGenericHere,
-        AllocateGenericProduct, CopyGenericRegionString, AllocateGenericRecord, TransferGenericOffer, EraseGenericArray, EraseGenericProduct, LoadGenericRecordPointer, StoreGenericRecordPointer, RetainGenericLoan, ConstructGenericManagedArray, ConstructGenericManagedProduct, ManagedClaimChoice, BindGenericPointer, BindGenericAction, CaptureGenericReceiverAction, InvokeGenericReceiverAction, ProjectGenericActionResult, InvokeGenericLoanCall, InvokeGenericFamily, ForwardGenericHere, BindGenericHere, GenericFamilyArgument, TransferGenericValue, AccessGenericOffer, ReadGenericControlWord, SaveGenericWord, CompareGenericWords, ComputeGenericWord, RaiseGenericBounds, RunGenericWhile, RunGenericRange, WriteGenericElement, ReturnGenericElement, ReadGenericReferenceElement, SelectGenericComparison, SelectGenericPointer, SelectGenericFit, ReturnGenericPointer, ReturnGenericFit, ReturnGenericScalar, ReturnGenericWord, ReturnGenericAction, ReturnGenericExtentBytes, MeasureGenericLayout, MeasureGenericArrayLayout, GenericFormalPlacement,
+        AllocateGenericProduct, CopyGenericRegionString, AllocateGenericRecord, TransferGenericOffer, EraseGenericArray, EraseGenericProduct, LoadGenericRecordPointer, StoreGenericRecordPointer, RetainGenericLoan, ConstructGenericManagedArray, ConstructGenericManagedProduct, ManagedClaimChoice, BindGenericPointer, BindGenericAction, CaptureGenericReceiverAction, InvokeGenericReceiverAction, ProjectGenericActionResult, InvokeGenericLoanCall, InvokeGenericFamily, ForwardGenericHere, BindGenericHere, GenericFamilyArgument, TransferGenericValue, AccessGenericOffer, ReadGenericControlWord, SaveGenericWord, NarrowGenericWord, CompareGenericWords, ComputeGenericWord, RaiseGenericBounds, RunGenericWhile, RunGenericRange, WriteGenericElement, ReturnGenericElement, ReadGenericReferenceElement, SelectGenericComparison, SelectGenericPointer, SelectGenericFit, ReturnGenericPointer, ReturnGenericFit, ReturnGenericScalar, ReturnGenericWord, ReturnGenericAction, ReturnGenericExtentBytes, MeasureGenericLayout, MeasureGenericArrayLayout, GenericFormalPlacement,
     },
 };
 using "./../semantics/CaseSchemas.cod" ConstructorCaseFacts;
@@ -8473,6 +8473,15 @@ func lower_generic_prefix(operations:const GenericBodyOperations in O, code:Nati
     }
 }
 
+func check_generic_index(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    index:UInt64, maximum:UInt64, source_offset:UInt64) -> void where {owner C, owner P, owner R} {
+    val limit <- new_slot(plan);
+    val fits <- new_slot(plan);
+    emit(code, plan, word_constant(), limit, maximum);
+    command(code, plan, compare_words(), fits, index, limit, at_most_words());
+    guard_word(code, plan, state, fits, true, inexact_identity(), source_offset)
+}
+
 func lower_generic_element(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
     frame:const GenericFrame in F, place:const GenericIndexedPlace in A, maximum:UInt64, stride:UInt64, width:UInt64) -> UInt64
     where {owner C, owner P, owner R, const owner F, const owner A} {
@@ -8480,11 +8489,7 @@ func lower_generic_element(code:NativeCommands in C, plan:NativePlan in P, state
     if (view == no_node()) return no_node();
     val index <- lower_generic_word_parts(code, plan, frame.base, place.index.input, place.index.extent_part, place.index.literal);
     if (place.cast_offset != no_node() && maximum != no_node()) {
-        val limit <- new_slot(plan);
-        val fits <- new_slot(plan);
-        emit(code, plan, word_constant(), limit, maximum);
-        command(code, plan, compare_words(), fits, index, limit, at_most_words());
-        guard_word(code, plan, state, fits, true, inexact_identity(), place.cast_offset)
+        check_generic_index(code, plan, state, index, maximum, place.cast_offset)
     };
     guard_array_index(code, plan, state, view, index, place.source_offset);
     val data <- new_slot(plan);
@@ -8520,6 +8525,14 @@ func lower_generic_element_write(code:NativeCommands in C, plan:NativePlan in P,
             input <- lower_generic_element(code, plan, state, frame, place, source_max, stride64, width);
             (source_owner <- place.owner_formal):void
         };
+        ScalarElementSource { val value <- slot, } -> {
+            if (width != no_node() || layout != no_node() || (stride64 != 1:UInt64 && stride64 != 8:UInt64)) {
+                plan.diagnostic <- invalid_native_module();
+                return
+            };
+            emit(code, plan, if (stride64 == 1:UInt64) { store_byte() } else { store_target() }, target, frame.base + value);
+            return
+        };
         BorrowedElementSource { val loan <-, } -> {
             input <- lower_generic_place(code, plan, state, frame, loan);
             (source_owner <- loan.owner_formal):void
@@ -8534,6 +8547,7 @@ func lower_generic_element_write(code:NativeCommands in C, plan:NativePlan in P,
                 access_graph_edge(code, plan, state, width, input, locator, false);
                 access_graph_edge(code, plan, state, width, target, locator, true)
             };
+            ScalarElementSource -> (plan.diagnostic <- invalid_native_module()):void;
             BorrowedElementSource ->
                 access_graph_reference(code, plan, state, target, input, generic_controller(frame, destination.owner_formal),
                     width, 0:UInt64, 0:UInt64, nullable)
@@ -9195,6 +9209,11 @@ func lower_generic_operations(operations:const GenericBodyOperations in O,
                     controller <- generic_controller(frame, input.owner_formal);
                     transfer_record_scalar(code, plan, state, operand, target, controller, input.scalar_bytes, false)
                 }
+            };
+            NarrowGenericWord { val slot <-, val input <-, val maximum <-, val source_offset <-, } -> {
+                operand <- lower_generic_word(code, plan, frame, input);
+                check_generic_index(code, plan, state, operand, maximum, source_offset);
+                emit(code, plan, copy_word(), frame.base + slot, operand)
             };
             SaveGenericWord { val slot <-, val input <-, } -> {
                 operand <- lower_generic_word(code, plan, frame, input);

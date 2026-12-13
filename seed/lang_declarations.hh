@@ -889,11 +889,23 @@ class ModuleBinder {
       for (size_t i = fixed; i < receiver.parameters.size(); ++i)
         if (binder(method, receiver.parameters[i]) != i - fixed)
           implementation_gap(self.at, "receiver needs the type parameters in declaration order");
-      if (procedure && (!writable || method.parameters.size() < 2 || method.parameters[1] != Type::uint64 ||
-                        argument_mode(source.parameters[1]) != ArgumentMode::value || source.parameters[1].variadic ||
-                        source.parameters[1].default_initializer || method.result.type != Type::void_type ||
-                        method.result.borrowed()))
-        implementation_gap(source.at, "product procedure needs a writable receiver, a count and a void result");
+      if (procedure) {
+        if (!writable || method.parameters.size() < 2 || method.result.type != Type::void_type ||
+            method.result.borrowed() || source.parameters[1].variadic || source.parameters[1].default_initializer)
+          implementation_gap(source.at, "product procedure needs a writable receiver, an input and a void result");
+        const auto &input = source.parameters[1];
+        const auto mode = argument_mode(input);
+        const bool count = method.parameters[1] == Type::uint64 && mode == ArgumentMode::value;
+        const bool element = method.parameters.size() == 2 && receiver.parameters.size() == 2 &&
+                             method.parameters[1] == receiver.parameters.front() &&
+                             !source.owner_parameters.front().read_only;
+        const auto modes = declared_mode_domain(method, 0);
+        const bool copy = modes == element_mode_bit(ElementMode::value) && mode == ArgumentMode::value;
+        const bool bind = modes == element_mode_bit(ElementMode::reference) && mode == ArgumentMode::borrowed_ref &&
+                          !input.read_only && input.owner == self.owner;
+        if (!count && !(element && (copy || bind)))
+          implementation_gap(input.at, "product procedure needs a count or a matching element input");
+      }
       if (takes_item) {
         const auto &item = source.parameters[item_index];
         const bool independent = !method.result.borrowed() &&
