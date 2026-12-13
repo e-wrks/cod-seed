@@ -104,6 +104,12 @@ ordinary `cross_cmp` on the same two records. Expect `41`, `42`, `43` for
 less, equal and greater at each width. Selecting only `cross_cmp` leaves
 the comparison head unavailable to derive equality.
 
+The same scans reach `Matching.matches` through two wrappers in
+[MatchOrder.cod](seals/MatchOrder.cod). The first forwards a selected
+`CrossEq[A,B]`. The second carries its chosen `CrossComparable[A,B]`
+into the equality demand. Each wrapper must return the same Boolean as
+the direct call. A mismatch prints `93` or `94` instead of the order marker.
+
 ## Constrained declarations
 
 The [generic definition](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Calls.md#knowhow-constraints-and-free-operations)

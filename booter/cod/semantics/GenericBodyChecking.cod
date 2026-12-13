@@ -1,7 +1,7 @@
 using "./DeclarationTypes.cod" qualified_scalar_entry;
 using "./../graph/ModuleExportStorage.cod" { qualified_member_interface,
     InterfacePayload { QualifiedMember, RecipeBodyQualified } };
-using "./../graph/KnowhowViews.cod" fulfilled_entry;
+using "./../graph/KnowhowViews.cod" { fulfilled_entry, supplied_operation };
 using "./../graph/ModuleExportStorage.cod" knowhow_operation_interface;
 using "./DeclarationTypes.cod" fixed_enum_result;
 using "./GenericTypes.cod" {
@@ -243,7 +243,7 @@ data BodyCursor {
     nominal_bound:InterfaceRow, bound_parameter:UInt64,
     bounded_formal:UInt64,
     missing_member:InterfaceRow, writer_contract:UInt64,
-    implementation:InterfaceRow,
+    requirement:UInt64, implementation:InterfaceRow,
     published:UInt64,
     type_interfaces_count:UInt64,
     local_module:UInt64,
@@ -2569,6 +2569,33 @@ func prepare_body_call(rows:const ModuleInterfaces in I, count:UInt64, head:Inte
     return true
 }
 
+# A selected comparison writes its original Ordering into the result slot.
+# Only its normal continuation can replace that word with an equality test.
+func finish_derived_equality(imported:const ModuleInterfaces in I, comparison:InterfaceRow,
+    cursor:BodyCursor in C, operations:GenericBodyOperations in P, result:BodyValue in R) -> bool
+    where {const owner I, owner C, owner P, owner R} {
+    if (comparison == no_node()) return true;
+    if (!independent_enum(result) || comparison >= cursor.type_interfaces_count ||
+        cursor.type_interfaces_count - comparison <= 2:UInt64 ||
+        !(case imported[(comparison + 2:UInt64):InterfaceRow].payload of {
+            RecipeNominal { val defining_module <-, val declaration <-, } ->
+                defining_module == result.module && declaration == result.identity;
+            _ -> false
+        })) return false;
+    if (cursor.emit_operations) {
+        if (cursor.operations >= operations.size) return false;
+        operations[cursor.operations] <- make CompareGenericWords {
+            slot <- result.slot;
+            left <- make GenericWord { input <- result.slot; extent_part <- (NoExtentPart:RecipeExtentPart); literal <- 0:UInt64 };
+            right <- make GenericWord { input <- no_node(); extent_part <- (NoExtentPart:RecipeExtentPart); literal <- 0:UInt64 };
+            relation <- (Equal:ComparisonRelation)
+        };
+        (cursor.operations <- cursor.operations + 1:UInt64):void
+    };
+    store_scalar_body_value(result, builtin_bool(), ValueFormal, no_node(), no_node(), true, result.slot, no_node());
+    return true
+}
+
 func read_body_family_call(rows:const ModuleInterfaces in I, imported:const ModuleInterfaces in J,
     members:const ConcreteMembers in M, values:BodyValues in V, cursor:BodyCursor in C,
     operations:GenericBodyOperations in P, result:BodyValue in R) -> bool
@@ -2630,11 +2657,19 @@ func read_body_family_call(rows:const ModuleInterfaces in I, imported:const Modu
         find_interface(imported, cursor.type_interfaces_count, module, family)
     };
     if (external >= cursor.type_interfaces_count) return false;
+    val comparison <- no_node():InterfaceRow;
     if (imported[external].interface_kind == knowhow_operation_interface()) {
+        if (!pair) {
+            val operation <- supplied_operation(imported, cursor.type_interfaces_count, rows, cursor.requirement, block, external);
+            if (operation >= cursor.type_interfaces_count) return false;
+            if (operation != external) { (comparison <- operation):void };
+            (external <- operation):void
+        };
         (external <- fulfilled_entry(imported, cursor.type_interfaces_count, block, external)):void
     } else { if (pair) return false };
     return external < cursor.type_interfaces_count && prepare_body_call(imported, cursor.type_interfaces_count, external,
-        rows, members, values, cursor, operations, actuals, site + 1:UInt64, suppliers, result)
+        rows, members, values, cursor, operations, actuals, site + 1:UInt64, suppliers, result) &&
+        finish_derived_equality(imported, comparison, cursor, operations, result)
 }
 
 export func recipe_argument_bit(formal:UInt64) -> UInt64 {
@@ -3048,8 +3083,23 @@ func read_nested_call(rows:const ModuleInterfaces in I, imported:const ModuleInt
         return false
     };
     val supplier_count <- 0:UInt64;
+    val derived <- no_node():InterfaceRow;
+    val actual_result <- expected;
+    val requested <- no_node():InterfaceRow;
+    val operation <- no_node():InterfaceRow;
     val arity <- case rows[site:InterfaceRow].payload of {
-        RecipeBodyFamilyCall { val arity <-, val suppliers <-, } | suppliers == 0:UInt64 -> arity;
+        RecipeBodyFamilyCall { val module <-, val family <-, val arity <-, val suppliers <-, } | suppliers == 0:UInt64 -> {
+            requested <- find_interface(imported, cursor.type_interfaces_count, module, family);
+            operation <- supplied_operation(imported, cursor.type_interfaces_count, rows, cursor.requirement,
+                cursor.implementation, requested);
+            if (operation >= cursor.type_interfaces_count) return false;
+            if (operation != requested) {
+                if (expected != (BooleanCallResult:NestedCallResult)) return false;
+                derived <- operation;
+                (actual_result <- (EnumCallResult:NestedCallResult)):void
+            };
+            arity
+        };
         RecipeBodyNestedCall { val arity <-, val suppliers <-, } -> {
             supplier_count <- suppliers;
             arity
@@ -3122,10 +3172,10 @@ func read_nested_call(rows:const ModuleInterfaces in I, imported:const ModuleInt
     val argument_first <- start + 1:UInt64 + supplier_count;
     val checked <- if (dependency.nested_imported) {
         record_nested_arguments(rows, imported, cursor.type_interfaces_count, members, values, cursor, operations,
-            dependencies[selected], actuals, argument_first, expected, result, suppliers, offers)
+            dependencies[selected], actuals, argument_first, actual_result, result, suppliers, offers)
     } else {
         record_nested_arguments(rows, rows, cursor.published, members, values, cursor, operations,
-            dependencies[selected], actuals, argument_first, expected, result, suppliers, offers)
+            dependencies[selected], actuals, argument_first, actual_result, result, suppliers, offers)
     };
     if (!checked) return false;
     if (result.slot >= cursor.slots) { (cursor.slots <- result.slot + 1:UInt64):void };
@@ -3138,7 +3188,7 @@ func read_nested_call(rows:const ModuleInterfaces in I, imported:const ModuleInt
         };
         (cursor.operations <- argument_first + arity):void
     };
-    return true
+    return finish_derived_equality(imported, derived, cursor, operations, result)
 }
 
 func word_call_recipe(rows:const ModuleInterfaces in I, cursor:const BodyCursor in C) -> bool
@@ -6390,7 +6440,7 @@ export data GenericObjectCounts {
 # also asks for the resolved locations and control operations.
 export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:UInt64, type_interfaces:const ModuleInterfaces in J, type_count:UInt64,
     type_work:const NameWork in H, local_module:UInt64,
-    members:const ConcreteMembers in M, implementation:InterfaceRow,
+    members:const ConcreteMembers in M, requirement:UInt64, implementation:InterfaceRow,
     first:UInt64, body:UInt64, past:UInt64,
     argument_first:UInt64, arity:UInt64, local_recipe:bool, published_names:bool,
     managed:const GenericRecipeSites in D, dependency_first:UInt64, dependency_past:UInt64,
@@ -6429,7 +6479,7 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
     const ref cursor = make BodyCursor {
         traversal = traversal;
         nominal_bound <- no_node():InterfaceRow; bound_parameter <- no_node(); bounded_formal <- no_node(); missing_member <- no_node():InterfaceRow; writer_contract <- no_node();
-        implementation <- implementation;
+        requirement <- requirement; implementation <- implementation;
         published <- published; type_interfaces_count <- type_count; local_module <- local_module; first <- first; next <- body; past <- past; argument_first <- argument_first; arity <- arity; local_recipe <- local_recipe; published_names <- published_names; values <- 0:UInt64; formals <- 0:UInt64; allocation <- no_node();
         may_use_incoming_policy <- false; array_read_closed <- true; array_read_bounds <- false;
         normal <- true; emit_operations <- plan.emit_operations; operations <- operation_start; slots <- 0:UInt64;
