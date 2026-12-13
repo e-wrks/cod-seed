@@ -1325,7 +1325,7 @@ class Parser {
     }
     form.symbolic = symbolic || peek().kind == TokenKind::symbol;
     const auto kind = form.symbolic ? TokenKind::symbol : TokenKind::identifier;
-    form.name = form.symbolic ? name(kind).text : lexical_name(&form.operation).text;
+    form.name = form.symbolic || is("UInt64") ? name(kind).text : lexical_name(&form.operation).text;
     form.explicit_alias = take("as");
     form.alias = form.explicit_alias ? (form.symbolic ? name(kind).text : lexical_name(&form.alias_operation).text) : form.name;
     if (!form.explicit_alias) form.alias_operation = form.operation;
@@ -2110,6 +2110,16 @@ class Parser {
     }
     const bool declaration = take(";") || (knowhow_operation && (is("}") || is("proc") || is("func")));
     if (declaration && !parameter_list) fail(form.at, "a callable declaration requires a parameter list");
+    if (form.named_receiver && !long_receiver) {
+      auto &receiver = form.parameters.front();
+      // A short scalar receiver or readonly requirement leaves the
+      // synchronous loan's owner unnamed. Lexical views carry their own.
+      if (receiver.read_only && (receiver.type == Type::uint64 || (declaration && !function))) {
+        receiver.declaration_kind = "ref";
+        receiver.owner = "$self";
+        form.owner_parameters.push_back({receiver.owner, {}, receiver.at, false, true});
+      }
+    }
     if (inline_effect && !form.result_type) form.result_type = Type::void_type;
     if (declaration && !form.result_type && !form.c_linkage)
       fail(form.at, "a callable declaration requires an explicit result type");
@@ -4072,7 +4082,7 @@ public:
         } else {
           form->kind = Form::Kind::export_resource;
           if (peek().kind == TokenKind::symbol) fail(peek().at, "symbolic exports require 'var' or 'proc'");
-          form->name = lexical_name(&form->operation).text;
+          form->name = is("UInt64") ? name(TokenKind::identifier).text : lexical_name(&form->operation).text;
           expect(";");
           append(std::move(form));
           return;
@@ -4311,11 +4321,14 @@ public:
           if (linkage.text != "C") fail(linkage.at, "expected \"C\" as the data linkage");
           form->c_data = true;
         }
-        if (data && !region && !form->c_data && is("array") && is("[", 1)) {
+        if (data && !region && !form->c_data &&
+            ((is("UInt64") && is("<:", 1)) || (is("array") && is("[", 1)))) {
           if (form->exporting) fail(start.at, "export requires a locally defined identity");
           form->kind = Form::Kind::conformance;
-          // For a closed subject retain the type term instead of a declaration name.
-          form->result_type = parse_type();
+          // A builtin name is a reference here. A closed application
+          // retains its full type term instead of a declaration name.
+          if (is("UInt64")) form->name = name(TokenKind::identifier).text;
+          else form->result_type = parse_type();
           expect("<:");
           form->parent_type = parse_type();
           expect(";");

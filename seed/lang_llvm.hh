@@ -5481,12 +5481,12 @@ class LLVMEmission {
     }
     if (span_header(child)) return b_.CreateInsertValue(empty_scalar(), load(span_header(child)), 0);
     using Preparation = CheckedArgument::ReferencePreparation;
-    if (argument.reference == Preparation::rune_temporary) {
+    if (argument.reference == Preparation::scalar_temporary) {
       // Allocate once per occurrence in the activation. Refresh this value
       // on each reached call, before evaluating the next written operand.
       auto *value = emit_expression(child, Projection::value);
       if (!reachable()) return nullptr;
-      auto *address = slot(native_type(argument.type), "rune.argument");
+      auto *address = slot(native_type(argument.type), "scalar.argument");
       b_.CreateStore(unpack(value, argument.type), address);
       return pack_view(address, argument.type);
     }

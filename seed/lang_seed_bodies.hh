@@ -5219,12 +5219,15 @@ class BodyExtraction {
         if (!arg.view && !arg.mixed_view && !arg.nullable_view && !arg.discarded_view &&
             !arg.binding && !arg.indexed_target && arg.owners.empty() && arg.targets.empty() &&
             !prepared_owner && !source.checked_ref_argument && !parameter.selects_caller_place() &&
-            arg.type == Type::rune && formal == Type::rune && mode == ArgumentMode::borrowed_ref &&
+            arg.type == formal && mode == ArgumentMode::borrowed_ref &&
             parameter.read_only && target.input_owners()[ordinal].read_only && !deferred &&
-            !target.source->c_linkage && target.source->kind == Form::Kind::function && target.here.empty() &&
-            target.result.type && target.result.type->kind == Type::enumeration && !target.result.borrowed()) {
+            !target.source->c_linkage && target.here.empty() && target.result.type && !target.result.borrowed() &&
+            ((formal == Type::rune && target.source->kind == Form::Kind::function &&
+              target.result.type->kind == Type::enumeration) ||
+             (formal == Type::uint64 && target.source->named_receiver && index == 0 &&
+              target.parameters.size() == 1 && target.result.type == Type::void_type))) {
           takes_complete_value(source, arg, formal);
-          argument.reference = CheckedArgument::ReferencePreparation::rune_temporary;
+          argument.reference = CheckedArgument::ReferencePreparation::scalar_temporary;
           owner = named_owner("", at);
           argument.loan_owner = owner;
         } else if (!prepared_owner) {
@@ -5853,7 +5856,8 @@ class BodyExtraction {
         const auto &receiver = ordinary_operand(site,
             member.text == "size" ? OperandUse::array_view : OperandUse::raw_slot);
         if (declarations().builder_type(receiver.type) || receiver.type == Type::never ||
-            (expr.children.size() == 1 && (text_type(receiver.type) || receiver.type.kind == Type::lexical_record ||
+            (expr.children.size() == 1 && (text_type(receiver.type) || receiver.type == Type::uint64 ||
+             receiver.type.kind == Type::lexical_record ||
              (member.text == "iter" && declarations().intrinsic_rune_array(receiver.type))))) {
           expect(!expr.has_here_body(), expr.at, "seed needs a member call without a supplied body");
           require_readiness(receiver, OperandUse::ordinary_argument, source.at);

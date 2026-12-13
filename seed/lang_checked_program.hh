@@ -78,7 +78,7 @@ inline bool eager_operation(std::string_view name) {
       name == "==" || name == "!=" || name == "<" || name == ">" || name == "<=" || name == ">=";
 }
 struct CheckedArgument {
-  enum class ReferencePreparation { operation_default, direct, checked, rune_temporary };
+  enum class ReferencePreparation { operation_default, direct, checked, scalar_temporary };
   ArgumentMode mode;
   Type type;
   bool binding_slot = false;

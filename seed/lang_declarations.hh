@@ -232,7 +232,7 @@ class ModuleBinder {
   }
 
   bool named_receiver_type(const Type &type) const {
-    return text_type(type) || type.kind == Type::lexical_record || program_.builder_type(type);
+    return text_type(type) || type == Type::uint64 || type.kind == Type::lexical_record || program_.builder_type(type);
   }
 
   Type bind_view_type(const Type &name, Type view, const CheckedMethod &method, const Location &at) const {
@@ -778,6 +778,9 @@ class ModuleBinder {
     const bool builder = program_.builder_type(receiver);
     const bool requirement = receiver.kind == Type::abstract_type && !source.body &&
                              source.kind == Form::Kind::procedure;
+    const bool renderer = method.parameters.size() == 1 && method.result.type == Type::void_type &&
+                          source.kind == Form::Kind::procedure && source.parameters.front().read_only;
+    if (requirement && renderer) return;
     if (builder || requirement) {
       if (method.parameters.size() != 2 || method.result.type != Type::void_type ||
           (method.parameters[1] != Type::string &&
@@ -789,14 +792,15 @@ class ModuleBinder {
       // A vocabulary requirement has no callable body. Direct calls use the concrete family.
       if (requirement) return;
       if (!source.body) implementation_gap(source.at, "missing concrete builder method");
-    } else if (source.kind != Form::Kind::function || !source.body || method.parameters.size() != 1) {
-      implementation_gap(source.at, "named receiver method outside a niladic function");
+    } else if ((source.kind != Form::Kind::function && !renderer) || !source.body || method.parameters.size() != 1) {
+      implementation_gap(source.at, "named receiver method outside a niladic function or renderer");
     }
     const bool runes = source.name == "iter" && program_.intrinsic_rune_array(receiver);
     if (!named_receiver_type(receiver) && !runes)
-      implementation_gap(source.at, "named receiver outside text, a lexical record or a Rune array");
-    if ((text_type(receiver) || runes) && (!source.parameters.front().read_only || source.owner_parameters.size() != 1 ||
-        !source.owner_parameters.front().read_only))
+      implementation_gap(source.at, "named receiver outside text, UInt64, a lexical record or a Rune array");
+    if ((text_type(receiver) || receiver == Type::uint64 || runes) &&
+        (!source.parameters.front().read_only || source.owner_parameters.size() != 1 ||
+         !source.owner_parameters.front().read_only))
       implementation_gap(source.at, "this named method needs a readonly receiver under a readonly owner");
     const ModuleNames::ReceiverType type{receiver.kind, receiver.identity};
     auto &view = module_names().receiver_members[type];
@@ -1116,8 +1120,9 @@ class ModuleBinder {
     using Resource = ModuleNames::Resource;
     for (const auto &form : source.forms()) if (form->kind == Form::Kind::export_resource || form->publishes_definition()) {
       auto resource = local_resource(module_names(), form->name, form->symbolic);
-      if (!resource && form->kind == Form::Kind::export_resource && !form->symbolic && form->name == "String")
-        resource = Resource{.kind = Resource::Kind::type, .type = Type::string};
+      if (!resource && form->kind == Form::Kind::export_resource && !form->symbolic &&
+          (form->name == "String" || form->name == "UInt64"))
+        resource = Resource{.kind = Resource::Kind::type, .type = form->name == "String" ? Type::string : Type::uint64};
       if (!resource) {
         if (form->symbolic) fail(form->at, "unknown exported symbol '" + form->name + "'");
         fail(form->at, "unknown exported resource '" + form->name + "'");
@@ -2264,9 +2269,13 @@ class ModuleBinder {
         if (operation->body) definitions.push_back(operation);
         continue;
       }
-      if (form->kind == Form::Kind::conformance && !form->result_type && form->name == "String") {
+      if (form->kind == Form::Kind::conformance && !form->result_type &&
+          (form->name == "String" || form->name == "UInt64")) {
         const auto parent = resolve_type(*form->parent_type);
-        if (parent.kind != Type::abstract_application || parent.parameters.size() != 1 ||
+        // Concrete renderers use the selected receiver. Only traversal has
+        // an applied bound to discharge in these seed specializations.
+        if (parent.kind == Type::abstract_type) continue;
+        if (form->name != "String" || parent.kind != Type::abstract_application || parent.parameters.size() != 1 ||
             parent.parameters.front() != Type::rune)
           implementation_gap(form->at, "String conformance outside a unary Rune protocol");
         module_names().string_parents.insert(nominal_layouts_.resolve(parent, form->at).identity);
