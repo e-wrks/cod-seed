@@ -187,18 +187,24 @@ the negation of the corresponding `in` test must give the same trace.
 The comparison throws before complementation or assignment. The pending
 Boolean must stay true and the driver must still print 41 twice.
 
-## Membership inside a generic helper
+## Membership and slot loans inside a generic helper
 
-[ForwardTable](ForwardTable.cod) selects a renamed dictionary and
-calls `table.contains(key)`. Its own comparator would fail.
+[ForwardTable](ForwardTable.cod) calls `table.contains(key)` in two
+ways. The `present` helper names the dictionary family through an
+alias. The `listed` helper uses only a map bound. The comparator selected
+in this module would fail on the short labels.
 
-Check and run both FirstFolded and
-FirstExact at both widths. Each prints 41 four times. The two tables
-agree on the hash of A1 and a1, but only the folded table matches a1.
-Selecting the free ContainsDecoy.contains as well must preserve all
-four results. To exercise a reached comparison failure in FailedUpdate,
-select present from ForwardTable and use it for both lookups. Expect
-41 twice with the previous entry and pending Boolean intact.
+Check and run FirstFolded and FirstExact at both widths. Each prints
+41 four times. Both tables find A1. Both give a1 the same hash as A1,
+but only the folded table finds a1. The probe comes from a second
+region with the opposite pointer width. Each helper uses the key
+operations that the table selected at construction. The bounded
+`borrow` helper lends the A1 slot for a write of 37. The readonly
+`read` helper finds 37 for a1 only in the folded table.
+
+FailedUpdate checks infix negation, bounded membership and a pending
+slot binding when the table's comparator fails. The pointer stays null,
+the Boolean stays true and the previous entry survives. Expect 41 twice.
 
 The trusted seed reads these membership declarations on the compiler's
 path through containers.zip. It can execute a direct query on a generic
