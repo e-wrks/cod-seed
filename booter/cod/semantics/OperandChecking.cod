@@ -108,7 +108,7 @@ using "./GenericTypes.cod" { GenericMethodKey, GenericMethodEntry, GenericMethod
 using "./GenericTypes.cod" { append_specialization_knowhow, append_specialization_keys, append_specialization_record_context, append_specialization_builtin_context };
 using "./../graph/ModuleExportStorage.cod" {
     InterfaceRow, CallableObjectView { ReceiverIndependentBody },
-    generic_abstract_interface, generic_callable_interface, generic_recipe_arity, closed_member_term_interface, GenericMethodExit, GenericMethodExit { UnprovedMethodBody, EmptyMethodBody, NullMethodResult, FieldOperationsBody },
+    interned_named_member, generic_abstract_interface, generic_callable_interface, generic_recipe_arity, closed_member_term_interface, GenericMethodExit, GenericMethodExit { UnprovedMethodBody, EmptyMethodBody, NullMethodResult, FieldOperationsBody },
     RecipeResultMode { ValueRecipe, ReferenceRecipe, PointerRecipe },
     begins_generic_body, shallow_array_spare_interface,
     InterfacePayload { NoInterfacePayload, BuiltinEquality, RecipeBodyCollector, RecipeBodyMember, AppliedConformance, GenericAbstract, RecordConformance, GenericCallable, GenericReexportView, GenericReexportMember, GenericProduct, GenericArray, RecipeApplication, RecipeParameter, RecipeUpperBound, RecipeKnowhow, RecipeTypeParameter, RecipeBuiltin, RecipeNominal,
@@ -25329,7 +25329,7 @@ func prepare_named_forwarding(nodes:const ExprNodes in N, facts:OperandFacts in 
 }
 
 func retain_named_action_symbols(rows:const ModuleInterfaces in I, published:UInt64, family:InterfaceRow,
-    members:ConcreteMembers in M) -> UInt64 where {const owner I, owner M} {
+    members:ConcreteMembers in M, dependent:bool) -> UInt64 where {const owner I, owner M} {
     val first <- rows[family].symbol_needs_first;
     val count <- rows[family].symbol_needs_count;
     if (first > published || count > published - first) return no_node();
@@ -25338,7 +25338,8 @@ func retain_named_action_symbols(rows:const ModuleInterfaces in I, published:UIn
     });
     for (at in 0:UInt64 .. count) {
         case rows[(first + at):InterfaceRow].payload of {
-            IncomingSymbolNeed { val module <-, val identity <-, val need_kind <-, } | need_kind != HereNeed -> {
+            IncomingSymbolNeed { val module <-, val identity <-, val need_kind <-, val command_default <-, } |
+                need_kind != HereNeed && !(dependent && command_default) -> {
                 store_type_key(atoms[at], ActionEffectMember, 0:UInt8, if (need_kind == ScalarNeed) { 0:UInt8 } else { 1:UInt8 }, module, identity)
             };
             _ -> { return no_node() }
@@ -25403,7 +25404,7 @@ func bind_named_action(nodes:const ExprNodes in N, facts:OperandFacts in F, memb
         (facts[at].identity_module <- rows[method].type_module):void
     };
     if (rows[family].symbol_needs_count != 0:UInt64) {
-        val symbols <- retain_named_action_symbols(rows, published, family, members);
+        val symbols <- retain_named_action_symbols(rows, published, family, members, false);
         if (symbols == no_node()) return operand_storage_exhausted();
         (facts[at].action_symbols <- symbols):void
     };
@@ -27448,6 +27449,17 @@ func managed_generic_plan(plan:const GenericBodyPlan in P) -> bool where {const 
         plan.allocation == no_node() && plan.storage_role == no_node()
 }
 
+# A sole returned member on a product substitution may need a child
+# specialization. Other member calls use the ordinary member reader.
+func product_query(rows:const ModuleInterfaces in I, request:const GenericBodyRequest in Q,
+    members:const ConcreteMembers in M) -> bool where {const owner I, const owner Q, const owner M} {
+    return !request.local && request.arity == 1:UInt64 && request.argument_first < members.argument_count &&
+        members.arguments[request.argument_first].category == ConcreteProductType &&
+        request.body < request.past && request.past - request.body >= 2:UInt64 &&
+        (case rows[request.body:InterfaceRow].payload of { RecipeBodyReturn -> true; _ -> false }) &&
+        (case rows[(request.body + 1:UInt64):InterfaceRow].payload of { RecipeBodyMember -> true; _ -> false })
+}
+
 func recipe_dependency_count(rows:const ModuleInterfaces in I, header:UInt64)
     -> UInt64 where {const owner I} {
     return case rows[header:InterfaceRow].payload of {
@@ -27796,6 +27808,52 @@ func carries_table_keys(rows:const ModuleInterfaces in I, parent:const GenericBo
     })
 }
 
+# Admission has already matched the substituted parent of M. The bound
+# determines which operation is available. Its implementation specializes
+# on the product's own arguments, even for a permuted parent application.
+func product_query_method(rows:const ModuleInterfaces in I, count:UInt64, members:const ConcreteMembers in M,
+    parent:const GenericBodyRequest in Q, site:UInt64) -> InterfaceRow
+    where {const owner I, const owner M, const owner Q} {
+    val absent <- no_node():InterfaceRow;
+    val bound <- generic_bound_row(rows, parent.first, parent.body);
+    if (bound >= parent.body || parent.body - bound <= 1:UInt64) return absent;
+    val receiver <- case rows[site:InterfaceRow].payload of {
+        RecipeBodyMember { val receiver <-, val binding <-, val fixed_text <-, } |
+            binding == no_node() && !fixed_text -> receiver;
+        _ -> no_node()
+    };
+    val formal <- generic_receiver_formal(rows, parent.first, parent.body);
+    if (formal >= parent.body || parent.body - formal <= 1:UInt64 || rows[formal:InterfaceRow].declaration != receiver ||
+        !(case rows[(formal + 1:UInt64):InterfaceRow].payload of {
+            RecipeTypeParameter { val binder <-, val mode <-, } ->
+                binder == rows[bound:InterfaceRow].declaration && mode == 0:UInt8;
+            _ -> false
+        })) return absent;
+    val first <- rows[site:InterfaceRow].name_first;
+    val past <- rows[site:InterfaceRow].name_past;
+    val required <- case rows[(bound + 1:UInt64):InterfaceRow].payload of {
+        RecipeApplication { val defining_module <-, val declaration <-, val mode <-, } | mode == 0:UInt8 ->
+            interned_named_member(rows, count, defining_module, declaration, first, past, named_requirement_interface());
+        _ -> absent
+    };
+    if (required >= count || rows[required].entry_count != 0:UInt64 ||
+        rows[required].target_readonly != 1:UInt8 || rows[required].owner_readonly != 1:UInt8 ||
+        rows[required].result_kind != scalar_u64() ||
+        !(case rows[required].payload of {
+            NamedMember { val receiver_kind <-, val result_builtin <-, } ->
+                receiver_kind == generic_abstract_interface() && result_builtin == builtin_u64();
+            _ -> false
+        })) return absent;
+    const ref product = members.products[members.arguments[parent.argument_first].identity];
+    val method <- interned_named_member(rows, count, product.module, product.declaration, first, past, generic_callable_interface());
+    if (method >= count) return absent;
+    return case rows[method].payload of {
+        GenericCallable { val function_form <-, } | function_form ||
+            rows[required].callable_kind == (CheckedProcedure:InterfaceCallableKind) -> method;
+        _ -> absent
+    }
+}
+
 func stage_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64, imported:const ModuleInterfaces in J,
     imported_count:UInt64, members:const ConcreteMembers in M,
     parent:const GenericBodyRequest in Q, requests:GenericBodyRequests in P, dependencies:GenericRecipeSites in P,
@@ -28034,7 +28092,7 @@ proc reserve_recipe_storage(ref var requests:GenericBodyRequests in P, ref var d
 proc collect_dependency_sites(rows:const ModuleInterfaces in I, published:UInt64,
     local:const ModuleInterfaces in J, local_count:UInt64, members:const ConcreteMembers in M,
     ref var requests:GenericBodyRequests in P, ref var managed:GenericRecipeSites in P,
-    root_count:UInt64, used:UInt64 in R, edges:UInt64 in R, bad:UInt64 in R) -> UInt64
+    root_count:UInt64, used:UInt64 in R, edges:UInt64 in R, bad:UInt64 in R, member_needs:bool in R) -> UInt64
     where {const owner I, const owner J, const owner M, owner P, owner R} {
     ref next = make UInt64 { 0:UInt64 };
     ref capacity = make UInt64 { 0:UInt64 };
@@ -28042,6 +28100,8 @@ proc collect_dependency_sites(rows:const ModuleInterfaces in I, published:UInt64
     val count <- 0:UInt64;
     val representative <- no_node();
     val completed <- false;
+    val site <- no_node();
+    val method <- no_node():InterfaceRow;
     for (call in 0:UInt64 .. no_node()) {
         if (call == staged_used) {
             used <- staged_used;
@@ -28056,7 +28116,16 @@ proc collect_dependency_sites(rows:const ModuleInterfaces in I, published:UInt64
             count <- if (requests[call].local) {
                 recipe_dependency_count(local, requests[call].first - 1:UInt64)
             } else { recipe_dependency_count(rows, requests[call].first - 1:UInt64) };
-            if (count != 0:UInt64) {
+            if (count == 0:UInt64 && product_query(rows, requests[call], members)) {
+                site <- requests[call].body + 1:UInt64;
+                method <- product_query_method(rows, published, members, requests[call], site);
+                if (method >= published || staged_used == no_node() || next == no_node()) return no_node();
+                if (rows[method].symbol_needs_count != 0:UInt64) { (member_needs <- true):void };
+                reserve_recipe_storage(requests, managed, staged_used, staged_used + 1:UInt64, next, next + 1:UInt64);
+                if (!stage_selected_nested_recipe(rows, published, method, members,
+                    members.arguments[requests[call].argument_first], requests[call], requests, managed, next,
+                    staged_used, capacity, site, false, 0:UInt64, no_node(), true, false)) return no_node()
+            } else { if (count != 0:UInt64) {
                 if (count >= no_node() - staged_used || count >= no_node() - next) return no_node();
                 reserve_recipe_storage(requests, managed, staged_used, staged_used + count, next, next + count);
                 completed <- if (requests[call].local) {
@@ -28065,7 +28134,7 @@ proc collect_dependency_sites(rows:const ModuleInterfaces in I, published:UInt64
                     collect_body_dependencies(rows, published, rows, published, members, requests[call], requests, managed, next, staged_used, capacity)
                 };
                 if (!completed) return no_node()
-            };
+            } };
             (requests[call].dependency_past <- next):void
         }
     };
@@ -28133,6 +28202,55 @@ func order_generic_recipes(requests:const GenericBodyRequests in Q, dependencies
         }
     };
     return count
+}
+
+# These needs arise only after selecting a concrete method. Keep the
+# parent's own published family on the call. Each use must also satisfy
+# the selected child's needs, even when its object is already available.
+func bind_dependent_needs(rows:const ModuleInterfaces in I, published:UInt64, members:ConcreteMembers in M,
+    links:NameWork in L, requests:const GenericBodyRequests in Q, dependencies:const GenericRecipeSites in D,
+    order:const GenericContractSelections in S, ordered:UInt64, roots:UInt64, bad:UInt64 in R)
+    -> bool where {const owner I, owner M, owner L, const owner Q, const owner D, const owner S, owner R} {
+    ref incoming = make GenericContractSelections(requests.size, no_node());
+    val parent <- no_node();
+    val child <- no_node();
+    val needs <- no_node();
+    val method <- no_node():InterfaceRow;
+    val additional <- no_node();
+    for (index in 0:UInt64 .. ordered) {
+        parent <- order[index];
+        bad <- requests[parent].site;
+        for (edge in requests[parent].dependency_first .. requests[parent].dependency_past) {
+            child <- dependencies[edge].request;
+            if (child != no_node()) {
+                needs <- incoming[requests[child].representative];
+                if (!requests[parent].local && (case rows[dependencies[edge].recipe:InterfaceRow].payload of {
+                    RecipeBodyMember -> true;
+                    _ -> false
+                })) {
+                    method <- (requests[child].first - 1:UInt64):InterfaceRow;
+                    if (rows[method].symbol_needs_count != 0:UInt64) {
+                        additional <- retain_named_action_symbols(rows, published, method, members, true);
+                        if (additional == no_node() || (needs != no_node() && additional != needs)) return false;
+                        (needs <- additional):void
+                    }
+                };
+                if (needs != no_node()) {
+                    if (incoming[parent] != no_node() && incoming[parent] != needs) return false;
+                    (incoming[parent] <- needs):void
+                }
+            }
+        }
+    };
+    for (root in 0:UInt64 .. roots) {
+        needs <- incoming[requests[root].representative];
+        if (needs != no_node()) {
+            bad <- requests[root].site;
+            if (links[bad].action_incoming != no_node() && links[bad].action_incoming != needs) return false;
+            (links[bad].action_incoming <- needs):void
+        }
+    };
+    return true
 }
 
 func plan_requested_generic_body(rows:const ModuleInterfaces in I, published:UInt64, local:const ModuleInterfaces in J, local_count:UInt64,
@@ -34632,13 +34750,16 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     ref request_count = make UInt64 { generic.calls };
     ref edge_count = make UInt64 { 0:UInt64 };
     ref bad_generic = make UInt64 { no_node() };
+    ref member_needs = make bool { false };
     val extra_fields <- collect_dependency_sites(interfaces, published, local, local_count, members,
-        prepared, managed, generic.calls, request_count, edge_count, bad_generic);
+        prepared, managed, generic.calls, request_count, edge_count, bad_generic, member_needs);
     if (extra_fields == no_node()) return operand_problem(report, bad_generic, unsupported_generic_type());
     if (extra_fields >= no_node() - generic.field_capacity) return false;
     ref order = make GenericContractSelections(request_count, no_node());
     val ordered <- order_generic_recipes(prepared, managed, request_count, edge_count, order, bad_generic);
-    if (ordered == no_node()) return operand_problem(report, bad_generic, unsupported_generic_type());
+    if (ordered == no_node() || (member_needs && !bind_dependent_needs(interfaces, published, members,
+        links, prepared, managed, order, ordered, generic.calls, bad_generic)))
+        return operand_problem(report, bad_generic, unsupported_generic_type());
     val family_count <- prepare_recipe_families(nodes, links, facts, local, local_count,
         module, method_base, tree.used, tree.revision);
     if (method_base == no_node()) {

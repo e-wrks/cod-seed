@@ -22,9 +22,6 @@ method](../bin-keys/README.md#dotted-dictionary-count). Expect 3 twice.
 Updating F leaves A, F and B. A function can count those keys without a
 transaction even with Inventory in scope. The selected free count gives 97.
 
-These check the concrete receivers. Calling through an abstract map
-requirement needs a separate test.
-
 ## Applied requirement
 
 [Counts](Counts.cod) declares a procedure on an abstract table. It has a
@@ -38,3 +35,27 @@ does not call the method. Changing the actual to `Orders[String,UInt64]`
 must fail at admission. Changing just the return in the driver to
 `return pending.len()` demands the missing implementation. Selecting
 `len` alone from Counts must also fail.
+
+## Count through a map bound
+
+Use the dictionary method above and add this requirement after the
+declaration of map in the same staged containers/interfaces.
+
+```cod
+export proc const map[K,V].len() -> UInt64 where {K,V};
+```
+
+Check and run [CheckCounts](CheckCounts.cod) with both booter widths.
+Expect 3, 2, 3, 2, 3 twice. The [same report](CountMap.cod) asks each
+map for its count. The dictionary has three keys before any transaction
+is supplied. [Snapshot](Snapshot.cod) supplies two rows privately.
+The caller sees three when it supplies its own transaction and sees
+three again after returning from another snapshot.
+
+Remove both lines containing `@visible_rows` from CheckCounts. Its first
+call to snapshot can still use the inventory method. The subsequent
+direct call to count_bins on that inventory must fail for missing supply,
+even with the specialization already available. Changing only count_bins
+to a function permits the dictionary call and rejects the inventory
+procedure. Removing the abstract requirement alone prevents both uses
+through the bound, even though each concrete type still has a method.
