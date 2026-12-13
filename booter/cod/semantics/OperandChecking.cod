@@ -1652,6 +1652,15 @@ func prepare_product_layout(nodes:const ExprNodes in N, names:const NameBindings
     };
 }
 
+# The checked scalar element is by value. Neither it nor the index may
+# have a nominal identity hidden behind the same storage width.
+func intrinsic_rune_array(facts:const OperandFacts in F, at:UInt64) -> bool where {const owner F} {
+    return facts[at].kind == source_array_loan() && facts[at].array_intrinsic &&
+        facts[at].array_scalar == scalar_rune() && facts[at].array_element_module == 0:UInt64 &&
+        facts[at].array_element_identity == no_node() && facts[at].array_index_backing == builtin_u32() &&
+        facts[at].array_index_identity == no_node() && facts[at].array_index_module == 0:UInt64
+}
+
 func prepare_lexical_record_layout(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     views:const SuppliedViews in V, facts:OperandFacts in F, record:UInt64, used:UInt64, revision:UInt64, tail:UInt64,
     source_only:bool, report:OperandCheckResult in R) -> void
@@ -1688,9 +1697,7 @@ func prepare_lexical_record_layout(nodes:const ExprNodes in N, names:const NameB
             if (!loan || binding.owner_name >= used ||
                 check_named_array_formal(facts, views, field, binding.target_type,
                     names[binding.owner_name].declaration, 1:UInt8, source_only) != 0:UInt8 ||
-                !facts[field].array_intrinsic || facts[field].array_scalar != scalar_rune() ||
-                facts[field].array_index_backing != builtin_u32() ||
-                facts[field].array_index_identity != no_node() || facts[field].array_index_module != 0:UInt64) {
+                !intrinsic_rune_array(facts, field)) {
                 report.diagnostic <- unsupported_lexical_record_layout();
                 report.node <- field;
                 return
@@ -1848,17 +1855,26 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
     if ((!record && first != no_node()) ||
         (kind != source_array_loan() && kind != lexical_view_place() && !intrinsic && !record) ||
         (!record && facts[receiver].identity_module != 0:UInt64 && facts[receiver].identity_module != module)) return false;
-    val home <- if (facts[receiver].identity_module == 0:UInt64) { module } else { (facts[receiver].identity_module) };
+    # A closed builtin application has no declaring nominal header. Its
+    # method still belongs to this module, including the lexical result.
+    val rune_array <- intrinsic_rune_array(facts, receiver);
+    val home <- if (rune_array || facts[receiver].identity_module != 0:UInt64) {
+        (facts[receiver].identity_module)
+    } else { module };
     val extension <- record && home != module;
-    val identity <- if (intrinsic) { builtin_view } else { (facts[receiver].identity) };
-    if (identity == no_node()) return false;
-    val header <- if (extension) { no_node():InterfaceRow } else { find_interface(rows, next, module, identity) };
+    val detached <- extension || rune_array;
+    val identity <- if (rune_array) { intrinsic_array_declaration() } else {
+        if (intrinsic) { builtin_view } else { (facts[receiver].identity) }
+    };
+    # The intrinsic family deliberately uses no_node() as its declaration.
+    if (!rune_array && identity == no_node()) return false;
+    val header <- if (detached) { no_node():InterfaceRow } else { find_interface(rows, next, module, identity) };
     val interface_kind <- if (intrinsic) { intrinsic_type_view_interface() } else {
         if (record) { record_type() } else {
             if (kind == source_array_loan()) { array_type() } else { lexical_record_interface() }
         }
     };
-    if (!extension && (header:UInt64 >= next || rows[header].interface_kind != interface_kind)) return false;
+    if (!detached && (header:UInt64 >= next || rows[header].interface_kind != interface_kind)) return false;
     val receiver_owner <- facts[receiver].owner;
     val owner_readonly <- (intrinsic && receiver_owner == no_node()) ||
         owner_constraint_syntax(nodes, receiver_owner) == ReadonlyOwnerConstraint;
@@ -1936,7 +1952,7 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
     if (intrinsic || record) { locate_source_position(source, lines, syntax_first(nodes, used, name), origin) };
     write_payload_row(rows, next, module, definition, named_member_interface(), arity,
         syntax_first(nodes, used, name), syntax_past(nodes, used, name), make NamedMember {
-            next <- if (extension) { no_node() } else { (rows[header].named_member_head) };
+            next <- if (detached) { no_node() } else { (rows[header].named_member_head) };
             receiver_kind <- kind; receiver_module <- home; receiver_identity <- identity;
             result_builtin <- if (result == void_result()) { builtin_void() } else { interface_scalar(result) };
             line <- origin.line; column <- origin.column; writer <- writer
@@ -1970,8 +1986,12 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
             0:UInt64, 0:UInt64, make NoInterfacePayload {});
         (rows[member + 1:UInt64].payload <- routines[definition]):void
     };
-    if (extension) { (extensions <- extensions + 1:UInt64):void }
-    else { (rows[header].named_member_head <- next - header:UInt64):void };
+    if (rune_array) {
+        rows[member].element_kind <- facts[receiver].array_scalar;
+        (rows[member].array_index_kind <- facts[receiver].array_index_backing):void
+    } else { if (extension) { (extensions <- extensions + 1:UInt64):void }
+        else { (rows[header].named_member_head <- next - header:UInt64):void }
+    };
     return true
 }
 
@@ -2925,8 +2945,19 @@ func check_named_backed_receiver(nodes:const ExprNodes in N, names:const NameBin
             set_fact(facts, receiver, kind, borrowed_ref(), owner_site, 0:UInt64, 0:UInt8);
             (facts[receiver].target_readonly <- 1:UInt8):void
         } else {
-            val array_issue <- record_array_slot_loan(facts, views, receiver, receiver, owner_site, used, source_only);
-            if (array_issue != 0:UInt8) return array_issue;
+            if (intrinsic_array_application(names, type.target_type)) {
+                # Name resolution requires a readonly receiver on this signature.
+                if (owner_constraint_syntax(nodes, owner_site) != ReadonlyOwnerConstraint)
+                    return unproved_owner();
+                val problem <- check_named_array_formal(facts, views, receiver, type.target_type,
+                    owner_site, 1:UInt8, source_only);
+                if (problem != 0:UInt8) return problem;
+                if (!intrinsic_rune_array(facts, receiver)) return wrong_operand_type();
+                (facts[receiver].array_slot <- no_node()):void
+            } else {
+                val array_issue <- record_array_slot_loan(facts, views, receiver, receiver, owner_site, used, source_only);
+                if (array_issue != 0:UInt8) return array_issue
+            };
             # The incoming array locator needs its backing even when the body returns bits.
             mark_storage_locator_operand(facts, receiver);
             require_owner(facts, owner_site, OwnerPlacement:OwnerRequirement)

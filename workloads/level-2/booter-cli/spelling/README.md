@@ -36,3 +36,13 @@ empty spelling has no current item and two cursors over one borrowed
 array read 界 and a independently. The source selects no library names.
 The bundled implementation lives in
 [RuneArray.cod](../../../../booter/library/containers/interfaces/RuneArray.cod).
+
+To check local member selection independently of provider discovery,
+concatenate RuneArray.cod and Iterate.cod in that order. Use the same
+entry.c observer with the booter at both widths. For the movement
+check, append Loan.cod starting at `array Growth` to RuneArray.cod
+and change each `start(x)` to `x.iter()`. This includes the cursor
+over `flag.items`. Use the same movement observer and expect 41 with
+two moves. An explicit UInt32 axis works too. Replacing the formal
+receiver with a named array, a UInt64 axis or a UInt32-backed brand
+must leave the call without an applicable member.
