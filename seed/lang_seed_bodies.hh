@@ -1229,9 +1229,16 @@ class BodyExtraction {
         auto family = view.text_member(actual.kind, "iter");
         if (!family && actual == Type::c_string) family = view.text_member(Type::string, "iter");
         iterators.emplace(ordinal, family);
-      } else if (!declarations_.declarations_.conforms_to(actual, required))
+      } else if (!declarations_.declarations_.conforms_to(actual, required)) {
+        // The seed retains applied traversal evidence for String, but
+        // doesn't publish its plain abstract edges such as Hashable.
+        if (text_type(actual) && required.kind == Type::abstract_type &&
+            !declarations_.declarations_.abstract_types.at(required.identity).application)
+          implementation_gap(at, "checking " + type_name(actual) + " against " + type_name(required) +
+                                 " for '" + source.type_parameters[ordinal] + "'");
         fail(at, "type argument '" + type_name(arguments[ordinal]) + "' does not conform to '" +
                  type_name(required) + "' for '" + source.type_parameters[ordinal] + "'");
+      }
     }
     std::vector<TypeKey> keys;
     keys.reserve(arguments.size());
@@ -5534,11 +5541,8 @@ class BodyExtraction {
         }
         if (!member && kind == Type::c_string) member = text_member(Type::string, expr.text);
       }
-      if (expr.collection_membership_syntax) {
-        if (visible_local(expr.text) || names().native_operations.contains(expr.text) || find_here(expr))
-          implementation_gap(expr.at, "collection membership through an indirect or native contains");
-        op.argument_order = {1, 0};
-      }
+      if (expr.collection_membership_syntax)
+        implementation_gap(expr.at, "infix membership requires key-first collection member selection");
       if (indexed_write(expr)) {
         if (!prepared_first) prepared_first = prepare_indexed_receiver(expr);
         if (!selects_free_indexed_operation(prepared_first)) {
@@ -11583,8 +11587,9 @@ class BodyExtraction {
 
     std::optional<OperandCall> method_operand_call(const Expression &expr, CallSite site) const {
       if (const auto *lexical = lexical_method(); lexical && lexical->interpretation) return {};
-      if (expr.kind != Kind::call || expr.lexical_symbol_call || eager_operator_site(expr) ||
-          expr.text == "[]<-" || expr.children.empty() || selector_field_argument(expr) ||
+      // Infix membership must never enter the free family named contains.
+      if (expr.kind != Kind::call || expr.lexical_symbol_call || expr.collection_membership_syntax ||
+          eager_operator_site(expr) || expr.text == "[]<-" || expr.children.empty() || selector_field_argument(expr) ||
           expr.has_here_body() || visible_local(expr.text) || visible_here_formal(expr.text) ||
           names().native_operations.contains(expr.text) || names().intrinsic_operations.contains(expr.text) ||
           std::ranges::any_of(expr.children, [](const auto &argument) {
@@ -11643,7 +11648,6 @@ class BodyExtraction {
         methods.argument_order = std::move(binding.argument_order);
         methods.argument_sources = std::move(binding.argument_sources);
       }
-      if (expr.collection_membership_syntax) methods.argument_order = {1, 0};
       const auto parameters = first->input_parameters();
       bool borrowed_input = false, dependent_scalar = false, nested_loan = false;
       bool plain_call = single_method && site != CallSite::deferred && !first->source->c_linkage;

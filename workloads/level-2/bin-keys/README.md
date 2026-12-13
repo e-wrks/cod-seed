@@ -228,3 +228,10 @@ Selecting the free ContainsDecoy.contains as well must preserve all
 four results. To exercise a reached comparison failure in FailedUpdate,
 select present from ForwardTable and use it for both lookups. Expect
 41 twice with the previous entry and pending Boolean intact.
+
+The trusted seed reads these membership declarations on the compiler's
+path through containers.zip. It can execute a direct query on a generic
+product with a simple body. The dictionary and set bodies reach a seed
+limit checking String against Hashable. A reached infix query also has
+a seed translation limit, including when a free contains is available.
+Use the booter for the populated and key-first observations.
