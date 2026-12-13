@@ -1,8 +1,9 @@
+using "./../semantics/NameResolution.cod" { NameWork, abstract_type_binding };
 using "./ModuleExports.cod" { CheckedSelections, CheckedSelection { SelectedResource }, record_export, nominal_exception_export };
 using "./ModuleExportStorage.cod" {
-    ExportRow, ModuleExports, ModuleInterfaces, InterfaceRow, RecordViews, named_member_interface, record_relation_interface,
+    ExportRow, ModuleExports, ModuleInterfaces, InterfaceRow, RecordViews, ParentInput, ParentInputs, named_member_interface, record_relation_interface,
     record_view_interface, interface_product_loan, interface_exception_loan, member_receiver_kind, ExceptionSchema { OrdinarySchema }, recipe_entry, write_payload_row, write_interface_header,
-    find_interface, InterfacePayload { NamedMember, RecordRelation, RecordContributionLink, RecipeHereOffer, RecipeNominal, RecipeBuiltin },
+    find_interface, InterfacePayload { NamedMember, RecordConformance, RecordRelation, RecordContributionLink, RecipeHereOffer, RecipeNominal, RecipeBuiltin },
 };
 using "./../syntax/ParserStorage.cod" { no_node, ModuleSelectionMode { UseResource, ImportResource } };
 
@@ -28,6 +29,22 @@ func record_relation(rows:const ModuleInterfaces in I, row:InterfaceRow,
             module == home && type == identity;
         _ -> false
     })
+}
+
+# A contribution link to the original header preserves its declared
+# parent at this position in a re-exported list. It is never a method.
+func declared_parent(rows:const ModuleInterfaces in I, published:UInt64, base:InterfaceRow)
+    -> InterfaceRow where {const owner I} {
+    val endpoint <- no_node():InterfaceRow;
+    return case rows[base].payload of {
+        RecordConformance { val home <- parent_module, val identity <- parent, } -> {
+            endpoint <- find_interface(rows, published, home, identity);
+            if (endpoint >= published || rows[endpoint].interface_kind != abstract_type_binding())
+                return published:InterfaceRow;
+            endpoint
+        };
+        _ -> no_node():InterfaceRow
+    }
 }
 
 func selected_view(selections:const CheckedSelections in C, at:UInt64, rows:const ModuleInterfaces in I,
@@ -165,28 +182,120 @@ func include_method(rows:const ModuleInterfaces in I, published:UInt64, head:Int
 # Keep source publications intact. The sorted row handles below serve
 # lookup and cannot supply the written order needed to form the parent list.
 export func stage_record_methods(selections:const CheckedSelections in C, count:UInt64,
-    rows:const ModuleInterfaces in I, published:UInt64, views:RecordViews in V, conflict:RecordConflict in R) -> bool
+    rows:const ModuleInterfaces in I, published:UInt64, views:RecordViews in V, conflict:RecordConflict in R,
+    ref var parents:ParentInputs in V, parent_count:UInt64 in V) -> bool
     where {const owner C, const owner I, owner V, owner R} {
     if (views.methods.size == 0:UInt64) return true;
     val base <- no_node():InterfaceRow;
     val head <- no_node();
     val method <- no_node():InterfaceRow;
+    val endpoint <- no_node():InterfaceRow;
+    val site <- no_node();
+    val prior <- no_node();
     for (at in 0:UInt64 .. count) {
         head <- selected_view(selections, at, rows, published);
         if (head == published) return false;
         if (head < published) {
             base <- find_interface(rows, published, rows[head:InterfaceRow].type_module, rows[head:InterfaceRow].type_identity);
-            if (base:UInt64 >= published) return false;
+            if (base >= head) return false;
+            site <- case selections[at] of { SelectedResource { val source <- site, } -> source:UInt64; _ -> no_node() };
+            prior <- no_node();
             for (index in 0:UInt64 .. rows[head:InterfaceRow].entry_count) {
                 method <- case rows[(head + 1:UInt64 + index):InterfaceRow].payload of {
                     RecordContributionLink { val target <-, } -> target;
                     _ -> no_node():InterfaceRow
                 };
-                if (!include_method(rows, published, head:InterfaceRow, base, method, views, conflict)) {
-                    conflict.site <- case selections[at] of { SelectedResource { val site <-, } -> site:UInt64; _ -> no_node() };
+                if (method >= head) return false;
+                if (method == base || record_relation(rows, method, rows[head:InterfaceRow].type_module,
+                        rows[head:InterfaceRow].type_identity)) {
+                    endpoint <- if (method == base) { declared_parent(rows, published, base) } else {
+                        case rows[method].payload of {
+                            RecordRelation { val parent <- endpoint, } -> parent;
+                            _ -> no_node():InterfaceRow
+                        }
+                    };
+                    if (endpoint >= published || rows[endpoint].interface_kind != abstract_type_binding() ||
+                        !add_input(parents, parent_count, base, endpoint, site, method, prior)) return false;
+                    (prior <- parent_count - 1:UInt64):void
+                };
+                if (method != base && !include_method(rows, published, head:InterfaceRow, base, method, views, conflict)) {
+                    conflict.site <- site;
                     return false
                 }
             }
+        }
+    };
+    return true
+}
+
+# One run per selected view. Track the preceding edge rather than
+# grouping by site, since two aliases can share a selection directive.
+func add_input(ref var inputs:ParentInputs in W, at:UInt64 in W, base:InterfaceRow, endpoint:InterfaceRow,
+    site:UInt64, relation:InterfaceRow, prior:UInt64) -> bool where {owner W} {
+    if (at == inputs.size) {
+        if (at > no_node() / 2:UInt64) return false;
+        val extent <- if (at == 0:UInt64) { 4:UInt64 } else { at * 2:UInt64 };
+        const ref previous = inputs;
+        ref grown = make ParentInputs(extent, make ParentInput {
+            base <- no_node():InterfaceRow; endpoint <- no_node():InterfaceRow; site <- no_node();
+            relation <- no_node():InterfaceRow; prior <- no_node(); rank <- no_node(); path <- no_node(); linear <- no_node()
+        }) in W;
+        for (i in 0:UInt64 .. at) { grown[i] <- previous[i] };
+        (inputs = grown):void
+    };
+    inputs[at].base <- base;
+    inputs[at].endpoint <- endpoint;
+    inputs[at].site <- site;
+    inputs[at].relation <- relation;
+    inputs[at].prior <- prior;
+    (at <- at + 1:UInt64):void;
+    return true
+}
+
+# Only a record receiving additional parents needs an explicit order.
+# Find its already resolved base in the collected edges. A full list
+# already includes the defining parent at its precise published position.
+func implicit_base(rows:const ModuleInterfaces in I, inputs:const ParentInputs in W, count:UInt64,
+    home:UInt64, identity:UInt64, site:UInt64) -> InterfaceRow where {const owner I, const owner W} {
+    val base <- no_node():InterfaceRow;
+    for (i in 0:UInt64 .. count) {
+        if (rows[inputs[i].base].defining_module == home && rows[inputs[i].base].declaration == identity) {
+            if (inputs[i].site == site) return no_node():InterfaceRow;
+            (base <- inputs[i].base):void
+        }
+    };
+    return base
+}
+
+export func complete_parent_inputs(selections:const CheckedSelections in C, count:UInt64,
+    rows:const ModuleInterfaces in I, published:UInt64, links:const NameWork in L, local_first:UInt64,
+    ref var inputs:ParentInputs in W, next:UInt64 in W) -> bool
+    where {const owner C, const owner I, const owner L, owner W} {
+    val base <- no_node():InterfaceRow;
+    val endpoint <- no_node():InterfaceRow;
+    val local <- local_first;
+    while (local != no_node()) {
+        if (local >= links.size) return false;
+        base <- find_interface(rows, published, links[local].imported_type_module, links[local].imported_type_identity);
+        endpoint <- links[local].imported_interface;
+        if (base >= published || endpoint >= published || rows[endpoint].interface_kind != abstract_type_binding() ||
+            !add_input(inputs, next, base, endpoint, local, no_node():InterfaceRow, no_node())) return false;
+        local <- links[local].next_specialization
+    };
+    val additional <- next;
+    for (at in 0:UInt64 .. count) {
+        case selections[at] of {
+            SelectedResource { val mode <-, val kind <- export_kind, val home <- defining_module,
+                val identity <-, val site <-, } | (mode == UseResource || mode == ImportResource) &&
+                (kind == record_export() || kind == nominal_exception_export()) -> {
+                base <- implicit_base(rows, inputs, additional, home, identity, site:UInt64);
+                if (base < published) {
+                    endpoint <- declared_parent(rows, published, base);
+                    if (endpoint:UInt64 == published || (endpoint < published &&
+                        !add_input(inputs, next, base, endpoint, site:UInt64, base, no_node()))) return false
+                }
+            };
+            _ -> {}
         }
     };
     return true
@@ -205,7 +314,8 @@ func append_link(rows:ModuleInterfaces in I, next:UInt64, module:UInt64, method:
 # in workloads/level-2/type-qualified/public/parcel/local/Published.cod.
 # Local ordinals are relative to this unit until the graph publishes the prefix.
 export func publish_record_views(exports:ModuleExports in E, count:UInt64, module:UInt64,
-    views:const RecordViews in V, published:const ModuleInterfaces in P, prefix:UInt64,
+    views:const RecordViews in V, parents:const ParentInputs in V, parent_count:UInt64,
+    published:const ModuleInterfaces in P, prefix:UInt64,
     rows:ModuleInterfaces in I, first:UInt64, past:UInt64) -> UInt64
     where {owner E, const owner V, const owner P, owner I} {
     val next <- past;
@@ -215,6 +325,10 @@ export func publish_record_views(exports:ModuleExports in E, count:UInt64, modul
     val home <- no_node();
     val identity <- no_node();
     val kind <- 0:UInt8;
+    val base <- no_node():InterfaceRow;
+    val width <- 0:UInt64;
+    val position <- no_node();
+    val local <- no_node();
     for (index in 0:UInt64 .. count) {
         home <- exports[index:ExportRow].origin_module;
         identity <- exports[index:ExportRow].identity;
@@ -234,18 +348,45 @@ export func publish_record_views(exports:ModuleExports in E, count:UInt64, modul
                 next <- next + 1:UInt64;
                 for (row in 0:UInt64 .. views.count) {
                     method <- views.methods[row];
-                    if (record_method(published, method, home, identity) || record_relation(published, method, home, identity)) {
+                    if (record_method(published, method, home, identity)) {
                         if (next >= rows.size) return no_node();
                         append_link(rows, next, module, method);
                         (next <- next + 1:UInt64):void
                     }
                 };
                 for (row in first .. past) {
-                    if (record_method(rows, row:InterfaceRow, home, identity) ||
-                        record_relation(rows, row:InterfaceRow, home, identity)) {
+                    if (record_method(rows, row:InterfaceRow, home, identity)) {
                         if (next >= rows.size) return no_node();
                         append_link(rows, next, module, (prefix + row):InterfaceRow);
                         (next <- next + 1:UInt64):void
+                    }
+                };
+                # Publish the completed direct order, never the order in
+                # which the dependencies happened to enter the graph.
+                width <- 0:UInt64;
+                for (i in 0:UInt64 .. parent_count) {
+                    base <- parents[i].base;
+                    if (published[base].defining_module == home && published[base].declaration == identity &&
+                        parents[i].rank < parent_count) { (width <- width + 1:UInt64):void }
+                };
+                for (rank in 0:UInt64 .. width) {
+                    position <- 0:UInt64;
+                    while (position < parent_count && (parents[position].rank != rank ||
+                        published[parents[position].base].defining_module != home ||
+                        published[parents[position].base].declaration != identity)) { (position <- position + 1:UInt64):void };
+                    if (position >= parent_count) return no_node();
+                    method <- parents[position].relation;
+                    if (method == no_node():InterfaceRow) {
+                        local <- first;
+                        while (local < past && (rows[local:InterfaceRow].declaration != parents[position].site ||
+                            !record_relation(rows, local:InterfaceRow, home, identity))) { (local <- local + 1:UInt64):void };
+                        if (local >= past) return no_node();
+                        (method <- (prefix + local):InterfaceRow):void
+                    };
+                    if (method != parents[position].base || width > 1:UInt64) {
+                        if (next >= rows.size) return no_node();
+                        append_link(rows, next, module, method);
+                        next <- next + 1:UInt64
                     }
                 };
                 if (next == head + 1:UInt64) { (next <- head):void }

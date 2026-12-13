@@ -1,13 +1,14 @@
 using "./../SourceStorage.cod" SourceBytes;
 using "./../SourceAccess.cod" same_bytes;
 using "./../syntax/ParserStorage.cod" no_node;
-using "./NameResolution.cod" { NameWork, record_type, abstract_type_binding };
+using "./NativeDeclarations.cod" { OrderLinks, MergeInput, MergeInputs, append_order, merge_parents };
+using "./NameResolution.cod" { record_type, abstract_type_binding };
 using "./../graph/ModuleExportStorage.cod" {
-    InterfaceRow, ModuleInterfaces, find_interface, RecordMethodRows, qualified_member_interface,
-    AncestorHeaders, InterfacePayload { AbstractView, QualifiedMember, RecordConformance, RecordRelation }
+    InterfaceRow, ModuleInterfaces, find_interface, ParentInputs, qualified_member_interface,
+    AncestorHeaders, InterfacePayload { AbstractView, QualifiedMember, RecordConformance }
 };
 
-export data QualifiedConflict { defaults:bool, qualifier:UInt64, subject:InterfaceRow, left:InterfaceRow, right:InterfaceRow }
+export data QualifiedConflict { qualifier:UInt64, subject:InterfaceRow, left:InterfaceRow, right:InterfaceRow }
 # Path positions and producer ordinals are independent indices. Only the
 # reached ordinals are read, after their parent-before-child assignment.
 export data FamilyStep { path:InterfaceRow, origin:InterfaceRow }
@@ -55,6 +56,154 @@ func read_order(rows:const ModuleInterfaces in I, published:UInt64, head:Interfa
     return 0:UInt64
 }
 
+# Composition is a property of the selected type, even in a module
+# that never calls a member. A missing published path is a profile
+# limit. Only complete paths participate in either order check.
+export data ParentIssue { code:UInt8, site:UInt64, base:InterfaceRow }
+
+func path_for(rows:const ModuleInterfaces in I, published:UInt64, headers:const AncestorHeaders in G,
+    used:UInt64, head:InterfaceRow, ref var steps:FamilySteps in W,
+    ref var paths:OrderLinks in P, length:UInt64 in P) -> bool
+    where {const owner I, const owner G, owner W, owner P} {
+    if (head >= published) return false;
+    val population <- case rows[head].payload of {
+        AbstractView { val extent <- population, } -> extent;
+        _ -> 0:UInt64
+    };
+    if (population == 0:UInt64 || population > published) return false;
+    if (steps.size < population) {
+        (steps = make FamilySteps(population, make FamilyStep {
+            path <- no_node():InterfaceRow; origin <- no_node():InterfaceRow
+        }) in W):void
+    };
+    val depth <- read_order(rows, published, head, headers, used, steps, rows[head].defining_module, population);
+    if (depth == 0:UInt64) return false;
+    for (i in 0:UInt64 .. depth) {
+        if (!append_order(paths, length, steps[i].path:UInt64,
+                if (i + 1:UInt64 == depth) { no_node() } else { length + 1:UInt64 })) return false
+    };
+    return true
+}
+
+# A direct parent must be at the front of every input that still
+# contains it. A remaining strict subtype also blocks that candidate.
+func eligible(edges:const ParentInputs in E, count:UInt64, paths:const OrderLinks in W,
+    candidate:UInt64) -> bool where {const owner E, const owner W} {
+    val prior <- no_node();
+    val link <- no_node();
+    for (i in 0:UInt64 .. count) {
+        if (edges[i].base == edges[candidate].base && edges[i].rank == no_node()) {
+            if (edges[i].endpoint == edges[candidate].endpoint) {
+                prior <- edges[i].prior;
+                if (prior != no_node() && edges[prior].rank == no_node()) return false
+            } else {
+                link <- paths[edges[i].path].next;
+                while (link != no_node()) {
+                    if (paths[link].declaration == edges[candidate].endpoint:UInt64) return false;
+                    link <- paths[link].next
+                }
+            }
+        }
+    };
+    return true
+}
+
+# Stage one representative per endpoint. A rank equal to count marks
+# the other occurrences consumed at the same time.
+func direct_order(edges:ParentInputs in E, count:UInt64, paths:const OrderLinks in W,
+    base:InterfaceRow, inputs:MergeInputs in M) -> bool where {owner E, const owner W, owner M} {
+    val chosen <- no_node();
+    for (rank in 0:UInt64 .. inputs.size) {
+        chosen <- no_node();
+        for (i in 0:UInt64 .. count) {
+            if (edges[i].base == base && edges[i].rank == no_node() &&
+                (chosen == no_node() || edges[i].site < edges[chosen].site) &&
+                eligible(edges, count, paths, i)) { (chosen <- i):void }
+        };
+        if (chosen == no_node()) return false;
+        inputs[rank].direct <- edges[chosen].endpoint:UInt64;
+        inputs[rank].cursor <- edges[chosen].path;
+        for (i in 0:UInt64 .. count) {
+            if (edges[i].base == base && edges[i].endpoint == edges[chosen].endpoint) {
+                (edges[i].rank <- if (i == chosen) { rank } else { count }):void
+            }
+        }
+    };
+    return true
+}
+
+func merge_record(edges:ParentInputs in W, count:UInt64, first:UInt64, distinct:UInt64,
+    ref var paths:OrderLinks in W, length:UInt64 in W, issue:ParentIssue in R)
+    -> bool where {owner W, owner R} {
+    ref inputs = make MergeInputs(distinct, make MergeInput { direct <- no_node(); cursor <- no_node() });
+    if (!direct_order(edges, count, paths, issue.base, inputs)) {
+        issue.code <- 109:UInt8;
+        return false
+    };
+    # merge_parents links its first choice to the preceding head.
+    # All of the private input paths must precede it.
+    val start <- length;
+    if (!append_order(paths, length, issue.base:UInt64, no_node())) return false;
+    if (!merge_parents(paths, length, inputs)) {
+        issue.code <- 109:UInt8;
+        return false
+    };
+    edges[first].linear <- start;
+    return true
+}
+
+export func compose_parents(rows:const ModuleInterfaces in I, published:UInt64, headers:const AncestorHeaders in G,
+    used:UInt64, edges:ParentInputs in W, count:UInt64, ref var paths:OrderLinks in W, length:UInt64 in W, issue:ParentIssue in R)
+    -> bool where {const owner I, const owner G, owner W, owner R} {
+    ref steps = make FamilySteps(0:UInt64, make FamilyStep {
+        path <- no_node():InterfaceRow; origin <- no_node():InterfaceRow
+    });
+    length <- 0:UInt64;
+    val distinct <- 0:UInt64;
+    val previous <- no_node();
+    for (first in 0:UInt64 .. count) {
+        if (edges[first].rank == no_node()) {
+            issue.base <- edges[first].base;
+            issue.site <- edges[first].site;
+            distinct <- 0:UInt64;
+            for (i in first .. count) {
+                if (edges[i].base == issue.base) {
+                    previous <- first;
+                    while (previous < i && (edges[previous].base != issue.base ||
+                        edges[previous].endpoint != edges[i].endpoint)) { (previous <- previous + 1:UInt64):void };
+                    if (previous == i) { (distinct <- distinct + 1:UInt64):void };
+                    edges[i].path <- previous;
+                    if (edges[i].site > issue.site) { (issue.site <- edges[i].site):void }
+                }
+            };
+            if (distinct == 1:UInt64) {
+                # No merge and no need to demand a remote ancestor path.
+                edges[first].rank <- 0:UInt64;
+                edges[first].linear <- no_node();
+                for (i in first + 1:UInt64 .. count) {
+                    if (edges[i].base == issue.base) { (edges[i].rank <- count):void }
+                }
+            } else {
+                for (i in first .. count) {
+                    if (edges[i].base == issue.base) {
+                        previous <- edges[i].path;
+                        if (previous == i) {
+                            edges[i].path <- length;
+                            if (!path_for(rows, published, headers, used, edges[i].endpoint, steps, paths, length)) {
+                                issue.site <- edges[i].site;
+                                issue.code <- 242:UInt8;
+                                return false
+                            }
+                        } else { (edges[i].path <- edges[previous].path):void }
+                    }
+                };
+                if (!merge_record(edges, count, first, distinct, paths, length, issue)) return false
+            }
+        }
+    };
+    return true
+}
+
 # A direct member cannot settle two independent introductions. Combine
 # the identities carried by the actual direct edges, including empty paths.
 func merge_origins(rows:const ModuleInterfaces in I, published:UInt64, header:InterfaceRow,
@@ -92,36 +241,21 @@ func merge_origins(rows:const ModuleInterfaces in I, published:UInt64, header:In
 }
 
 # The defining head has the first slot, even when a record has no
-# declared parent. Other slots represent independent selected views.
+# declared parent. The remaining slots are the other direct parents.
 export data DefaultChoice { start:InterfaceRow, origin:InterfaceRow, declaring:InterfaceRow, body:InterfaceRow }
 export array DefaultChoices[UInt64]:DefaultChoice
 
-func add_endpoint(choices:DefaultChoices in W, next:UInt64, endpoint:InterfaceRow) -> UInt64 where {owner W} {
-    for (prior in 0:UInt64 .. next) {
-        if (choices[prior].start == endpoint) return next
-    };
-    if (next >= choices.size) return 0:UInt64;
-    choices[next].start <- endpoint;
-    return next + 1:UInt64
-}
-
-# The head identifies the original type. Contributions and local links
-# supply this world's additional edges, including private ones. This
-# collector groups them by storage source. Its order is unsuitable for C3.
-# For example, separate BaseRate and Handling inputs must retain both
-# direct parents with Handling first when Handling is a subtype of BaseRate.
+# The first slot determines whether a concrete method introduces its
+# own family. It never moves a declared parent ahead of a selected list.
 export func collect_defaults(rows:const ModuleInterfaces in I, published:UInt64, head:InterfaceRow,
-    contributions:const RecordMethodRows in V, count:UInt64, links:const NameWork in L,
-    local_first:UInt64, choices:DefaultChoices in W)
-    -> UInt64 where {const owner I, const owner V, const owner L, owner W} {
+    parents:const ParentInputs in V, count:UInt64, linear:UInt64 in L, choices:DefaultChoices in W)
+    -> UInt64 where {const owner I, const owner V, owner L, owner W} {
     if (head >= published || choices.size == 0:UInt64) return 0:UInt64;
     if (rows[head].interface_kind == abstract_type_binding()) {
         choices[0:UInt64].start <- head;
         return 1:UInt64
     };
     if (rows[head].interface_kind != record_type()) return 0:UInt64;
-    val home <- rows[head].defining_module;
-    val identity <- rows[head].declaration;
     val absent <- no_node():InterfaceRow;
     val parent <- absent;
     case rows[head].payload of {
@@ -133,27 +267,19 @@ export func collect_defaults(rows:const ModuleInterfaces in I, published:UInt64,
     };
     choices[0:UInt64].start <- parent;
     val next <- 1:UInt64;
-    val row <- absent;
+    val seen <- false;
     for (i in 0:UInt64 .. count) {
-        row <- contributions[i];
-        if (row >= published) return 0:UInt64;
-        case rows[row].payload of {
-            RecordRelation { val module <- receiver_module, val subject <- receiver_identity, val endpoint <-, }
-                | module == home && subject == identity -> {
-                if (endpoint >= row) return 0:UInt64;
-                next <- add_endpoint(choices, next, endpoint);
-                if (next == 0:UInt64) return 0:UInt64
+        if (parents[i].base == head) {
+            if (!seen) {
+                linear <- parents[i].linear;
+                (seen <- true):void
             };
-            _ -> {}
+            if (parents[i].rank < count && parents[i].endpoint != parent) {
+                if (next >= choices.size) return 0:UInt64;
+                choices[next].start <- parents[i].endpoint;
+                next <- next + 1:UInt64
+            }
         }
-    };
-    val local <- local_first;
-    while (local != no_node()) {
-        if (links[local].imported_type_module == home && links[local].imported_type_identity == identity) {
-            next <- add_endpoint(choices, next, links[local].imported_interface);
-            if (next == 0:UInt64) return 0:UInt64
-        };
-        local <- links[local].next_specialization
     };
     return next
 }
@@ -199,28 +325,11 @@ func resolve_default(source:const SourceBytes in S, first:UInt64, past:UInt64,
     return true
 }
 
-# Both declaring types were validated while resolving the endpoints.
-# Use the order of the actual declaring type for nominal containment.
-func more_specific_default(rows:const ModuleInterfaces in I, published:UInt64, headers:const AncestorHeaders in G,
-    used:UInt64, steps:FamilySteps in W, candidate:InterfaceRow, prior:InterfaceRow)
-    -> bool where {const owner I, const owner G, owner W} {
-    if (candidate == prior || rows[candidate].defining_module != rows[prior].defining_module) return false;
-    val population <- case rows[candidate].payload of {
-        AbstractView { val extent <- population, } -> extent;
-        _ -> 0:UInt64
-    };
-    val depth <- read_order(rows, published, candidate, headers, used, steps, rows[candidate].defining_module, population);
-    for (i in 0:UInt64 .. depth) {
-        if (steps[i].path == prior) return true
-    };
-    return false
-}
-
 export func select_qualified(source:const SourceBytes in S, first:UInt64, past:UInt64,
     spellings:const SourceBytes in G, rows:const ModuleInterfaces in I, published:UInt64,
     head:InterfaceRow, headers:const AncestorHeaders in G, used:UInt64, steps:FamilySteps in W,
-    choices:DefaultChoices in W, count:UInt64, conflict:QualifiedConflict in C) -> InterfaceRow
-    where {const owner S, const owner G, const owner I, owner W, owner C} {
+    paths:const OrderLinks in P, linear:UInt64, choices:DefaultChoices in W, count:UInt64, conflict:QualifiedConflict in C) -> InterfaceRow
+    where {const owner S, const owner G, const owner I, const owner P, owner W, owner C} {
     val absent <- no_node():InterfaceRow;
     if (head >= published || count == 0:UInt64 || count > choices.size) return absent;
     conflict.subject <- head;
@@ -244,30 +353,22 @@ export func select_qualified(source:const SourceBytes in S, first:UInt64, past:U
             };
             (family <- origin):void
         };
-        if (choices[i].body != absent && (best == no_node() ||
-            more_specific_default(rows, published, headers, used, steps, choices[i].declaring, choices[best].declaring))) {
-            (best <- i):void
-        }
+        if (choices[i].body != absent) { (best <- i):void }
     };
     if (concrete != absent || best == no_node()) return concrete;
-    # Incomparable bodies may both be displaced by a later implementation.
-    # Report two survivors only after checking the complete candidate set.
-    val challenger <- no_node();
-    for (i in 0:UInt64 .. count) {
-        if (choices[i].body != absent && choices[i].body != choices[best].body &&
-            !more_specific_default(rows, published, headers, used, steps, choices[best].declaring, choices[i].declaring) &&
-            (challenger == no_node() || more_specific_default(rows, published, headers, used, steps,
-                choices[i].declaring, choices[challenger].declaring))) {
-            (challenger <- i):void
-        }
+    if (linear == no_node()) return choices[best].body;
+    # Each input's first implementing declaration is its only possible
+    # winner. C3 preserves the rest of that input's priority order.
+    if (linear >= paths.size || paths[linear].declaration != head:UInt64) return absent;
+    val link <- paths[linear].next;
+    while (link != no_node()) {
+        if (link >= paths.size) return absent;
+        for (i in 0:UInt64 .. count) {
+            if (choices[i].declaring:UInt64 == paths[link].declaration) return choices[i].body
+        };
+        link <- paths[link].next
     };
-    if (challenger != no_node()) {
-        conflict.defaults <- true;
-        conflict.left <- choices[best].body;
-        conflict.right <- choices[challenger].body;
-        return absent
-    };
-    return choices[best].body
+    return absent
 }
 
 # The selected type header belongs to the original declaration even

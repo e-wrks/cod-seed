@@ -155,6 +155,23 @@ Run both commands at both widths.
 * local/Published prints 130 then 100. The adapter's private conformance
   applies to its own earlier call. Its client selects the original Parcel.
 
-The compiler at b8bfec2 still reports ambiguity for Both, Reverse and
-Three and accepts Winner with or without calls. These are open #56
-implementation cases.
+[UnusedWinner](public/parcel/UnusedWinner.cod) checks composition with no call.
+The last selection reports the conflict. The diagnostic identifies the
+contributing selections and the original type behind the aliases.
+
+The [seasonal rates](public/parcel/seasonal) start with a declared
+Handling parent. [PeakOnly](public/parcel/seasonal/PeakOnly.cod) contributes
+Peak after it. In [Seasonal](public/parcel/seasonal/Seasonal.cod),
+ExpressHandling must precede Handling. That leaves Peak first, followed
+by ExpressHandling, then Handling. The position of the original parent
+must survive publication.
+
+* [Plain](public/parcel/seasonal/Plain.cod) gives 130 twice.
+* [Again](public/parcel/seasonal/Again.cod) gives 200 twice through the
+  enriched view and the original shipment spelling in the same client.
+* [Conflict](public/parcel/seasonal/Conflict.cod) and
+  [ReverseConflict](public/parcel/seasonal/ReverseConflict.cod) reject
+  without a call. The lists disagree on the order of Handling and Peak.
+
+These imported bodies are independent niladic functions. The local
+Tariff and ChainDeparture examples exercise cooperative calls separately.
