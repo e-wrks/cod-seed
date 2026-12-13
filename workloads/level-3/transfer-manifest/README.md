@@ -14,7 +14,7 @@ The lookahead and rewind checks start with `empty` published at `[47,63)`. They 
 
 The manifest supplies a declaration with recovery to `pcl.repeat_to_end`. The shared operation owns EOF and advances by the cursor. The grammar owns where recovery resumes and what a completed declaration publishes. The final route in the boundary fixture ends at EOF without LF. [CoD driver](IndexedManifest.cod) · [Megaparsec production](Reference.hs#L116-L120)
 
-After skipping a malformed declaration, the recovery callback registers its original diagnostic with `pcl.register_diagnostic`. The driver opens a fresh run region with `fresh_run` and supplies the grammar and completion observer to `run_in`. The observer uses `visit_diagnostics` to check and render the ordered bundle against the indexed source. The recovered manifest reaches EOF with a successful grammar exit and four errors in its report. A clean run has an empty bundle. The result region still holds the completed route after the run region closes.
+After skipping a malformed declaration, the recovery callback registers its original diagnostic with `pcl.register_diagnostic`. The driver opens a fresh run region with `fresh_run` and supplies the grammar and completion observer to `run_in`. The observer calls `bundle.visit()` to check and render the ordered diagnostics against the indexed source. The recovered manifest reaches EOF with a successful grammar exit and four errors in its report. A clean run has an empty bundle. The result region still holds the completed route after the run region closes.
 
 `pcl.with_recovery` supplies a readonly reference to the original diagnostic when the parser fails. Update a former `() => {{ ... }}` recovery handler to `(original) => {{ ... }}`. Use `original` to inspect or register the error after a recovery parser reuses the working diagnostic. In [oversize.manifest](oversize.manifest), the route probe expects `route` on `[22,27)`. The handler still registers `payload length exceeds 65535 bytes` at byte 22, skips the invalid line and preserves the recovered route at `[32,52)`. Run `cabal run ./Reference.hs -- --recovery-diagnostic oversize.manifest` for the same probe, error report and route in Megaparsec. [CoD recovery probe](IndexedManifest.cod) · [Recovery rules](https://github.com/e-wrks/cod-lang/blob/4853d582f7c89c488d4cea065dbfb95de9fbb6fd/design/ParserCombinatorLibSupport.md#how-the-combinators-route-control)
 
@@ -32,7 +32,7 @@ Run `cabal run ./Reference.hs -- --nested count.manifest` for the independent Me
 
 [CheckRunCompletion.cod](CheckRunCompletion.cod) checks a normal terminal failure, a subsequent clean run, and departures from the grammar and the completion observer. It prints `2`, `1`, `3` and `4` at each width. The public runner calls the observer once after a normal grammar exit, and a grammar departure skips the observer.
 
-[CheckDiagnosticHistory.cod](CheckDiagnosticHistory.cod) exercises registration from two working diagnostics, rollback on failed attempts and successful lookahead, choice and failed recovery, and terminal-first ordering at equal offsets. Check it with `--check-declarations` and `--run`. It prints eight lines containing `1`, four observations at each owner width.
+[CheckDiagnosticHistory.cod](CheckDiagnosticHistory.cod) selects `ParseSession` and `DiagnosticBundle` from `pcl/DiagnosticBundles.cod` and calls `session.finish_diagnostics(issue)` directly. It exercises registration from two working diagnostics, rollback on failed attempts and successful lookahead, choice and failed recovery, and terminal-first ordering at equal offsets. Check it with `--check-declarations` and `--run`. It prints eight lines containing `1`, four observations at each owner width.
 
 [CheckObserving.cod](CheckObserving.cod) prints `111111` at each width. It checks null on success, preservation of success hints, conversion of both failure classes, same-position failure hints, preservation of a registration, and survival of a snapshot across run backing growth. It needs no source-driver archive.
 
@@ -94,7 +94,7 @@ exec "$PCL_WORKLOAD_CLANG" -ffunction-sections -fdata-sections -Wl,--gc-sections
 SH
 chmod +x "$stage/link"
 cd workloads/level-3/transfer-manifest
-CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
+CC="$stage/link" TMPDIR="$stage" "$repo/build/bin/cod-booter" \
     --run IndexedManifest.cod "$stage/source-driver.a"
 ```
 
