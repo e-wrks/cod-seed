@@ -2096,12 +2096,24 @@ class ModuleBinder {
       }
       program_.exception_values = true;
     }
+    const auto first_local_abstract = program_.abstract_templates.size();
     if (!register_nominal_types(source, diagnostics)) return false;
     std::vector<const Form *> definitions;
     std::vector<std::pair<size_t, const Token *>> region_references;
     for (const auto &form : forms) {
       if (source.dependencies.contains(form.get())) continue;
       if (form->kind == Form::Kind::compiler_default) continue;
+      if (form->kind == Form::Kind::conformance && form->result_type) {
+        const auto actual = nominal_layouts_.resolve(resolve_type(*form->result_type), form->at);
+        const auto parent = resolve_type(*form->parent_type);
+        if (!program_.intrinsic_rune_array(actual) || parent.kind != Type::abstract_application ||
+            parent.identity < first_local_abstract || parent.parameters.size() != 1 ||
+            parent.parameters.front() != Type::rune)
+          implementation_gap(form->at, "array conformance outside a local unary Rune protocol");
+        const auto bound = nominal_layouts_.resolve(parent, form->at);
+        program_.abstract_types.at(bound.identity).accepts_rune_array = true;
+        continue;
+      }
       if (form->kind == Form::Kind::numeric_defaults) {
         auto &policy = module_names().numeric_defaults.emplace_back(form->span.past, std::vector<Type>{});
         for (const auto &name : form->numeric_default_names) {

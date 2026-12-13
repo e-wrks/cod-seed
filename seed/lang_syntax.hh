@@ -4284,6 +4284,17 @@ public:
           if (linkage.text != "C") fail(linkage.at, "expected \"C\" as the data linkage");
           form->c_data = true;
         }
+        if (data && !region && !form->c_data && is("array") && is("[", 1)) {
+          if (form->exporting) fail(start.at, "export requires a locally defined identity");
+          form->kind = Form::Kind::conformance;
+          // For a closed subject retain the type term instead of a declaration name.
+          form->result_type = parse_type();
+          expect("<:");
+          form->parent_type = parse_type();
+          expect(";");
+          append(std::move(form));
+          return;
+        }
         form->name = ordinary_name().text;
         if (!region && !form->c_data && take("=:")) {
           form->kind = data ? Form::Kind::opaque_brand : Form::Kind::numeric_brand;

@@ -447,6 +447,7 @@ struct CheckedAbstractType {
   const Form *source;
   std::optional<size_t> parent = {};
   std::optional<Type> application = {};
+  bool accepts_rune_array = false;
 };
 
 struct AbstractTemplate {
@@ -1039,6 +1040,7 @@ struct CheckedProgram {
   bool conforms_to(const Type &actual, const Type &bound) const {
     if (actual == bound) return true;
     if (bound.kind != Type::abstract_type) return false;
+    if (intrinsic_rune_array(actual)) return abstract_types.at(bound.identity).accepts_rune_array;
     std::optional<size_t> parent;
     if (actual.kind == Type::abstract_type) parent = abstract_types.at(actual.identity).parent;
     else if (actual.kind == Type::product) parent = schemas.at(actual.identity).abstract_parent;

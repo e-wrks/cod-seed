@@ -69,3 +69,24 @@ before and after Borrowed in CheckBorrowed. Both orders must print
 41. If Borrowed declares its own method with the same array receiver
 and name, the call must be ambiguous in both orders and without the
 third module. A free function named iter cannot replace the member.
+
+## Traversal through a bound
+
+`CheckTraversal.cod` selects only two helpers. `Traversal.cod` selects the
+standard `Iterable` under a local name. With the staged interfaces module,
+the seed translates this C entry at both widths. Link with the same
+`entry.c` as above. The expected 41 requires counts 5, 0 and 3, then
+checks the second scalar in both UTF-8 and ASCII input.
+
+The staged declaration alongside the existing interfaces is
+
+```cod
+using "./RuneArray.cod" RuneArrayIter;
+export type Iterable[T];
+data array[Rune] <: Iterable[Rune];
+```
+
+The private selection brings in the installed cursor. The declaration
+establishes the nominal relation. A different unary head with only the
+same cursor selection fails the bound. See [Collections § Iterables and
+zipped traversal](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/libraries/Collections.md#iterables-and-zipped-traversal).
