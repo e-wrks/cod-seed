@@ -55,3 +55,32 @@ even with the specialization already available. Changing count_bins
 to a function rejects the inventory procedure. For the dictionary-only
 control, remove the Snapshot import as well as the inventory calls. Removing the abstract requirement alone prevents both uses
 through the bound, even though each concrete type still has a method.
+
+## Count through a set or series bound
+
+Under [Collections § Collection operations](https://github.com/e-wrks/cod-lang/blob/618ca6d22e9882f3108886ec8a249d868da716ee/spec/libraries/Collections.md#collection-operations),
+select the type and call `.len()`. The interfaces and concrete collection
+modules no longer export a bare `len`. The separate free function used
+by [Tally](Tally.cod) still returns 97.
+
+Check declarations and run each of these callers with both pointer widths.
+
+- [CheckSets](CheckSets.cod) expects 33 twice. Both sets start empty.
+  A, F, B, F leaves three distinct labels in each. The same
+  [count_labels](CountSet.cod) function accepts a hash set directly
+  and a tree set through `sorted_set[String]`.
+- [The aggregate caller](../containers-bundled-root.cod) expects 1234
+  twice. It borrows a tree map through the same [map
+  bound](CountMap.cod) as the dictionary and inventory report. Removing
+  one entry per collection leaves 0, 1, 2 and 3.
+- [CheckSeries](CheckSeries.cod) expects 3. [Samples](Samples.cod)
+  describes readings taken at 11, 21 and 31. The procedure requirement
+  on `series` permits the concrete function. [samples](CountSeries.cod)
+  can therefore query the length from a function.
+  Removing the conformance must fail at the bound. Keeping the
+  conformance and removing only the method must fail when the body
+  calls `.len()`. A constant body still accepts the conforming type.
+
+A plain record procedure returning a count currently stops at its own
+declaration. The inventory test above exercises the callable-kind check
+with an admitted procedural implementation.
