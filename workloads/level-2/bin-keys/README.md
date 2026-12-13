@@ -162,3 +162,29 @@ populated cases with the booter.
 Without the member, the selected free function should give 97 for a dotted
 call too. The current missing-field diagnostic for that case is a compiler
 limitation.
+
+## Dotted membership
+
+[Collections § Collection operations](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#collection-operations)
+counts a key with a zero value as present. For the staged booter add this
+query to containers/dict alongside the count.
+
+```cod
+export func const dict[K,V].contains(key:const K in S) -> bool where {K,V,const owner S} {
+    case lookup_index(self.index, key) of {
+        null -> { return false };
+        _ -> { return true }
+    }
+}
+```
+
+Check and run [CheckMembership](CheckMembership.cod) at both compiler
+widths. Expect 41 twice. The scanner borrows a1 from another store.
+The selected dictionary finds A1 at zero while the [bare
+function](ContainsDecoy.cod) always declines. The last probe after
+removal must miss.
+
+Run the same driver with the move observer above. Expect one movement
+marker before each 41. The grouped receiver selects the dictionary
+before read_key grows the store. The query still needs the original
+dictionary with the live backing.
