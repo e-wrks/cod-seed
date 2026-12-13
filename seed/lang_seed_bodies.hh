@@ -5476,13 +5476,20 @@ class BodyExtraction {
       const CheckedFamily *member = nullptr;
       if (dotted_receiver) {
         op.argument_sources = std::vector<const Expression *>{dotted_receiver};
+        for (size_t i = 1; i < expr.children.size(); ++i)
+          op.argument_sources->push_back(expr.children[i].get());
         if (prepared_first->type == Type::never) {
           op.type = Type::never;
           op.arguments.push_back({ArgumentMode::value, Type::never});
           return op;
         }
         const auto kind = prepared_first->type.kind;
-        if (kind == Type::lexical_record) member = view_member(prepared_first->type, expr.text);
+        if (declarations().builder_type(prepared_first->type)) {
+          const auto &views = names().receiver_members;
+          if (const auto view = views.find({kind, prepared_first->type.identity}); view != views.end())
+            if (const auto found = view->second.find(expr.text); found != view->second.end())
+              member = &declarations().families.at(found->second);
+        } else if (kind == Type::lexical_record) member = view_member(prepared_first->type, expr.text);
         else if (kind == Type::array && expr.text == "iter") member = rune_iterator(prepared_first->type, expr.at);
         else {
           if (expr.text == "iter" && text_type(prepared_first->type)) member = dependent_iterator(*prepared_first, expr.at);
@@ -5834,16 +5841,17 @@ class BodyExtraction {
       return op;
     }
 
-    CheckedOperation call_niladic_member(const Expression &expr, const Expression &member) {
+    CheckedOperation call_dotted_member(const Expression &expr, const Expression &member) {
       const auto &source = *member.children.front();
       if (member.text == "size" && selects_host_arguments(source)) return call_function_value(expr);
       auto target = instance_root(member);
       if (!target) {
         const auto &receiver = extract(source, false, false,
             member.text == "size" ? OperandUse::array_view : OperandUse::raw_slot);
-        if (text_type(receiver.type) || receiver.type.kind == Type::lexical_record ||
-            (member.text == "iter" && declarations().intrinsic_rune_array(receiver.type)) || receiver.type == Type::never) {
-          expect(!expr.has_here_body(), expr.at, "seed needs a niladic member call without a supplied body");
+        if (declarations().builder_type(receiver.type) || receiver.type == Type::never ||
+            (expr.children.size() == 1 && (text_type(receiver.type) || receiver.type.kind == Type::lexical_record ||
+             (member.text == "iter" && declarations().intrinsic_rune_array(receiver.type))))) {
+          expect(!expr.has_here_body(), expr.at, "seed needs a member call without a supplied body");
           require_readiness(receiver, OperandUse::ordinary_argument, source.at);
           return call(expr, CallSite::value, &receiver, &source).value();
         }
@@ -13139,7 +13147,7 @@ class BodyExtraction {
         return call(expr, discard_iteration_result ? CallSite::exception_source : CallSite::value).value();
       case Kind::value_call: {
         const auto &callee = ungrouped_expression(*expr.children.front());
-        if (expr.named_dotted) return call_niladic_member(expr, callee);
+        if (expr.named_dotted) return call_dotted_member(expr, callee);
         if (callee.kind == Kind::field && callee.text == "spare") return call_shallow_spare(expr, callee);
         if (callee.kind == Kind::field && callee.text == "layout_nbytes") {
           const auto &receiver = extract(*callee.children.front());

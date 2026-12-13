@@ -231,8 +231,8 @@ class ModuleBinder {
     return method.operation == "<=>";
   }
 
-  static bool named_receiver_type(const Type &type) {
-    return text_type(type) || type.kind == Type::lexical_record;
+  bool named_receiver_type(const Type &type) const {
+    return text_type(type) || type.kind == Type::lexical_record || program_.builder_type(type);
   }
 
   Type bind_view_type(const Type &name, Type view, const CheckedMethod &method, const Location &at) const {
@@ -773,9 +773,20 @@ class ModuleBinder {
   void register_named_receiver(CheckedMethod method) {
     const auto &source = *method.source;
     if (source.kind != Form::Kind::function || !source.body || !method.result.type ||
-        method.parameters.size() != 1 || !method.type_parameters.empty())
-      implementation_gap(source.at, "named receiver method outside a niladic function");
+        method.parameters.empty() || !method.type_parameters.empty())
+      implementation_gap(source.at, "named receiver method outside a concrete function");
     const auto &receiver = method.parameters.front();
+    const bool builder = program_.builder_type(receiver);
+    if (builder) {
+      if (method.parameters.size() != 2 || method.result.type != Type::void_type ||
+          (method.parameters[1] != Type::string && method.parameters[1] != receiver) ||
+          source.parameters[0].read_only || !source.parameters[1].read_only ||
+          argument_mode(source.parameters[0]) != ArgumentMode::borrowed_ref ||
+          argument_mode(source.parameters[1]) != ArgumentMode::borrowed_ref)
+        implementation_gap(source.at, "builder receiver requires a writable target and one readonly text piece");
+    } else if (method.parameters.size() != 1) {
+      implementation_gap(source.at, "explicit inputs on this receiver");
+    }
     const bool runes = source.name == "iter" && program_.intrinsic_rune_array(receiver);
     if (!named_receiver_type(receiver) && !runes)
       implementation_gap(source.at, "named receiver outside text, a lexical record or a Rune array");
@@ -783,9 +794,25 @@ class ModuleBinder {
         !source.owner_parameters.front().read_only))
       implementation_gap(source.at, "this named method needs a readonly receiver under a readonly owner");
     const ModuleNames::ReceiverType type{receiver.kind, receiver.identity};
-    const auto family = register_family({}, source.at, {});
+    auto &view = module_names().receiver_members[type];
+    const auto previous = view.find(source.name);
+    size_t family;
+    if (builder && previous != view.end()) {
+      family = previous->second;
+      const auto &existing = program_.families.at(family);
+      if (existing.module != module_ || existing.imported_from)
+        implementation_gap(source.at, "extending a selected builder member family");
+      for (const auto id : existing.methods) {
+        const auto &other = program_.methods.at(id);
+        if (other.parameters == method.parameters) fail(source.at, "duplicate builder member signature");
+        if (other.source->exporting != source.exporting)
+          implementation_gap(source.at, "mixed visibility in a builder member family");
+      }
+    } else {
+      family = register_family({}, source.at, {});
+    }
     const ModuleNames::ReceiverMembers member{{source.name, family}};
-    select_receiver_members(module_names().receiver_members[type], member, source.at);
+    select_receiver_members(view, member, source.at);
     if (source.exporting) select_receiver_members(module_names().public_receiver_members[type], member, source.at);
     method.family = family;
     method.definition = program_.methods.size();

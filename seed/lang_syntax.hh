@@ -3361,10 +3361,11 @@ class Parser {
         left = finish(std::move(left));
       } else if (is("(") && !(pipeline_operand && here_header())) {
         auto call = make(Expression::Kind::value_call, peek());
-        if (left->kind == Expression::Kind::field && is(")", 1)) {
+        if (left->kind == Expression::Kind::field &&
+            (is(")", 1) || (left->text != "spare" && left->text != "layout_nbytes"))) {
           call->named_dotted = true;
           call->text = left->text;
-          possible_iter_ |= call->text == "iter";
+          possible_iter_ |= call->text == "iter" && is(")", 1);
         }
         call->children.push_back(std::move(left));
         arguments(*call, !pipeline_operand);
