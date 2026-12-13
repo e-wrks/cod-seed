@@ -19,6 +19,7 @@ Check each driver with `--check-declarations` and `--run`, at both
 | [HashScan](HashScan.cod) | 41 twice | The renamed brand’s own hash and the imported constrained helper agree. A1 and a1 give 12888 while String gives 8696 for A1. Direct and re-exported equality select the same method. Folding continues past an embedded zero and leaves Ä and ä distinct. |
 | [CatchEq](CatchEq.cod) | 41 twice | Even two loans of the same key enter [the chosen comparison](FaultEq.cod). Its failing byte read reaches the catch and leaves the previous Boolean intact. |
 | [Stored](Stored.cod) | 41, 41, 43, 43 twice | [Label](Label.cod) stores a code after a regional link. Both a writable loan and a direct update replace the field with `b` while a saved loan retains `A1`. An out-of-bounds read during replacement leaves the original field in place. |
+| [EntryKeys](EntryKeys.cod) | 41 twice | Two generic entries use different brands over separately allocated strings with the same three bytes. Each fixed field and the earlier saved loan still select the original target after growth. |
 | [ActiveCode](ActiveCode.cod) | 41 twice | Missing skips the payload. A failed guard on Located leads to a second arm that receives the key and the preceding count. The key still selects the original three bytes after growth. |
 | [CStringCheck](CStringCheck.cod) | 41, 5 | The returned spelling’s embedded zero triggers the ordinary CString assertion failure. The other spelling occupies five bytes. |
 | [Order](Order.cod) | 1, 41, 1, 2, 41, 1, 2, 42, 3, 43 | Each reached operand runs once. The first two identity tests depart at different inputs. The last byte lookup loses its second operand before entry and keeps 43. |
@@ -27,7 +28,7 @@ To force backing movement, link with the existing
 [move observer](../../level-3/fixity-expressions/observe_move.c) and
 `-Wl,--wrap=mremap`. Expect one movement marker before each 41 in
 RoundTrip and ReadStock, two before each 41 in CheckScan and one before
-every result in Stored and ActiveCode.
+every result in Stored, EntryKeys and ActiveCode.
 
 Both commands must reject [OtherCode](OtherCode.cod) at the direct
 conversion between brands, [Implicit](Implicit.cod) at the String
@@ -35,7 +36,8 @@ parameter, [NoTransfer](NoTransfer.cod) at the bits transfer and
 [Escape](Escape.cod) at the return from a local region.
 
 [Replica](Replica.cod) repeats the declaration from [Bin](Bin.cod) in a
-separate module. Reject [Mixed](Mixed.cod) on the second argument and
+separate module. Reject [OtherEntry](OtherEntry.cod) when `spelling`
+receives a field of Replica’s brand. Reject [Mixed](Mixed.cod) on the second argument and
 [WrongNominal](WrongNominal.cod) on the returned key. Reject
 [WrongOwner](WrongOwner.cod) when the key borrows from a local region
 and [Unconverted](Unconverted.cod) at the direct assertion to CString.
