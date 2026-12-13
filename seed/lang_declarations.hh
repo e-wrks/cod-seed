@@ -1137,14 +1137,24 @@ class ModuleBinder {
 
   void publish_module(const SourceModule &source) {
     using Resource = ModuleNames::Resource;
-    for (const auto &form : source.forms()) if (form->kind == Form::Kind::export_resource || form->publishes_definition()) {
-      auto resource = local_resource(module_names(), form->name, form->symbolic);
-      if (!resource && form->kind == Form::Kind::export_resource && !form->symbolic &&
-          (form->name == "String" || form->name == "UInt64"))
-        resource = Resource{.kind = Resource::Kind::type, .type = form->name == "String" ? Type::string : Type::uint64};
+    // Operations have their own publication marks, independent of the
+    // enclosing head. Resolve defaults only after the public table is complete.
+    const auto each_item = [&](auto visit) {
+      for (const auto &form : source.forms()) {
+        visit(*form);
+        if (form->knowhow)
+          for (const auto &operation : form->knowhow->operations) visit(*operation);
+      }
+    };
+    each_item([&](const Form &form) {
+      if (form.kind != Form::Kind::export_resource && !form.publishes_definition()) return;
+      auto resource = local_resource(module_names(), form.name, form.symbolic);
+      if (!resource && form.kind == Form::Kind::export_resource && !form.symbolic &&
+          (form.name == "String" || form.name == "UInt64"))
+        resource = Resource{.kind = Resource::Kind::type, .type = form.name == "String" ? Type::string : Type::uint64};
       if (!resource) {
-        if (form->symbolic) fail(form->at, "unknown exported symbol '" + form->name + "'");
-        fail(form->at, "unknown exported resource '" + form->name + "'");
+        if (form.symbolic) fail(form.at, "unknown exported symbol '" + form.name + "'");
+        fail(form.at, "unknown exported resource '" + form.name + "'");
       }
       if (resource->kind == Resource::Kind::type && named_receiver_type(resource->type)) {
         if (resource->type == Type::string) resource->string_parents = module_names().string_parents;
@@ -1152,19 +1162,19 @@ class ModuleBinder {
         if (const auto members = views.find({resource->type.kind, resource->type.identity}); members != views.end())
           resource->receiver_members = members->second;
       }
-      if (form->resource_nature && publication_nature(*resource) != form->resource_nature)
-        fail(form->at, "symbolic resource kind does not match its definition");
-      publish(form->name, *resource, form->at);
-    }
+      if (form.resource_nature && publication_nature(*resource) != form.resource_nature)
+        fail(form.at, "symbolic resource kind does not match its definition");
+      publish(form.name, *resource, form.at);
+    });
     std::vector<ModuleNames::DefaultSelection> defaults;
-    for (const auto &form : source.forms()) {
-      if (form->default_exporting) {
-        const auto &resource = module_names().exports.at(form->name);
-        mark_default_export(defaults, form->name, publication_nature(resource), form->at);
+    each_item([&](const Form &form) {
+      if (form.default_exporting) {
+        const auto &resource = module_names().exports.at(form.name);
+        mark_default_export(defaults, form.name, publication_nature(resource), form.at);
       }
-      for (const auto &mark : form->default_names)
+      for (const auto &mark : form.default_names)
         mark_default_export(defaults, mark.name.text, mark.nature, mark.name.at, mark.selected_members);
-    }
+    });
     module_names().defaults = std::move(defaults);
   }
 

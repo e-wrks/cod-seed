@@ -774,7 +774,7 @@ struct Form {
   bool publishes_definition() const {
     return exporting && !named_receiver && (kind == Kind::symbol || kind == Kind::data || kind == Kind::sum_data || kind == Kind::abstract_type || kind == Kind::native_handle_type || kind == Kind::array || kind == Kind::enumeration ||
                          kind == Kind::type_synonym || kind == Kind::numeric_brand || kind == Kind::opaque_brand ||
-                         kind == Kind::lexical_record ||
+                         kind == Kind::lexical_record || kind == Kind::knowhow ||
                          kind == Kind::function || kind == Kind::procedure);
   }
   bool ordinary_procedure() const { return kind == Kind::procedure && !implicit_scope && !supplied_scope && !supplied_group; }
@@ -2108,7 +2108,10 @@ class Parser {
       take(";");
       return;
     }
-    const bool declaration = take(";") || (knowhow_operation && (is("}") || is("proc") || is("func")));
+    // Leave any doclet and publication prefix with the next operation.
+    const bool declaration = take(";") || (knowhow_operation &&
+        (is("}") || is("proc") || is("func") || is("export") || is("default") ||
+         peek().kind == TokenKind::multiline_string));
     if (declaration && !parameter_list) fail(form.at, "a callable declaration requires a parameter list");
     if (form.named_receiver && !long_receiver) {
       auto &receiver = form.parameters.front();
@@ -2164,7 +2167,7 @@ class Parser {
       return !callable_binding(head) && (next == TokenKind::identifier || next == TokenKind::symbol ||
              next == TokenKind::string || is("(", head + 1));
     return next == TokenKind::identifier && (is("type", head) || is("array", head) ||
-        is("enum", head) || is("unit", head) || is("global", head) || is("conversion", head));
+        is("knowhow", head) || is("enum", head) || is("unit", head) || is("global", head) || is("conversion", head));
   }
   ReceivingItem receiving_item(bool operation_required, bool labelled) {
     const bool fixed = take("const");
@@ -3991,7 +3994,8 @@ public:
       take(";");
     };
     const auto parse_module_item = [&] {
-      if (peek().kind == TokenKind::multiline_string && module_doclet_target(1)) ++cursor_;
+      if (peek().kind == TokenKind::multiline_string &&
+          ((cursor_ == 0 && is("default", 1) && is("{", 2)) || module_doclet_target(1))) ++cursor_;
       if (take("infix")) {
         if (!take("left") && !take("right") && !take("nonassoc"))
           fail(peek().at, "expected infix associativity");
@@ -4075,7 +4079,7 @@ public:
             ((is("type") || is("array") || is("enum")) && next == TokenKind::identifier);
         const bool named_callable = (is("func") || is("function") || is("proc") || is("procedure")) && !callable_binding();
         const bool named_definition = (is("symbol") && next == TokenKind::symbol) || value_symbol_head() ||
-            here_symbol_head() || reference_symbol_head() || named_type || named_callable;
+            here_symbol_head() || reference_symbol_head() || named_type || named_callable || is("knowhow");
         if (form->default_exporting && !named_definition) fail(start.at, "default export requires a named definition");
         if (is("import") || named_definition) {
           form->exporting = true;
@@ -4250,8 +4254,12 @@ public:
         if (take("where")) generic_clause(*form);
         expect("{");
         while (!take("}")) {
+          skip_member_doclet();
           auto operation = std::make_unique<Form>();
           operation->at = peek().at;
+          operation->default_exporting = take("default");
+          if (operation->default_exporting) expect("export");
+          operation->exporting = operation->default_exporting || take("export");
           operation->type_parameters = form->type_parameters;
           callable(*operation, false, false, true);
           operation->span = {operation->at.span.first, tokens_[cursor_ - 1].at.span.past};

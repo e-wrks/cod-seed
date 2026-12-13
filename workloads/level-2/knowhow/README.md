@@ -14,7 +14,7 @@ The same block syntax serves a new head and a fulfillment. Distinguishing them r
 Use `--check-declarations` and `--run` on `Client.cod` and `ByValue.cod` with each of `--ptr-bits 32` and `--ptr-bits 64`.
 
 - `Vocabulary.cod` declares the [ordering vocabulary](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/libraries/Ordering.md). `Renamed.cod` imports and re-exports both heads and the directional operation under new names.
-- `Bounds.cod` shares one type parameter across two operations. Each signature declares its own owner S. Both use a renamed result type imported after the block.
+- `Bounds.cod` shares one type parameter across two operations. Each signature declares its own owner S. Both use a renamed result type imported after the block. A doclet and a comment start the second operation without a separator. The opening module doclet precedes an empty default group, so clients select the exports explicitly.
 - `Client.cod` selects these exports and prints `41` for the signed Ordering check. It needs no implementation or executable entry for the requirements.
 - `ByValue.cod` checks a standalone vocabulary with only a value parameter and result. This exercises declaration storage without the extra space used for reference arguments.
 
@@ -34,7 +34,7 @@ A shipping module compares a parcel's weight with a warehouse limit. The two rec
 
 Check these modules with `--check-declarations` and `--run` at both widths. Successful checks produce no output. No comparison should run at module startup.
 
-- `CheckExports.cod` selects the fulfilled families from `ParcelOrder.cod` and `Both.cod`. The latter supplies the bounds operations in reverse order.
+- `CheckExports.cod` selects the fulfilled families from `ParcelOrder.cod` and `Both.cod`. The latter supplies the bounds operations in reverse order. Its opening group selects the head and upper. The repeated default mark on upper coalesces. Removing the separate selection of lower must leave its re-export unbound. See [publication prefixes and module defaults](https://github.com/e-wrks/cod-lang/blob/464f11b0d7d3a595d862b875749f4cf6bd5dc0c6/spec/Modules.md#publication-prefixes-and-module-defaults) and [module and definition doclets](https://github.com/e-wrks/cod-lang/blob/464f11b0d7d3a595d862b875749f4cf6bd5dc0c6/spec/Source.md#module-and-definition-doclets).
 - `Aliased.cod` selects the head after the implementation, renames it and the result enum, and reverses the declaration order of two independent owner roles.
 - `LocalEffect.cod` supplies a scalar symbol before calling a helper that requires it. `Ambient.cod` must fail because that incoming requirement survives without the installation.
 
