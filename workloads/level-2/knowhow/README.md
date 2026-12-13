@@ -314,12 +314,12 @@ and [Hashable keys](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad
 ### Direct builtin members
 
 [HashClient](capabilities/HashClient.cod) selects the three public views
-from [BuiltinHash](capabilities/BuiltinHash.cod). The client borrows the
+from [containers/interfaces](../../../booter/library/containers/interfaces/__modu__.cod). The client borrows the
 two integers and uses immutable text literals. At both widths it prints
 4294967295, 9223372036854775809, 8696 and 1132807. The last two are the
-trial byte hashes of `A1` and `A\u{0}1`. The final 10 and 99 show that
+current byte hashes of `A1` and `A\u{0}1`. The final 10 and 99 show that
 the receiver expression runs once before its method reads the temporary.
-These hash values describe the fixture's implementation.
+These hash values describe the bundled implementation.
 
 [WidthClient](capabilities/WidthClient.cod) selects the same UInt32 view
 directly and through a rename. For the integer 7, the two deliberately
@@ -331,9 +331,26 @@ origins, even without a call. Check declarations and hosted execution.
 
 See [named dotted calls](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/Calls.md#named-dotted-calls).
 
+### Colliding String keys
+
+[HashCollision](capabilities/HashCollision.cod) checks the same operation
+through the [containers entry](../../../booter/library/containers/__modu__.cod)
+and exercises both `dict` and `hash_set`. With the current byte hash,
+`A\u{0}BAA1ri1AL` and `A\u{0}AWVN1AKXA` have the same full hash.
+The spellings differ only after the zero byte. Removing the first leaves
+the second reachable beyond the deleted bucket. Updating that entry
+changes 23 to 29 without adding a key. Reinserting the first and adding
+a third grows both tables. Both original keys remain present and the
+updated price survives. Expect 41 twice at each compiler width.
+
+The [index](../../../booter/library/containers/HashIndex.cod) selects
+String’s method in its own module and compares all bytes on a hash match.
+These checks cover the String-key implementation. The hash algorithm
+and bucket layout are private.
+
 ### A helper selects its bound
 
-[HashOf](capabilities/HashOf.cod) selects `Hashable` as `Key`.
+[HashOf](capabilities/HashOf.cod) selects `Hashable` as `Key` from `containers`.
 [OnlyHelper](capabilities/OnlyHelper.cod) selects just `hash_of`. With
 each input owner width the four results are 8696, 1132807, 4294967295
 and 9223372036854775809. The second input lives in the trial region.
@@ -354,7 +371,7 @@ with both pointer widths in declaration and hosted modes.
   names the alias Capability and its origin in Incomplete.cod.
 
 This compiler profile reads builtin relations and public receiver views
-from the module defining the abstraction. The trial implements the
+from the module defining the abstraction. These clients exercise the
 [Hashable selection rule](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#selecting-key-operations)
 in independent modules.
 
