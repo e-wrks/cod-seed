@@ -81,6 +81,20 @@ These are direct, positional calls with two nominal record inputs.
 The named constraint on a generic forwarder requires selection of a fulfilled
 head. A single fulfilled operation supplies evidence for its own direct calls.
 
+## Explicit cross-type equality
+
+Use both commands and widths above for these two direct calls. Each prints
+`0`, `1`, `0` on separate lines. The local [equality vocabulary](seals/Equality.cod)
+exercises the explicit implementation rule in [Ordering § Cross-type equality](https://github.com/e-wrks/cod-lang/blob/ad6d3dbe81b3d374f0057580393b5783e4c341d6/spec/libraries/Ordering.md#cross-type-equality).
+It has no relationship to the bundled comparison head.
+
+- `seals/Scan.cod` selects just the operation as `matches` and the two seal types.
+  Scans 16, 17 and 18 in a 32-bit owner are compared with seal 17 in a 64-bit
+  manifest. Each record contains only a serial number.
+- `seals/AtLimit.cod` compares parcel weights 2, 3 and 4 with a limit of 3.
+  Both records have nullable links. The implementation exports the operation
+  inside the block and keeps the enriched head private.
+
 ## Constrained declarations
 
 The [generic definition](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Calls.md#knowhow-constraints-and-free-operations)
