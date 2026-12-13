@@ -23899,25 +23899,9 @@ func receiver_argument_range(members:const ConcreteMembers in M, anchor:const Ge
     return unrepresented_promise_term()
 }
 
-func generic_receiver_arguments(interfaces:const ModuleInterfaces in I, first:UInt64, past:UInt64, parameters:UInt64,
-    members:const ConcreteMembers in M, anchor:const GenericActualMember in A, actual:const TypeKey in T) -> UInt64
-    where {const owner I, const owner M, const owner A, const owner T} {
-    const ref arguments = members.arguments;
-    val formal <- generic_receiver_formal(interfaces, first, past);
-    if (formal == no_node()) return unrepresented_promise_term();
-    val begin <- anchor.first;
-    if (parameters != anchor.arity ||
-        !matches_member_application(interfaces, first, past, formal + 1:UInt64, anchor.module, anchor.declaration, anchor.arity)) {
-        ref inferred = make TypeKeys(parameters, make TypeKey {
-            category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
-        });
-        val matched <- match_promise_term(interfaces, first, past, formal + 1:UInt64, members, actual, inferred, true, false, 0:UInt64);
-        if (matched >= unrepresented_promise_term()) return matched;
-        # Reuse the receiver's completed range when it contains the bindings
-        # in defining parameter order, as in dict[String,V].
-        begin <- receiver_argument_range(members, anchor, inferred);
-        if (begin == unrepresented_promise_term()) return begin
-    };
+func receiver_modes(interfaces:const ModuleInterfaces in I, first:UInt64, formal:UInt64,
+    arguments:const TypeKeys in A, begin:UInt64, parameters:UInt64) -> UInt64 where {const owner I, const owner A} {
+    if (begin > arguments.size || parameters > arguments.size - begin) return unrepresented_promise_term();
     val ordinal <- 0:UInt64;
     val selected <- 0:UInt8;
     for (row in first .. formal) {
@@ -23933,6 +23917,27 @@ func generic_receiver_arguments(interfaces:const ModuleInterfaces in I, first:UI
         }
     };
     return if (ordinal == parameters) { begin } else { unrepresented_promise_term() }
+}
+
+func generic_receiver_arguments(interfaces:const ModuleInterfaces in I, first:UInt64, past:UInt64, parameters:UInt64,
+    members:const ConcreteMembers in M, anchor:const GenericActualMember in A, actual:const TypeKey in T) -> UInt64
+    where {const owner I, const owner M, const owner A, const owner T} {
+    val formal <- generic_receiver_formal(interfaces, first, past);
+    if (formal == no_node()) return unrepresented_promise_term();
+    val begin <- anchor.first;
+    if (parameters != anchor.arity ||
+        !matches_member_application(interfaces, first, past, formal + 1:UInt64, anchor.module, anchor.declaration, anchor.arity)) {
+        ref inferred = make TypeKeys(parameters, make TypeKey {
+            category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
+        });
+        val matched <- match_promise_term(interfaces, first, past, formal + 1:UInt64, members, actual, inferred, true, false, 0:UInt64);
+        if (matched >= unrepresented_promise_term()) return matched;
+        # Reuse the receiver's completed range when it contains the bindings
+        # in defining parameter order, as in dict[String,V].
+        begin <- receiver_argument_range(members, anchor, inferred);
+        if (begin == unrepresented_promise_term()) return begin
+    };
+    return receiver_modes(interfaces, first, formal, members.arguments, begin, parameters)
 }
 
 func generic_bound_row(interfaces:const ModuleInterfaces in I, first:UInt64, past:UInt64) -> UInt64
@@ -26426,6 +26431,29 @@ func check_constructor_bound(rows:const ModuleInterfaces in I, limit:UInt64,
     }
 }
 
+# A projected product supplies its own arguments. A hash_set[K] contains
+# HashIndex[K,bool], whose second argument is absent from the caller's tuple.
+func check_application_bound(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64, bound:UInt64,
+    signature:const GenericCallSignature in S, contracts:const ModuleInterfaces in C, count:UInt64,
+    members:const ConcreteMembers in M, anchor:const GenericActualMember in A) -> UInt8
+    where {const owner I, const owner S, const owner C, const owner M, const owner A} {
+    if (bound <= first || bound >= past || past - bound <= 2:UInt64 ||
+        signature.count != anchor.arity || signature.first_formal >= past - 1:UInt64 ||
+        rows[(bound - 1:UInt64):InterfaceRow].declaration != rows[bound:InterfaceRow].declaration ||
+        !(case rows[(bound - 1:UInt64):InterfaceRow].payload of { RecipeParameter -> true; _ -> false }) ||
+        !matches_member_application(rows, first, past, signature.first_formal + 1:UInt64,
+            anchor.module, anchor.declaration, anchor.arity)) return unsupported_generic_type();
+    val position <- case rows[bound:InterfaceRow].payload of {
+        RecipeUpperBound { val ordinal <-, val terms <-, } | terms == 1:UInt64 -> ordinal;
+        _ -> no_node()
+    };
+    if (position >= anchor.arity || anchor.first > members.argument_count ||
+        anchor.arity > members.argument_count - anchor.first ||
+        receiver_modes(rows, first, signature.first_formal, members.arguments, anchor.first, anchor.arity) != anchor.first)
+        return unsupported_generic_type();
+    return check_plain_parent(rows, bound + 1:UInt64, contracts, count, members, anchor.first + position)
+}
+
 func check_plain_parent(rows:const ModuleInterfaces in I, term:UInt64,
     contracts:const ModuleInterfaces in C, contract_count:UInt64, members:const ConcreteMembers in M,
     argument:UInt64) -> UInt8 where {const owner I, const owner C, const owner M} {
@@ -26838,17 +26866,8 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
         if (terms == 0:UInt64 || terms > past - bound - 1:UInt64 ||
             generic_bound_row(interfaces, bound + 1:UInt64 + terms, past) != no_node()) return unsupported_generic_type();
         if (application) {
-            if (terms != 1:UInt64 || signature.count != anchor.arity ||
-                !matches_member_application(interfaces, first, past, signature.first_formal + 1:UInt64,
-                    anchor.module, anchor.declaration, anchor.arity)) return unsupported_generic_type();
-            val position <- case interfaces[bound:InterfaceRow].payload of {
-                RecipeUpperBound { val ordinal <-, } -> ordinal;
-                _ -> no_node()
-            };
-            if (position >= anchor.arity || argument_first > members.argument_count ||
-                anchor.arity > members.argument_count - argument_first) return unsupported_generic_type();
-            val admission <- check_plain_parent(interfaces, bound + 1:UInt64, contracts,
-                contract_count, members, argument_first + position);
+            val admission <- check_application_bound(interfaces, first, past, bound, signature,
+                contracts, contract_count, members, anchor);
             if (rejected_nominal_bound(admission)) { (work.rejected_bound <- bound:InterfaceRow):void };
             if (admission != 0:UInt8) return admission
         } else { if (has_receiver) {
@@ -27611,8 +27630,16 @@ func stage_selected_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64
     # Only a published parent and child share the same checked row space.
     val forward <- single && !parent.local && !imported && actual.category == NonBitsNominal &&
         parent.implementation < count && suppliers == 0:UInt64;
-    val method <- if (same_definition || forward) {
-        argument_first <- parent.argument_first;
+    # A single bounded product can be checked directly. Keep overloaded
+    # families on the ordinary mode selector, which rejects unproved bounds.
+    if (rows[header].entry_count >= count - header:UInt64) return false;
+    val bound <- if (single && !same_definition && actual.category == ConcreteProductType &&
+        (!parent.local || imported) && suppliers == 0:UInt64) {
+        generic_bound_row(rows, header:UInt64 + 1:UInt64, header:UInt64 + 1:UInt64 + rows[header].entry_count)
+    } else { no_node() };
+    val method <- if (same_definition || forward || bound != no_node()) {
+        if (bound != no_node()) { (argument_first <- anchor.first):void }
+        else { (argument_first <- parent.argument_first):void };
         header:UInt64
     } else {
         select_generic_mode_method(rows, count, header:UInt64, members, anchor, actual,
@@ -27631,6 +27658,10 @@ func stage_selected_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64
         signature.exit != FieldOperationsBody || signature.body == no_node() || signature.formal_count == 0:UInt64 ||
         recipe_argument_bit(signature.formal_count - 1:UInt64) == 0:UInt64 ||
         signature.body - first >= no_node() - capacity) return false;
+    if (bound != no_node() && (bound >= signature.body || signature.body - bound <= 2:UInt64 ||
+        generic_bound_row(rows, bound + 2:UInt64, signature.body) != no_node() ||
+        check_application_bound(rows, first, signature.body, bound, signature, rows, count, members, anchor) != 0:UInt8))
+        return false;
     if (forward && (case rows[site:InterfaceRow].payload of { RecipeBodyFamilyCall -> true; _ -> false })) {
         argument_first <- conditional_argument(rows, count, members, parent, site, first, signature);
         if (argument_first == no_node()) return false

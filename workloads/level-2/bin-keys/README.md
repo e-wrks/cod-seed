@@ -21,7 +21,7 @@ Check each driver with `--check-declarations` and `--run`, at both
 | [Stored](Stored.cod) | 41, 41, 43, 43 twice | [Label](Label.cod) stores a code after a regional link. Both a writable loan and a direct update replace the field with `b` while a saved loan retains `A1`. An out-of-bounds read during replacement leaves the original field in place. |
 | [EmptyTables](EmptyTables.cod) | 41 twice | Both stock tables and the String dictionary start empty. Stock re-exports the ordinary equality contribution for Bin. |
 | [CheckQuery](CheckQuery.cod) | 41 twice | The [query helpers](KeyQuery.cod) infer K from the dictionary or set. The same input `A1` hashes to 12888 as Bin and 8696 as String with the selected implementations. |
-| [CheckAdmission](CheckAdmission.cod) | 41 | The constructor constrains only its second type. Admitted declares Hashable and has no key operations. |
+| [CheckAdmission](CheckAdmission.cod) | 41 | The constructor and the nested query each constrain only their second type. Admitted declares Hashable and has no key operations. |
 | [EntryKeys](EntryKeys.cod) | 41 twice | Two generic entries use different brands over separately allocated strings with the same three bytes. A third holds an independent String copy. Each fixed field and the earlier saved loan keep their selected targets after growth. |
 | [ActiveCode](ActiveCode.cod) | 41 twice | Missing skips the payload. A failed guard on Located leads to a second arm that receives the key and the preceding count. The key still selects the original three bytes after growth. |
 | [CStringCheck](CStringCheck.cod) | 41, 5 | The returned spelling’s embedded zero triggers the ordinary CString assertion failure. The other spelling occupies five bytes. |
@@ -70,6 +70,12 @@ The constructor never reads a key. Reject [WrongKey](WrongKey.cod) at
 `make Stub[Admitted,Bare]()` because the second type lacks the declared
 relation. The note names both `KeyCap` and the original
 `containers/interfaces/__modu__.cod::Hashable`.
+
+[Checklist](Checklist.cod) projects `Stub[bool,K]` from `Checklist[K]`.
+The nested call to `accepts` checks K even though its body returns true.
+Reject [WrongProjection](WrongProjection.cod) at `check_key`. The list
+itself has no bound and the outer call has only one type argument.
+The current diagnostic identifies a generic instantiation limit.
 
 [Selecting key operations](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#selecting-key-operations)
 requires a compatible hash and equality at each dictionary or hash set
