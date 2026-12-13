@@ -51,6 +51,9 @@ class ModuleBinder {
     using ReceiverType = std::pair<Type::Kind, size_t>;
     using ReceiverMembers = std::map<std::string, size_t>;
     std::map<std::string, size_t> callables;
+    // Head selection carries a view but introduces no bare operation.
+    std::map<std::string, size_t> knowhow_heads;
+    std::set<std::string> imported_heads;
     std::map<ReceiverType, ReceiverMembers> receiver_members, public_receiver_members;
     std::set<size_t> string_parents;
     std::optional<size_t> text_member(Type::Kind receiver, const std::string &name) const {
@@ -81,12 +84,12 @@ class ModuleBinder {
     std::map<size_t, SumInitializers> sum_initializers;
     std::map<size_t, std::set<size_t>> generic_sum_initializers;
     bool binds_other_than_enum_member(const std::string &name) const {
-      return callables.contains(name) || native_operations.contains(name) || symbols.contains(name) ||
+      return knowhow_heads.contains(name) || callables.contains(name) || native_operations.contains(name) || symbols.contains(name) ||
           values.contains(name) || types.contains(name) || intrinsic_operations.contains(name) ||
           host_selections.contains(name) || workspace_limit_selections.contains(name);
     }
     struct Resource {
-      enum class Kind { symbol, callable, type, native_operation } kind;
+      enum class Kind { symbol, callable, knowhow, type, native_operation } kind;
       size_t symbol = 0;
       std::optional<size_t> family;
       Type type;
@@ -118,6 +121,15 @@ class ModuleBinder {
   };
   std::vector<ModuleNames> modules_;
   std::map<size_t, size_t> shallow_array_spares_;
+  // The original free family owns the non-executable requirement. Implementing
+  // views share its origin, never its mutable method list.
+  struct KnowhowRequirement {
+    const Form *operation;
+    size_t arity;
+    std::vector<size_t> input_binders;
+    Type result;
+  };
+  std::map<size_t, KnowhowRequirement> knowhow_requirements_;
 
   mutable size_t module_ = 0;
   struct ModuleLookup {
@@ -709,6 +721,8 @@ class ModuleBinder {
             const auto &other = program_.methods[existing];
             return other.definition == method.definition && other.interpretation == method.interpretation;
           })) continue;
+      if (!methods.empty() && knowhow_requirements_.contains(first.origin))
+        implementation_gap(at, "competing knowhow implementations in one selected view");
       for (const auto existing : methods) {
         const auto &other = program_.methods[existing];
         if (!same_declared_signature(method, other)) continue;
@@ -789,7 +803,8 @@ class ModuleBinder {
           previous.type == resource.type && named_receiver_type(resource.type)) {
         select_receiver_members(previous.receiver_members, resource.receiver_members, at);
         previous.string_parents.insert(resource.string_parents.begin(), resource.string_parents.end());
-      } else if (reexporting && previous.kind == Kind::callable && resource.kind == Kind::callable) {
+      } else if (reexporting && previous.kind == resource.kind &&
+                 (resource.kind == Kind::callable || resource.kind == Kind::knowhow)) {
         previous.family = compose_callable_view(*previous.family, *resource.family, false, name, at);
       } else {
         fail(at, "conflicting public alias '" + name + "'");
@@ -938,6 +953,12 @@ class ModuleBinder {
         }
         selection.identity_only = false;
       }
+    } else if (resource.kind == Resource::Kind::knowhow) {
+      const auto [head, inserted] = module_names().knowhow_heads.emplace(local, *resource.family);
+      if (!inserted && head->second != *resource.family)
+        head->second = compose_callable_view(head->second, *resource.family, false, local, form.at);
+      resource.family = head->second;
+      if (importing) module_names().imported_heads.insert(local);
     } else if (resource.kind == Resource::Kind::native_operation) {
       const auto [binding, inserted] = module_names().native_operations.emplace(local, *resource.native_operation);
       if (!inserted && binding->second != *resource.native_operation)
@@ -975,6 +996,8 @@ class ModuleBinder {
       if (found == names.symbols.end()) return {};
       resource.kind = Resource::Kind::symbol; resource.symbol = found->second;
       resource.family = symbol_family(names, name);
+    } else if (const auto found = names.knowhow_heads.find(name); found != names.knowhow_heads.end()) {
+      resource.kind = Resource::Kind::knowhow; resource.family = found->second;
     } else if (const auto found = names.callables.find(name); found != names.callables.end()) {
       resource.kind = Resource::Kind::callable; resource.family = found->second;
     } else if (const auto found = names.types.find(name); found != names.types.end()) {
@@ -2031,6 +2054,87 @@ class ModuleBinder {
 #undef COD_LANG_TEXT_KIND
     return {};
   }
+  // The seed translates the two-loan ordering contracts. The booter owns
+  // general constraint solving and conditional implementation selection.
+  void register_knowhow(const Form &block, std::map<const Form *, const Form *> &implementations) {
+    const auto &head = *block.knowhow;
+    if (head.operations.size() != 1 || !block.owner_parameters.empty())
+      implementation_gap(block.at, "knowhow outside a single free operation with type arguments");
+    const auto &op = *head.operations.front();
+    if (op.symbolic || op.operation || op.named_receiver || op.c_linkage || op.conversion ||
+        !op.grouped_methods.empty() || !op.throws_types.empty() || !op.captures.empty() ||
+        op.type_parameters.size() != block.type_parameters.size() || !op.result_type ||
+        !op.result_owner.empty() || op.parameters.size() != 2 || op.owner_parameters.size() != 2)
+      implementation_gap(op.at, "knowhow outside a two-loan scalar operation");
+    std::set<std::string> roles;
+    for (const auto &role : op.owner_parameters) {
+      if (!role.read_only || role.root) implementation_gap(role.at, "knowhow requires readonly owner roles");
+      roles.insert(role.name);
+    }
+    for (const auto &input : op.parameters) {
+      if (input.here || input.selects_caller_place() || input.variadic || input.default_initializer ||
+          input.automatic_conversion || argument_mode(input) != ArgumentMode::borrowed_ref ||
+          !input.read_only || !roles.erase(input.owner))
+        fail(input.at, "expected two independent readonly knowhow inputs");
+    }
+    auto &names = module_names();
+    const auto selected = names.knowhow_heads.find(block.name);
+    if (selected == names.knowhow_heads.end()) {
+      if (names.binds_other_than_enum_member(block.name) || names.enum_members.contains(block.name))
+        fail(block.at, "expected a knowhow head for '" + block.name + "'");
+      if (op.body || !block.type_parameters.empty())
+        fail(block.at, "a knowhow implementation needs an imported head");
+      std::map<std::string, size_t> binders;
+      for (const auto &term : head.arguments)
+        if (term.kind != Type::named || !term.parameters.empty() || term.target ||
+            !binders.emplace(term.name, binders.size()).second)
+          fail(block.at, "expected distinct knowhow type parameters");
+      KnowhowRequirement requirement{&op, binders.size(), {}, resolve_type(*op.result_type)};
+      if (requirement.result.kind != Type::enumeration)
+        implementation_gap(op.at, "knowhow result outside a nominal enum");
+      for (const auto &input : op.parameters) {
+        const auto position = binders.find(input.type.name);
+        if (input.type.kind != Type::named || !input.type.parameters.empty() || input.type.target ||
+            position == binders.end()) implementation_gap(input.at, "expected a knowhow input type parameter");
+        requirement.input_binders.push_back(position->second);
+      }
+      const auto family = register_family({}, op.at, {});
+      names.knowhow_heads.emplace(block.name, family);
+      if (!names.callables.emplace(op.name, family).second) fail(op.at, "knowhow operation already bound");
+      knowhow_requirements_.emplace(family, std::move(requirement));
+      return;
+    }
+
+    if (!names.imported_heads.contains(block.name)) fail(block.at, "knowhow fulfillment requires import");
+    const auto origin = program_.families.at(selected->second).origin;
+    const auto &requirement = knowhow_requirements_.at(origin);
+    if (head.arguments.size() != requirement.arity || !op.body || op.name != requirement.operation->name ||
+        (requirement.operation->kind == Form::Kind::function && op.kind != Form::Kind::function))
+      fail(op.at, "implementation does not fulfill the selected knowhow operation");
+    if (selected->second != origin)
+      implementation_gap(block.at, "additional knowhow implementations in this seed view");
+    const auto family = register_family({}, op.at, {});
+    program_.families[family].origin = origin;
+    selected->second = family;
+    const auto [binding, inserted] = names.callables.emplace(op.name, family);
+    if (!inserted && binding->second != origin)
+      implementation_gap(op.at, "knowhow operation conflicts with an existing selection");
+    binding->second = family;
+    implementations.emplace(&op, &block);
+  }
+
+  void check_knowhow_signature(const Form &block, const CheckedMethod &method) const {
+    const auto origin = program_.families.at(*method.family).origin;
+    const auto &requirement = knowhow_requirements_.at(origin);
+    if (method.result.type != requirement.result || method.parameters.size() != requirement.input_binders.size())
+      fail(method.source->at, "implementation does not preserve the knowhow signature");
+    for (size_t i = 0; i < method.parameters.size(); ++i) {
+      const auto &term = block.knowhow->arguments.at(requirement.input_binders[i]);
+      if (method.parameters[i] != resolve_type(term, &method))
+        fail(method.source->parameters[i].at, "input does not match the knowhow application");
+    }
+  }
+
   bool register_module(const SourceProgram &program, const SourceModule &source,
                        std::optional<size_t> &print_symbol,
                        CompilationDiagnostics *diagnostics) {
@@ -2117,10 +2221,17 @@ class ModuleBinder {
     const auto first_local_abstract = program_.abstract_templates.size();
     if (!register_nominal_types(source, diagnostics)) return false;
     std::vector<const Form *> definitions;
+    std::map<const Form *, const Form *> implementations;
     std::vector<std::pair<size_t, const Token *>> region_references;
     for (const auto &form : forms) {
       if (source.dependencies.contains(form.get())) continue;
       if (form->kind == Form::Kind::compiler_default) continue;
+      if (form->kind == Form::Kind::knowhow) {
+        register_knowhow(*form, implementations);
+        const auto *operation = form->knowhow->operations.front().get();
+        if (operation->body) definitions.push_back(operation);
+        continue;
+      }
       if (form->kind == Form::Kind::conformance && !form->result_type && form->name == "String") {
         const auto parent = resolve_type(*form->parent_type);
         if (parent.kind != Type::abstract_application || parent.parameters.size() != 1 ||
@@ -2771,7 +2882,7 @@ class ModuleBinder {
         if (selection != module_names().selected_symbols.end() && !selection->second.grants_extension)
           fail(form->at, "using and symbol selection do not grant callable extension permission");
       }
-      if (!symbol && module_names().selected_callables.contains(form->name))
+      if (!symbol && !implementations.contains(form) && module_names().selected_callables.contains(form->name))
         fail(form->at, "using does not grant callable extension permission");
       if (symbol) {
         if (!module_names().families.contains(*symbol))
@@ -2785,6 +2896,10 @@ class ModuleBinder {
         if (!module_names().callables.contains(form->name))
           module_names().callables.emplace(form->name, register_family({}, form->at, operation));
         prepared.family = module_names().callables.at(form->name);
+        if (const auto block = implementations.find(form); block != implementations.end())
+          check_knowhow_signature(*block->second, prepared);
+        else if (knowhow_requirements_.contains(program_.families[*prepared.family].origin))
+          fail(form->at, "a knowhow operation requires a fulfillment block");
         if (form->body) check_variadic_family_member(program_.families[*prepared.family].methods, prepared, form->at);
         if (module_names().imported_aliases.contains(form->name))
           module_names().extensions[*prepared.family].emplace(form->name, form->at);

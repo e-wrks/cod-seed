@@ -145,3 +145,16 @@ one-byte load sign-extends to the call word. The separate UInt8 load
 zero-extends. The low-end alias leaves the next canonical value at 0.
 Making the last canonical code 127 and adding an implicit successor
 must fail. See [Source, Typed enum domains](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Source.md#typed-enum-domains).
+
+## Selected comparison
+
+Translate `CheckRuneOrder.cod` at both widths and link with `entry.c`.
+The client selects only the fulfilled operation under a rename and
+gets the enum from its defining vocabulary. Expect 41 after LT from
+two literals, EQ on the first pair of scalars and GT after both
+cursors advance. Changing the first selection to the vocabulary
+alone leaves the operation without an implementation. Selecting
+only the head from RuneOrder introduces no bare operation.
+
+See [Ordering, Natural and cross-type order](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/libraries/Ordering.md#natural-and-cross-type-order)
+and [Calls, Knowhow constraints and free operations](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/Calls.md#knowhow-constraints-and-free-operations).

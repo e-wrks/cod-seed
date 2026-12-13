@@ -78,7 +78,7 @@ inline bool eager_operation(std::string_view name) {
       name == "==" || name == "!=" || name == "<" || name == ">" || name == "<=" || name == ">=";
 }
 struct CheckedArgument {
-  enum class ReferencePreparation { operation_default, direct, checked };
+  enum class ReferencePreparation { operation_default, direct, checked, rune_temporary };
   ArgumentMode mode;
   Type type;
   bool binding_slot = false;
@@ -88,7 +88,8 @@ struct CheckedArgument {
   bool native_regional_view = false;
   bool native_lexical_view = false;
   bool erase_array_extent = false;
-  std::optional<size_t> selector_owner = {};
+  // Selector values and materialized bits have no source view to query.
+  std::optional<size_t> loan_owner = {};
   bool aggregate_value() const { return mode == ArgumentMode::value && inline_aggregate_type(type); }
   bool operator==(const CheckedArgument &) const = default;
 };

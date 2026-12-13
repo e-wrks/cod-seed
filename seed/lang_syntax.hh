@@ -699,7 +699,7 @@ struct Form {
   enum class Kind { symbol, here_symbol, symbol_from, function, procedure, data, sum_data, region_definition, lexical_record,
                     array, unit, using_units, global,
                     using_resource, import_resource, mixin_resource, export_resource, export_from_resource, default_exports,
-                    expression, abstract_type, type_synonym, conformance, enumeration, native_handle_type, syntax_error,
+                    expression, abstract_type, type_synonym, conformance, knowhow, enumeration, native_handle_type, syntax_error,
                     numeric_brand, opaque_brand, numeric_defaults, compiler_default };
   enum class Selection { named, defaults, all_public };
   enum class ResourceNature { variable, procedure };
@@ -762,6 +762,11 @@ struct Form {
   std::optional<Type> result_type;
   std::optional<Type> index_type;
   std::optional<Type> parent_type;
+  struct Knowhow {
+    std::vector<Type> arguments;
+    std::vector<std::unique_ptr<Form>> operations;
+  };
+  std::unique_ptr<Knowhow> knowhow;
   std::vector<std::unique_ptr<Form>> grouped_methods;
   Expr body;
   SourceSpan span = {};
@@ -847,7 +852,7 @@ inline bool lexical_module_name(std::string_view name) {
 
 inline bool module_keyword(std::string_view name) {
   return lexical_module_name(name) ||
-         name == "using" || name == "import" || name == "mixin" || name == "export" || name == "conversion";
+         name == "knowhow" || name == "using" || name == "import" || name == "mixin" || name == "export" || name == "conversion";
 }
 
 class ParsedForms {
@@ -1965,7 +1970,8 @@ class Parser {
     return close < tokens_.size() && is(".", close + 1 - cursor_);
   }
 
-  void callable(Form &form, bool inline_effect = false, bool expression_form = false) {
+  void callable(Form &form, bool inline_effect = false, bool expression_form = false,
+                bool knowhow_operation = false) {
     form.conversion = take("conversion");
     if (form.conversion && !is("function")) fail(peek().at, "conversion requires a pure function");
     const bool function = take("function") || take("func");
@@ -2102,7 +2108,7 @@ class Parser {
       take(";");
       return;
     }
-    const bool declaration = take(";");
+    const bool declaration = take(";") || (knowhow_operation && (is("}") || is("proc") || is("func")));
     if (declaration && !parameter_list) fail(form.at, "a callable declaration requires a parameter list");
     if (inline_effect && !form.result_type) form.result_type = Type::void_type;
     if (declaration && !form.result_type && !form.c_linkage)
@@ -4223,6 +4229,24 @@ public:
         form->kind = Form::Kind::unit;
         form->name = ordinary_name().text;
         expect(";");
+      } else if (take("knowhow")) {
+        form->kind = Form::Kind::knowhow;
+        form->name = ordinary_name().text;
+        form->knowhow = std::make_unique<Form::Knowhow>();
+        expect("[");
+        do form->knowhow->arguments.push_back(parse_type()); while (take(","));
+        expect("]");
+        if (take("where")) generic_clause(*form);
+        expect("{");
+        while (!take("}")) {
+          auto operation = std::make_unique<Form>();
+          operation->at = peek().at;
+          operation->type_parameters = form->type_parameters;
+          callable(*operation, false, false, true);
+          operation->span = {operation->at.span.first, tokens_[cursor_ - 1].at.span.past};
+          form->knowhow->operations.push_back(std::move(operation));
+        }
+        take(";");
       } else if (is("enum") && tokens_[cursor_ + 1].kind == TokenKind::identifier) {
         expect("enum");
         form->kind = Form::Kind::enumeration;

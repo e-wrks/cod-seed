@@ -5173,7 +5173,7 @@ class BodyExtraction {
         expect(inserted || previous->second == owner, source.at, "one formal owner needs the same actual owner");
         takes_complete_value(source, arg, formal);
         CheckedArgument argument{ArgumentMode::value, formal};
-        argument.selector_owner = owner;
+        argument.loan_owner = owner;
         return argument;
       }
       const auto reference = ordinary_reference(parameter, source, arg);
@@ -5181,7 +5181,7 @@ class BodyExtraction {
       if (deferred && mode == ArgumentMode::value && declarations().selector_abstraction(formal))
         implementation_gap(source.at, "a saved abstract selector argument for deferred invocation");
       const bool prepared_owner = prepares_reference_owner(source, arg, mode);
-      const CheckedArgument argument{mode, formal, parameter.selects_caller_ref_slot(), prepared_owner, reference};
+      CheckedArgument argument{mode, formal, parameter.selects_caller_ref_slot(), prepared_owner, reference};
       if (prepared_owner)
         expect(!region_receiver && target.here.empty() &&
                !parameter.selects_caller_place() && (mode == ArgumentMode::borrowed_read || mode == ArgumentMode::borrowed_ref ||
@@ -5216,9 +5216,21 @@ class BodyExtraction {
                  "a non-null caller-place formal requires a ref slot");
         }
         std::optional<size_t> owner;
-        if (!prepared_owner)
+        if (!arg.view && !arg.mixed_view && !arg.nullable_view && !arg.discarded_view &&
+            !arg.binding && !arg.indexed_target && arg.owners.empty() && arg.targets.empty() &&
+            !prepared_owner && !source.checked_ref_argument && !parameter.selects_caller_place() &&
+            arg.type == Type::rune && formal == Type::rune && mode == ArgumentMode::borrowed_ref &&
+            parameter.read_only && target.input_owners()[ordinal].read_only && !deferred &&
+            !target.source->c_linkage && target.source->kind == Form::Kind::function && target.here.empty() &&
+            target.result.type && target.result.type->kind == Type::enumeration && !target.result.borrowed()) {
+          takes_complete_value(source, arg, formal);
+          argument.reference = CheckedArgument::ReferencePreparation::rune_temporary;
+          owner = named_owner("", at);
+          argument.loan_owner = owner;
+        } else if (!prepared_owner) {
           owner = materialized_exception(formal) && arg.exception_owner ? exception_storage_owner(*arg.exception_owner)
                                                                         : single_owner(arg, at);
+        }
         record_ordinary_owner(declarations(), target, extraction_.owner_facts(body_),
                               {ordinal, index, owner, aggregate_loan}, argument, deferred, at, loans);
       }

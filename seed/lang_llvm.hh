@@ -5449,10 +5449,10 @@ class LLVMEmission {
     const auto &call = checked_.at(&expr);
     const auto &child = call.argument(expr, index);
     const auto &argument = call.arguments.at(index);
-    if (argument.selector_owner) {
-      if (!current_owners) throw std::logic_error("selector loan lacks owner preparation");
+    if (argument.loan_owner) {
+      if (!current_owners) throw std::logic_error("argument loan lacks owner preparation");
       if (current_owners->empty()) current_owners->resize(call.argument_count(expr));
-      (*current_owners)[index] = owner_identity(*argument.selector_owner, child.at);
+      (*current_owners)[index] = owner_identity(*argument.loan_owner, child.at);
     }
     if (argument.literal_bits) return emit_scalar_literal(*argument.literal_bits, argument.type);
     const auto &operand = checked_.at(&child);
@@ -5481,6 +5481,15 @@ class LLVMEmission {
     }
     if (span_header(child)) return b_.CreateInsertValue(empty_scalar(), load(span_header(child)), 0);
     using Preparation = CheckedArgument::ReferencePreparation;
+    if (argument.reference == Preparation::rune_temporary) {
+      // Allocate once per occurrence in the activation. Refresh this value
+      // on each reached call, before evaluating the next written operand.
+      auto *value = emit_expression(child, Projection::value);
+      if (!reachable()) return nullptr;
+      auto *address = slot(native_type(argument.type), "rune.argument");
+      b_.CreateStore(unpack(value, argument.type), address);
+      return pack_view(address, argument.type);
+    }
     const auto check_selected_target = [&](llvm::Value *target) {
       return argument.reference == Preparation::checked
           ? checked_address(target, true, child.checked_ref_argument.value()) : target;
