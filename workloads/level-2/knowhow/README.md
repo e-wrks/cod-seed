@@ -417,3 +417,7 @@ Use the growth observer above with [GrownBuilder](rendering/GrownBuilder.cod) an
 * [Join](rendering/Join.cod) passes one result straight into another call, uses the same input for both roles, mutates the input and one result, then checks every byte.
 
 To check that the compiler respects the producer body, swap the two operands of the first construction in a disposable copy. The producer still type-checks. The current compiler cannot deliver that different body across the import and must diagnose the unsupported call. It must never silently return the original bytes.
+
+[Concat](rendering/Concat.cod) selects only `(++)` from string. The function combines two Strings, widens a CString before a builder, joins two builders and appends a String to that result. Expect 41 after checking every byte of `2:1..2:1\0界`. The embedded zero must survive. The CString terminator must stay outside the range.
+
+To check method selection, use a private copy of string and move the general procedure to the start of the family, keeping the export on its first declaration. Expect the same bytes. Reversing the first function’s two inputs in its construction should instead give a located limitation at the call. The other methods cannot replace that selected function.
