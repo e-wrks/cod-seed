@@ -22858,6 +22858,10 @@ func check_generic_actual(nodes:const ExprNodes in N, facts:const OperandFacts i
                 facts[operand].identity != key.identity ||
                 (if (facts[operand].identity_module == 0:UInt64) { current_module } else { (facts[operand].identity_module) }) != key.module)
                 return wrong_operand_type()
+        } else { if (facts[operand].kind == exception_type()) {
+            if (!readonly || by_value || key.category != NonBitsNominal || key.type_kind != record_type() ||
+                key.identity != facts[operand].identity || key.module != facts[operand].identity_module)
+                return wrong_operand_type()
         } else { if (!generic_prepared_type(facts, operand, key, current_module)) {
             val source <- facts[operand].kind;
             val target <- declared_scalar(key.type_kind);
@@ -22866,7 +22870,7 @@ func check_generic_actual(nodes:const ExprNodes in N, facts:const OperandFacts i
             if (!widens_unsigned(source, target) && !(source == scalar_f32() && target == scalar_f64()))
                 return unsupported_generic_type();
             (argument_widening <- target):void
-        } } };
+        } } } };
         if (by_value && key.category == NonBitsNominal &&
             (key.type_kind == builtin_string() || key.type_kind == record_type())) return unsupported_generic_type()
     } } };
@@ -22878,6 +22882,7 @@ func check_generic_actual(nodes:const ExprNodes in N, facts:const OperandFacts i
     val owner_row <- generic_owner_row(interfaces, first, past, role);
     if (owner_row == no_node()) return unproved_owner();
     val readonly_owner <- case interfaces[owner_row:InterfaceRow].payload of { RecipeOwner { val readonly <-, } -> readonly; _ -> false };
+    if (facts[operand].kind == exception_type() && !readonly_owner) return unproved_owner();
     val temporary <- facts[operand].reception == independent_value();
     if (!readonly && (temporary || facts[operand].target_readonly != 0:UInt8)) return expected_writable_place();
     val actual_owner <- if (temporary) { invocation_owner } else { (facts[operand].owner) };
@@ -23628,7 +23633,7 @@ func select_scalar_generic_method(nodes:const ExprNodes in N, links:const NameWo
 func infer_value_type_arguments(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
     interfaces:const ModuleInterfaces in I, members:ConcreteMembers in M, first:UInt64, past:UInt64,
     parameter_count:UInt64, argument_first:UInt64, at:UInt64, used:UInt64, revision:UInt64, module:UInt64,
-    scalar_family:bool, retained:UInt64 in R) -> UInt8
+    scalar_family:bool, exception_site:UInt64, retained:UInt64 in R) -> UInt8
     where {const owner N, const owner L, const owner F, const owner I, owner M, owner R} {
     ref inferred = make TypeKeys(parameter_count, make TypeKey {
         category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- 0:UInt64
@@ -23646,7 +23651,17 @@ func infer_value_type_arguments(nodes:const ExprNodes in N, links:const NameWork
             RecipeFormal -> {
                 if (argument == no_node()) return wrong_argument_count();
                 operand <- ordinary_argument_value(nodes, used, revision, argument);
-                if (operand >= at || !read_promise_actual(facts, operand, module, actual)) return wrong_operand_type();
+                if (operand >= at) return wrong_operand_type();
+                if (operand == exception_site) {
+                    # Only the type participates in inference. The actual
+                    # remains a live borrow of the handler's matched root.
+                    actual.category <- NonBitsNominal;
+                    actual.type_kind <- record_type();
+                    actual.module <- facts[operand].identity_module;
+                    (actual.identity <- facts[operand].identity):void
+                } else {
+                    if (!read_promise_actual(facts, operand, module, actual)) return wrong_operand_type()
+                };
                 matched <- match_promise_term(interfaces, first, past, row + 1:UInt64, members, actual, inferred, true, false, 0:UInt64);
                 if (matched == no_node() && widens_text_loan(interfaces, row, past, actual)) {
                     (matched <- row + 2:UInt64):void
@@ -25068,7 +25083,7 @@ func retain_scalar_constructor_alternatives(nodes:const ExprNodes in N, links:co
             };
             if (parameters != no_node() && infer_value_type_arguments(nodes, links, facts, rows, members, method + 1:UInt64,
                 method + 1:UInt64 + rows[method:InterfaceRow].entry_count,
-                parameters, argument, at, used, revision, module, true, substitution) == 0:UInt8) {
+                parameters, argument, at, used, revision, module, true, no_node(), substitution) == 0:UInt8) {
                 alternatives[i].arguments <- substitution;
                 (alternatives[i].arity <- parameters):void
             } else {
@@ -25156,7 +25171,7 @@ func check_scalar_product_constructor(nodes:const ExprNodes in N, names:const Na
     ref substitution = make UInt64 { no_node() };
     if (member == no_node()) {
         issue <- infer_value_type_arguments(nodes, links, facts, rows, members, first, past, parameters, first_argument,
-            at, used, revision, module, true, substitution);
+            at, used, revision, module, true, no_node(), substitution);
         if (issue != 0:UInt8) return issue;
         (member <- complete_generic_product_result(names, links, schemas, rows, local, local_count, defining, defining_count,
             module, object, members, first, result + 1:UInt64, past, substitution, parameters)):void
@@ -25588,6 +25603,7 @@ func check_plain_parent(rows:const ModuleInterfaces in I, term:UInt64,
                 }
             }
         };
+        if (contracts[record].exception_schema == CheckedExceptionSchema) return missing_nominal_bound();
         case contracts[record].payload of {
             RecordConformance { val parent_module <-, val parent <-, } -> {
                 if (parent_module != contracts[required].defining_module || parent != contracts[required].declaration)
@@ -25824,7 +25840,8 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     if (whole_array && !complete_rune_argument(facts, first_actual, members)) return operand_storage_exhausted();
     val has_receiver <- !whole_array && generic_member_actual(facts, first_actual, products, arrays, anchor);
     ref type = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
-    if (!read_promise_actual(facts, first_actual, work.module, type)) return wrong_operand_type();
+    val exception <- facts[first_actual].kind == exception_type();
+    if (!exception && !read_promise_actual(facts, first_actual, work.module, type)) return wrong_operand_type();
     ref first_receiver = make UInt64 { no_node() };
     val offer_count <- no_node();
     val here_count <- 0:UInt64;
@@ -25847,6 +25864,8 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
         GenericCallable { val next_method <-, } -> next_method != no_node();
         _ -> false
     });
+    if (exception && (has_receiver || local || bound == no_node() || scalar_family || supplier != no_node()))
+        return unsupported_generic_type();
     ref scalar_method = make UInt64 { header };
     if (scalar_family) {
         if (supplier != no_node() || invocation_argument_order(nodes, links, used, at) != FormalArgumentOrder)
@@ -25887,8 +25906,24 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
                 (argument <- links[argument].next):void
             }
         };
+        val exception_site <- no_node();
+        if (exception) {
+            if (signature.count != 1:UInt64 || signature.formal_count != 1:UInt64 || signature.here_count != 0:UInt64 ||
+                signature.exit != FieldOperationsBody || signature.body >= past ||
+                !(case interfaces[signature.body:InterfaceRow].payload of { RecipeBodyCollector -> true; _ -> false }))
+                return unsupported_generic_type();
+            if (name_syntax(nodes, used, first_actual) != OrdinaryName || names[first_actual].kind != exception_binding() ||
+                facts[first_actual].owner != names[first_actual].declaration || facts[first_actual].reception != owning_exception() ||
+                facts[first_actual].identity_module == 0:UInt64 || facts[first_actual].checked_exception != 1:UInt8)
+                return unproved_owner();
+            val nominal <- find_interface(contracts, contract_count,
+                facts[first_actual].identity_module, facts[first_actual].identity);
+            if (nominal:UInt64 >= contract_count || contracts[nominal].interface_kind != record_type() ||
+                contracts[nominal].exception_schema != CheckedExceptionSchema) return wrong_operand_type();
+            (exception_site <- first_actual):void
+        };
         val inference <- infer_value_type_arguments(nodes, links, facts, interfaces, members, first, past,
-            signature.count, first_argument, at, used, revision, work.module, scalar_family, chosen_arguments);
+            signature.count, first_argument, at, used, revision, work.module, scalar_family, exception_site, chosen_arguments);
         if (inference != 0:UInt8) return inference
     };
     val argument_first <- chosen_arguments;
@@ -25999,6 +26034,11 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
                     diagnostic <- check_generic_actual(nodes, facts, interfaces, members, owners, names[at].scope,
                         operand, first, past, formal, argument_first, arity, published, work.module, scalar_family, argument_widening);
                     if (diagnostic != 0:UInt8) return diagnostic;
+                    if (exception) {
+                        facts[operand].reception <- borrowed_ref();
+                        facts[operand].target_readonly <- 1:UInt8;
+                        copy_fact(facts, argument, operand)
+                    };
                     if (facts[operand].kind == generic_member_loan()) {
                         (facts[argument].selection <- facts[operand].selection):void
                     };
