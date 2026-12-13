@@ -3561,6 +3561,19 @@ public:
           }
         }
       }
+      // The seed admits only Rune applications on the text and intrinsic
+      // array inputs. Specialization checks the exact selected relation
+      // before reuse, including on a renamed generator.
+      if (method.fixed_generator()) {
+        for (const auto &[ordinal, bound] : method.type_bounds) {
+          if (!substitutions[ordinal] || bound.kind != Type::abstract_application || bound.parameters.size() != 1)
+            continue;
+          const auto item = binder(method, bound.parameters.front());
+          if (!item || substitutions[*item]) continue;
+          const auto &source = *substitutions[ordinal];
+          if (text_type(source) || declarations_.intrinsic_rune_array(source)) substitutions[*item] = Type::rune;
+        }
+      }
       std::vector<Type> types;
       types.reserve(substitutions.size());
       for (size_t i = 0; i < substitutions.size(); ++i) {
