@@ -1088,6 +1088,7 @@ export data OperandCheckResult {
     first_slice_field_call:UInt64,
     call_targets_used:UInt64,
     selector_products:bool,
+    member_symbol_needs:bool,
 }
 
 # A pending signature depends on this exact entered child and its sole
@@ -1894,8 +1895,9 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
     where {owner X, const owner T, const owner S, const owner N, const owner B, const owner L, const owner E, const owner F, owner I} {
     ref first = make UInt64 { no_node() };
     if (!callable_formals(nodes, revision, used, definition, first) ||
-        operand_has_omitted_result(facts, definition) || facts[definition].checked_exception != 0:UInt8)
-        return false;
+        operand_has_omitted_result(facts, definition)) return false;
+    val caller_result <- caller_owned_aggregate_result(facts, definition);
+    if (!caller_result && facts[definition].checked_exception != 0:UInt8) return false;
     val receiver <- links[definition].receiver_parameter;
     val kind <- facts[receiver].kind;
     val text <- kind == string_kind();
@@ -1940,9 +1942,20 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
     if (procedure_form && !builder && !record && (!intrinsic || result != void_result())) return false;
     if ((integer_receiver(kind) || (text && receiver_owner == no_node())) && result != void_result() &&
         (!scalar_kind(result) || facts[definition].reception != independent_value())) return false;
+    ref failure = make UInt64 { no_node() };
+    if (caller_result) {
+        ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+        if (!record || extension || exception || !procedure_form || mutation || !owner_readonly ||
+            first != no_node() || facts[definition].kind != source_product_loan() ||
+            facts[definition].identity != identity || facts[definition].target_readonly == 0:UInt8 ||
+            facts[definition].reception != borrowed_ref() || facts[definition].owner == receiver_owner ||
+            inspect_callable(nodes, revision, used, definition, callable) != ModuleCallable ||
+            !find_signature_clause(nodes, revision, used, callable.signature, ThrowsSignatureClause, failure) ||
+            failure >= used || facts[failure].checked_exception == 0:UInt8) return false
+    };
     val loan <- record && product_loan_result(facts, definition) &&
         facts[definition].reception == borrowed_ref() && facts[definition].target_readonly != 0:UInt8 &&
-        facts[definition].owner == receiver_owner && !caller_owned_aggregate_result(facts, definition);
+        facts[definition].owner == receiver_owner && !caller_result;
     val arity <- 0:UInt64;
     val scoped <- definition < routines.size && (case routines[definition] of { CheckedTextReceiver -> true; _ -> false });
     val renderer <- record && !mutation && owner_readonly && first == no_node() &&
@@ -1970,7 +1983,7 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
         if (mutation) {
             if (result != void_result()) return false
         } else {
-            if (!renderer && (procedure_form || (!loan && (!owner_readonly || !native_scalar(result) ||
+            if (!renderer && !caller_result && (procedure_form || (!loan && (!owner_readonly || !native_scalar(result) ||
                 facts[definition].reception != independent_value())))) return false
         };
         arity <- interface_parameter_count(nodes, links, facts, first, used, revision, object_base == no_node(), false);
@@ -2027,7 +2040,7 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
         if (result_role >= used || names[result_role].declaration != facts[receiver].owner) return false;
         words <- rows[shape].object_words;
         if (object_base != no_node() && words == 0:UInt64) return false
-    } else { if (!loan && !scalar_kind(result) && result != void_result() && result != never_result()) return false };
+    } else { if (!loan && !caller_result && !scalar_kind(result) && result != void_result() && result != never_result()) return false };
     val name <- definition_name(nodes, revision, used, definition);
     ref origin = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
     if (intrinsic || brand || record) { locate_source_position(source, lines, syntax_first(nodes, used, name), origin) };
@@ -2055,10 +2068,15 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
     rows[member].result_kind <- result;
     rows[member].type_identity <- if (result == lexical_record_result()) { result_identity } else { (facts[definition].identity) };
     rows[member].type_module <- if (result == lexical_record_result()) { module } else { (facts[definition].identity_module) };
-    if (loan) {
+    if (failure < used) {
+        rows[member].failure_identity <- facts[failure].identity;
+        rows[member].failure_module <- facts[failure].identity_module;
+        (rows[member].failure_checked <- facts[failure].checked_exception):void
+    };
+    if (loan || caller_result) {
         rows[member].result_kind <- record_type();
         rows[member].native_reception <- facts[definition].reception;
-        rows[member].owner_role <- arity;
+        rows[member].owner_role <- if (caller_result) { caller_scope_result_owner() } else { arity };
         publish_nominal_identity(facts, definition, module, rows[member])
     };
     rows[member].object_words <- words;
@@ -10015,6 +10033,10 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
         links[at].imported_numeric_fault <- interfaces[record_method].source_numeric_fault;
         member_problem <- check_imported_call(nodes, names, selected, links, facts, cases, views, interfaces,
             published, members, module, at, arguments, used, revision, source_only, false);
+        # The actual receiver can first become known after policy discovery.
+        if (member_problem == 0:UInt8 && interfaces[record_method].symbol_needs_count != 0:UInt64) {
+            (report.member_symbol_needs <- true):void
+        };
         if (member_problem == 0:UInt8 && member_uses_writer(interfaces[record_method])) {
             facts[at].text_method <- checked_member_writer(interfaces, published, record_method);
             if (!links[at].possible_member_writer || facts[at].text_method == no_node()) return unproved_text_receiver()
@@ -33347,9 +33369,16 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
             return check_inferred_member_field(source, nodes, links, facts, members, interfaces, published,
                 spellings, spelling_used, generic.module, at, used, revision, field);
         val selected_result <- facts[receiver].selection;
+        # Either a receiver loan or the caller's own destination can
+        # supply the selected result. Use the completed invocation here.
         val borrowed_result <- selected_result < at &&
             (arithmetic_call_kind(facts, selected_result) == selected_arithmetic_call() ||
-             receiver_record_result(names, links, facts, selected_result));
+             receiver_record_result(names, links, facts, selected_result) ||
+             (facts[selected_result].caller_owned_result && facts[selected_result].selection == selected_result &&
+                storage_locator_operand(facts, selected_result) &&
+                links[selected_result].imported_owner_argument == caller_scope_result_owner() &&
+                links[selected_result].imported_interface:UInt64 < published &&
+                interfaces[links[selected_result].imported_interface].interface_kind == named_member_interface()));
         # Generic here parameters acquire their exact nominal loan during
         # specialization, after syntax-driven field receipts have been made.
         val supplied_record <- names[receiver].kind == here_receiver_binding() && binding < receiver &&
@@ -35187,6 +35216,7 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     val declaration_shape <- OtherDeclaration;
     val source_only <- demand.size != 0:UInt64;
     report.selector_products <- false;
+    report.member_symbol_needs <- false;
     for (at in 0:UInt64 .. tree.used) {
         if (selector_abstraction(names[at].kind) || selector_abstraction(links[at].imported_kind)) {
             (report.selector_products <- true):void

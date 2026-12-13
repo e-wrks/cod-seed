@@ -2971,7 +2971,7 @@ class ModuleBinder {
         const auto &roles = prepared.input_owners();
         const auto destination = std::ranges::find(roles, prepared.result.owner, &OwnerParameter::name);
         const auto full_result = named_product(*prepared.result.type, "FullPath");
-        const bool canonicalization = operation.empty() && form->name == "canonicalize" &&
+        const bool canonicalization = form->named_receiver && operation.empty() && form->name == "canonicalize" &&
             form->kind == Form::Kind::procedure && inputs.size() == 1 && full_result &&
             prepared.parameters.front() == *prepared.result.type;
         const bool join = operation == "/" && form->kind == Form::Kind::function && inputs.size() == 2 &&
