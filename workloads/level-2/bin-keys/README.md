@@ -16,7 +16,8 @@ Check each driver with `--check-declarations` and `--run`, at both
 | [RoundTrip](RoundTrip.cod) | 41 twice | A forward synonym names the brand, whose backing is also a synonym. A second construction has identical bytes and a different target. The saved loan still selects the first after rebinding and growth. |
 | [CheckScan](CheckScan.cod) | 41 twice | A renamed imported brand round-trips. ASCII case folds through a zero byte, and Ä and ä stay distinct. The second operand replaces the field and grows the region. The first operand keeps the previous spelling. A later scalar operand grows the other region. The caught bounds failure leaves 120 in the result. |
 | [ReadStock](ReadStock.cod) | 41 twice | The first key returned by stock keeps the scan’s original spelling as the other call replaces the field and grows the region. The renamed spelling function returns the same target before and after growth, including a three-byte input with a zero in the middle. |
-| [HashScan](HashScan.cod) | 41 twice | The renamed brand’s own hash and the imported constrained helper agree. A1 and a1 give 12888 while String gives 8696 for A1. Folding continues past an embedded zero. |
+| [HashScan](HashScan.cod) | 41 twice | The renamed brand’s own hash and the imported constrained helper agree. A1 and a1 give 12888 while String gives 8696 for A1. Direct and re-exported equality select the same method. Folding continues past an embedded zero and leaves Ä and ä distinct. |
+| [CatchEq](CatchEq.cod) | 41 twice | Even two loans of the same key enter [the chosen comparison](FaultEq.cod). Its failing byte read reaches the catch and leaves the previous Boolean intact. |
 | [Stored](Stored.cod) | 41, 41, 43, 43 twice | [Label](Label.cod) stores a code after a regional link. Both a writable loan and a direct update replace the field with `b` while a saved loan retains `A1`. An out-of-bounds read during replacement leaves the original field in place. |
 | [ActiveCode](ActiveCode.cod) | 41 twice | Missing skips the payload. A failed guard on Located leads to a second arm that receives the key and the preceding count. The key still selects the original three bytes after growth. |
 | [CStringCheck](CStringCheck.cod) | 41, 5 | The returned spelling’s embedded zero triggers the ordinary CString assertion failure. The other spelling occupies five bytes. |
@@ -53,6 +54,12 @@ these two implementations. Reject [BorrowedOwner](BorrowedOwner.cod) at
 `clone(spelling)` because the short readonly receiver cannot grant
 allocation through a loan of the spelling.
 
-The scanner explicitly selects its comparison helpers. Construction of
+[Bin](Bin.cod) imports the [standard operator family](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/Source.md#standard-operator-vocabulary)
+from `cod/operators` and contributes the scanner’s equality function.
+[Stock](Stock.cod) re-exports that selection. Reject [TypeOnly](TypeOnly.cod)
+because selecting the type and the original vocabulary leaves the scanner’s
+implementation out of scope.
+
+Construction of
 a collection with the brand’s own hash, equality and retained key is a
 separate [collection requirement](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#selecting-key-operations).

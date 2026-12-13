@@ -298,6 +298,10 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: region custody is unproved at this use after consuming call entry\n", stderr);
     else if ((diagnostic->stage == 3 || diagnostic->stage == 5) && diagnostic->code == 219)
         fputs(": error: this procedure use needs a checked handler in its own invocation context\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 229)
+        fputs(": error: expected exactly one infix left 1200 (==) declaration in cod/operators\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 231)
+        fputs(": error: cod/operators must export the builtin func (==)(UInt64, UInt64) -> bool declaration\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 224)
         fputs(": error: missing fixity declaration for this standard monad operator\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 225)
