@@ -5469,6 +5469,25 @@ class BodyExtraction {
       if (op.nullable_view) op.targets.insert(null_target);
     }
 
+    // An operation can carry an explicit implementation. Only a selected
+    // head can supply the separate comparison requirement. This seed slice
+    // leaves competing implementations to the checked compiler.
+    const CheckedFamily *selected_knowhow(const Location &at, size_t origin, const CheckedFamily *selected) const {
+      for (const auto &[name, id] : names().knowhow_heads) {
+        const auto &head = declarations().families.at(id);
+        if (head.origin != origin || head.methods.empty()) continue;
+        if (head.methods.size() != 1) implementation_gap(at, "competing knowhow implementations");
+        if (selected && !selected->methods.empty()) {
+          const auto &first = extraction_.method(selected->methods.front());
+          const auto &other = extraction_.method(head.methods.front());
+          if (selected->methods.size() != 1 || first.definition != other.definition ||
+              first.interpretation != other.interpretation)
+            implementation_gap(at, "competing knowhow implementations");
+        } else selected = &head;
+      }
+      return selected;
+    }
+
     std::optional<CheckedOperation> call(const Expression &expr, CallSite site = CallSite::value,
                                            const CheckedOperation *prepared_first = nullptr,
                                            const Expression *dotted_receiver = nullptr) {
@@ -5571,6 +5590,15 @@ class BodyExtraction {
       }
       const auto *lexical = lexical_method();
       const auto *selected = member ? member : family(expr.text);
+      const auto &ordering = declarations().ordering_evidence;
+      bool derived = false;
+      if (!member && selected && ordering && selected->origin == ordering->equality) {
+        selected = selected_knowhow(expr.at, ordering->equality, selected);
+        if (selected->methods.empty()) {
+          selected = selected_knowhow(expr.at, ordering->comparison, nullptr);
+          derived = true;
+        }
+      }
       if (expr.preceding_operator) {
         expect(lexical && lexical->operation == expr.text, expr.at,
                "default must name the enclosing operator");
@@ -5844,6 +5872,11 @@ class BodyExtraction {
             CheckedOperation::SelectorDispatch{selector_overload->argument, alternative});
       }
       bind_ordinary_result(declarations(), target, loans, expr.at, op);
+      if (derived) {
+        expect(op.type == ordering->ordering && !deferred, expr.at, "an immediate comparison returning Ordering");
+        op.derived_equality = true;
+        op.type = Type::boolean;
+      }
       prepare_here_arguments(expr, target, here_actuals, loans.owners, op, deferred);
       return op;
     }

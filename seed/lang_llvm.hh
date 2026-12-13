@@ -5989,7 +5989,10 @@ class LLVMEmission {
     std::vector<llvm::Value *> here_sites;
     auto *result = invoke(expr, arguments, &here_sites, owners);
     if (!here_sites.empty()) result = consume_here_transfer(result, here_sites, &checked_.at(&expr));
-    return propagate(result, checked_.at(&expr).type != Type::never);
+    auto *value = propagate(result, call.type != Type::never);
+    if (!call.derived_equality) return value;
+    auto *order = unpack(value, program_->ordering_evidence->ordering);
+    return pack(b_.CreateIsNull(order), Type::boolean);
   }
   llvm::Value *emit_reference_identity(const Expression &expr, bool discard) {
     const auto &fact = checked_.at(&expr);

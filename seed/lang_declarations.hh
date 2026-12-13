@@ -3162,6 +3162,31 @@ class ModuleBinder {
     program_.host_command.emplace(CheckedProgram::HostCommand{std::move(command), entry_method});
   }
 
+  // Bind the two origins while the original requirements are available.
+  // Only this checked vocabulary gives EQ its meaning for derived calls.
+  void bind_ordering_evidence(size_t module) {
+    const auto &names = modules_.at(module);
+    const auto equality = names.knowhow_heads.find("CrossEq");
+    const auto comparison = names.knowhow_heads.find("CrossComparable");
+    const auto order = names.types.find("Ordering");
+    if (equality == names.knowhow_heads.end() || comparison == names.knowhow_heads.end() ||
+        order == names.types.end() || order->second.kind != Type::enumeration) return;
+    const auto &domain = program_.enums.at(order->second.identity);
+    const auto eq = domain.spellings.find("EQ");
+    if (domain.backing != Type::int8_backing || eq == domain.spellings.end() ||
+        domain.members.at(eq->second).code != 0) return;
+    const auto matches = [&](size_t id, std::string_view name, const Type &result) {
+      const auto found = knowhow_requirements_.find(id);
+      if (found == knowhow_requirements_.end() || program_.families.at(id).module != module) return false;
+      const auto &contract = found->second;
+      return contract.operation->kind == Form::Kind::procedure && contract.operation->name == name &&
+          contract.arity == 2 && contract.input_binders == std::vector<size_t>{0, 1} && contract.result == result;
+    };
+    if (matches(equality->second, "cross_eq", Type::boolean) &&
+        matches(comparison->second, "cross_cmp", order->second))
+      program_.ordering_evidence = CheckedProgram::OrderingEvidence{equality->second, comparison->second, order->second};
+  }
+
   bool register_source_modules(const SourceProgram &source, CompilationDiagnostics &diagnostics) {
     modules_.resize(source.modules.size());
     const auto &array = intrinsic_array_family();
@@ -3205,6 +3230,7 @@ class ModuleBinder {
     }
     if (!registered || diagnostics.has_error() || !diagnostics.continue_work()) return false;
     check_native_type_names();
+    if (source.bundled_ordering) bind_ordering_evidence(*source.bundled_ordering);
     if (source.bundled_cod_lang) {
       const auto &types = modules_.at(*source.bundled_cod_lang).types;
       if (const auto reuse = types.find("Reuse"); reuse != types.end() && reuse->second.kind == Type::abstract_type) {

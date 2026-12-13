@@ -171,6 +171,7 @@ struct CheckedOperation {
   };
   std::optional<HandlerInvocation> invokes_handler;
   bool publishes_effect = true;
+  bool derived_equality = false;
   std::optional<size_t> callee;
   struct SelectorDispatch {
     size_t argument;
@@ -881,6 +882,11 @@ struct CheckedEnum {
 };
 
 struct CheckedProgram {
+  struct OrderingEvidence {
+    size_t equality, comparison;
+    Type ordering;
+  };
+  std::optional<OrderingEvidence> ordering_evidence;
   NominalDefaults nominal_defaults;
   std::vector<CheckedExceptionCategory> exception_types = intrinsic_exception_types();
   std::map<size_t, std::vector<size_t>> exception_initializers;
