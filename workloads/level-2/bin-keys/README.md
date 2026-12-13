@@ -123,3 +123,30 @@ In EntryKeys, `first:String` and `spelling_copy:String` keep the same
 target as their operand. Only `make String(first:String)` creates a copy.
 The entry still selects that copy after growth, including the zero byte
 and the final `X`.
+
+## Dotted dictionary count
+
+[CountMember](CountMember.cod) exercises the first imported generic product
+method under [Calls § Named dotted calls](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/Calls.md#named-dotted-calls)
+and [Collections § Collection operations](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#collection-operations).
+Until the bundled migration, run this control with a staged booter whose
+private copy of `containers/dict/__modu__.cod` also declares the method below.
+
+```cod
+export func const dict[K,V].len() -> UInt64 where {K,V} {
+    return index_length(self.index)
+}
+```
+
+Check declarations and run at both compiler widths. Expect two lines
+containing `2`. The method sees zero entries before insertion and one after
+the first put. Updating A1 through a1 leaves two entries. The final call
+uses a grouped alias of the same dictionary. The independent [free
+function](CountDecoy.cod) must still give 97 at the bare call. With only
+the type view, the dotted call needs no selection of a free `len`.
+
+For a selection failure, replace just the method body with
+`return index_length(self.index) + 1:UInt64`. This expression exceeds
+the current generic body profile. Both commands must reject the selected
+method at a call instead of returning 97. Binding the count to a local
+before adding is supported.

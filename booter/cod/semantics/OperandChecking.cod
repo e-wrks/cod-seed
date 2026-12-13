@@ -29,7 +29,7 @@ using "./NameResolution.cod" {
     action_signature_type, nominal_receiver_method_binding, named_member_binding, named_requirement_binding, named_member_call_head, implicit_receiver_binding,
     same_name, host_arguments_owner
 };
-using "./GenericInterfaces.cod" action_member_recipe;
+using "./GenericInterfaces.cod" { action_member_recipe, product_method };
 using "./../syntax/ParserStorage.cod" { ReceiverLocalSites, ReceiverSignatureSites, inspect_receiver_local, inspect_receiver_signature };
 using "./NameResolution.cod" action_local_binding;
 using "./NameResolution.cod" function_local_binding;
@@ -2147,7 +2147,7 @@ export func append_named_members(source:const SourceBytes in S, lines:const Sour
                 names[method].declaration, used, revision, report)) return no_node();
             (next <- next + 1:UInt64 + rows[next:InterfaceRow].entry_count):void
         };
-        if (names[method].kind != named_requirement_binding() && links[method].named_member_public) {
+        if (names[method].kind != named_requirement_binding() && !names[method].template_body && links[method].named_member_public) {
             kind <- facts[links[method].receiver_parameter].kind;
             builtin_view <- if (kind == scalar_u32()) { (views.u32) } else {
                 if (kind == scalar_u64()) { (views.u64) } else { (views.text) }
@@ -9820,6 +9820,15 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
         if (!inspect_field_selection(nodes, revision, used, member_head, field)) return invalid_operand_tree();
         return check_shallow_spare(nodes, names, links, facts, views, interfaces, report,
             facts[member_head].shallow_spare, at, field.receiver, arguments, used, revision, source_only)
+    };
+    if (member_head < at && names[member_head].kind == named_member_call_head() &&
+        facts[member_head].kind == generic_member_loan() && links[member_head].imported_interface < published:InterfaceRow) {
+        if (arguments != no_node() || links[at].expects_here != 0:UInt8) return wrong_argument_count();
+        val recipe <- links[member_head].imported_interface;
+        if (interfaces[recipe].interface_kind != generic_callable_interface()) return unproved_call_target();
+        return check_generic_call(nodes, names, links, views, selected, facts, interfaces, interfaces, published,
+            interfaces, 0:UInt64, members, schemas, generic, at, used, revision, recipe:UInt64, published,
+            member_head, no_node(), links[at].forwarding_context_owner, !source_only, false)
     };
     ref builder_method = make UInt64 { no_node() };
     val builder <- member_head < at && names[member_head].kind == named_member_call_head() &&
@@ -26670,13 +26679,25 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     const ref arrays = members.arrays;
     const ref arguments = members.arguments;
     ref argument = make UInt64 { no_node() };
-    if (!first_sequence_entry(nodes, revision, used, tail, ArgumentSequence, argument)) return wrong_argument_count();
+    # The selected projection is the one preparation site for a niladic
+    # product method. The receiver expression retains its original selection.
+    val dotted <- tail < at && names[tail].kind == named_member_call_head();
+    ref projection = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+    if (dotted) {
+        if (links[tail].imported_interface:UInt64 != header || links[tail].next != no_node() ||
+            !inspect_field_selection(nodes, revision, used, tail, projection)) return invalid_operand_tree();
+        (argument <- tail):void
+    } else {
+        if (!first_sequence_entry(nodes, revision, used, tail, ArgumentSequence, argument)) return wrong_argument_count()
+    };
     val first_written <- argument;
-    val written_supplier_count <- skip_written_generic_suppliers(nodes, links, views, argument, at, used, revision);
+    val written_supplier_count <- if (dotted) { 0:UInt64 } else {
+        skip_written_generic_suppliers(nodes, links, views, argument, at, used, revision)
+    };
     if (written_supplier_count == no_node()) return invalid_operand_tree();
     if (argument == no_node()) return wrong_argument_count();
     val first_argument <- argument;
-    val first_actual <- ordinary_argument_value(nodes, used, revision, argument);
+    val first_actual <- if (dotted) { (projection.receiver) } else { ordinary_argument_value(nodes, used, revision, argument) };
     ref anchor = make GenericActualMember {
         module <- 0:UInt64; declaration <- no_node(); first <- no_node(); arity <- 0:UInt64; self_argument <- no_node()
     };
@@ -26960,8 +26981,8 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
                     if (row == signature.third_formal) { (signature.second_formal) } else { row }
                 }
             } };
-            operand <- ordinary_argument_value(nodes, used, revision, argument);
-            if (operand >= at || checked_ref_argument(nodes, argument)) return unsupported_generic_type();
+            operand <- if (dotted) { first_actual } else { ordinary_argument_value(nodes, used, revision, argument) };
+            if (operand >= at || (!dotted && checked_ref_argument(nodes, argument))) return unsupported_generic_type();
             if (!abrupt) {
                 if (facts[operand].kind == never_result()) {
                     (abrupt <- true):void
@@ -32513,6 +32534,20 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
             return check_raw_layout_member(nodes, facts, at, receiver, names[field.field].kind);
         if (facts[receiver].kind == fitted_extent() || facts[receiver].kind == erased_extent())
             return check_extent_member(source, nodes, names, facts, at, used, field);
+        if (names[at].kind == named_member_call_head() && facts[receiver].kind == generic_member_loan() &&
+            facts[receiver].identity < members.product_count) {
+            const ref product = members.products[facts[receiver].identity];
+            if (product.complete && product.module != generic.module) {
+                val product_header <- find_interface(interfaces, published, product.module, product.declaration);
+                val dotted_recipe <- product_method(source, spellings, interfaces, published, product_header,
+                    syntax_first(nodes, used, field.field), syntax_past(nodes, used, field.field));
+                if (dotted_recipe < published) {
+                    copy_fact(facts, at, receiver);
+                    links[at].imported_interface <- dotted_recipe;
+                    return 0:UInt8
+                }
+            }
+        };
         if (facts[receiver].kind == generic_member_loan())
             return check_inferred_member_field(source, nodes, links, facts, members, interfaces, published,
                 spellings, spelling_used, generic.module, at, used, revision, field);
@@ -34361,7 +34396,10 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
             (report.selector_products <- true):void
         };
         if (links[at].imported_passes_owner >= 128:UInt8) { (imported_field_requirements <- true):void };
-        if ((case nodes[at:AstRow] of {
+        # A selected product method needs one request. Count its possible
+        # projection, including when the call groups the method head.
+        if ((members.products.size != 0:UInt64 && names[at].kind == named_member_call_head()) ||
+            (case nodes[at:AstRow] of {
             Occupied { val syntax <- node, } -> case syntax.payload of {
                 EmptyCall { val callee <-, } -> callee.index < at && names[callee.index].kind == action_local_binding();
                 NameReference -> names[at].kind == action_local_binding();

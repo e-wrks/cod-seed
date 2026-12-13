@@ -70,13 +70,13 @@ using "./NameResolution.cod" {
     NameBindings, NameWork, builtin_bottom, numeric_brand_type, builtin_type_kind, builtin_void, builtin_string, builtin_rune, builtin_u64, type_parameter_binding, type_application_binding, product_application_binding,
     generic_product_binding, generic_array_binding, array_application_binding, applied_array_binding, raw_array_fill, intrinsic_array_family, builtin_u32, closed_array_binding, closed_product_binding,
     generic_abstract_binding, generic_sum_binding, intrinsic_array_application, static_owner_binding,
-    generic_method_binding, generic_constructor_binding, receiver_callable_binding, implicit_receiver_binding,
+    generic_method_binding, generic_constructor_binding, receiver_callable_binding, implicit_receiver_binding, named_member_binding,
     callable_binding, owner_binding, layout_nbytes_spelling, layout_alignment_spelling, size_member_spelling,
     unsupported_builder_result, unsupported_generic_export, direct_source_using, formal_binding, formal_pack_binder, here_receiver_binding, loop_index,
     lexical_owner, local_binding, find_named_field, record_type, ordinary_selection, enum_value,
 };
 using "./ExceptionTypes.cod" { bounds_constructor_callee, first_bounds_argument };
-using "./GenericTypes.cod" intrinsic_array_declaration;
+using "./GenericTypes.cod" { intrinsic_array_declaration, matches_member_application };
 using "./../graph/ModuleExports.cod" {
     SelectedExports, record_export, enum_export, callable_export, knowhow_operation_export, generic_callable_export, procedure_symbol_shape, here_symbol_shape, print_export_identity
 };
@@ -990,6 +990,7 @@ func body_receiver_marker(nodes:const ExprNodes in N, writer:const RecipeWriter 
     ref binding = make BindingSites {
         name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
     };
+    if (inspect_type_annotation(nodes, writer.revision, writer.used, declaration, binding)) return binding.target_type;
     if (inspect_formal(nodes, writer.revision, writer.used, declaration, formal) == OrdinaryFormal) {
         (reception <- formal.binding):void
     } else {
@@ -1017,9 +1018,15 @@ func body_place(source:const SourceBytes in S, nodes:const ExprNodes in N, names
     if (inspect_field_selection(nodes, writer.revision, writer.used, at, field)) {
         (receiver <- ungrouped(nodes, writer.revision, writer.used, field.receiver)):void
     };
-    if (receiver >= writer.used || name_syntax(nodes, writer.used, receiver) != OrdinaryName ||
-        (names[receiver].kind != local_binding() && names[receiver].kind != formal_binding())) return false;
-    place.binding <- names[receiver].declaration;
+    if (receiver >= writer.used || name_syntax(nodes, writer.used, receiver) != OrdinaryName) return false;
+    val binding <- names[receiver].declaration;
+    if (names[receiver].kind == implicit_receiver_binding() && binding < writer.used &&
+        names[binding].kind == named_member_binding() && names[binding].template_body) {
+        (binding <- work[binding].receiver_parameter):void
+    } else {
+        if (names[receiver].kind != local_binding() && names[receiver].kind != formal_binding()) return false
+    };
+    place.binding <- binding;
     place.field <- no_node();
     if (receiver != at) {
         val marker <- body_receiver_marker(nodes, writer, place.binding);
@@ -3986,6 +3993,52 @@ func append_display_pair(nodes:const ExprNodes in N, names:const NameBindings in
         })
 }
 
+# Only a call head can select a method. Walk the defining product's
+# named links, leaving its data fields and action family independent.
+export func product_method(source:const SourceBytes in S, spellings:const SourceBytes in T, rows:const ModuleInterfaces in I,
+    published:UInt64, header:InterfaceRow, first:UInt64, past:UInt64)
+    -> InterfaceRow where {const owner S, const owner T, const owner I} {
+    val absent <- no_node():InterfaceRow;
+    if (header >= published || rows[header].interface_kind != generic_product_interface()) return absent;
+    val limit <- published - header:UInt64;
+    val offset <- rows[header].named_member_head;
+    val method <- absent;
+    while (offset != no_node() && offset > 0:UInt64 && offset < limit) {
+        method <- (header:UInt64 + offset):InterfaceRow;
+        if (rows[method].interface_kind != generic_callable_interface() ||
+            rows[method].defining_module != rows[header].defining_module) return absent;
+        if (same_bytes(source, first, past, spellings, rows[method].name_first, rows[method].name_past))
+            return method;
+        limit <- offset;
+        (offset <- rows[method].named_member_head):void
+    };
+    return absent
+}
+
+# A named product method has a fixed first loan. The short form binds a
+# readonly owner to its own header, independent of the product parameters.
+func append_product_receiver(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, work:const NameWork in L, rows:ModuleInterfaces in I,
+    writer:RecipeWriter in W, site:UInt64, head:UInt64, start:UInt64, count:UInt64) -> bool
+    where {const owner N, const owner B, const owner E, const owner L, owner I, owner W} {
+    val receiver <- work[site].receiver_parameter;
+    ref target = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    if (!inspect_type_annotation(nodes, writer.revision, writer.used, receiver, target)) return false;
+    val role <- head;
+    if (target.owner_name == no_node()) {
+        if (!append_owner(nodes, rows, writer, head, target.target_type, true)) return false
+    } else { (role <- names[target.owner_name].declaration):void };
+    if (!append_recipe(rows, writer, receiver, 0:UInt64, 0:UInt64, make RecipeFormal {
+        mode <- ReferenceFormal; owner_role <- role; readonly <- true; fixed <- true; raw_target <- false
+    })) return false;
+    val term <- writer.next;
+    return append_type_recipe(nodes, names, selected, work, rows, writer, target.target_type) &&
+        matches_member_application(rows, start + 1:UInt64, writer.next, term, writer.module,
+            names[target.target_type].declaration, count)
+}
+
 func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
     work:const NameWork in L,
     imported:const ModuleInterfaces in G, spellings:const SourceBytes in G, interfaces:ModuleInterfaces in I, writer:RecipeWriter in W, site:UInt64) -> bool
@@ -4027,6 +4080,8 @@ func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes 
     val count <- append_callable_signature(nodes, names, selected, work, interfaces, writer, site,
         head, managed_claim, constructor_of);
     if (count == no_node() || (count == 0:UInt64 && constructor_of != no_node()) ||
+        (names[site].kind == named_member_binding() &&
+            !append_product_receiver(nodes, names, selected, work, interfaces, writer, site, head, start, count)) ||
         !append_members(nodes, names, selected, work, interfaces, writer, formals, false, false)) return false;
     if (inherited) {
         if (count != 0:UInt64) return false;
@@ -4335,7 +4390,7 @@ func stage_exit_contract(views:const SuppliedViews in V, interfaces:ModuleInterf
 export func stage_generic_interfaces(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
     work:const NameWork in L, views:const SuppliedViews in V, interfaces:ModuleInterfaces in I, imported:const ModuleInterfaces in G,
     spellings:const SourceBytes in G, published:UInt64, report:NativeDeclarationResult in R,
-    used:UInt64, revision:UInt64, module:UInt64, start:UInt64, closed_applications:bool, fitted_claim:UInt64, fixed_claim:UInt64) -> UInt64
+    used:UInt64, revision:UInt64, module:UInt64, start:UInt64, closed_applications:bool, fitted_claim:UInt64, fixed_claim:UInt64, root:UInt64) -> UInt64
     where {const owner S, const owner N, const owner B, const owner E, const owner L, const owner V, owner I, const owner G, owner R} {
     ref writer = make RecipeWriter {
         revision <- revision; used <- used; module <- module; published <- published; next <- start; exhausted <- false;
@@ -4465,6 +4520,38 @@ export func stage_generic_interfaces(source:const SourceBytes in S, nodes:const 
             # callback recipe only when the full signature is represented.
             (writer.next <- first):void
         }
+    };
+    # All defining products are available, even for a method written first.
+    # Link the recipes by offsets from their product. The callable family
+    # and the product's action methods remain separate.
+    val method <- work[root].first_receiver_method;
+    ref receiver = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    val subject <- no_node():InterfaceRow;
+    val row <- no_node():InterfaceRow;
+    while (method != no_node()) {
+        if (names[method].kind == named_member_binding() && names[method].template_body) {
+            if (!inspect_type_annotation(nodes, revision, used, work[method].receiver_parameter, receiver)) return no_node();
+            subject <- find_interface(interfaces, writer.next, module, names[receiver.target_type].declaration);
+            row <- writer.next:InterfaceRow;
+            if (subject >= row || interfaces[subject].interface_kind != generic_product_interface() ||
+                !stage_callable_recipe(source, nodes, names, selected, work, imported, spellings, interfaces, writer, method)) {
+                if (writer.exhausted) return no_node();
+                report.diagnostic <- unsupported_generic_export();
+                report.node <- method;
+                return no_node()
+            };
+            if (product_method(source, source, interfaces, row:UInt64, subject,
+                interfaces[row].name_first, interfaces[row].name_past) != (no_node()):InterfaceRow) {
+                report.diagnostic <- unsupported_generic_export();
+                report.node <- method;
+                return no_node()
+            };
+            interfaces[row].named_member_head <- interfaces[subject].named_member_head;
+            (interfaces[subject].named_member_head <- row:UInt64 - subject:UInt64):void
+        };
+        (method <- work[method].first_receiver_method):void
     };
     return writer.next
 }
