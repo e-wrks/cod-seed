@@ -810,6 +810,26 @@ class ModuleBinder {
         rigid_type(a, *a.result.type) == rigid_type(b, *b.result.type);
   }
 
+  // Only declare these suppliers. The bootstrap does not invoke them.
+  static bool product_visitor(const CheckedMethod &method) {
+    if (method.parameters.size() != 1 || method.here.size() != 1 || method.input_owners().size() != 1 ||
+        !method.input_owners().front().read_only || method.result.type != Type::void_type ||
+        method.result.borrowed()) return false;
+    const auto &terms = method.parameters.front().parameters;
+    const auto &here = method.here.front();
+    const auto &self = method.input_parameters().front();
+    if (terms.empty() || terms.size() > 2 || terms.size() != method.type_parameters.size() ||
+        (!self.read_only && terms.size() != 2) || self.owner != method.input_owners().front().name ||
+        !here.here.empty() || here.labelled || here.feedback || here.result.type != Type::void_type ||
+        here.throws_root || !here.throws_categories.empty() || here.inputs.size() != terms.size()) return false;
+    for (size_t i = 0; i < terms.size(); ++i) {
+      const auto &offer = here.inputs[i];
+      if (offer.type != terms[i] || offer.mode != ArgumentMode::borrowed_ref || offer.owner != 1 ||
+          offer.read_only != (i == 0 || self.read_only)) return false;
+    }
+    return true;
+  }
+
   void register_named_receiver(CheckedMethod method, size_t first_local_abstract) {
     const auto &source = *method.source;
     if (!method.result.type || method.parameters.empty())
@@ -822,8 +842,11 @@ class ModuleBinder {
     const auto &receiver = closed ? *closed : actual;
     const bool product = receiver.kind == Type::product_application;
     const bool abstract = receiver.kind == Type::abstract_application;
+    const bool visitor = product && source.kind == Form::Kind::function && product_visitor(method);
+    if (!method.here.empty() && !visitor)
+      implementation_gap(source.at, "named receiver supplier outside a product visitor");
     if (product || abstract) {
-      const auto &self = source.parameters.front();
+      const auto &self = method.input_parameters().front();
       const bool text_key = product && receiver.parameters.size() == method.type_parameters.size() + 1 &&
                             receiver.parameters.front() == Type::string;
       const size_t fixed = text_key ? 1 : 0;
@@ -882,7 +905,7 @@ class ModuleBinder {
         if (item.variadic || item.default_initializer || (!scalar_key && !borrowed_key) ||
             (!independent && !borrowed_slot && !update))
           implementation_gap(item.at, "generic method needs a supported element and result contract");
-      } else if (writable && !procedure && (!method.result.nullable() || method.result.owner != self.owner ||
+      } else if (writable && !procedure && !visitor && (!method.result.nullable() || method.result.owner != self.owner ||
                                             receiver.parameters.empty() || method.result.type != receiver.parameters.front())) {
         implementation_gap(source.at, "niladic writable method needs an element pointer in the receiver owner");
       }
@@ -945,8 +968,9 @@ class ModuleBinder {
         const auto &other = program_.methods.at(id);
         if (builder && other.parameters == method.parameters) fail(source.at, "duplicate builder member signature");
         if (product && (declared_mode_domain(method, 0) & declared_mode_domain(other, 0)) &&
-            !slot_pair(method, other))
-          implementation_gap(source.at, "product overloads need disjoint element modes or paired slot access");
+            !slot_pair(method, other) && !(visitor && product_visitor(other) &&
+                method.input_parameters().front().read_only != other.input_parameters().front().read_only))
+          implementation_gap(source.at, "product overloads need disjoint element modes or paired receiver access");
         if (other.source->exporting != source.exporting)
           implementation_gap(source.at, "mixed visibility in a member family");
       }
@@ -2533,6 +2557,8 @@ class ModuleBinder {
       // A short receiver can denote a lexical view or a product. Only
       // the latter needs a loan role in addition to its type arguments.
       if (form->named_receiver) {
+        if (form->parameters.front().here && form->parameters.back().declaration_kind == "view")
+          implementation_gap(form->at, "short receiver with a here contract");
         if (form->name.starts_with('@') || form->name.starts_with("[]") || form->name == "()")
           implementation_gap(form->at, "instance operation '" + form->name + "'");
         const auto &receiver = form->parameters.front();

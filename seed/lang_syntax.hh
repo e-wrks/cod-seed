@@ -2047,7 +2047,7 @@ class Parser {
       if (!take(")")) {
         do {
           if (is("here") && !is(":", 1)) {
-            if (!pipeline && !form.parameters.empty() && !form.parameters.back().here)
+            if (!pipeline && form.parameters.size() > (form.named_receiver ? 1u : 0u) && !form.parameters.back().here)
               fail(peek().at, "here callable parameters must precede ordinary parameters");
             form.parameters.push_back(here_parameter());
           } else if (!form.c_linkage && !form.symbolic && !expression_form && !pipeline &&
@@ -2141,6 +2141,13 @@ class Parser {
                                  receiver.type == Type::string || declaration)) {
         form.bind_implicit_receiver_owner();
       }
+    }
+    // Keep here contracts in the usual prefix. Self is the first
+    // ordinary input, independent of the written parameter order.
+    if (form.named_receiver && form.parameters.size() > 1 && form.parameters[1].here) {
+      const auto first = form.parameters.begin();
+      std::rotate(first, first + 1, std::find_if(first + 1, form.parameters.end(),
+          [](const auto &parameter) { return !parameter.here; }));
     }
     if (inline_effect && !form.result_type) form.result_type = Type::void_type;
     if (declaration && !form.result_type && !form.c_linkage)

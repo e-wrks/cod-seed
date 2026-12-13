@@ -4130,7 +4130,7 @@ func first_element_modes(rows:const ModuleInterfaces in I, header:InterfaceRow) 
 # publication has already matched the ordered parameters of the defining
 # family, either [K,V] or [String,V]. Compare the key and result against
 # those actual terms, regardless of the names of the two owner roles.
-func lookup_term(rows:const ModuleInterfaces in I, declared:UInt64, actual:UInt64) -> bool where {const owner I} {
+func map_term(rows:const ModuleInterfaces in I, declared:UInt64, actual:UInt64) -> bool where {const owner I} {
     return case rows[declared:InterfaceRow].payload of {
         RecipeTypeParameter { val binder <-, val mode <-, } -> mode == 0:UInt8 &&
             case rows[actual:InterfaceRow].payload of {
@@ -4146,8 +4146,8 @@ func lookup_term(rows:const ModuleInterfaces in I, declared:UInt64, actual:UInt6
     }
 }
 
-func lookup_signature(rows:const ModuleInterfaces in I, header:InterfaceRow, arity:UInt64,
-    readonly:bool in R, reversed:bool in R) -> bool where {const owner I, owner R} {
+func map_access_signature(rows:const ModuleInterfaces in I, header:InterfaceRow, arity:UInt64,
+    readonly:bool in R, reversed:bool in R, slot:bool in R) -> bool where {const owner I, owner R} {
     if (arity != 1:UInt64 && arity != 2:UInt64) return false;
     val first <- header:UInt64 + 1:UInt64;
     val past <- first + rows[header].entry_count;
@@ -4164,7 +4164,8 @@ func lookup_signature(rows:const ModuleInterfaces in I, header:InterfaceRow, ari
                 if (modes != 0:UInt8 || default_terms != 0:UInt64 || bits_required || formal_pack) return false
             };
             RecipeResult { val mode <-, val access <- readonly, } -> {
-                if (mode != PointerRecipe || result != no_node()) return false;
+                if ((mode != PointerRecipe && mode != ValueRecipe) || result != no_node()) return false;
+                slot <- mode == PointerRecipe;
                 readonly <- access;
                 result <- receiver;
                 (receiver <- receiver + 1:UInt64):void
@@ -4173,8 +4174,42 @@ func lookup_signature(rows:const ModuleInterfaces in I, header:InterfaceRow, ari
         };
         (receiver <- receiver + 1:UInt64):void
     };
+    if (result == no_node() || receiver >= past) return false;
+    if (!slot) {
+        # A map visitor has just self and a synchronous supplier. Its
+        # first offer is always readonly. The second follows self.
+        val supplier <- receiver + 4:UInt64;
+        val visitor_role <- signature_role(rows, receiver);
+        if (arity != 2:UInt64 || owners != 1:UInt64 || owner_access(rows, first, receiver, visitor_role) != 1:UInt8 ||
+            past - receiver < 9:UInt64 || (past - receiver > 9:UInt64 && !begins_generic_body(rows, supplier + 5:UInt64)) ||
+            signature_role(rows, result) != no_node() ||
+            !(case rows[(result + 1:UInt64):InterfaceRow].payload of {
+                RecipeBuiltin { val kind <-, val mode <-, } -> kind == builtin_void() && mode == 0:UInt8;
+                _ -> false
+            }) ||
+            !(case rows[supplier:InterfaceRow].payload of {
+                RecipeHereFormal { val entries <-, val offers <-, val labelled_yield <-, } ->
+                    entries == 4:UInt64 && offers == 2:UInt64 && !labelled_yield;
+                _ -> false
+            })) return false;
+        case rows[receiver:InterfaceRow].payload of {
+            RecipeFormal { val mode <-, val access <- readonly, val fixed <-, val raw_target <-, }
+                | mode == ReferenceFormal && fixed && !raw_target -> { (readonly <- access):void };
+            _ -> { return false }
+        };
+        val offer <- no_node();
+        for (i in 0:UInt64 .. 2:UInt64) {
+            offer <- supplier + 1:UInt64 + i * 2:UInt64;
+            if (!(case rows[offer:InterfaceRow].payload of {
+                RecipeHereOffer { val mode <-, val access <- readonly, val owner_role <-, } ->
+                    mode == ReferenceFormal && owner_role == visitor_role && access == (i == 0:UInt64 || readonly);
+                _ -> false
+            }) || !map_term(rows, receiver + 2:UInt64 + i, offer + 1:UInt64)) return false
+        };
+        return true
+    };
     # Receiver and two terms followed by one independent explicit key.
-    if (owners != 2:UInt64 || result == no_node() || receiver >= past || past - receiver < 6:UInt64 ||
+    if (owners != 2:UInt64 || past - receiver < 6:UInt64 ||
         (past - receiver > 6:UInt64 && !begins_generic_body(rows, receiver + 6:UInt64))) return false;
     val key <- receiver + 4:UInt64;
     val role <- signature_role(rows, receiver);
@@ -4184,8 +4219,8 @@ func lookup_signature(rows:const ModuleInterfaces in I, header:InterfaceRow, ari
         return false;
     # Compare positions rather than declaration identities between
     # methods. A fixed String argument can only be the key.
-    reversed <- !lookup_term(rows, receiver + 2:UInt64, key + 1:UInt64);
-    if (reversed && (arity != 2:UInt64 || !lookup_term(rows, receiver + 3:UInt64, key + 1:UInt64))) return false;
+    reversed <- !map_term(rows, receiver + 2:UInt64, key + 1:UInt64);
+    if (reversed && (arity != 2:UInt64 || !map_term(rows, receiver + 3:UInt64, key + 1:UInt64))) return false;
     val value <- if (reversed) { receiver + 2:UInt64 } else { receiver + 3:UInt64 };
     return (case rows[receiver:InterfaceRow].payload of {
             RecipeFormal { val mode <-, val access <- readonly, val fixed <-, val raw_target <-, } ->
@@ -4198,29 +4233,31 @@ func lookup_signature(rows:const ModuleInterfaces in I, header:InterfaceRow, ari
             RecipeFormal { val mode <-, val access <- readonly, val fixed <-, val raw_target <-, } ->
                 mode == ReferenceFormal && access && !fixed && !raw_target;
             _ -> false
-        }) && lookup_term(rows, value, result + 1:UInt64)
+        }) && map_term(rows, value, result + 1:UInt64)
 }
 
 # Keep one name link on the product. Disjoint vector modes and map
-# slot access pairs are independent cases of a two-method family.
+# slot or visitor access pairs are independent cases of a two-method family.
 func link_product_modes(rows:ModuleInterfaces in I, head:InterfaceRow, sibling:InterfaceRow) -> bool
     where {owner I} {
-    val lookup <- false;
+    val function_pair <- false;
     val arity <- case rows[sibling].payload of {
         GenericCallable { val parameters <-, val function_form <-, val next_method <-, } | next_method == no_node() -> {
-            lookup <- function_form;
+            function_pair <- function_form;
             parameters
         };
         _ -> 0:UInt64
     };
     if (arity == 0:UInt64) return false;
     ref readonly = make bool { false };
-    if (lookup) {
+    ref slot = make bool { false };
+    if (function_pair) {
         ref other = make bool { false };
         ref reversed = make bool { false };
         ref second = make bool { false };
-        if (!lookup_signature(rows, head, arity, readonly, reversed) ||
-            !lookup_signature(rows, sibling, arity, other, second) ||
+        ref other_slot = make bool { false };
+        if (!map_access_signature(rows, head, arity, readonly, reversed, slot) ||
+            !map_access_signature(rows, sibling, arity, other, second, other_slot) || slot != other_slot ||
             readonly == other || reversed != second) return false
     } else {
         val left <- first_element_modes(rows, head);
@@ -4232,8 +4269,8 @@ func link_product_modes(rows:ModuleInterfaces in I, head:InterfaceRow, sibling:I
             val parameters <-, val constructor_of <-, val function_form <-, val field_initialization <-,
             val method_exit <-, val source_bytes <-, val calls_member <-, val dependency_sites <-,
             val next_method <-, val first_promise <-,
-        } | function_form == lookup && parameters == arity && next_method == no_node() -> {
-            if (lookup) {
+        } | function_form == function_pair && parameters == arity && next_method == no_node() -> {
+            if (slot) {
                 rows[head].native_reception <- interface_pointer_mode();
                 rows[sibling].native_reception <- interface_pointer_mode();
                 rows[head].target_readonly <- if (readonly) { 1:UInt8 } else { 0:UInt8 };
