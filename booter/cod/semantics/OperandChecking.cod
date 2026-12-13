@@ -2080,25 +2080,31 @@ func append_named_member(source:const SourceBytes in S, lines:const SourceLines 
 }
 
 func append_named_requirement(source:const SourceBytes in S, lines:const SourceLines in S,
-    nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
+    nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
     rows:ModuleInterfaces in I, next:UInt64, definition:UInt64,
     module:UInt64, subject:UInt64, used:UInt64, revision:UInt64, report:OperandCheckResult in R) -> bool
-    where {const owner S, const owner N, const owner L, const owner F, owner I, owner R} {
+    where {const owner S, const owner N, const owner B, const owner L, const owner F, owner I, owner R} {
     ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
     if (inspect_callable(nodes, revision, used, definition, callable) != ModuleCallablePromise) return false;
     val header <- find_interface(rows, next, module, subject);
     if (header >= next || (rows[header].interface_kind != abstract_type_binding() &&
         rows[header].interface_kind != generic_abstract_interface())) return false;
     val result <- links[definition].value_kind;
-    val membership <- result == builtin_bool() && rows[header].interface_kind == generic_abstract_interface();
-    if (!membership && result != builtin_void() && result != builtin_u64()) return false;
+    val keyed <- result == builtin_bool() && rows[header].interface_kind == generic_abstract_interface();
+    if (!keyed && result != builtin_void() && result != builtin_u64()) return false;
     val name <- definition_name(nodes, revision, used, definition);
     ref origin = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
     locate_source_position(source, lines, syntax_first(nodes, used, name), origin);
     ref piece = make UInt64 { no_node() };
-    if (!signature_formals(nodes, revision, used, callable.signature, piece)) return false;
+    ref head = make UInt64 { no_node() };
+    ref signature = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    if (!find_signature_clause(nodes, revision, used, callable.signature, SignatureHead, head) ||
+        inspect_signature(nodes, revision, used, head, signature) != SignatureHead ||
+        !first_sequence_entry(nodes, revision, used, signature.parameter_tail, FormalSequence, piece)) return false;
     val arity <- 0:UInt64;
-    if (membership) {
+    if (keyed) {
         # Name resolution proved a loan to the first binder. Publish its
         # identity on the abstract header, independent of operation names.
         if (piece >= used || next + 1:UInt64 >= rows.size || rows[header].entry_count == 0:UInt64 ||
@@ -2143,10 +2149,19 @@ func append_named_requirement(source:const SourceBytes in S, lines:const SourceL
             line <- origin.line; column <- origin.column; writer <- false
         });
     val member <- next:InterfaceRow;
-    rows[member].target_readonly <- if (membership || arity == 0:UInt64) { 1:UInt8 } else { 0:UInt8 };
+    rows[member].target_readonly <- if (signature.readonly) { 1:UInt8 } else { 0:UInt8 };
     rows[member].owner_readonly <- rows[member].target_readonly;
+    if (keyed && !signature.readonly) {
+        ref target = make BindingSites {
+            name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+        };
+        if (!inspect_type_annotation(nodes, revision, used, signature.annotation, target) || target.owner_name >= used) return false;
+        if (owner_constraint_syntax(nodes, names[target.owner_name].declaration) == ReadonlyOwnerConstraint) {
+            (rows[member].owner_readonly <- 1:UInt8):void
+        }
+    };
     rows[member].callable_kind <- if (callable.function_form) { CheckedFunction:InterfaceCallableKind } else { CheckedProcedure:InterfaceCallableKind };
-    rows[member].result_kind <- if (membership) { scalar_bool() } else { if (result == builtin_u64()) { scalar_u64() } else { void_result() } };
+    rows[member].result_kind <- if (keyed) { scalar_bool() } else { if (result == builtin_u64()) { scalar_u64() } else { void_result() } };
     rows[member].failure_identity <- no_node();
     rows[header].named_member_head <- next - header:UInt64;
     return true
@@ -2166,7 +2181,7 @@ export func append_named_members(source:const SourceBytes in S, lines:const Sour
     for (unused in 0:UInt64 .. used) {
         if (method == no_node()) return next;
         if (names[method].kind == named_requirement_binding()) {
-            if (next >= rows.size || !append_named_requirement(source, lines, nodes, links, facts, rows, next, method, module,
+            if (next >= rows.size || !append_named_requirement(source, lines, nodes, names, links, facts, rows, next, method, module,
                 names[method].declaration, used, revision, report)) return no_node();
             (next <- next + 1:UInt64 + rows[next:InterfaceRow].entry_count):void
         };
@@ -27793,7 +27808,7 @@ func stage_selected_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64
     members:const ConcreteMembers in M, actual:const TypeKey in A,
     parent:const GenericBodyRequest in Q, requests:GenericBodyRequests in P, dependencies:GenericRecipeSites in P,
     next:UInt64 in R, used:UInt64 in R, capacity:UInt64 in R, site:UInt64, imported:bool,
-    suppliers:UInt64, supplier_offers:UInt64, receiver_readonly:bool, carries_keys:bool) -> bool
+    suppliers:UInt64, supplier_offers:UInt64, receiver_readonly:bool, carries_keys:bool, requirement:InterfaceRow) -> bool
     where {const owner I, const owner M, const owner A, const owner Q, owner P, owner R} {
     val product <- actual.identity;
     val array <- if (actual.category == ConcreteArrayType) { actual.identity } else { no_node() };
@@ -27854,8 +27869,9 @@ func stage_selected_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64
         signature.body - first >= no_node() - capacity) return false;
     if (!parent.local && !imported && (case rows[site:InterfaceRow].payload of {
             RecipeBodyKeyQuery -> true; _ -> false
-        }) && (signature.formal_count != 2:UInt64 ||
-            !independent_query_loans(rows, first, signature.body, signature.first_formal, signature.second_formal))) return false;
+        }) && (requirement >= count || signature.formal_count != 2:UInt64 ||
+            !independent_query_loans(rows, first, signature.body, signature.first_formal, signature.second_formal,
+                requirement, false))) return false;
     if (bound != no_node() && (bound >= signature.body || signature.body - bound <= 2:UInt64 ||
         generic_bound_row(rows, bound + 2:UInt64, signature.body) != no_node() ||
         check_application_bound(rows, first, signature.body, bound, signature, rows, count, members, anchor) != 0:UInt8))
@@ -27937,26 +27953,38 @@ func carries_table_keys(rows:const ModuleInterfaces in I, parent:const GenericBo
     })
 }
 
-func query_loan_role(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64, formal:UInt64)
+# A caller must grant at least the promised access. A selected
+# implementation can request at most the promised access.
+func query_access(readonly:bool, promised_readonly:bool, caller:bool) -> bool {
+    if (caller) return promised_readonly || !readonly;
+    return !promised_readonly || readonly
+}
+
+func query_loan_role(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64, formal:UInt64,
+    target_const:bool, owner_const:bool, caller:bool)
     -> UInt64 where {const owner I} {
     if (formal >= past) return no_node();
     val role <- case rows[formal:InterfaceRow].payload of {
         RecipeFormal { val owner_role <-, val mode <-, val readonly <-, val raw_target <-, }
-            | readonly && !raw_target && (mode == ValueFormal || mode == ReferenceFormal) -> owner_role;
+            | !raw_target && (mode == ValueFormal || mode == ReferenceFormal) &&
+                query_access(readonly, target_const, caller) -> owner_role;
         _ -> no_node()
     };
     val owner <- generic_owner_row(rows, first, past, role);
     if (owner >= past) return no_node();
     return case rows[owner:InterfaceRow].payload of {
-        RecipeOwner { val readonly <-, } | readonly -> role;
+        RecipeOwner { val readonly <-, } | query_access(readonly, owner_const, caller) -> role;
         _ -> no_node()
     }
 }
 
-func independent_query_loans(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64, receiver:UInt64, key:UInt64)
+func independent_query_loans(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64, receiver:UInt64, key:UInt64,
+    required:InterfaceRow, caller:bool)
     -> bool where {const owner I} {
-    val left <- query_loan_role(rows, first, past, receiver);
-    val right <- query_loan_role(rows, first, past, key);
+    # Both signatures must borrow the key under a separate readonly role.
+    val left <- query_loan_role(rows, first, past, receiver,
+        rows[required].target_readonly != 0:UInt8, rows[required].owner_readonly != 0:UInt8, caller);
+    val right <- query_loan_role(rows, first, past, key, true, true, false);
     return left != no_node() && right != no_node() && left != right
 }
 
@@ -27980,7 +28008,7 @@ func text_key_query(rows:const ModuleInterfaces in I, count:UInt64, head:Interfa
         })) return false;
     val query <- generic_receiver_formal(rows, formal + 2:UInt64, parent.body);
     if (query >= parent.body || query + 1:UInt64 >= parent.body ||
-        !independent_query_loans(rows, parent.first, parent.body, formal, query)) return false;
+        !independent_query_loans(rows, parent.first, parent.body, formal, query, required, true)) return false;
     if (!(case rows[(site + 1:UInt64):InterfaceRow].payload of {
         RecipeBodyOperand { val binding <-, val field <-, } -> field == no_node() && binding == rows[query:InterfaceRow].declaration;
         _ -> false
@@ -28006,9 +28034,9 @@ func text_key_query(rows:const ModuleInterfaces in I, count:UInt64, head:Interfa
 # Admission has already matched the substituted parent of M. The bound
 # determines which operation is available. Its implementation specializes
 # on the product's own arguments, even for a permuted parent application.
-func product_query_method(rows:const ModuleInterfaces in I, count:UInt64, members:const ConcreteMembers in M,
+func product_query_requirement(rows:const ModuleInterfaces in I, count:UInt64,
     parent:const GenericBodyRequest in Q, site:UInt64) -> InterfaceRow
-    where {const owner I, const owner M, const owner Q} {
+    where {const owner I, const owner Q} {
     val absent <- no_node():InterfaceRow;
     val bound <- generic_bound_row(rows, parent.first, parent.body);
     if (bound >= parent.body || parent.body - bound <= 1:UInt64) return absent;
@@ -28034,22 +28062,31 @@ func product_query_method(rows:const ModuleInterfaces in I, count:UInt64, member
         _ -> absent
     };
     val required <- interned_header_member(rows, count, head, first, past, named_requirement_interface());
-    if (required >= count || rows[required].target_readonly != 1:UInt8 || rows[required].owner_readonly != 1:UInt8)
-        return absent;
+    if (required >= count) return absent;
     if (keyed) {
         if (!text_key_query(rows, count, head, required, parent, bound, formal, site)) return absent
-    } else { if (rows[required].entry_count != 0:UInt64 || rows[required].result_kind != scalar_u64()) return absent };
+    } else { if (rows[required].target_readonly != 1:UInt8 || rows[required].owner_readonly != 1:UInt8 ||
+        rows[required].entry_count != 0:UInt64 || rows[required].result_kind != scalar_u64()) return absent };
     val result <- if (keyed) { builtin_bool() } else { builtin_u64() };
     if (!(case rows[required].payload of {
             NamedMember { val receiver_kind <-, val result_builtin <-, } ->
                 receiver_kind == generic_abstract_interface() && result_builtin == result;
             _ -> false
         })) return absent;
+    return required
+}
+
+func product_query_method(rows:const ModuleInterfaces in I, count:UInt64, members:const ConcreteMembers in M,
+    parent:const GenericBodyRequest in Q, required:InterfaceRow) -> InterfaceRow
+    where {const owner I, const owner M, const owner Q} {
+    val absent <- no_node():InterfaceRow;
     const ref product = members.products[members.arguments[parent.argument_first].identity];
-    val method <- interned_named_member(rows, count, product.module, product.declaration, first, past, generic_callable_interface());
+    val method <- interned_named_member(rows, count, product.module, product.declaration,
+        rows[required].name_first, rows[required].name_past, generic_callable_interface());
     if (method >= count) return absent;
     return case rows[method].payload of {
-        GenericCallable { val function_form <-, val next_method <-, } | (!keyed || next_method == no_node()) && (function_form ||
+        GenericCallable { val function_form <-, val next_method <-, }
+            | (rows[required].entry_count == 0:UInt64 || next_method == no_node()) && (function_form ||
             rows[required].callable_kind == (CheckedProcedure:InterfaceCallableKind)) -> method;
         _ -> absent
     }
@@ -28122,17 +28159,17 @@ func stage_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64, importe
     } else { no_node() };
     if (selected < count) {
         return stage_selected_nested_recipe(rows, count, selected, members, actual, parent, requests, dependencies,
-            next, used, capacity, site, false, 0:UInt64, no_node(), false, false)
+            next, used, capacity, site, false, 0:UInt64, no_node(), false, false, no_node():InterfaceRow)
     };
     val carries_keys <- carries_table_keys(rows, parent, receiver, site + 1:UInt64 + count_supplied, field, actual);
     val header <- find_interface(rows, count, module, family);
     if (header != (no_node()):InterfaceRow)
         return stage_selected_nested_recipe(rows, count, header, members, actual, parent, requests, dependencies,
-            next, used, capacity, site, false, count_supplied, offers, readonly, carries_keys);
+            next, used, capacity, site, false, count_supplied, offers, readonly, carries_keys, no_node():InterfaceRow);
     val external <- find_interface(imported, imported_count, module, family);
     return external != (no_node()):InterfaceRow &&
         stage_selected_nested_recipe(imported, imported_count, external, members, actual, parent, requests, dependencies,
-            next, used, capacity, site, true, count_supplied, offers, readonly, carries_keys)
+            next, used, capacity, site, true, count_supplied, offers, readonly, carries_keys, no_node():InterfaceRow)
 }
 
 # The sole plain record binder has already been inferred. Keep its
@@ -28396,14 +28433,16 @@ proc collect_dependency_sites(rows:const ModuleInterfaces in I, published:UInt64
             } else { recipe_dependency_count(rows, requests[call].first - 1:UInt64) };
             if (count == 0:UInt64 && product_query(rows, requests[call], members)) {
                 site <- requests[call].body + 1:UInt64;
-                method <- product_query_method(rows, published, members, requests[call], site);
+                required <- product_query_requirement(rows, published, requests[call], site);
+                if (required >= published) return no_node();
+                method <- product_query_method(rows, published, members, requests[call], required);
                 if (method >= published || staged_used == no_node() || next == no_node()) return no_node();
                 if (rows[method].symbol_needs_count != 0:UInt64) { (member_needs <- true):void };
                 reserve_recipe_storage(requests, managed, staged_used, staged_used + 1:UInt64, next, next + 1:UInt64);
                 if (!stage_selected_nested_recipe(rows, published, method, members,
                     members.arguments[requests[call].argument_first], requests[call], requests, managed, next,
-                    staged_used, capacity, site, false, 0:UInt64, no_node(), true,
-                    case rows[site:InterfaceRow].payload of { RecipeBodyKeyQuery -> true; _ -> false })) return no_node()
+                    staged_used, capacity, site, false, 0:UInt64, no_node(), rows[required].target_readonly != 0:UInt8,
+                    case rows[site:InterfaceRow].payload of { RecipeBodyKeyQuery -> true; _ -> false }, required)) return no_node()
             } else { if (count != 0:UInt64) {
                 if (count >= no_node() - staged_used || count >= no_node() - next) return no_node();
                 reserve_recipe_storage(requests, managed, staged_used, staged_used + count, next, next + count);

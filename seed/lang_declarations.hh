@@ -819,7 +819,8 @@ class ModuleBinder {
               return owner.name == input.owner && owner.read_only;
             });
       };
-      const bool writable = product && !self.read_only && argument_mode(self) == ArgumentMode::borrowed_ref;
+      const bool writable = !self.read_only && argument_mode(self) == ArgumentMode::borrowed_ref &&
+                            (product || (takes_item && method.result.type == Type::boolean));
       if (method.parameters.size() > item_index + 1 || !self.fixed_binding || (!writable && !readonly_loan(self)) ||
           source.owner_parameters.size() != (takes_item ? 2u : 1u) || !method.type_bounds.empty() ||
           receiver.parameters.size() != method.type_parameters.size() + fixed ||
