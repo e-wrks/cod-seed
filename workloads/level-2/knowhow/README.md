@@ -368,3 +368,28 @@ done
 ```
 
 Each compiler width runs the self-append twice, once per region width. Each trial reports `moved buffer`, one `released buffer` and 1. For refusal expect `refused growth`, one `released buffer` and 41. The catch and finally write `cf` to the restored outer writer. The inner builder retains its original ten bytes.
+
+### Caller-owned String results
+
+[Copy](rendering/Copy.cod) isolates the nongeneric storage and writer operations used by the collectors. [CheckCopy](rendering/CheckCopy.cod) should print 41. Its first two results share the outer lexical lifetime. The third copy uses the inner full scope. The explicit `emit(inner)` sends the copy to the restored outer writer, giving hex `61 61 00 62 62` including the embedded zero.
+
+[CopyFailure](rendering/CopyFailure.cod) uses a [Linux link observer](rendering/observe_copy.c) to refuse the write or freeze of the second copy. Run from the checkout root with a scratch directory in `stage`.
+
+```sh
+export PCL_WORKLOAD_CLANG="$PWD/.deps/llvm/bin/clang"
+export COPY_OBJECT="$stage/observe_copy.o"
+"$PCL_WORKLOAD_CLANG" -c workloads/level-2/knowhow/rendering/observe_copy.c -o "$COPY_OBJECT"
+cat >"$stage/link-copy" <<'SH'
+#!/bin/sh
+exec "$PCL_WORKLOAD_CLANG" -Wl,--wrap=free,--wrap=cod_lang_builder_append_text \
+    -Wl,--wrap=cod_lang_lexical_builder_create,--wrap=cod_lang_lexical_builder_finish "$@" "$COPY_OBJECT"
+SH
+chmod +x "$stage/link-copy"
+for width in 32 64; do
+    client=workloads/level-2/knowhow/rendering/CopyFailure.cod
+    CC="$stage/link-copy" build/checked/bin/cod-booter --ptr-bits "$width" --run "$client"
+    CC="$stage/link-copy" REFUSE_WRITE=1 build/checked/bin/cod-booter --ptr-bits "$width" --run "$client"
+done
+```
+
+Expect `refused freeze` or `refused write`, one `released scratch` and 41. The second result stays unpublished. The catch and finally write `cf` to the outer writer and the first result remains readable.
