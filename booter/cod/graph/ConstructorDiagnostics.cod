@@ -15,7 +15,7 @@ using "./../semantics/NameResolution.cod" { NameBindings, abstract_type_binding,
     builtin_u8, builtin_u32, builtin_u64, builtin_i32, builtin_i64, builtin_f32, builtin_f64,
     builtin_bool, builtin_string, builtin_c_string, builtin_void,
 };
-using "./../semantics/OperandChecking.cod" ConstructorAlternatives;
+using "./../semantics/OperandChecking.cod" { ConstructorAlternatives, OperandCheckResult };
 
 data ApplicationText {
     first:UInt64, past:UInt64, term:UInt64, offset:UInt64, arguments:UInt64, arity:UInt64,
@@ -251,25 +251,41 @@ export proc report_constructor_alternatives(source:const SourceBytes in S, lines
     return true
 }
 
-# Both the recipe spelling and the abstract declaration name were interned
-# from their own sources before entering this consuming module.
+# A local constructor spells the bound in the current source. An imported
+# recipe carries its spelling in the graph. Both refer to the original head.
 export proc report_required_contract(source:const SourceBytes in S, lines:const SourceLines in S,
     nodes:const ExprNodes in N, used:UInt64, at:UInt64, handle diagnostic:DiagnosticDestination in D,
     finding:UInt64, visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64,
     keys:const SourceBytes in G, key_used:UInt64, key_first:UInt64, key_past:UInt64, spellings:const SourceBytes in G,
-    rows:const ModuleInterfaces in G, count:UInt64, requirement:InterfaceRow)
-    -> bool where {const owner S, const owner N, owner D, const owner G} {
-    if (requirement:UInt64 >= count) return false;
-    val first <- rows[requirement].name_first;
-    val past <- rows[requirement].name_past;
-    if (first >= past || past > spellings.size) return false;
+    rows:const ModuleInterfaces in G, count:UInt64,
+    local:const ModuleInterfaces in L, local_count:UInt64, report:const OperandCheckResult in R)
+    -> bool where {const owner S, const owner N, owner D, const owner G, const owner L, const owner R} {
+    if (report.local_contract) {
+        return report_contract_origin(source, lines, nodes, used, at, diagnostic, finding, visits, visit_count,
+            keys, key_used, key_first, key_past, spellings, rows, count, report.required_contract, local, local_count, source)
+    };
+    return report_contract_origin(source, lines, nodes, used, at, diagnostic, finding, visits, visit_count,
+        keys, key_used, key_first, key_past, spellings, rows, count, report.required_contract, rows, count, spellings)
+}
+
+proc report_contract_origin(source:const SourceBytes in S, lines:const SourceLines in S,
+    nodes:const ExprNodes in N, used:UInt64, at:UInt64, handle diagnostic:DiagnosticDestination in D,
+    finding:UInt64, visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64,
+    keys:const SourceBytes in G, key_used:UInt64, key_first:UInt64, key_past:UInt64, spellings:const SourceBytes in G,
+    rows:const ModuleInterfaces in G, count:UInt64, requirement:InterfaceRow,
+    recipe:const ModuleInterfaces in I, limit:UInt64, written:const SourceBytes in W)
+    -> bool where {const owner S, const owner N, owner D, const owner G, const owner I, const owner W} {
+    if (requirement:UInt64 >= limit) return false;
+    val first <- recipe[requirement].name_first;
+    val past <- recipe[requirement].name_past;
+    if (first >= past || past > written.size) return false;
     ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
     locate_source_position(source, lines, syntax_first(nodes, used, at), position);
-    val subject <- case rows[requirement].payload of {
+    val subject <- case recipe[requirement].payload of {
         QualifiedMember { val target <- subject, } -> target;
         _ -> no_node()
     };
-    val member <- case rows[requirement].payload of {
+    val member <- case recipe[requirement].payload of {
         QualifiedMember -> true;
         NamedMember -> true;
         RecipeUpperBound -> false;
@@ -278,13 +294,13 @@ export proc report_required_contract(source:const SourceBytes in S, lines:const 
     val header <- no_node():InterfaceRow;
     ref path = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 };
     if (subject != no_node()) {
-        header <- find_interface(rows, count, rows[requirement].defining_module, subject);
+        header <- find_interface(rows, count, recipe[requirement].defining_module, subject);
         if (header >= count || rows[header].interface_kind != abstract_type_binding() ||
             !published_module_key(visits, visit_count, key_used, rows[header].defining_module, path)) return false
     };
     if (!member) {
-        if (requirement:UInt64 + 1:UInt64 >= count) return false;
-        header <- case rows[requirement + 1:UInt64].payload of {
+        if (requirement:UInt64 + 1:UInt64 >= limit) return false;
+        header <- case recipe[requirement + 1:UInt64].payload of {
             RecipeApplication { val defining_module <-, val declaration <-, } ->
                 find_interface(rows, count, defining_module, declaration);
             RecipeNominal { val defining_module <-, val declaration <-, } ->
@@ -295,30 +311,30 @@ export proc report_required_contract(source:const SourceBytes in S, lines:const 
             rows[header].defining_module, path)) return false
     };
     ref measure = make SourceBytes(0:UInt64, 0:UInt8);
-    val size <- format_required_contract(measure, member, spellings, first, past, keys, path, rows, header);
+    val size <- format_required_contract(measure, member, written, first, past, spellings, keys, path, rows, header);
     if (size == no_node()) return false;
     ref message = make SourceBytes(size, 0:UInt8);
-    val end <- format_required_contract(message, member, spellings, first, past, keys, path, rows, header);
+    val end <- format_required_contract(message, member, written, first, past, spellings, keys, path, rows, header);
     return end == message.size && report_text_note(diagnostic, finding, keys, key_first, key_past,
         message, position.line, position.column)
 }
 
-func format_required_contract(message:SourceBytes in O, member:bool, spellings:const SourceBytes in G,
-    first:UInt64, past:UInt64, keys:const SourceBytes in G, path:const CanonicalKeyRange in K,
-    rows:const ModuleInterfaces in G, header:InterfaceRow) -> UInt64 where {owner O, const owner G, const owner K} {
+func format_required_contract(message:SourceBytes in O, member:bool, written:const SourceBytes in W,
+    first:UInt64, past:UInt64, spellings:const SourceBytes in G, keys:const SourceBytes in G, path:const CanonicalKeyRange in K,
+    rows:const ModuleInterfaces in G, header:InterfaceRow) -> UInt64 where {owner O, const owner G, const owner K, const owner W} {
     if (member && header != no_node():InterfaceRow) {
         val name <- write_text(message, 0:UInt64, "required method ");
         name <- copy_part(message, name, keys, path.first, path.past);
         name <- write_text(message, name, "::");
         name <- copy_part(message, name, spellings, rows[header].name_first, rows[header].name_past);
         name <- write_text(message, name, "::");
-        name <- copy_part(message, name, spellings, first, past);
+        name <- copy_part(message, name, written, first, past);
         return write_text(message, name, "()")
     };
     val end <- if (member) { write_text(message, 0:UInt64, "required method .") } else {
         write_text(message, 0:UInt64, "required type ")
     };
-    end <- copy_part(message, end, spellings, first, past);
+    end <- copy_part(message, end, written, first, past);
     if (member) {
         (end <- write_text(message, end, "()")):void
     } else {

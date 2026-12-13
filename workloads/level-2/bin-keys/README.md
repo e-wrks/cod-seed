@@ -19,6 +19,7 @@ Check each driver with `--check-declarations` and `--run`, at both
 | [HashScan](HashScan.cod) | 41 twice | The renamed brand’s own hash and the imported constrained helper agree. A1 and a1 give 12888 while String gives 8696 for A1. Direct and re-exported equality select the same method. Folding continues past an embedded zero and leaves Ä and ä distinct. |
 | [CatchEq](CatchEq.cod) | 41 twice | Even two loans of the same key enter [the chosen comparison](FaultEq.cod). Its failing byte read reaches the catch and leaves the previous Boolean intact. |
 | [Stored](Stored.cod) | 41, 41, 43, 43 twice | [Label](Label.cod) stores a code after a regional link. Both a writable loan and a direct update replace the field with `b` while a saved loan retains `A1`. An out-of-bounds read during replacement leaves the original field in place. |
+| [CheckAdmission](CheckAdmission.cod) | 41 | The constructor constrains only its second type. Admitted declares Hashable and has no key operations. |
 | [EntryKeys](EntryKeys.cod) | 41 twice | Two generic entries use different brands over separately allocated strings with the same three bytes. Each fixed field and the earlier saved loan still select the original target after growth. |
 | [ActiveCode](ActiveCode.cod) | 41 twice | Missing skips the payload. A failed guard on Located leads to a second arm that receives the key and the preceding count. The key still selects the original three bytes after growth. |
 | [CStringCheck](CStringCheck.cod) | 41, 5 | The returned spelling’s embedded zero triggers the ordinary CString assertion failure. The other spelling occupies five bytes. |
@@ -62,6 +63,11 @@ from `cod/operators` and contributes the scanner’s equality function.
 because selecting the type and the original vocabulary leaves the scanner’s
 implementation out of scope.
 
-Construction of
-a collection with the brand’s own hash, equality and retained key is a
+[Admission](Admission.cod) uses the [nominal capability rule](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/Storage.md#named-library-capabilities).
+The constructor never reads a key. Reject [WrongKey](WrongKey.cod) at
+`make Stub[Admitted,Bare]()` because the second type lacks the declared
+relation. The note names both `KeyCap` and the original
+`containers/interfaces/__modu__.cod::Hashable`.
+
+Construction of a collection with the brand’s own hash, equality and retained key is a
 separate [collection requirement](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#selecting-key-operations).
