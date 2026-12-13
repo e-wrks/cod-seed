@@ -112,7 +112,7 @@ using "./../graph/ModuleExportStorage.cod" {
     interned_named_member, interned_header_member, generic_abstract_interface, generic_callable_interface, generic_recipe_arity, closed_member_term_interface, GenericMethodExit, GenericMethodExit { UnprovedMethodBody, EmptyMethodBody, NullMethodResult, FieldOperationsBody },
     RecipeResultMode { ValueRecipe, ReferenceRecipe, PointerRecipe },
     begins_generic_body, shallow_array_spare_interface,
-    InterfacePayload { NoInterfacePayload, BuiltinEquality, RecipeBodyCollector, RecipeBodyMember, RecipeBodyKeyQuery, RecipeBodyKeyUpdate, AppliedConformance, GenericAbstract, RecordConformance, GenericCallable, GenericReexportView, GenericReexportMember, GenericProduct, GenericArray, RecipeApplication, RecipeParameter, RecipeUpperBound, RecipeKnowhow, RecipeTypeParameter, RecipeBuiltin, RecipeNominal,
+    InterfacePayload { NoInterfacePayload, BuiltinEquality, RecipeBodyCollector, RecipeBodyMember, RecipeBodyKeyQuery, RecipeBodyKeyUpdate, RecipeBodyVisit, AppliedConformance, GenericAbstract, RecordConformance, GenericCallable, GenericReexportView, GenericReexportMember, GenericProduct, GenericArray, RecipeApplication, RecipeParameter, RecipeUpperBound, RecipeKnowhow, RecipeTypeParameter, RecipeBuiltin, RecipeNominal,
         RecipeOwner, RecipeFormal, RecipeFormalPack, RecipeHereFormal, RecipeHereOffer, RecipeResult, RecipeArgumentInitializer, RecipeNullInitializer, RecipeWordInitializer,
         RecipeReturnNull, RecipeBodyLoanCall, RecipeBodyKeyEquality, RecipeBodyFamilyCall, RecipeBodyNestedCall, RecipeBodyHereForward, RecipeBodyOperand, RecipeBodyRefArm, RecipeBodyRetain, ShallowArraySpare,
         RecipeBodyManagedArray, RecipeBodyManagedProduct, RecipeManagedClaim, RecipeBodyMake, RecipeBodyOfferField, RecipeBodyRawTarget, RecipeBodyLayoutMeasure, RecipeBodyCountedLayoutMeasure, RecipeBodyStore, RecipeBodyReturn, RecipeBodyCase, RecipeBodyCompare, RecipeBodyFitCase, RecipeBodyExtentReturn, RecipeBodyEnd },
@@ -27051,7 +27051,18 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     val argument_first <- chosen_arguments;
     val arity <- signature.count;
     ref pending_join = make UInt64 { no_node() };
-    if (bound != no_node() && signature.here_count != 0:UInt64) {
+    # Only an exact forwarding visit takes the ordinary whole-product
+    # bound path. A generator has separate element and supplier checks.
+    val visit <- has_receiver && !local && signature.here_count == 1:UInt64 && signature.formal_count == 1:UInt64 &&
+        signature.body < past && past - signature.body >= 2:UInt64 &&
+        (case interfaces[signature.body:InterfaceRow].payload of {
+            RecipeBodyVisit { val receiver <-, } -> receiver == interfaces[signature.first_formal:InterfaceRow].declaration;
+            _ -> false
+        }) && (case interfaces[(signature.body + 1:UInt64):InterfaceRow].payload of {
+            RecipeBodyHereForward { val formal <-, } -> formal == interfaces[signature.here_formal:InterfaceRow].declaration;
+            _ -> false
+        });
+    if (bound != no_node() && signature.here_count != 0:UInt64 && !visit) {
         if (has_receiver || local || scalar_family) return unsupported_generic_type();
         val bounds <- check_generator_bounds(interfaces, first, past, signature, contracts, contract_count,
             members, argument_first, work);
@@ -27650,6 +27661,7 @@ func product_member_site(rows:const ModuleInterfaces in I, request:const Generic
         request.body >= request.past || request.past - request.body < 2:UInt64) return no_node();
     return case rows[request.body:InterfaceRow].payload of {
         RecipeBodyKeyUpdate -> request.body;
+        RecipeBodyVisit -> request.body;
         RecipeBodyReturn -> case rows[(request.body + 1:UInt64):InterfaceRow].payload of {
             RecipeBodyMember -> request.body + 1:UInt64;
             RecipeBodyKeyQuery -> request.body + 1:UInt64;
@@ -27890,6 +27902,41 @@ func satisfies_slot_result(rows:const ModuleInterfaces in I, members:const Concr
         value.mode == 0:UInt8
 }
 
+# The actual visitor must lend the required slots in its own receiver
+# role. A compatible relay alone cannot establish that contract.
+func satisfies_visitor(rows:const ModuleInterfaces in I, members:const ConcreteMembers in M,
+    child:const GenericCallSignature in S, first:UInt64, arguments:UInt64, required:InterfaceRow)
+    -> bool where {const owner I, const owner M, const owner S} {
+    val offers <- rows[required].entry_count;
+    val supplier <- child.here_formal;
+    val readonly <- rows[required].target_readonly != 0:UInt8;
+    val role <- query_loan_role(rows, first, child.body, child.first_formal, readonly, true, false);
+    if (role == no_node() || child.formal_count != 1:UInt64 || child.here_count != 1:UInt64 ||
+        supplier >= child.body || child.body - supplier <= offers * 2:UInt64 ||
+        !(case rows[supplier:InterfaceRow].payload of {
+            RecipeHereFormal { val entries <-, val count <- offers, val labelled_yield <-, } ->
+                count == offers && entries == offers * 2:UInt64 && !labelled_yield;
+            _ -> false
+        })) return false;
+    val row <- supplier + 1:UInt64;
+    ref value = make TypeKey {
+        category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
+    };
+    for (position in 0:UInt64 .. offers) {
+        if (!(case rows[row:InterfaceRow].payload of {
+            RecipeHereOffer { val mode <-, val owner_role <-, val access <- readonly, } ->
+                mode == ReferenceFormal && owner_role == role &&
+                access == (rows[(required:UInt64 + position + 1:UInt64):InterfaceRow].target_readonly != 0:UInt8);
+            _ -> false
+        }) || !scalar_generic_term(rows, first, child.body, row + 1:UInt64, members.arguments,
+            arguments, child.count, value) || value.mode != 0:UInt8 ||
+            !(if (position == 0:UInt64) { value.category == NonBitsNominal && value.type_kind == builtin_string() }
+              else { value.category == ScalarType && value.type_kind == builtin_u64() })) return false;
+        row <- row + 2:UInt64
+    };
+    return true
+}
+
 func stage_selected_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64, header:InterfaceRow,
     members:const ConcreteMembers in M, actual:const TypeKey in A,
     parent:const GenericBodyRequest in Q, requests:GenericBodyRequests in P, dependencies:GenericRecipeSites in P,
@@ -27965,6 +28012,8 @@ func stage_selected_nested_recipe(rows:const ModuleInterfaces in I, count:UInt64
         }) && (requirement >= count || signature.formal_count != rows[requirement].entry_count + 1:UInt64 ||
             !independent_query_loans(rows, first, signature.body, signature.first_formal, signature.second_formal,
                 requirement, false))) return false;
+    if (requirement < count && rows[requirement].has_here != 0:UInt8 &&
+        !satisfies_visitor(rows, members, signature, first, argument_first, requirement)) return false;
     if (slot && (!satisfies_slot_result(rows, members, signature, first, argument_first, receiver_readonly) ||
         (!signature.function_form && rows[requirement].callable_kind != (CheckedProcedure:InterfaceCallableKind)))) return false;
     if (bound != no_node() && (bound >= signature.body || signature.body - bound <= 2:UInt64 ||
@@ -28165,16 +28214,51 @@ func text_key_query(rows:const ModuleInterfaces in I, count:UInt64, head:Interfa
 # Admission has already matched the substituted parent of M. The bound
 # determines which operation is available. Its implementation specializes
 # on the product's own arguments, even for a permuted parent application.
+func visit_requirement(rows:const ModuleInterfaces in I, count:UInt64, head:InterfaceRow, required:InterfaceRow,
+    parent:const GenericBodyRequest in Q, bound:UInt64, formal:UInt64, site:UInt64) -> bool
+    where {const owner I, const owner Q} {
+    val offers <- rows[required].entry_count;
+    if (rows[required].has_here == 0:UInt8 || rows[required].result_kind != void_result() ||
+        rows[required].owner_readonly == 0:UInt8 || offers == 0:UInt64 || offers > 2:UInt64 ||
+        offers >= count - required:UInt64 || offers > rows[head].entry_count ||
+        offers >= parent.body - bound - 1:UInt64 || site + 1:UInt64 >= parent.past ||
+        query_loan_role(rows, parent.first, parent.body, formal, rows[required].target_readonly != 0:UInt8, true, true) == no_node() ||
+        !(case rows[(bound + 1:UInt64):InterfaceRow].payload of {
+            RecipeApplication { val arguments <-, } -> arguments == offers;
+            _ -> false
+        }) || !(case rows[(site + 1:UInt64):InterfaceRow].payload of {
+            RecipeBodyHereForward { val actual <- offers, } -> actual == offers;
+            _ -> false
+        })) return false;
+    val loan <- required:UInt64 + 1:UInt64;
+    for (position in 0:UInt64 .. offers) {
+        if (rows[loan:InterfaceRow].native_reception != borrowed_ref() || rows[loan:InterfaceRow].owner_role != 0:UInt64 ||
+            !(case rows[loan:InterfaceRow].payload of {
+                RecipeTypeParameter { val binder <-, val mode <-, } ->
+                    binder == rows[(head:UInt64 + position + 1:UInt64):InterfaceRow].declaration && mode == 0:UInt8;
+                _ -> false
+            }) || !(case rows[(bound + 2:UInt64 + position):InterfaceRow].payload of {
+                RecipeBuiltin { val kind <-, val mode <-, } ->
+                    mode == 0:UInt8 && kind == (if (position == 0:UInt64) { builtin_string() } else { builtin_u64() });
+                _ -> false
+            })) return false;
+        loan <- loan + 1:UInt64
+    };
+    return true
+}
+
 func product_query_requirement(rows:const ModuleInterfaces in I, count:UInt64,
     parent:const GenericBodyRequest in Q, site:UInt64) -> InterfaceRow
     where {const owner I, const owner Q} {
     val absent <- no_node():InterfaceRow;
     val bound <- generic_bound_row(rows, parent.first, parent.body);
     if (bound >= parent.body || parent.body - bound <= 1:UInt64) return absent;
+    val visitor <- false;
     val keyed <- false;
     val receiver <- case rows[site:InterfaceRow].payload of {
         RecipeBodyKeyQuery { val receiver <-, } -> { keyed <- true; receiver };
         RecipeBodyKeyUpdate { val receiver <-, } -> { keyed <- true; receiver };
+        RecipeBodyVisit { val receiver <-, } -> { visitor <- true; receiver };
         RecipeBodyMember { val receiver <-, val binding <-, val fixed_text <-, } |
             binding == no_node() && !fixed_text -> receiver;
         _ -> no_node()
@@ -28197,16 +28281,18 @@ func product_query_requirement(rows:const ModuleInterfaces in I, count:UInt64,
         RecipeFormal { val readonly <-, } -> readonly;
         _ -> false
     };
-    val required <- interned_header_member(rows, count, head, first, past, named_requirement_interface(), keyed, readonly);
-    if (required >= count) return absent;
-    if (keyed) {
+    val required <- interned_header_member(rows, count, head, first, past, named_requirement_interface(), keyed || visitor, readonly);
+    if (required >= count || (rows[required].has_here != 0:UInt8) != visitor) return absent;
+    if (visitor) {
+        if (!visit_requirement(rows, count, head, required, parent, bound, formal, site)) return absent
+    } else { if (keyed) {
         if (!text_key_query(rows, count, head, required, parent, bound, formal, site)) return absent
     } else { if (rows[required].target_readonly != 1:UInt8 || rows[required].owner_readonly != 1:UInt8 ||
-        rows[required].entry_count != 0:UInt64 || rows[required].result_kind != scalar_u64()) return absent };
-    val result <- if (keyed) {
+        rows[required].entry_count != 0:UInt64 || rows[required].result_kind != scalar_u64()) return absent } };
+    val result <- if (visitor) { builtin_void() } else { if (keyed) {
         if (rows[required].entry_count == 2:UInt64) { builtin_void() }
         else { if (rows[required].native_reception == nullable_ptr()) { 0:UInt8 } else { builtin_bool() } }
-    } else { builtin_u64() };
+    } else { builtin_u64() } };
     if (!(case rows[required].payload of {
             NamedMember { val receiver_kind <-, val result_builtin <-, } ->
                 receiver_kind == generic_abstract_interface() && result_builtin == result;
@@ -28225,7 +28311,7 @@ func product_query_method(rows:const ModuleInterfaces in I, count:UInt64, member
     if (method >= count) return absent;
     return case rows[method].payload of {
         GenericCallable { val function_form <-, val next_method <-, }
-            | (rows[required].entry_count == 0:UInt64 || next_method == no_node() ||
+            | (rows[required].entry_count == 0:UInt64 || next_method == no_node() || rows[required].has_here != 0:UInt8 ||
                 (rows[required].native_reception == nullable_ptr() && rows[method].native_reception == nullable_ptr())) && (function_form ||
             rows[required].callable_kind == (CheckedProcedure:InterfaceCallableKind)) -> method;
         _ -> absent
@@ -28580,7 +28666,10 @@ proc collect_dependency_sites(rows:const ModuleInterfaces in I, published:UInt64
                 reserve_recipe_storage(requests, managed, staged_used, staged_used + 1:UInt64, next, next + 1:UInt64);
                 if (!stage_selected_nested_recipe(rows, published, method, members,
                     members.arguments[requests[call].argument_first], requests[call], requests, managed, next,
-                    staged_used, capacity, site, false, 0:UInt64, no_node(), rows[required].target_readonly != 0:UInt8,
+                    staged_used, capacity, site, false,
+                    if (rows[required].has_here != 0:UInt8) { 1:UInt64 } else { 0:UInt64 },
+                    if (rows[required].has_here != 0:UInt8) { rows[required].entry_count } else { no_node() },
+                    rows[required].target_readonly != 0:UInt8,
                     case rows[site:InterfaceRow].payload of { RecipeBodyKeyQuery -> true; RecipeBodyKeyUpdate -> true; _ -> false }, required)) return no_node();
                 method <- (requests[staged_used - 1:UInt64].first - 1:UInt64):InterfaceRow;
                 if (rows[method].symbol_needs_count != 0:UInt64) { (member_needs <- true):void }
@@ -28687,6 +28776,7 @@ func bind_dependent_needs(rows:const ModuleInterfaces in I, published:UInt64, me
                     RecipeBodyMember -> true;
                     RecipeBodyKeyQuery -> true;
                     RecipeBodyKeyUpdate -> true;
+                    RecipeBodyVisit -> true;
                     _ -> false
                 })) {
                     method <- (requests[child].first - 1:UInt64):InterfaceRow;
