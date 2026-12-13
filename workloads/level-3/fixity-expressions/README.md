@@ -176,6 +176,14 @@ Run `CheckRegionalText.cod` the same way. It prints `1` for each of two region w
 
 ## Tooling recovery
 
+For a bad declaration or statement, both grammars use
+`pcl.with_line_recovery`. This plays the role of Megaparsec's
+`withRecovery recover` around the declaration. The parser resumes
+after the line containing the current cursor and reports the original
+error. [CheckLinePast](CheckLinePast.cod) checks the difference between
+a missing index row, which leaves the failure in place, and an indexed
+EOF, which allows registration without advancing.
+
 Both [strict declarations](CostFile.cod) and [tooling statements](Tooling.cod) use `pcl.continue_with` after a successful prefix. The keyword or declaration head commits the expression. For an initializer the next step includes recovery and the line boundary. The boundary can complete a pending operator diagnostic or accept a zero-width insertion at EOF. Only a successful combined result publishes a root.
 
 The tooling entry shares the cost declaration prefix and expression grammar with the strict entry. At LF or EOF immediately after the prefix and trivia, `pcl.with_recovery` passes the original missing-term diagnostic into the initializer handler. The handler registers the error, puts a `Missing` initializer in the result owner and returns an empty success. The enclosing declaration consumes the terminator. A started expression that fails keeps its diagnostic and is skipped through the ordinary line recovery. [CoD tooling grammar](Tooling.cod) · [Megaparsec recovery handler](Reference.hs#L207) · [Strict grammar](CostFile.cod)
