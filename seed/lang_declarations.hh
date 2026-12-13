@@ -802,7 +802,9 @@ class ModuleBinder {
     const bool abstract = receiver.kind == Type::abstract_application;
     if (product || abstract) {
       const auto &self = source.parameters.front();
-      const bool takes_item = method.parameters.size() == 2;
+      const bool procedure = product && source.kind == Form::Kind::procedure;
+      const size_t item_index = procedure ? 2 : 1;
+      const bool takes_item = method.parameters.size() > item_index;
       const auto readonly_loan = [&](const Parameter &input) {
         return input.read_only && argument_mode(input) == ArgumentMode::borrowed_ref &&
             std::ranges::any_of(source.owner_parameters, [&](const auto &owner) {
@@ -810,21 +812,26 @@ class ModuleBinder {
             });
       };
       const bool writable = product && !self.read_only && argument_mode(self) == ArgumentMode::borrowed_ref;
-      if (method.parameters.size() > 2 || !self.fixed_binding || (!writable && !readonly_loan(self)) ||
-          source.owner_parameters.size() != method.parameters.size() || !method.type_bounds.empty() ||
+      if (method.parameters.size() > item_index + 1 || !self.fixed_binding || (!writable && !readonly_loan(self)) ||
+          source.owner_parameters.size() != (takes_item ? 2u : 1u) || !method.type_bounds.empty() ||
           receiver.parameters.size() != method.type_parameters.size())
         implementation_gap(source.at, "generic method needs a fixed receiver loan and independent owner roles");
       for (size_t i = 0; i < receiver.parameters.size(); ++i)
         if (binder(method, receiver.parameters[i]) != i)
           implementation_gap(self.at, "receiver needs the type parameters in declaration order");
+      if (procedure && (!writable || method.parameters.size() < 2 || method.parameters[1] != Type::uint64 ||
+                        argument_mode(source.parameters[1]) != ArgumentMode::value || source.parameters[1].variadic ||
+                        source.parameters[1].default_initializer || method.result.type != Type::void_type ||
+                        method.result.borrowed()))
+        implementation_gap(source.at, "product procedure needs a writable receiver, a count and a void result");
       if (takes_item) {
-        const auto &item = source.parameters[1];
+        const auto &item = source.parameters[item_index];
         if (!readonly_loan(item) || item.owner == self.owner || item.variadic || item.default_initializer ||
-            receiver.parameters.empty() || method.parameters[1] != receiver.parameters.front() ||
+            receiver.parameters.empty() || method.parameters[item_index] != receiver.parameters.front() ||
             method.result.type != (writable ? Type::void_type : Type::boolean) || method.result.borrowed())
           implementation_gap(item.at, "generic method needs a readonly element and a supported independent result");
-      } else if (writable && (!method.result.nullable() || method.result.owner != self.owner ||
-                             receiver.parameters.empty() || method.result.type != receiver.parameters.front())) {
+      } else if (writable && !procedure && (!method.result.nullable() || method.result.owner != self.owner ||
+                                            receiver.parameters.empty() || method.result.type != receiver.parameters.front())) {
         implementation_gap(source.at, "niladic writable method needs an element pointer in the receiver owner");
       }
       if (abstract) {
@@ -835,8 +842,8 @@ class ModuleBinder {
           implementation_gap(source.at, "generic receiver outside a local query requirement");
         return;
       }
-      if (program_.product_templates.at(receiver.identity).module != module_ || source.kind != Form::Kind::function)
-        implementation_gap(source.at, "product method outside a locally defined function");
+      if (program_.product_templates.at(receiver.identity).module != module_)
+        implementation_gap(source.at, "product method outside its defining module");
     } else if (!method.type_parameters.empty())
       implementation_gap(source.at, "named receiver method outside a closed signature");
     const bool builder = program_.builder_type(receiver);
@@ -861,8 +868,8 @@ class ModuleBinder {
       // A vocabulary requirement has no callable body. Direct calls use the concrete family.
       if (requirement) return;
       if (!source.body) implementation_gap(source.at, "missing concrete builder method");
-    } else if ((source.kind != Form::Kind::function && !renderer) || !source.body ||
-               (!product && method.parameters.size() != 1)) {
+    } else if (!source.body || (!product && ((source.kind != Form::Kind::function && !renderer) ||
+                                             method.parameters.size() != 1))) {
       implementation_gap(source.at, "named receiver method outside a niladic function or renderer");
     }
     const bool runes = source.name == "iter" && program_.intrinsic_rune_array(receiver);
@@ -876,16 +883,18 @@ class ModuleBinder {
     auto &view = module_names().receiver_members[type];
     const auto previous = view.find(source.name);
     size_t family;
-    if (builder && previous != view.end()) {
+    if ((builder || product) && previous != view.end()) {
       family = previous->second;
       const auto &existing = program_.families.at(family);
       if (existing.module != module_ || existing.imported_from)
-        implementation_gap(source.at, "extending a selected builder member family");
+        implementation_gap(source.at, "extending a selected member family");
       for (const auto id : existing.methods) {
         const auto &other = program_.methods.at(id);
-        if (other.parameters == method.parameters) fail(source.at, "duplicate builder member signature");
+        if (builder && other.parameters == method.parameters) fail(source.at, "duplicate builder member signature");
+        if (product && (declared_mode_domain(method, 0) & declared_mode_domain(other, 0)))
+          implementation_gap(source.at, "product overloads require disjoint first element modes");
         if (other.source->exporting != source.exporting)
-          implementation_gap(source.at, "mixed visibility in a builder member family");
+          implementation_gap(source.at, "mixed visibility in a member family");
       }
     } else {
       family = register_family({}, source.at, {});
