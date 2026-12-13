@@ -25349,6 +25349,64 @@ func check_applied_view(contracts:const ModuleInterfaces in C, published:UInt64,
     return 0:UInt8
 }
 
+# Each input of this generator profile binds a distinct type parameter.
+# The where clauses need not follow the order of the loans.
+func check_generator_bounds(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64,
+    signature:const GenericCallSignature in S, contracts:const ModuleInterfaces in C, published:UInt64,
+    members:const ConcreteMembers in M, arguments:UInt64, work:GenericCallWork in W)
+    -> UInt8 where {const owner I, const owner S, const owner C, const owner M, owner W} {
+    if (signature.count == 0:UInt64 || signature.count != signature.formal_count || signature.count > 5:UInt64 ||
+        signature.body >= past || signature.first_formal >= signature.body ||
+        signature.here_count != 1:UInt64 || signature.requirement != no_node() ||
+        signature.here_formal >= past || !(case rows[signature.here_formal:InterfaceRow].payload of {
+            RecipeHereFormal { val labelled_yield <-, } -> labelled_yield;
+            _ -> false
+        }) || arguments > members.argument_count || signature.count > members.argument_count - arguments)
+        return unsupported_generic_type();
+    val ordinal <- 0:UInt64;
+    val issue <- 0:UInt8;
+    for (row in first .. signature.first_formal) {
+        case rows[row:InterfaceRow].payload of {
+            RecipeParameter { val modes <-, } -> {
+                if (ordinal >= signature.count || (modes != 0:UInt8 && modes % 2:UInt8 == 0:UInt8) ||
+                    signature.first_formal - row < 4:UInt64 ||
+                    rows[row:InterfaceRow].declaration != rows[(row + 1:UInt64):InterfaceRow].declaration ||
+                    !(case rows[(row + 1:UInt64):InterfaceRow].payload of {
+                        RecipeUpperBound { val terms <-, } -> terms == 2:UInt64;
+                        _ -> false
+                    })) return unsupported_generic_type();
+                issue <- check_applied_parent(rows, row + 2:UInt64, contracts, published, members, arguments + ordinal);
+                if (rejected_nominal_bound(issue)) { (work.rejected_bound <- (row + 1:UInt64):InterfaceRow):void };
+                if (issue != 0:UInt8) return issue;
+                (ordinal <- ordinal + 1:UInt64):void
+            };
+            RecipeUpperBound -> {
+                if (row == first || !(case rows[(row - 1:UInt64):InterfaceRow].payload of {
+                    RecipeParameter -> true; _ -> false
+                })) return unsupported_generic_type()
+            };
+            _ -> {}
+        }
+    };
+    if (ordinal != signature.count) return unsupported_generic_type();
+    # Inference has already required an actual for every parameter.
+    # With one term per loan, equal counts prove a one-to-one mapping.
+    for (row in signature.first_formal .. signature.body) {
+        case rows[row:InterfaceRow].payload of {
+            RecipeFormal { val mode <-, val readonly <-, val owner_role <-, val raw_target <-, } -> {
+                if ((mode != ReferenceFormal && mode != ValueFormal) || !readonly || raw_target ||
+                    owner_role == no_node() || row + 1:UInt64 >= signature.body ||
+                    !(case rows[(row + 1:UInt64):InterfaceRow].payload of {
+                        RecipeTypeParameter { val mode <-, } -> mode == 0:UInt8;
+                        _ -> false
+                    })) return unsupported_generic_type()
+            };
+            _ -> {}
+        }
+    };
+    return 0:UInt8
+}
+
 func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, views:const SuppliedViews in H,
     selected:const SelectedExports in E, facts:OperandFacts in F, interfaces:const ModuleInterfaces in I, contracts:const ModuleInterfaces in C,
     contract_count:UInt64, local_interfaces:const ModuleInterfaces in J, local_count:UInt64,
@@ -25501,12 +25559,17 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     val supplier_count <- written_supplier_count + (if (supplier == no_node()) { 0:UInt64 } else { 1:UInt64 });
     if (signature.here_count != supplier_count) return wrong_argument_count();
     if (!has_receiver) {
-        # A constrained forwarding call can receive the spelling
-        # directly, with no preceding ordinary comparison to bind it.
-        if (signature.requirement != no_node() && signature.formal_count == 2:UInt64 &&
-            links[first_argument].next < at) {
-            val other <- ordinary_argument_value(nodes, used, revision, links[first_argument].next);
-            if (other < at && !complete_rune_argument(facts, other, members)) return operand_storage_exhausted()
+        # Complete a literal spelling before inference, including later
+        # operands of a generator or a constrained forwarding call.
+        if (signature.requirement != no_node() || bound != no_node()) {
+            val other <- no_node();
+            argument <- links[first_argument].next;
+            for (position in 1:UInt64 .. signature.formal_count) {
+                if (argument >= at) return wrong_argument_count();
+                other <- ordinary_argument_value(nodes, used, revision, argument);
+                if (other < at && !complete_rune_argument(facts, other, members)) return operand_storage_exhausted();
+                (argument <- links[argument].next):void
+            }
         };
         val inference <- infer_value_type_arguments(nodes, links, facts, interfaces, members, first, past,
             signature.count, first_argument, at, used, revision, work.module, scalar_family, chosen_arguments);
@@ -25514,7 +25577,12 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
     };
     val argument_first <- chosen_arguments;
     val arity <- signature.count;
-    if (bound != no_node()) {
+    if (bound != no_node() && signature.here_count != 0:UInt64) {
+        if (has_receiver || local || scalar_family) return unsupported_generic_type();
+        val bounds <- check_generator_bounds(interfaces, first, past, signature, contracts, contract_count,
+            members, argument_first, work);
+        if (bounds != 0:UInt8) return bounds
+    } else { if (bound != no_node()) {
         if (!(case interfaces[method:InterfaceRow].payload of {
             GenericCallable { val next_method <-, } -> next_method == no_node();
             _ -> false
@@ -25572,7 +25640,7 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
             if (rejected_nominal_bound(bound_issue)) { (work.rejected_bound <- bound:InterfaceRow):void };
             if (bound_issue != 0:UInt8) return bound_issue
         }
-    };
+    } };
     if (signature.requirement != no_node()) {
         val selection <- select_knowhow_requirement(interfaces, first, past, signature, members, argument_first, contracts, contract_count);
         if (selection != 0:UInt8) return selection

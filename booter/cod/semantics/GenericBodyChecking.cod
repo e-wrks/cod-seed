@@ -235,7 +235,10 @@ data RecursiveArgument {
 }
 array RecursiveArguments[UInt64]:RecursiveArgument;
 
+array TraversalBounds[UInt64]:InterfaceRow;
+
 data BodyCursor {
+    const ref traversal:TraversalBounds,
     nominal_bound:InterfaceRow, bound_parameter:UInt64,
     bounded_formal:UInt64,
     missing_member:InterfaceRow, writer_contract:UInt64,
@@ -4559,9 +4562,11 @@ func read_body_member(rows:const ModuleInterfaces in I, imported:const ModuleInt
             imported[method].name_first != rows[site:InterfaceRow].name_first ||
             imported[method].name_past != rows[site:InterfaceRow].name_past) return false
     } else { if (values[receiver].category == ConcreteArrayType && rune_array_member(arrays, values[receiver].identity)) {
-        if (receiver != cursor.bounded_formal || !values[receiver].readonly ||
-            cursor.nominal_bound:UInt64 >= cursor.type_interfaces_count) return false;
-        method <- case imported[cursor.nominal_bound].payload of {
+        if (receiver >= cursor.formals || !values[receiver].readonly ||
+            cursor.traversal.size <= cursor.arity + receiver) return false;
+        val parent <- cursor.traversal[cursor.arity + receiver];
+        if (parent:UInt64 >= cursor.type_interfaces_count) return false;
+        method <- case imported[parent].payload of {
             GenericAbstract { val array_element <-, val iterator <-, } | array_element == builtin_rune() -> iterator:InterfaceRow;
             _ -> no_node():InterfaceRow
         };
@@ -6354,7 +6359,18 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
     const ref recursive = make RecursiveArguments(recursive_capacity, make RecursiveArgument {
         callee_formal <- no_node(); caller_owner <- no_node(); caller_role <- no_node(); const_owner <- false; operation <- no_node()
     });
+    # Retain applied array bounds by type parameter, then by actual
+    # value slot. Equal concrete types can have different obligations.
+    val traversal_size <- 0:UInt64;
+    for (parameter in 0:UInt64 .. arity) {
+        if (arguments[argument_first + parameter].category == ConcreteArrayType) {
+            if (arity > no_node() - (body - first)) return false;
+            (traversal_size <- arity + (body - first)):void
+        }
+    };
+    const ref traversal = make TraversalBounds(traversal_size, no_node():InterfaceRow);
     const ref cursor = make BodyCursor {
+        traversal = traversal;
         nominal_bound <- no_node():InterfaceRow; bound_parameter <- no_node(); bounded_formal <- no_node(); missing_member <- no_node():InterfaceRow; writer_contract <- no_node();
         implementation <- implementation;
         published <- published; type_interfaces_count <- type_count; local_module <- local_module; first <- first; next <- body; past <- past; argument_first <- argument_first; arity <- arity; local_recipe <- local_recipe; published_names <- published_names; values <- 0:UInt64; formals <- 0:UInt64; allocation <- no_node();
@@ -6378,25 +6394,30 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
     val action <- false;
     val role <- no_node();
     ref matched_past = make UInt64 { no_node() };
+    val traversal_parameter <- no_node();
+    val traversal_parent <- no_node():InterfaceRow;
     for (row in first .. body) {
         case rows[row:InterfaceRow].payload of {
-            RecipeUpperBound { val terms <-, } | terms == 2:UInt64 && arity == 1:UInt64 &&
-                arguments[argument_first].category == ConcreteArrayType &&
-                rune_array_member(arrays, arguments[argument_first].identity) -> {
-                if (body - row <= 2:UInt64 || cursor.nominal_bound != no_node():InterfaceRow ||
-                    !(case rows[(row + 2:UInt64):InterfaceRow].payload of {
-                        RecipeBuiltin { val kind <-, val mode <-, } -> kind == builtin_rune() && mode == 0:UInt8;
-                        _ -> false
-                    })) return false;
-                cursor.bound_parameter <- rows[row:InterfaceRow].declaration;
-                cursor.nominal_bound <- case rows[(row + 1:UInt64):InterfaceRow].payload of {
-                    RecipeApplication { val defining_module <-, val declaration <-, val arguments <-, val mode <-, }
-                        | arguments == 1:UInt64 && mode == 0:UInt8 ->
-                        find_interface(type_interfaces, type_count, defining_module, declaration);
-                    _ -> no_node():InterfaceRow
-                };
-                if (cursor.nominal_bound:UInt64 >= type_count ||
-                    type_interfaces[cursor.nominal_bound].interface_kind != generic_abstract_interface()) return false
+            RecipeUpperBound { val terms <-, } | terms == 2:UInt64 && traversal_size != 0:UInt64 -> {
+                traversal_parameter <- type_argument_ordinal(rows, first, row, rows[row:InterfaceRow].declaration);
+                if (traversal_parameter >= arity) return false;
+                if (arguments[argument_first + traversal_parameter].category == ConcreteArrayType) {
+                    if (!rune_array_member(arrays, arguments[argument_first + traversal_parameter].identity) ||
+                        body - row <= 2:UInt64 || traversal[traversal_parameter] != no_node():InterfaceRow ||
+                        !(case rows[(row + 2:UInt64):InterfaceRow].payload of {
+                            RecipeBuiltin { val kind <-, val mode <-, } -> kind == builtin_rune() && mode == 0:UInt8;
+                            _ -> false
+                        })) return false;
+                    traversal_parent <- case rows[(row + 1:UInt64):InterfaceRow].payload of {
+                        RecipeApplication { val defining_module <-, val declaration <-, val arguments <-, val mode <-, }
+                            | arguments == 1:UInt64 && mode == 0:UInt8 ->
+                            find_interface(type_interfaces, type_count, defining_module, declaration);
+                        _ -> no_node():InterfaceRow
+                    };
+                    if (traversal_parent:UInt64 >= type_count ||
+                        type_interfaces[traversal_parent].interface_kind != generic_abstract_interface()) return false;
+                    (traversal[traversal_parameter] <- traversal_parent):void
+                }
             };
             RecipeUpperBound { val terms <-, } | terms == 1:UInt64 && arity == 1:UInt64 &&
                 (((arguments[argument_first].category == NonBitsNominal || arguments[argument_first].category == BitsNominal) &&
@@ -6459,6 +6480,16 @@ export func plan_generic_field_body(rows:const ModuleInterfaces in I, published:
             };
             RecipeFormal { val mode <-, val owner_role <-, val readonly <-, val raw_target <-, } -> {
                 if (row + 1:UInt64 >= body) return false;
+                if (traversal_size != 0:UInt64) {
+                    case rows[(row + 1:UInt64):InterfaceRow].payload of {
+                        RecipeTypeParameter { val binder <-, } -> {
+                            traversal_parameter <- type_argument_ordinal(rows, first, row, binder);
+                            if (traversal_parameter >= arity) return false;
+                            (traversal[arity + slot] <- traversal[traversal_parameter]):void
+                        };
+                        _ -> {}
+                    }
+                };
                 if (cursor.bound_parameter != no_node() && (case rows[(row + 1:UInt64):InterfaceRow].payload of {
                     RecipeTypeParameter { val binder <-, } -> binder == cursor.bound_parameter;
                     _ -> false
