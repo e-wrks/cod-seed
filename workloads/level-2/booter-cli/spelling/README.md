@@ -96,3 +96,18 @@ The private selection brings in the installed cursor. The declaration
 establishes the nominal relation. A different unary head with only the
 same cursor selection fails the bound. See [Collections § Iterables and
 zipped traversal](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/libraries/Collections.md#iterables-and-zipped-traversal).
+
+## Two traversal bounds
+
+Use the same staged interfaces and C entry for `CheckPrefix.cod`.
+`Zip.cod` selects only the protocol. Its caller selects the ordinary
+String iterator and the independent relation in `StringRelation.cod`.
+The seed should print 41 at both widths, including after reversing the
+two String selections or the two type clauses. Removing either selection
+must fail. A constrained helper that simply returns 41 needs only the
+relation.
+
+The final required character distinguishes `--ptr-bits=32` from
+`--ptr-bits:32`. Both inputs produce enough pairs. A mismatch must
+leave the loop immediately. The counter counts equal Runes, so
+`a界` uses two pairs and the remaining rocket is outside the prefix.

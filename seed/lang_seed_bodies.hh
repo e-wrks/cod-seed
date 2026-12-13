@@ -929,12 +929,16 @@ class BodyExtraction {
   NominalLayouts nominal_layouts_;
   const std::map<size_t, Type> reference_targets_;
   std::map<size_t, size_t> selected_;
+  // A constrained text parameter may have a relation alone. Only an actual
+  // iterator call requires the corresponding selected family.
+  using TextIterators = std::map<size_t, std::optional<size_t>>;
   struct Specialization {
     CheckedMethod method;
     std::vector<Type> arguments;
+    TextIterators iterators;
   };
   using TypeKey = std::tuple<Type::Kind, size_t, ElementMode>;
-  std::map<std::pair<size_t, std::vector<TypeKey>>, size_t> specialization_ids_;
+  std::map<std::tuple<size_t, std::vector<TypeKey>, TextIterators>, size_t> specialization_ids_;
   std::map<size_t, Specialization> specializations_;
   std::map<std::pair<size_t, OwnerPlacements>, size_t> placement_instances_;
   std::map<std::pair<size_t, OwnerPlacement>, size_t> product_initializers_;
@@ -1205,20 +1209,27 @@ class BodyExtraction {
 
   // Complete a signature from the frozen definition and concrete operand types.
   // Body extraction subsequently consumes this record and never revises it.
-  size_t specialize(size_t base, std::span<const Type> actuals, const Location &at) {
-    return specialize(base, declarations_.method(base).parameters, actuals, at);
+  size_t specialize(size_t caller, size_t base, std::span<const Type> actuals, const Location &at) {
+    return specialize(caller, base, declarations_.method(base).parameters, actuals, at);
   }
 
-  size_t specialize(size_t base, std::span<const Type> patterns, std::span<const Type> actuals, const Location &at) {
+  size_t specialize(size_t caller, size_t base, std::span<const Type> patterns, std::span<const Type> actuals, const Location &at) {
     const auto &source = declarations_.method(base);
-    return specialize_arguments(base, declarations_.infer_direct_types(source, patterns, actuals, at), at);
+    return specialize_arguments(caller, base, declarations_.infer_direct_types(source, patterns, actuals, at), at);
   }
 
-  size_t specialize_arguments(size_t base, std::vector<Type> arguments, const Location &at) {
+  size_t specialize_arguments(size_t caller, size_t base, std::vector<Type> arguments, const Location &at) {
     const auto &source = declarations_.method(base);
+    TextIterators iterators;
     for (const auto &[ordinal, bound] : source.type_bounds) {
       const auto required = nominal_layouts_.resolve(Declarations::apply_direct_types(source, bound, arguments), at);
-      if (!declarations_.declarations_.conforms_to(arguments[ordinal], required))
+      const auto &actual = arguments[ordinal];
+      const auto &view = declarations_.modules_.at(caller);
+      if (text_type(actual) && view.string_parents.contains(required.identity)) {
+        auto family = view.text_member(actual.kind, "iter");
+        if (!family && actual == Type::c_string) family = view.text_member(Type::string, "iter");
+        iterators.emplace(ordinal, family);
+      } else if (!declarations_.declarations_.conforms_to(actual, required))
         fail(at, "type argument '" + type_name(arguments[ordinal]) + "' does not conform to '" +
                  type_name(required) + "' for '" + source.type_parameters[ordinal] + "'");
     }
@@ -1226,7 +1237,7 @@ class BodyExtraction {
     keys.reserve(arguments.size());
     for (const auto &type : arguments) keys.emplace_back(type.kind, type.identity, type.element_mode);
     const auto next = declarations_.declarations_.methods.size() + generated_methods_;
-    auto [id, first] = specialization_ids_.try_emplace(std::pair{base, std::move(keys)}, next);
+    auto [id, first] = specialization_ids_.try_emplace(std::tuple{base, std::move(keys), iterators}, next);
     if (first) {
       auto completed = Declarations::complete_direct_signature(source, arguments, [&](const Type &type) {
         return nominal_layouts_.resolve(type, at);
@@ -1243,7 +1254,7 @@ class BodyExtraction {
       }
       if (!completed.result.borrowed() && inline_aggregate_type(result) && !declarations_.declarations_.bits_payload(result))
         implementation_gap(source.source->at, "generic aggregate result outside finite bits storage");
-      specializations_.emplace(next, Specialization{std::move(completed), std::move(arguments)});
+      specializations_.emplace(next, Specialization{std::move(completed), std::move(arguments), std::move(iterators)});
       ++generated_methods_;
     }
     return id->second;
@@ -1253,7 +1264,7 @@ class BodyExtraction {
     const auto &definition = method(base);
     if (definition.type_parameters.empty()) return base;
     const auto &target = *definition.result.type->target;
-    return specialize(base, std::span{&target, 1}, std::span{&requested, 1}, at);
+    return specialize(definition.module, base, std::span{&target, 1}, std::span{&requested, 1}, at);
   }
 
   size_t product_initializer(size_t base, const Type &type, OwnerPlacement placement, const Location &at) {
@@ -2454,10 +2465,25 @@ class BodyExtraction {
     }
 
     const CheckedFamily *text_member(Type::Kind receiver, const std::string &name) const {
-      const auto &views = names().receiver_members;
-      if (const auto view = views.find({receiver, 0}); view != views.end()) {
-        if (const auto found = view->second.find(name); found != view->second.end())
-          return &declarations().families.at(found->second);
+      const auto family = names().text_member(receiver, name);
+      return family ? &declarations().families.at(*family) : nullptr;
+    }
+
+    const CheckedFamily *dependent_iterator(const CheckedOperation &receiver, const Location &at) const {
+      if (!receiver.place) return nullptr;
+      const auto selected = extraction_.specializations_.find(body_.instance.method);
+      if (selected == extraction_.specializations_.end() || selected->second.iterators.empty()) return nullptr;
+      const auto &concrete = selected->second;
+      const auto &definition = extraction_.declarations_.method(concrete.method.definition);
+      const auto &inputs = body_.instance.frame.inputs;
+      for (size_t i = 0; i < definition.parameters.size(); ++i) {
+        if (inputs.at(i).place != *receiver.place) continue;
+        const auto binder = scalar_generic_binder(definition, definition.parameters[i]);
+        if (!binder) return nullptr; // Fixed String uses the producer's view.
+        const auto family = concrete.iterators.find(*binder);
+        if (family == concrete.iterators.end()) return nullptr;
+        if (!family->second) fail(at, "missing selected iterator for '" + definition.type_parameters[*binder] + "'");
+        return &declarations().families.at(*family->second);
       }
       return nullptr;
     }
@@ -4328,7 +4354,7 @@ class BodyExtraction {
       for (const auto &[i, numeral] : numerals)
         operands[i] = &remember(*expr.children[i], prepared_numeral(*expr.children[i], numeral, selected.signature.parameters[i]));
       return selected.arguments.empty() ? selected.id
-          : extraction_.specialize_arguments(selected.id, std::move(selected.arguments), expr.at);
+          : extraction_.specialize_arguments(module_, selected.id, std::move(selected.arguments), expr.at);
     }
 
     size_t select_supplied_overload(const Expression &expr, const CheckedFamily &family,
@@ -4443,7 +4469,7 @@ class BodyExtraction {
       const auto selected = rank_completed_overload(declarations(), expr,
           overload_name(expr, extraction_.method(family.methods.front())), indices, actuals, nullptr, nullptr,
           [&](size_t index) -> const CheckedMethod & { return signatures[index]; });
-      return extraction_.specialize_arguments(candidates[selected], std::move(arguments), expr.at);
+      return extraction_.specialize_arguments(module_, candidates[selected], std::move(arguments), expr.at);
     }
 
     bool matches_mirrored_inputs(const CheckedMethod &method, std::span<const Type> types,
@@ -5430,7 +5456,10 @@ class BodyExtraction {
         const auto kind = prepared_first->type.kind;
         if (kind == Type::lexical_record) member = view_member(prepared_first->type, expr.text);
         else if (kind == Type::array && expr.text == "iter") member = rune_iterator(prepared_first->type, expr.at);
-        else member = text_member(kind, expr.text);
+        else {
+          if (expr.text == "iter" && text_type(prepared_first->type)) member = dependent_iterator(*prepared_first, expr.at);
+          if (!member) member = text_member(kind, expr.text);
+        }
         if (!member && kind == Type::c_string) member = text_member(Type::string, expr.text);
       }
       if (expr.collection_membership_syntax) {
@@ -5678,7 +5707,7 @@ class BodyExtraction {
           }
         }
         for (const auto *operand : operands) actuals.push_back(operand->type);
-        method_id = extraction_.specialize(method_id, actuals, expr.at);
+        method_id = extraction_.specialize(module_, method_id, actuals, expr.at);
       }
       extraction_.require_callable_body(method_id, expr.at, allow_omitted_void);
       const auto &target = extraction_.method(method_id);

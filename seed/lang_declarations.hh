@@ -52,6 +52,12 @@ class ModuleBinder {
     using ReceiverMembers = std::map<std::string, size_t>;
     std::map<std::string, size_t> callables;
     std::map<ReceiverType, ReceiverMembers> receiver_members, public_receiver_members;
+    std::set<size_t> string_parents;
+    std::optional<size_t> text_member(Type::Kind receiver, const std::string &name) const {
+      if (const auto view = receiver_members.find({receiver, 0}); view != receiver_members.end())
+        if (const auto found = view->second.find(name); found != view->second.end()) return found->second;
+      return {};
+    }
     std::map<std::string, size_t> native_operations;
     std::map<std::string, cod_lang_export_kind> intrinsic_operations;
     std::map<std::string, HostedSelection> host_selections;
@@ -88,6 +94,7 @@ class ModuleBinder {
       SumInitializers sum_initializers = {};
       std::set<size_t> generic_sum_initializers = {};
       ReceiverMembers receiver_members = {};
+      std::set<size_t> string_parents = {};
       bool operator==(const Resource &) const = default;
     };
     struct SelectedMember {
@@ -781,6 +788,7 @@ class ModuleBinder {
       if (previous.kind == Kind::type && resource.kind == Kind::type &&
           previous.type == resource.type && named_receiver_type(resource.type)) {
         select_receiver_members(previous.receiver_members, resource.receiver_members, at);
+        previous.string_parents.insert(resource.string_parents.begin(), resource.string_parents.end());
       } else if (reexporting && previous.kind == Kind::callable && resource.kind == Kind::callable) {
         previous.family = compose_callable_view(*previous.family, *resource.family, false, name, at);
       } else {
@@ -937,6 +945,7 @@ class ModuleBinder {
     } else if (resource.kind == Resource::Kind::type) {
       const auto [alias, inserted] = module_names().types.emplace(local, resource.type);
       if (!inserted && alias->second != resource.type) fail(form.at, "conflicting type alias '" + local + "'");
+      module_names().string_parents.insert(resource.string_parents.begin(), resource.string_parents.end());
       if (!resource.receiver_members.empty()) {
         const ModuleNames::ReceiverType type{resource.type.kind, resource.type.identity};
         select_receiver_members(module_names().receiver_members[type], resource.receiver_members, form.at);
@@ -1059,6 +1068,7 @@ class ModuleBinder {
         fail(form->at, "unknown exported resource '" + form->name + "'");
       }
       if (resource->kind == Resource::Kind::type && named_receiver_type(resource->type)) {
+        if (resource->type == Type::string) resource->string_parents = module_names().string_parents;
         const auto &views = module_names().public_receiver_members;
         if (const auto members = views.find({resource->type.kind, resource->type.identity}); members != views.end())
           resource->receiver_members = members->second;
@@ -2103,6 +2113,14 @@ class ModuleBinder {
     for (const auto &form : forms) {
       if (source.dependencies.contains(form.get())) continue;
       if (form->kind == Form::Kind::compiler_default) continue;
+      if (form->kind == Form::Kind::conformance && !form->result_type && form->name == "String") {
+        const auto parent = resolve_type(*form->parent_type);
+        if (parent.kind != Type::abstract_application || parent.parameters.size() != 1 ||
+            parent.parameters.front() != Type::rune)
+          implementation_gap(form->at, "String conformance outside a unary Rune protocol");
+        module_names().string_parents.insert(nominal_layouts_.resolve(parent, form->at).identity);
+        continue;
+      }
       if (form->kind == Form::Kind::conformance && form->result_type) {
         const auto actual = nominal_layouts_.resolve(resolve_type(*form->result_type), form->at);
         const auto parent = resolve_type(*form->parent_type);
