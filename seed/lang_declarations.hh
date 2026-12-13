@@ -853,7 +853,8 @@ class ModuleBinder {
                           source.kind == Form::Kind::procedure && source.parameters.front().read_only;
     if (requirement && renderer) return;
     // This readonly capability declares a demand, never an executable method.
-    if (receiver.kind == Type::abstract_type && !source.body && source.kind == Form::Kind::function &&
+    if (receiver.kind == Type::abstract_type && !source.body &&
+        (source.kind == Form::Kind::function || requirement) &&
         method.parameters.size() == 1 && method.result.type == Type::uint64 && !method.result.borrowed() &&
         source.parameters.front().read_only && argument_mode(source.parameters.front()) == ArgumentMode::borrowed_ref)
       return;
