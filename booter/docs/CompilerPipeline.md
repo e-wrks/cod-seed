@@ -22,7 +22,18 @@ For the runtime-visible arguments, running image, launcher, and source locations
 
 A valued long compiler option uses two arguments, `--name value`. For example, write `--ptr-bits 64`, `--max-diagnostics 20` or `--graph-capacity 512M`. A joined spelling such as `--ptr-bits=64` is a command-line error. Boolean switches keep their bare long spelling, such as `--no-bounds-checks`. An established short form such as the seed’s `-Werror=multi-alias-extension` retains its own grammar. Validate command arguments even when a source default later overrides their values. [Seed driver](https://github.com/complyue/cod-project/blob/c488a6ddff6dcb865234cf1a16206a05742094f4/cod/main.cc#L159-L205) · [Booter command](../cod/__main__.cod)
 
-The booter borrows each argument from `argv` and compares it with a static spelling such as `Rune["--run"]`. [ArgumentOrder](../cod/ArgumentOrder.cod) compares Unicode scalars and returns EQ only when both cursors end together. For an attached-value prefix, the classifier visits pairs from `zip`, rejects the first mismatch and requires a match for every Rune of the spelling. Thus `--ptr-bits=32` gets the separate-argument diagnostic, while `--ptr-bits:32` and `--ru` remain operands. The `--` separator ends compiler option handling for a source run. [Ordering](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/libraries/Ordering.md#natural-and-cross-type-order) · [Zipped traversal](https://github.com/e-wrks/cod-lang/blob/9f6ed787681d3dc5766dec6941803ad8e541d475/spec/libraries/Collections.md#iterables-and-zipped-traversal)
+The booter borrows each argument from `argv`. For an exact flag it calls
+[`cross_eq`](https://github.com/e-wrks/cod-lang/blob/ad6d3dbe81b3d374f0057580393b5783e4c341d6/spec/libraries/Ordering.md#cross-type-equality)
+with a static spelling such as `Rune["--run"]`. The command selects
+`CrossComparable` from [ArgumentOrder](../cod/ArgumentOrder.cod).
+This supplies a single comparison in the written direction. It returns
+`EQ` only when all Unicode scalars match and both cursors end together.
+
+For an attached value, the classifier [zips the inputs](https://github.com/e-wrks/cod-lang/blob/ad6d3dbe81b3d374f0057580393b5783e4c341d6/spec/libraries/Collections.md#iterables-and-zipped-traversal)
+and requires a match for every Rune of the prefix. Consequently
+`--ptr-bits=32` gets the separate-argument diagnostic, while
+`--ptr-bits:32`, `--ru` and `--run!` remain operands. The `--`
+separator ends compiler option handling for a source run.
 
 Every command-line compilation parameter has a corresponding module setting. Write `default (value -> option_name)` at module level. Long names use hyphens on the command line and underscores in CoD. The value is known at compile time and follows the option’s type, units and allowed values. For example, `default (false -> no_bounds_checks)` enables the ordinary builtin checks in that module even when the invocation supplies `--no-bounds-checks`. A module directive covers the whole module regardless of source order. A duplicate setting for the same key or an unknown key receives a source diagnostic. Existing [source-ordered numeric defaults](https://github.com/complyue/cod-project/blob/5989eb8864ab6f2341bbdd2f76903ae8298856ad/design/NumericLiterals.md#numeric-defaults-in-source-order) retain their syntax and meaning.
 
