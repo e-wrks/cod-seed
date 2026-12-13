@@ -20,7 +20,7 @@ using "./NativeDeclarations.cod" {
         PreparedObjectNativeHere, PreparedNativeOperand }, ArraySlotElement { ProductArrayElement, SumArrayElement },
     unsupported_owning_region_result
 };
-using "./NameResolution.cod" { brand_type, numeric_brand_type, size_member_spelling, slice_selector_type };
+using "./NameResolution.cod" { brand_type, numeric_brand_type, string_brand_type, size_member_spelling, slice_selector_type };
 using "./../syntax/ParserStorage.cod" { ReadinessAssertionSites, inspect_ref_readiness_assertion };
 using "./../SourceStorage.cod" SourceBytes;
 using "./../SourceAccess.cod" same_bytes;
@@ -67,7 +67,7 @@ using "./NameResolution.cod" {
 };
 using "./../graph/ModuleExports.cod" { SelectedExports, array_export, record_export, sum_export, callable_export,
     ordinary_callable_shape, generic_callable_export, workspace_limit_export };
-using "./DeclarationTypes.cod" published_named_field;
+using "./DeclarationTypes.cod" { published_named_field, string_brand_marker, imported_brand_backing };
 export published_named_field;
 using "./DeclarationTypes.cod" { DeclaredType, DeclaredExpressionResult, describe_type, describe_record_member, local_sum_constructor, SumConstructorPosition, remember_type, type_module, type_identity, abstract_type_marker, direct_record_conformance };
 using "./AggregateSchemas.cod" { AggregateFacts, graph_scalar_size };
@@ -77,7 +77,7 @@ using "./../graph/ModuleExportStorage.cod" {
     AggregateStorage, AggregateStorage { CoDBitsAggregate, CLayoutBitsRecord, NonBitsAggregate, UnprovedAggregate },
     RecipeResultMode { ReferenceRecipe },
     generic_callable_interface, interface_owning_region_result, FamilyMembership { FixedMethods },
-    InterfacePayload { GenericCallable, GenericSum, RecipeSumArm, RecipeFormal, RecipeResult, RecipeTypeParameter, ConstructorField, RebindableArrayField, RawArrayField, RawExtentField, RecordReferenceField, RecipeField, RecipeRequiredRoot }
+    InterfacePayload { FixedValueField, NoInterfacePayload, GenericCallable, GenericSum, RecipeSumArm, RecipeFormal, RecipeResult, RecipeTypeParameter, ConstructorField, RebindableArrayField, RawArrayField, RawExtentField, RecordReferenceField, RecipeField, RecipeRequiredRoot }
 };
 
 export data ConstructorCaseFact =
@@ -202,7 +202,7 @@ export data ConstructorCaseFact =
         formal_owner:bool, nullable:bool, readonly:bool, fixed:bool,
     } |
     StoredTextField {
-        receiver:UInt64, owner_site:UInt64, field:UInt64, record:DeclaredType, readonly:bool,
+        receiver:UInt64, owner_site:UInt64, field:UInt64, record:DeclaredType, target:DeclaredType, readonly:bool,
     } |
     StoredProductAlias { input:UInt64, formal:UInt64, } |
     RegionalRootBorrow { projection:UInt64, } |
@@ -689,8 +689,21 @@ export func published_erased_offer_field(interfaces:const ModuleInterfaces in I,
         interfaces[field:InterfaceRow].target_readonly <= 1:UInt8
 }
 
+func published_text_cell(interfaces:const ModuleInterfaces in I, published:UInt64,
+    field:InterfaceRow) -> bool where {const owner I} {
+    val mode <- interfaces[field].field_mode;
+    if ((mode != ValueFormal && mode != ExplicitValueFormal) || interfaces[field].target_readonly > 1:UInt8 ||
+        !(case interfaces[field].payload of { FixedValueField -> true; NoInterfacePayload -> true; _ -> false }))
+        return false;
+    val kind <- interfaces[field].value_kind;
+    return kind == builtin_string() ||
+        (kind == string_brand_type() && interfaces[field].type_module != 0:UInt64 &&
+         interfaces[field].type_identity != no_node() && imported_brand_backing(interfaces, published,
+            kind, interfaces[field].type_module, interfaces[field].type_identity) == builtin_string())
+}
+
 func read_published_initializer_field(interfaces:const ModuleInterfaces in I, published:UInt64,
-    imported_fields:const ImportedProductFields in M, field:UInt64, regional:bool, readonly_formal:bool,
+    imported_fields:const ImportedProductFields in M, field:UInt64, regional:bool, record_formal:bool, readonly:bool,
     target:StoredReferenceType in R)
     -> bool where {const owner I, const owner M, owner R} {
     if (read_published_array_field(interfaces, published, field, target)) return true;
@@ -716,7 +729,20 @@ func read_published_initializer_field(interfaces:const ModuleInterfaces in I, pu
     val raw <- case interfaces[field:InterfaceRow].payload of { RawExtentField -> true; _ -> false };
     val exact_scalar <- raw && graph_scalar_size(kind) != 0:UInt64 && module == 0:UInt64 && identity == 0:UInt64;
     val mode <- interfaces[field:InterfaceRow].field_mode;
-    val fixed_readonly_edge <- readonly_formal && interfaces[field:InterfaceRow].target_readonly == 1:UInt8 &&
+    # A required text value uses a cell in its containing record. The
+    # loan is always readonly. Fixing the cell is a separate field choice.
+    if ((regional || record_formal) && published_text_cell(interfaces, published, field:InterfaceRow)) {
+        target.fixed <- interfaces[field:InterfaceRow].target_readonly == 1:UInt8 ||
+            (case interfaces[field:InterfaceRow].payload of { FixedValueField -> true; _ -> false });
+        target.target_kind <- kind;
+        target.target_module <- module;
+        target.target_identity <- identity;
+        target.readonly <- true;
+        target.nullable <- false;
+        target.raw_target <- false;
+        return true
+    };
+    val fixed_readonly_edge <- record_formal && readonly && interfaces[field:InterfaceRow].target_readonly == 1:UInt8 &&
         (case interfaces[field:InterfaceRow].payload of { RecordReferenceField { val fixed <-, } -> fixed; _ -> false });
     val required_record <- mode == ReferenceFormal &&
         (kind == sum_type() || (kind == record_type() && (regional || fixed_readonly_edge)));
@@ -760,10 +786,11 @@ func read_local_reference_field(nodes:const ExprNodes in N, names:const NameBind
         binding.owner_name != no_node() || binding.target_type >= used) return false;
     val marker <- binding.target_type;
     if ((regional || record_formal) && (syntax.mode == ValueFormal || syntax.mode == ExplicitValueFormal) &&
-        names[marker].kind == builtin_string()) {
-        array.target_kind <- builtin_string();
-        array.target_module <- 0:UInt64;
-        array.target_identity <- no_node();
+        (names[marker].kind == builtin_string() || string_brand_marker(names, selected, marker))) {
+        val branded_text <- names[marker].kind != builtin_string();
+        array.target_kind <- if (branded_text) { string_brand_type() } else { builtin_string() };
+        array.target_module <- if (branded_text) { type_module(names, selected, marker, 0:UInt64) } else { 0:UInt64 };
+        array.target_identity <- if (branded_text) { type_identity(names, selected, marker) } else { no_node() };
         array.raw_target <- false;
         array.nullable <- false;
         array.fixed <- binding.readonly || formal_binding_is_fixed(nodes, revision, used, field);
@@ -909,7 +936,9 @@ func workspace_scalar_field(kind:UInt8) -> bool {
         kind == builtin_u8() || kind == enum_type() || brand_type(kind)
 }
 
-enum ReferenceRecordSchema:UInt8 { UnrepresentedReferenceRecord, OrdinaryReferenceRecord, RegionalOfferRecord, LexicalSelfReferenceRecord }
+enum ReferenceRecordSchema:UInt8 {
+    UnrepresentedReferenceRecord, OrdinaryReferenceRecord, RegionalOfferRecord, LexicalSelfReferenceRecord, StoredTextRecord,
+}
 
 func published_regional_offer_record(interfaces:const ModuleInterfaces in I, published:UInt64,
     module:UInt64, declaration:UInt64) -> bool where {const owner I} {
@@ -1010,7 +1039,9 @@ func published_record_reference_shape(interfaces:const ModuleInterfaces in I, pu
             if (domain >= (published:InterfaceRow) || interfaces[domain].interface_kind != kind ||
                 interfaces[domain].declared_c || interfaces[domain].aggregate_storage == UnprovedAggregate)
                 return UnrepresentedReferenceRecord:ReferenceRecordSchema;
-            if (domain != (record:InterfaceRow)) { (shape <- (OrdinaryReferenceRecord:ReferenceRecordSchema)):void }
+            if (domain != (record:InterfaceRow) && shape != (StoredTextRecord:ReferenceRecordSchema)) {
+                (shape <- (OrdinaryReferenceRecord:ReferenceRecordSchema)):void
+            }
             else { if (shape == (UnrepresentedReferenceRecord:ReferenceRecordSchema)) {
                 (shape <- (LexicalSelfReferenceRecord:ReferenceRecordSchema)):void
             } }
@@ -1032,8 +1063,12 @@ func published_record_reference_shape(interfaces:const ModuleInterfaces in I, pu
                     (interfaces[domain].aggregate_storage != CoDBitsAggregate &&
                      interfaces[domain].aggregate_storage != CLayoutBitsRecord)) return UnrepresentedReferenceRecord:ReferenceRecordSchema
             } else {
-                if (graph_scalar_size(kind) == 0:UInt64 && !brand_type(kind))
-                    return UnrepresentedReferenceRecord:ReferenceRecordSchema
+                if (published_text_cell(interfaces, published, field:InterfaceRow)) {
+                    (shape <- (StoredTextRecord:ReferenceRecordSchema)):void
+                } else {
+                    if (graph_scalar_size(kind) == 0:UInt64 && !brand_type(kind))
+                        return UnrepresentedReferenceRecord:ReferenceRecordSchema
+                }
             }
         }
     };
@@ -2632,16 +2667,19 @@ func read_stored_reference_member(source:const SourceBytes in S, nodes:const Exp
     field <- published_named_field(source, nodes, spellings, spelling_used,
         interfaces, published, head, name, used);
     if (field == no_node()) return false;
-    return read_published_initializer_field(interfaces, published, imported_fields, field, regional, record_formal && readonly, array)
+    return read_published_initializer_field(interfaces, published, imported_fields, field, regional, record_formal, readonly, array)
 }
 
 func remember_stored_reference_field(facts:ConstructorCaseFacts in F, site:UInt64, receiver:UInt64,
     owner_site:UInt64, field:UInt64, record:const DeclaredType in T, array:const StoredReferenceType in A,
     readonly:bool, formal_owner:bool) -> void
     where {owner F, const owner T, const owner A} {
-    if (array.target_kind == builtin_string()) {
+    if (array.target_kind == builtin_string() || array.target_kind == string_brand_type()) {
         facts[site] <- make StoredTextField {
             receiver <- receiver; owner_site <- owner_site; field <- field; record <- record;
+            target <- make DeclaredType {
+                kind <- array.target_kind; defining_module <- array.target_module; identity <- array.target_identity
+            };
             readonly <- readonly || array.fixed
         };
         return
@@ -4702,7 +4740,7 @@ func prepare_reference_record(source:const SourceBytes in S, nodes:const ExprNod
                     array.fixed <- true;
                     (array.readonly <- readonly):void
                 } else { if (!read_published_initializer_field(interfaces, published, imported_fields, field,
-                    regional || owner_formal || lexical_graph, false, array)) {
+                    regional || owner_formal || lexical_graph, false, false, array)) {
                     return case_problem(report, assignment.destination, unsupported_bits_construction())
                 } }
             } else {
@@ -5284,8 +5322,10 @@ func prepare_product_reference(source:const SourceBytes in S, nodes:const ExprNo
                 (native_graph || published_lexical_self_record(interfaces, published, type.defining_module, type.identity));
             reference_record <- lexical_graph ||
                 published_reference_field_record(interfaces, published, type.defining_module, type.identity) ||
-                (regional && (published_regional_offer_record(interfaces, published, type.defining_module, type.identity) ||
-                    native_graph));
+                (regional && (native_graph ||
+                    published_regional_offer_record(interfaces, published, type.defining_module, type.identity) ||
+                    published_record_reference_shape(interfaces, published, type.defining_module, type.identity) ==
+                        (StoredTextRecord:ReferenceRecordSchema)));
             if (!reference_record) return true
         } else { if (storage != CLayoutBitsRecord && storage != CoDBitsAggregate) return true }
     };
