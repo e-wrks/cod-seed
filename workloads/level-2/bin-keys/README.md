@@ -20,8 +20,9 @@ Check each driver with `--check-declarations` and `--run`, at both
 | [CatchEq](CatchEq.cod) | 41 twice | Even two loans of the same key enter [the chosen comparison](FaultEq.cod). Its failing byte read reaches the catch and leaves the previous Boolean intact. |
 | [Stored](Stored.cod) | 41, 41, 43, 43 twice | [Label](Label.cod) stores a code after a regional link. Both a writable loan and a direct update replace the field with `b` while a saved loan retains `A1`. An out-of-bounds read during replacement leaves the original field in place. |
 | [EmptyTables](EmptyTables.cod) | 41 twice | Both stock tables and the String dictionary start empty. Stock re-exports the ordinary equality contribution for Bin. |
+| [CheckQuery](CheckQuery.cod) | 41 twice | The [query helpers](KeyQuery.cod) infer K from the dictionary or set. The same input `A1` hashes to 12888 as Bin and 8696 as String with the selected implementations. |
 | [CheckAdmission](CheckAdmission.cod) | 41 | The constructor constrains only its second type. Admitted declares Hashable and has no key operations. |
-| [EntryKeys](EntryKeys.cod) | 41 twice | Two generic entries use different brands over separately allocated strings with the same three bytes. Each fixed field and the earlier saved loan still select the original target after growth. |
+| [EntryKeys](EntryKeys.cod) | 41 twice | Two generic entries use different brands over separately allocated strings with the same three bytes. A third holds an independent String copy. Each fixed field and the earlier saved loan keep their selected targets after growth. |
 | [ActiveCode](ActiveCode.cod) | 41 twice | Missing skips the payload. A failed guard on Located leads to a second arm that receives the key and the preceding count. The key still selects the original three bytes after growth. |
 | [CStringCheck](CStringCheck.cod) | 41, 5 | The returned spelling’s embedded zero triggers the ordinary CString assertion failure. The other spelling occupies five bytes. |
 | [Order](Order.cod) | 1, 41, 1, 2, 41, 1, 2, 42, 3, 43 | Each reached operand runs once. The first two identity tests depart at different inputs. The last byte lookup loses its second operand before entry and keeps 43. |
@@ -82,3 +83,13 @@ a miss on a fresh table with no buckets calls a key operation. After
 inserting `A1`, probing `a1` with the same hash distinguishes the folded
 and exact equalities. Retaining the first spelling and using the selected
 pair on probes are separate checks for the index implementation.
+
+CheckQuery calls the key's own hash method under the helper's ordinary
+`K <: Hashable` bound. It never reads a bucket. Reject
+[OtherQuery](OtherQuery.cod) even though `admit_query` always returns true.
+The table fixes K to Bin and the query comes from Replica.
+
+In EntryKeys, `first:String` and `spelling_copy:String` keep the same
+target as their operand. Only `make String(first:String)` creates a copy.
+The entry still selects that copy after growth, including the zero byte
+and the final `X`.
