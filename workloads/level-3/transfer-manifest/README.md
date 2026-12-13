@@ -32,6 +32,14 @@ Run `cabal run ./Reference.hs -- --nested count.manifest` for the independent Me
 
 [CheckRunCompletion.cod](CheckRunCompletion.cod) checks a normal terminal failure, a subsequent clean run, and departures from the grammar and the completion observer. It prints `2`, `1`, `3` and `4` at each width. The public runner calls the observer once after a normal grammar exit, and a grammar departure skips the observer.
 
+The observer keeps a fixed readonly reference to the offered bundle.
+On terminal failure it grows the run region through the working diagnostic
+and reads offsets 1 and 2 through that reference. To force a move on Linux,
+use the [movement wrapper](../fixity-expressions/README.md#cod-comparison)
+with this client and omit the source-driver archive. Expect one
+`result region moved` line before each `2`. Here the moved region holds
+the parser run.
+
 [CheckDiagnosticHistory.cod](CheckDiagnosticHistory.cod) selects `ParseSession` and `DiagnosticBundle` from `pcl/DiagnosticBundles.cod` and calls `session.finish_diagnostics(issue)` directly. It exercises registration from two working diagnostics, rollback on failed attempts and successful lookahead, choice and failed recovery, and terminal-first ordering at equal offsets. Check it with `--check-declarations` and `--run`. It prints eight lines containing `1`, four observations at each owner width.
 
 [CheckObserving.cod](CheckObserving.cod) prints `111111` at each width. It checks null on success, preservation of success hints, conversion of both failure classes, same-position failure hints, preservation of a registration, and survival of a snapshot across run backing growth. It needs no source-driver archive.
