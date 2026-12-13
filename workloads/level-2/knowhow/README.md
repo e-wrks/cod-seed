@@ -341,6 +341,7 @@ Use `--check-declarations` and `--run` with both `--ptr-bits 32` and `--ptr-bits
 | [CollectText](rendering/CollectText.cod) | With only the two collectors selected from string, compare both renderings of 7, the three raw bytes of `a\0b`, its escaped representation and the quoted form of a quote followed by LF. Expect 41. |
 | [CollectPosition](rendering/CollectPosition.cod) | A renamed SourcePosition displays as `<unknown>` only at (0,0). Its diagnostic always includes both fields. Expect 41 three times. |
 | [ReportPath](rendering/ReportPath.cod) | Compare each full report, then read the caught exception's byte offset. Expect 3 for the separator after 图, 1 for the embedded NUL and 0 for the empty component. |
+| [PreparedWrites](rendering/PreparedWrites.cod) | Expect 41 after comparing the argument trace `axzoaxcf` and receiver trace `x7xcf`. In each failing call, the indexed read writes x before it departs. The later argument and outer call are skipped, then the catch and finally write c and f. |
 | Kinds | The concrete procedure prints 7. A function calls the effect-free implementation under the same procedure ceiling and returns 41. |
 | Compare | The direct calls then the constrained calls each write decimal bytes 34, 10, 34, 92, 34, 92, 110, 34, 55. Each group contains the quote and LF, their quoted representation, then 7 without a newline. |
 | Warm | Outer and inner writers receive 3 and 2 bytes. Both last bytes are 55. The inner call through Relay inherits the current writer. |

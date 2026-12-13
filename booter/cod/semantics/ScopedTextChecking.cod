@@ -2,6 +2,7 @@ using "./OperandChecking.cod" { operand_text_intrinsic };
 using "containers/deque" { QueueStore, deque, push_back, pop_back };
 using "./../syntax/ParserStorage.cod" {
     AstRow, ExprNodes, no_node, published_syntax_id, CallableSites, inspect_callable,
+    FieldSelectionSites, inspect_field_selection,
     DirectCallSites, inspect_invocation, InvocationSyntax { OrdinaryInvocation, EffectfulInvocation },
     HandleConstructionSites, inspect_handle_construction, HandleConstructionSyntax { OwnHandleMake },
     ScopedProcedureSites, inspect_scoped_procedure, ungrouped,
@@ -10,7 +11,7 @@ using "./../syntax/ParserStorage.cod" {
     RhsEvaluation { ConditionalRhs, SkipsRhs }, boolean_literal, BooleanSyntax { LiteralFalse, LiteralTrue, OtherBooleanSyntax },
     block_tail, is_scope_block, first_sequence_entry, inspect_sequence_entry, SequenceEntry, SequenceSyntax { ArgumentSequence, BlockSequence, ClauseSequence },
     ConditionalSites, inspect_conditional, AssignmentSites, inspect_assignment, AssignmentSyntax { PlaceTransfer },
-    name_syntax, NameSyntax { OrdinaryName },
+    name_syntax, NameSyntax { OrdinaryName, SymbolicName },
     inspect_protected, ProtectedSites, inspect_guard_clause, GuardClauseSites, inspect_handler, HandlerSites,
     inspect_defer, DeferSites, DeferSyntax { DeferBody },
     GuardClauseSyntax { HandlerClause, CleanupClause },
@@ -28,7 +29,7 @@ using "./NativeDeclarations.cod" {
 using "./../graph/ModuleExportStorage.cod" { InterfaceRow, ModuleInterfaces, member_writer_interface, ScopedRoutineExits, ScopedRoutineContracts, InterfacePayload { CheckedTextReceiver, CheckedLocalTextRoutine } };
 using "./OperandChecking.cod" {
     OperandFacts, OperandCheckResult, scalar_kind, scalar_bool, void_result, source_builder_loan, check_owner_access,
-    unproved_text_receiver, unproved_ambient_handle, preserves_text_installations, caller_text_result, collects_text,
+    unproved_text_receiver, unproved_ambient_handle, passive_text_input, passive_text_arithmetic, caller_text_result, collects_text,
 };
 using "./CompletionChecking.cod" {
     CompletionSites, can_continue, invocation_reached, skipped_operand, possible_failure, definite_failure, checked_route,
@@ -177,16 +178,71 @@ func bind_local_text_use(views:const SuppliedViews in V, facts:const OperandFact
     }
 }
 
-func record_text_call_prefix(nodes:const ExprNodes in N, facts:const OperandFacts in F,
+# A direct scalar call used as a receiver or argument has its own
+# incoming needs. Only its normal exit leads to the next preparation.
+# This profile admits ordinary local calls with passive inputs here.
+func record_text_input(nodes:const ExprNodes in N, links:const NameWork in L,
+    facts:const OperandFacts in F, sites:const CompletionSites in X, uses:TextUses in U,
+    input:UInt64, prefix:UInt64, used:UInt64, revision:UInt64) -> bool
+    where {const owner N, const owner L, const owner F, const owner X, owner U} {
+    if (input >= used) return false;
+    if (sites[input].event == skipped_operand()) return true;
+    if (passive_text_input(nodes, facts, input, used, revision)) return true;
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    if (facts[input].call_definition >= used || !scalar_kind(facts[input].kind) ||
+        inspect_invocation(nodes, revision, used, input, call) != OrdinaryInvocation ||
+        name_syntax(nodes, used, call.callee) != OrdinaryName) return false;
+    ref first = make UInt64 { no_node() };
+    if (!first_sequence_entry(nodes, revision, used, call.arguments, ArgumentSequence, first)) return false;
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    val at <- first;
+    while (at < used) {
+        if (inspect_sequence_entry(nodes, revision, used, at, entry) != ArgumentSequence ||
+            !passive_text_input(nodes, facts, ungrouped(nodes, revision, used, entry.item), used, revision))
+            return false;
+        if (!can_continue(sites, entry.item)) return true;
+        if (at == call.arguments) { break };
+        (at <- links[at].next):void
+    };
+    if (at != call.arguments || !invocation_reached(nodes, sites, input, used, revision)) return false;
+    uses[input].installation_prefix <- prefix;
+    return true
+}
+
+func record_text_call_prefix(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
     sites:const CompletionSites in X, uses:TextUses in U,
     at:UInt64, prefix:UInt64, used:UInt64, revision:UInt64) -> bool
-    where {const owner N, const owner F, const owner X, owner U} {
+    where {const owner N, const owner L, const owner F, const owner X, owner U} {
     if (sites[at].event == skipped_operand() || boolean_literal(nodes, used, at) != OtherBooleanSyntax ||
         (facts[at].kind == scalar_bool() && name_syntax(nodes, used, at) == OrdinaryName)) return true;
-    if ((facts[at].call_definition == no_node() && facts[at].text_method == no_node() &&
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    val form <- inspect_invocation(nodes, revision, used, at, call);
+    if (form != OrdinaryInvocation && form != EffectfulInvocation) return false;
+    ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+    val input <- no_node();
+    if (inspect_field_selection(nodes, revision, used, call.callee, field)) {
+        input <- ungrouped(nodes, revision, used, field.receiver);
+        if (input >= used || (name_syntax(nodes, used, input) != SymbolicName &&
+            !record_text_input(nodes, links, facts, sites, uses, input, prefix, used, revision) &&
+            !passive_text_arithmetic(nodes, facts, input, used, revision))) return false;
+        if (!can_continue(sites, field.receiver)) return true
+    };
+    ref first = make UInt64 { no_node() };
+    if (!first_sequence_entry(nodes, revision, used, call.arguments, ArgumentSequence, first)) return false;
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    val argument <- first;
+    while (argument < used) {
+        if (inspect_sequence_entry(nodes, revision, used, argument, entry) != ArgumentSequence) return false;
+        input <- ungrouped(nodes, revision, used, entry.item);
+        if (!record_text_input(nodes, links, facts, sites, uses, input, prefix, used, revision)) return false;
+        if (!can_continue(sites, entry.item)) return true;
+        if (argument == call.arguments) { break };
+        (argument <- links[argument].next):void
+    };
+    if (argument != call.arguments ||
+        (facts[at].call_definition == no_node() && facts[at].text_method == no_node() &&
          !caller_text_result(facts, at) && operand_text_intrinsic(facts, at) == 0:UInt64) ||
-        !invocation_reached(nodes, sites, at, used, revision) ||
-        !preserves_text_installations(nodes, facts, used, revision, at)) return false;
+        !invocation_reached(nodes, sites, at, used, revision)) return false;
     uses[at].installation_prefix <- prefix;
     return true
 }
@@ -194,10 +250,10 @@ func record_text_call_prefix(nodes:const ExprNodes in N, facts:const OperandFact
 # Visit the nominated statement's Boolean operands from left to right.
 # An admitted call restores its local installations before a successor
 # runs. An unrepresented operand withholds the prefix from later siblings.
-func record_text_installation_uses(nodes:const ExprNodes in N, facts:const OperandFacts in F,
+func record_text_installation_uses(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
     sites:const CompletionSites in X, uses:TextUses in U,
     expression:UInt64, prefix:UInt64, used:UInt64, revision:UInt64) -> bool
-    where {const owner N, const owner F, const owner X, owner U} {
+    where {const owner N, const owner L, const owner F, const owner X, owner U} {
     val at <- ungrouped(nodes, revision, used, expression);
     if (at >= used) return false;
     if (sites[at].event == skipped_operand()) return true;
@@ -206,7 +262,7 @@ func record_text_installation_uses(nodes:const ExprNodes in N, facts:const Opera
     };
     val mode <- inspect_logical(nodes, revision, used, at, logical);
     if (mode != LogicalAnd && mode != LogicalOr && mode != LogicalNot) {
-        return record_text_call_prefix(nodes, facts, sites, uses, at, prefix, used, revision)
+        return record_text_call_prefix(nodes, links, facts, sites, uses, at, prefix, used, revision)
     };
     ref later = make deque[UInt64]() in (here:QueueStore { noreuse as reuser });
     for (unused in 0:UInt64 .. used) {
@@ -215,7 +271,7 @@ func record_text_installation_uses(nodes:const ExprNodes in N, facts:const Opera
             if (logical.right_evaluation != SkipsRhs) { push_back(later, logical.right_operand) };
             (at <- logical.left_operand):void
         } else {
-            if (!record_text_call_prefix(nodes, facts, sites, uses, at, prefix, used, revision)) return false;
+            if (!record_text_call_prefix(nodes, links, facts, sites, uses, at, prefix, used, revision)) return false;
             case pop_back(later) of {
                 (null) -> { return true };
                 (ref next:UInt64 in here) -> { (at <- next):void };
@@ -273,7 +329,7 @@ func record_text_statement(nodes:const ExprNodes in N, names:const NameBindings 
         local.mode == ReferenceLocal && local.declaration_const) {
         val value <- ungrouped(nodes, revision, used, local.initializer);
         return value < used && caller_text_result(facts, value) &&
-            record_text_installation_uses(nodes, facts, sites, uses, value, prefix, used, revision)
+            record_text_installation_uses(nodes, links, facts, sites, uses, value, prefix, used, revision)
     };
     ref transfer = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- no_node() };
     val store_preserves <- true;
@@ -282,7 +338,7 @@ func record_text_statement(nodes:const ExprNodes in N, names:const NameBindings 
         store_preserves <- facts[expression].call_definition == no_node() && scalar_kind(facts[transfer.destination].kind);
         (expression <- transfer.input):void
     };
-    return record_text_installation_uses(nodes, facts, sites, uses, expression, prefix, used, revision) &&
+    return record_text_installation_uses(nodes, links, facts, sites, uses, expression, prefix, used, revision) &&
         store_preserves
 }
 
@@ -363,7 +419,7 @@ func record_text_successors(nodes:const ExprNodes in N, names:const NameBindings
             names[entry.item].scope != scope) return;
         if (sites[entry.item].event != skipped_operand()) {
             if (inspect_conditional(nodes, revision, used, entry.item, branch)) {
-                if (!record_text_installation_uses(nodes, facts, sites, uses, branch.test, prefix, used, revision) ||
+                if (!record_text_installation_uses(nodes, links, facts, sites, uses, branch.test, prefix, used, revision) ||
                     !can_continue(sites, branch.test)) return;
                 test <- ungrouped(nodes, revision, used, branch.test);
                 if (test >= used) return;
