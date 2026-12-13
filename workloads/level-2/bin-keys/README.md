@@ -204,3 +204,27 @@ For an entered failure, in [FailedUpdate](FailedUpdate.cod) replace the
 right side of the pending assignment with `("a1":Bin) not in stock`.
 The comparison throws before complementation or assignment. The pending
 Boolean must stay true and the driver must still print 41 twice.
+
+## Membership inside a generic helper
+
+In a trial copy of [ForwardTable](ForwardTable.cod), replace the
+containers selection and the query with the following version. Keep
+the helper's deliberately failing equality selection.
+
+```cod
+using "./FaultEqual.cod" (==)
+using "containers" dict as Stock
+
+export func present(table:const Stock[K,V] in O, key:const K in S) -> bool
+    where {K, V, const owner O, const owner S} {
+    return table.contains(key)
+}
+```
+
+With the staged dictionary member, check and run both FirstFolded and
+FirstExact at both widths. Each prints 41 four times. The two tables
+agree on the hash of A1 and a1, but only the folded table matches a1.
+Selecting the free ContainsDecoy.contains as well must preserve all
+four results. To exercise a reached comparison failure in FailedUpdate,
+select present from ForwardTable and use it for both lookups. Expect
+41 twice with the previous entry and pending Boolean intact.
