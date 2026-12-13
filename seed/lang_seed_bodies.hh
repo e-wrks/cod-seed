@@ -5846,14 +5846,18 @@ class BodyExtraction {
       if (member.text == "size" && selects_host_arguments(source)) return call_function_value(expr);
       auto target = instance_root(member);
       if (!target) {
-        const auto &receiver = extract(source, false, false,
+        // A reference symbol lends its current target. Keep the selected symbol
+        // as the operand site for the owner and incoming requirement as well.
+        const auto &inner = ungrouped_expression(source);
+        const auto &site = inner.kind == Kind::symbol ? inner : source;
+        const auto &receiver = ordinary_operand(site,
             member.text == "size" ? OperandUse::array_view : OperandUse::raw_slot);
         if (declarations().builder_type(receiver.type) || receiver.type == Type::never ||
             (expr.children.size() == 1 && (text_type(receiver.type) || receiver.type.kind == Type::lexical_record ||
              (member.text == "iter" && declarations().intrinsic_rune_array(receiver.type))))) {
           expect(!expr.has_here_body(), expr.at, "seed needs a member call without a supplied body");
           require_readiness(receiver, OperandUse::ordinary_argument, source.at);
-          return call(expr, CallSite::value, &receiver, &source).value();
+          return call(expr, CallSite::value, &receiver, &site).value();
         }
         target = field(member, receiver);
       }

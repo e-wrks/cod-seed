@@ -772,20 +772,25 @@ class ModuleBinder {
 
   void register_named_receiver(CheckedMethod method) {
     const auto &source = *method.source;
-    if (source.kind != Form::Kind::function || !source.body || !method.result.type ||
-        method.parameters.empty() || !method.type_parameters.empty())
-      implementation_gap(source.at, "named receiver method outside a concrete function");
+    if (!method.result.type || method.parameters.empty() || !method.type_parameters.empty())
+      implementation_gap(source.at, "named receiver method outside a closed signature");
     const auto &receiver = method.parameters.front();
     const bool builder = program_.builder_type(receiver);
-    if (builder) {
+    const bool requirement = receiver.kind == Type::abstract_type && !source.body &&
+                             source.kind == Form::Kind::procedure;
+    if (builder || requirement) {
       if (method.parameters.size() != 2 || method.result.type != Type::void_type ||
-          (method.parameters[1] != Type::string && method.parameters[1] != receiver) ||
+          (method.parameters[1] != Type::string &&
+           (requirement ? !program_.builder_type(method.parameters[1]) : method.parameters[1] != receiver)) ||
           source.parameters[0].read_only || !source.parameters[1].read_only ||
           argument_mode(source.parameters[0]) != ArgumentMode::borrowed_ref ||
           argument_mode(source.parameters[1]) != ArgumentMode::borrowed_ref)
         implementation_gap(source.at, "builder receiver requires a writable target and one readonly text piece");
-    } else if (method.parameters.size() != 1) {
-      implementation_gap(source.at, "explicit inputs on this receiver");
+      // A vocabulary requirement has no callable body. Direct calls use the concrete family.
+      if (requirement) return;
+      if (!source.body) implementation_gap(source.at, "missing concrete builder method");
+    } else if (source.kind != Form::Kind::function || !source.body || method.parameters.size() != 1) {
+      implementation_gap(source.at, "named receiver method outside a niladic function");
     }
     const bool runes = source.name == "iter" && program_.intrinsic_rune_array(receiver);
     if (!named_receiver_type(receiver) && !runes)
