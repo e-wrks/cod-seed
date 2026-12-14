@@ -120,11 +120,14 @@ identifier underscores = do
     rest <- takeWhileP Nothing (ascii (identifierByte underscores))
     pure (Bytes.cons (toEnum (fromIntegral first)) rest)
 
+termLabel :: NonEmpty.NonEmpty Char
+termLabel = 't' NonEmpty.:| "erm"
+
 expression :: Monad m => [Fixity] -> Bool -> Parser m Expr
 expression rules underscores = expr
   where
     expr = makeExprParser term (operatorTable rules)
-    term = label "term" (grouped <|> quoted <|> atom)
+    term = label (NonEmpty.toList termLabel) (grouped <|> quoted <|> atom)
     quoted = uncurry Quoted <$> lexeme (spanned (byte '"' *> (Bytes.concat <$> manyTill quotedPiece closeQuote)))
     closeQuote = label "closing quote" (byte '"')
     quotedPiece = (Bytes.singleton . toEnum . fromIntegral <$> escape) <|> rawPiece
@@ -216,7 +219,7 @@ toolingFile rules = void (many (notFollowedBy eof *> withRecovery skipBad statem
             TrivialError offset _ expected
                 | cursor == entry && offset == entry
                 , maybe True ((== '\n') . fst) (Bytes.uncons rest)
-                , expected == Set.singleton (Label ('t' NonEmpty.:| "erm")) -> do
+                , expected == Set.singleton (Label termLabel) -> do
                     registerParseError problem
                     pure (Missing (Span entry entry))
             _ -> parseError problem
