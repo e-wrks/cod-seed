@@ -1,0 +1,43 @@
+# Changing a manifest grammar
+
+Run `bash workloads/level-3/transfer-manifest/authoring/check.sh` in the
+built checkout with GHC, Megaparsec 9.8.3, Python 3 and GNU patch.
+The script stages each edit in a private directory so that the original
+manifest reader still has its three original alternatives and expected sets.
+
+Start with [InlineFrame](../InlineFrame.cod), [Manifest](../Manifest.cod)
+and [Reference.hs](../Reference.hs). Each patch includes the complete
+production and import changes to the two readers. The driver and observer
+stay fixed.
+
+| Edit | Candidate and Megaparsec | CoD on the library at 119ffe1 |
+| --- | --- | --- |
+| Read frame bodies up to 65535 bytes and notes up to three | [limits](limits.diff) | Apply limits then [baseline-limits](baseline-limits.diff) to make the count rule local and expand the choices |
+| Accept `copy dispatch from notice` as an alias | [copy](copy.diff) | [baseline-copy](baseline-copy.diff) |
+| Move route before copy | [reorder](reorder.diff) | [baseline-reorder](baseline-reorder.diff) |
+
+The two paths produce identical Haskell sources at each step. Both run
+against [fixed expectations](changes.expected), first 15 rows, then all 21
+in either order. Success rows report the declaration, name and value spans,
+each as first and past offsets. Failures report the byte offset and sorted
+expected items or a custom message. The comparison omits unexpected text.
+[Edits](Edits.cod) checks publication and registration counts, consumed
+failure past the head and the previous payload and target ends on failure.
+
+The `note` and `frame` branches produce the same typed result. Their
+separators differ. Both pass the limit, length label, overflow message and
+byte label at the call. [counted_line_bytes](../../../../booter/library/pcl/ByteStream.cod)
+requires a covering index for the payload start. It keeps the length hint
+through the separator, obtains one line bound, and publishes the span only
+on complete success. A short payload stops at LF. The decimal and separator
+have already committed. Compare `[12x]` with `[12 x]` at 201 and 218.
+The first still expects a length continuation. Zero consumes no payload.
+The three bytes of 界 fit both policies.
+
+The new alias shares the existing reference draft and publication branch.
+Only the inline head through the opening bracket is speculative. The alias
+at 223 still succeeds, the malformed inline length fails at 258, and the
+new syntax at 270 produces an alias. Junk at 320 must leave that alias in
+place. Changing branch order preserves the failures and the later route and
+alias. The added vocabulary changes the expected set on unrelated misses.
+See [CoD v0.4.0 Parser](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/libraries/Parser.md).

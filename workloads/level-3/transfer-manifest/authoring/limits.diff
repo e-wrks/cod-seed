@@ -1,0 +1,148 @@
+--- a/InlineFrame.cod
++++ b/InlineFrame.cod
+@@ -1,7 +1,7 @@
+ using "pcl" {
+     Diagnostic, ParseSession, SourceBytes, SourceLines,
+-    attempt, continue_with, expect_chunk, label, take_bounded_bytes, try_line_past,
++    attempt, continue_with, expect_chunk, label, counted_line_bytes,
+ };
+-using "./ManifestTokens.cod" { ByteSpan, length_then, read_frame_name, skip_manifest_space };
++using "./ManifestTokens.cod" { ByteSpan, read_frame_name, read_keyword_name, skip_manifest_space, take_manifest_space };
+
+ export data InlineFrameRule { maximum:UInt64 }
+@@ -18,22 +18,36 @@
+ }
+
+-proc counted_body(count:UInt64, source:const SourceBytes in S, lines:const SourceLines in S,
+-    ref run:ParseSession in P, issue:Diagnostic in P, result:InlineFrame in N) -> void
+-    where {const owner S, owner P, const owner N} {
+-    val past <- 0:UInt64;
+-    const val indexed <- try_line_past(source, lines, run.state.offset, past);
+-    assert indexed;
+-    take_bounded_bytes(run, source, issue, result.payload, count, past, "payload byte"):void
++proc separator(source:const SourceBytes in S, ref run:ParseSession in P, issue:Diagnostic in P)
++    -> void where {const owner S, owner P} {
++    take_manifest_space(source, run);
++    if (!continue_with(() => {{
++        label(() => {{ expect_chunk(run, source, issue, "]"):void }}, run, issue, "closing payload bracket")
++    }}, run, issue)) return;
++    skip_manifest_space(source, run);
++    continue_with(() => {{ expect_chunk(run, source, issue, ":"):void }}, run, issue):void
+ }
+
+-proc payload_after_length(count:UInt64, source:const SourceBytes in S, lines:const SourceLines in S,
+-    ref run:ParseSession in P, issue:Diagnostic in P, result:InlineFrame in N) -> void
++proc note_body(source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P,
++    issue:Diagnostic in P, ref payload:ByteSpan in N) -> void where {const owner S, owner P, const owner N} {
++    counted_line_bytes(() => {{ expect_chunk(run, source, issue, ":"):void }},
++        run, source, lines, issue, payload, 3:UInt64, "note length", "note exceeds 3 bytes", "note byte"):void
++}
++
++proc frame_body(source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P,
++    issue:Diagnostic in P, ref payload:ByteSpan in N, limit:UInt64) -> void where {const owner S, owner P, const owner N} {
++    skip_manifest_space(source, run);
++    counted_line_bytes(() => {{ separator(source, run, issue) }},
++        run, source, lines, issue, payload, limit, "payload length", "payload length exceeds 65535 bytes", "payload byte"):void
++}
++
++export proc parse_note(source:const SourceBytes in S, lines:const SourceLines in S,
++    ref run:ParseSession in P, issue:Diagnostic in P, result:InlineFrame in N) -> bool
+     where {const owner S, owner P, const owner N} {
+-    label(() => {{ expect_chunk(run, source, issue, "]"):void }}, run, issue, "closing payload bracket");
+-    if (!continue_with(() => {{
+-        skip_manifest_space(source, run);
+-        expect_chunk(run, source, issue, ":"):void
+-    }}, run, issue)) return;
+-    continue_with(() => {{ counted_body(count, source, lines, run, issue, result) }}, run, issue):void
++    val start <- run.state.offset;
++    if (!read_keyword_name(source, run, issue, result.name, "note", "note name")) return false;
++    if (!continue_with(() => {{ note_body(source, lines, run, issue, result.payload) }}, run, issue)) return false;
++    result.declaration.first <- start;
++    result.declaration.past <- run.state.offset;
++    return true
+ }
+
+@@ -43,8 +57,5 @@
+     val start <- run.state.offset;
+     attempt(() => {{ parse_inline_head(source, run, issue, result) }}, run);
+-    if (!continue_with(() => {{
+-        length_then((count) => {{ payload_after_length(count, source, lines, run, issue, result) }},
+-            rule.maximum, source, run, issue)
+-    }}, run, issue)) return false;
++    if (!continue_with(() => {{ frame_body(source, lines, run, issue, result.payload, rule.maximum) }}, run, issue)) return false;
+     result.declaration.first <- start;
+     result.declaration.past <- run.state.offset;
+--- a/Manifest.cod
++++ b/Manifest.cod
+@@ -1,8 +1,8 @@
+ using "pcl" {
+     ByteSpan, Diagnostic, ParseOutcome, ParseSession, SourceBytes, SourceLines,
+-    continue_with, end_of_input, expect_chunk, label, ordered_choice,
++    continue_with, end_of_input, expect_chunk, label, ordered_choice, choice_of_three,
+ };
+ using "./ManifestTokens.cod" { skip_manifest_space, take_manifest_space };
+-using "./InlineFrame.cod" { InlineFrame, InlineFrameRule, parse_inline_frame };
++using "./InlineFrame.cod" { InlineFrame, InlineFrameRule, parse_inline_frame, parse_note };
+ using "./FrameReference.cod" { FrameReference, ReferenceRule, parse_frame_reference };
+ using "./Route.cod" { Route, RouteRule, parse_route };
+@@ -15,5 +15,10 @@
+     where {const owner G, const owner S, owner P, const owner N} {
+     val selected <- NoDeclaration:DeclarationKind;
+-    ordered_choice(
++    choice_of_three(
++        () => {{
++            if (parse_note(source, lines, run, issue, frame)) {
++                (selected <- InlineDeclaration:DeclarationKind):void
++            }
++        }},
+         () => {{
+             if (parse_inline_frame(inline, source, lines, run, issue, frame)) {
+--- a/Reference.hs
++++ b/Reference.hs
+@@ -73,16 +73,31 @@
+
+ payloadLength :: Parser Int
+-payloadLength = lexeme $ do
+-    digits <- takeWhile1P (Just "payload length") (ascii digit)
+-    let size = Bytes.foldl' (\n c -> min 65536 (10 * n + fromEnum c - fromEnum '0')) 0 digits
+-    if size <= 65535 then pure size else fail "payload length exceeds 65535 bytes"
++payloadLength = limitedDecimal 65535 "payload length" "payload length exceeds 65535 bytes"
++
++limitedDecimal :: Int -> String -> String -> Parser Int
++limitedDecimal limit name overflow = lexeme $ do
++    digits <- takeWhile1P (Just name) (ascii digit)
++    let size = Bytes.foldl' (\n c -> min (limit+1) (10*n + fromEnum c - fromEnum '0')) 0 digits
++    if size <= limit then pure size else fail overflow
++
++counted :: Parser Int -> Parser () -> String -> Parser (Span, ByteString)
++counted number separator item = do
++    size <- number
++    separator
++    spanned $ Bytes.pack . map (toEnum . fromIntegral) <$> count size (label item (satisfy (ascii (/= '\n'))))
++
++note :: Int -> Parser Declaration
++note first = do
++    keyword (Bytes.pack "note")
++    name <- identifier "note name"
++    payload <- counted (limitedDecimal 3 "note length" "note exceeds 3 bytes") (void (byte ':')) "note byte"
++    past <- getOffset
++    pure (InlineFrame (Span first past) name payload)
+
+ inlineFrame :: Int -> Parser Declaration
+ inlineFrame first = do
+     name <- try (frameName <* lexeme (byte '['))
+-    size <- payloadLength
+-    void (lexeme (label "closing payload bracket" (byte ']')))
+-    void (byte ':')
+-    payload <- spanned $ Bytes.pack . map (toEnum . fromIntegral) <$> count size (label "payload byte" (satisfy (ascii (/= '\n'))))
++    let close = void (lexeme (label "closing payload bracket" (byte ']'))) *> void (byte ':')
++    payload <- counted payloadLength close "payload byte"
+     past <- getOffset
+     pure (InlineFrame (Span first past) name payload)
+@@ -110,5 +125,5 @@
+     horizontalSpace
+     first <- getOffset
+-    syntax <- inlineFrame first <|> frameReference first <|> route first
++    syntax <- note first <|> inlineFrame first <|> frameReference first <|> route first
+     horizontalSpace
+     Accepted syntax <$ lineEnd
