@@ -895,10 +895,33 @@ source sites, bounds payloads and addressed control directly to the
 surviving caller. Native adapters keep their C signatures. Graphs
 without transfer commands keep the ordinary aggregate return.
 
-[Relay and depth checks](../../workloads/level-2/tail-transfer/README.md)
-cover scalar and void feedback, replacement and cancellation, and
-different arities. The trusted seed reads the statement and reports
-a translation limit on a reached transfer.
+A protected body keeps its choice private until its finalizer finishes.
+If a failure escapes that finalizer, an enclosing catch can continue
+without reviving the abandoned call. A failed attempt at replacement
+in a deferred action also leaves the earlier choice intact. Cleanup
+observations distinguish failure, ordinary return and a pending call.
+Only the bare `if returning` test accepts a pending call.
+
+The [checked callers](../../workloads/level-2/tail-transfer/README.md)
+include local procedures and functions, a selected imported record
+method and calls through a received synchronous parameter. A scalar
+argument can snapshot a local. For a surviving loan, prepare the
+selected target and the original owner view. The target stays selected
+through rebindings and resolves against current backing at use. A
+direct UInt64 loan result requires matching owner, mode, access and
+representation. The checker rejects a retiring target or a callback
+that would need the departing activation.
+
+The [stored rule and depth checks](../../workloads/level-3/stored-expression-rule/README.md)
+exercise borrowed record offers, forwarded arrays and the caller's
+control destination. The parser reserves pending frames separately
+from AST nodes. Its measurements cover this grammar. Ordinary
+recursion elsewhere keeps its existing cost.
+
+The trusted seed reads the statement and reports a translation limit
+on a reached transfer. Direct transfer from a C entry and transfer
+through unsupported default arguments remain outside the booter
+profile. There is no implicit optimization of ordinary returns.
 
 ### Emitting deque methods
 
