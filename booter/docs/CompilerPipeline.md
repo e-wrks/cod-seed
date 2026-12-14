@@ -104,6 +104,49 @@ Each operation declares its required inputs and delivers its own result. For exa
 
 For production acceptance, exercise parse-only feedback with damaged source, individual check selections without emission, and a build using completed inputs with parsing off. Enable ownership checking on the same revision and observe its diagnostics while reusing the available inputs. After an edit, refresh affected results using their recorded dependencies and preserve results whose inputs remain valid. Diagnostics belong to the revision and the checks that actually ran. On a valid input, selecting extra diagnostics preserves emitted program behavior. A stale syntax input with parsing off must be distinguishable from a successful check. These cases concern the compiler interface used by both the editor and the build. They require no particular storage format.
 
+## Shared call semantics across compiler commands
+
+**Agreed design, implementation pending.** [Issue #2](https://github.com/e-wrks/cod-seed/issues/2) tracks the refactor and verification. The [tested baseline](https://github.com/e-wrks/cod-seed/tree/booter/checker-baseline) still has the discrepancy below.
+
+A grammar accepts a lower-case initial letter and allows a decimal digit in the next position. Its [predicate helper](../../workloads/level-3/fixity-expressions/PredicatePair.cod) takes two independent function values.
+
+```cod
+export func pair(head:func(UInt8)->bool, following:func(UInt8)->bool,
+                 first:UInt8, next:UInt8) -> bool {
+    return head(first) && following(next)
+}
+```
+
+For `a9`, `pair(lower, identifier_byte, …)` accepts and swapping the predicates rejects. With `9a` the result depends on which predicate the caller selected at runtime. The [caller](../../workloads/level-3/fixity-expressions/CheckPredicateArguments.cod) prints `1`, `0`, `0`, `1` when hosted. Declaration checking stops at its first call to `pair`. The [byte-run parser](../library/pcl/ByteStream.cod) can already use these predicate types alongside loans of the source and session.
+
+### What the commands share
+
+Use one semantic graph for declaration checking, provider generation and execution. Each command can construct its own instance and request a different subset of work. For the same revision, module interpretation and target, a shared fact has the same producer and meaning in every command.
+
+| Question | Evidence and consumer |
+| --- | --- |
+| Which declarations participate? | The selected view supplies family and method identities. Resolve declared parameter order, types, modes, owners, access, constraints, defaults, callable kind and explicit result independently of body syntax. Preserve the written alias for diagnostics. |
+| Which call does the source express? | Apply ordinary applicability and specificity to the visible candidates. Record the selected identity, substitutions and argument binding. Preserve written evaluation order and distinguish a fixed selection from invocation of a runtime function value. |
+| What remains to prove? | Record dependencies on inference, initialization, incoming effects, lifetime, failure and cleanup. Check each obligation needed by the requested operation. Report an unavailable proof at its use when the operation requires it. |
+| How will the call execute? | Lowering consumes the selected call and its established obligations to prepare placement, argument representation, control flow and the entry point. Source checks can finish without an object ordinal or LLVM session. |
+
+This is a review rule for producers and consumers. The graph can use ordinary mutable storage. Checking can add evidence and diagnostics and prevent delivery. It reads established execution facts without rewriting them. Schedule any missing prerequisites through recorded dependencies. An independent checker can traverse the same edges in its own order. No second graph, persistent cache or general immutability mechanism is required.
+
+### Where demand stops
+
+Demand determines which work to schedule. A body recognizer can request extra analysis. It cannot remove a declared candidate, shorten its parameter list, resolve a tie or redirect a call to a fallback. If applicability itself depends on an unresolved operand type, keep that dependency explicit until the type is established or report why selection cannot finish.
+
+A body can supply real semantic information. Infer an omitted result from independent evidence. An expected result at the call cannot choose a method. A change to a body can also change its incoming requirements or possible departures. Preserve family-wide requirements after accounting for local installations. Callers that need a proved exit must distinguish an unknown exit from a proved absence of failure. See CoD v0.3.0 [callable selection](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Calls.md#callable-selection-and-storage), [argument binding](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Calls.md#argument-binding-and-defaults), [incoming requirements](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Calls.md#incoming-bindings-and-checked-departures) and [result inference](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/ResultsAndCleanup.md#establishing-a-callable-result).
+
+For `pair`, the declared type of each function value suffices to check its input and output. Invoking a predicate can still fail. If `head` returns false, `following` remains uninvoked. If either entered predicate fails, preserve its failure and the caller's cleanup. An analysis that lacks the target's full behavior must retain the relevant possibilities or diagnose the missing proof.
+
+### Comparing the commands
+
+- Compare the same imported signature with a literal return, a conditional and a local binding. Hold behavior fixed for this comparison. Vary arity separately and check both one and two independent byte inputs.
+- Check the predicate caller through its rename and runtime selection. Replace one predicate with a procedure or a function taking the wrong input. Locate the bad argument. Keep the [byte-run client](../../workloads/level-3/fixity-expressions/CheckByteRunSpan.cod) as a control for failure and short circuit.
+- Check an ambiguous call, a selected method whose body fails checking and an unrelated unused definition. An unavailable body cannot make a different method win. Require the evidence needed for the selected use, even on a repeated import.
+- Compare the selected calls and observable results under the relevant checks. Keep [provider generation](ModuleGraph.md#checking-declarations-and-publishing-generated-providers) and compiler selfchecking in the comparison. Report any remaining difference in coverage at the operation that requires the missing fact.
+
 ## Replacing the booter pipeline
 
 The replacement seed builds the booter executable. The compiler **inside** that executable has its own CoD pipeline. Rewrite its orchestration around completed phase results, using the working [standalone booter at b801a6d9](https://github.com/complyue/cod-project/commit/b801a6d98744260873745f55d2fa91164eade04a) as a behavior reference. The booter retains its static checking responsibility. Reuse the parser, module graph, diagnostic and emission code wherever their interfaces respect the boundary.
