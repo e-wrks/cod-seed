@@ -73,3 +73,46 @@ status 70. Compare their diagnostics on stderr separately from stdout.
 | OwnedTailFail | release | The first initializer failed after entry took custody of the later input. |
 
 `Expired.cod` rejects a deferred read of the disarmed holder.
+
+## Observable order and failure destinations
+
+* `CheckOrder.cod` prints 1234, 1111, 1234. Two explicit calls write 1
+  and 2 in source order. The caller defaults append 3 then 4, even
+  though the explicit request names the fourth parameter. At entry
+  the charge reads 1234 and 123 from the initialized slots. Supplying
+  both operands on the next call leaves the log alone. `FixedLog.cod`
+  must reject the updates through a fixed local.
+* `Before.cod` prints 5, 7, 1. A failed read in caller preparation
+  preserves the first write and skips both the last write and entry.
+* `Handlers.cod` prints 5, 7, 91, 5, 7, 41. Only the ordinary call
+  catches the entry failure locally. After transfer the surviving
+  handler observes the old result. With the release observer each
+  result has a single release immediately before it.
+* `Cleared.cod` prints 3, 5, 7, 3, 41. Clearing the deferred failure
+  preserves the pending call. The observer adds a release before
+  each result, even when initialization fails before the owned input.
+
+## Movement and depth
+
+`Moved.cod` prints 18, 18, 42 for each regional width. A saved
+offset of 1 accompanies the selected loan. Ordinary entry sees 17.
+Rebinding and moving leave the transfer pointing to the original 17.
+Updating that target during cleanup changes its value to 41.
+
+Compile `Depth.cod` to an object and use the observer below. Direct
+hosting would print a zero at every entry. The nonzero results must
+be 210, 21000000, 41 and 41. Compare the sampled native stack span
+for 21 and 2000001 entries, on both normal and failing completion.
+
+```sh
+b=build/checked/bin/cod-booter
+d=workloads/level-2/argument-defaults
+"$b" "$d/Moved.cod" "$stage/moved.o"
+.deps/llvm/bin/clang "$stage/moved.o" workloads/level-3/fixity-expressions/observe_move.c \
+    -Wl,--wrap=mremap build/lib/libcod-runtime.a -o "$stage/moved"
+"$stage/moved"
+"$b" "$d/Depth.cod" "$stage/depth.o"
+.deps/llvm/bin/clang -O1 "$stage/depth.o" "$d/../tail-transfer/observe.c" \
+    -Wl,--wrap=printf build/lib/libcod-runtime.a -o "$stage/depth"
+(ulimit -s 512 && "$stage/depth")
+```

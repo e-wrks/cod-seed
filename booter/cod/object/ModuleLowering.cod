@@ -1,5 +1,5 @@
 using "./../semantics/NameResolution.cod" ParameterReception { EnterInputs };
-using "./../semantics/ArgumentReceiving.cod" { InputSteps, CheckedInput { NoInputStep, ConstantInput, SymbolInput, CallerSlot, ReceivedSlot, ComputeInput, SaveInput } };
+using "./../semantics/ArgumentReceiving.cod" { InputSteps, CheckedInput { NoInputStep, ConstantInput, SymbolInput, CallerSlot, WriteCallerSlot, ReceivedSlot, ReadInputElement, ComputeInput, SaveInput } };
 using "./../semantics/NameResolution.cod" { requested_input, SendOrder { SentOperand, ProjectedSend } };
 using "./../semantics/ArgumentSending.cod" { ArgumentSends, SentInput };
 using "./../syntax/ParserStorage.cod" ReturningMode { BareReturnMode };
@@ -2087,10 +2087,47 @@ func ordinary_call_entry(links:const NameWork in L, facts:const OperandFacts in 
     return if (imported == no_node()) { function_base + facts[call].call_definition } else { imported }
 }
 
+# The checked source is a required UInt64 array loan. Keep its saved
+# argument or formal unchanged for the body. Resolve just this use.
+func read_input_element(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+    state:LoweringState in R, binding:UInt64, index:UInt64, byte:UInt64, failure:UInt64, release:UInt64)
+    -> void where {const owner F, owner C, owner P, owner R} {
+    val owner_site <- facts[binding].owner;
+    val view <- new_slot(plan);
+    if (moving_array_owner(state, owner_site)) {
+        (view <- resolve_span_place(code, plan, state, facts, owner_site, slot(binding), 16:UInt64)):void
+    } else {
+        emit(code, plan, copy_word(), view, slot(binding));
+        if (storage_locator_operand(facts, binding)) {
+            adapt_array_loan(facts, code, plan, state, owner_site, view, false)
+        }
+    };
+    if (!plan.no_bounds_checks) {
+        val count <- new_slot(plan);
+        val fits <- new_slot(plan);
+        val ready <- new_block(plan);
+        val failed <- new_block(plan);
+        emit(code, plan, load_target(), count, view);
+        command(code, plan, compare_words(), fits, index, count, less_words());
+        command(code, plan, branch_equal(), fits, 1:UInt64, ready, failed);
+        position(code, plan, state, failed);
+        source_failure(code, plan, index_out_of_bounds_identity(), byte);
+        emit(code, plan, compact_bounds_failure(), index, count);
+        if (release != no_node()) { emit(code, plan, region_release(), release, 0:UInt64) };
+        finish_block(code, plan, state, failure);
+        position(code, plan, state, ready)
+    };
+    val data_word <- new_slot(plan);
+    val address <- new_slot(plan);
+    emit(code, plan, array_data(), data_word, view);
+    command(code, plan, advance_words(), address, data_word, index, 1:UInt64);
+    emit(code, plan, load_target(), index, address)
+}
+
 # The stack holds native slot numbers during lowering only. Every leaf
 # captures a fresh word. A saved parameter survives the sender's cleanup.
-func lower_input_steps(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    first:UInt64, past:UInt64, failure:UInt64, release:UInt64) -> void where {owner C, owner P, owner R} {
+func lower_input_steps(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    first:UInt64, past:UInt64, failure:UInt64, release:UInt64) -> void where {const owner F, owner C, owner P, owner R} {
     val depth <- 0:UInt64;
     val target <- no_node();
     for (at in first .. past) {
@@ -2099,6 +2136,15 @@ func lower_input_steps(code:NativeCommands in C, plan:NativePlan in P, state:Low
                 if (depth != 1:UInt64) { plan.diagnostic <- invalid_native_module(); return };
                 state.input_slots[index] <- state.input_stack[0:UInt64];
                 (depth <- 0:UInt64):void
+            };
+            WriteCallerSlot { val declaration <-, } -> {
+                if (depth == 0:UInt64) { plan.diagnostic <- invalid_native_module(); return };
+                emit(code, plan, copy_word(), slot(declaration), state.input_stack[depth - 1:UInt64])
+            };
+            ReadInputElement { val binding <-, val byte <-, } -> {
+                if (depth == 0:UInt64) { plan.diagnostic <- invalid_native_module(); return };
+                read_input_element(facts, code, plan, state, binding,
+                    state.input_stack[depth - 1:UInt64], byte, failure, release)
             };
             ComputeInput { val operation <-, val byte <-, val source_unit <-, } -> {
                 if (depth < 2:UInt64) { plan.diagnostic <- invalid_native_module(); return };
@@ -2130,12 +2176,12 @@ func lower_input_steps(code:NativeCommands in C, plan:NativePlan in P, state:Low
     if (depth != 0:UInt64) { (plan.diagnostic <- invalid_native_module()):void }
 }
 
-func prepare_defaults(links:const NameWork in L, code:NativeCommands in C, plan:NativePlan in P,
-    state:LoweringState in R, call:UInt64) -> void where {const owner L, owner C, owner P, owner R} {
+func prepare_defaults(facts:const OperandFacts in F, links:const NameWork in L, code:NativeCommands in C, plan:NativePlan in P,
+    state:LoweringState in R, call:UInt64) -> void where {const owner F, const owner L, owner C, owner P, owner R} {
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     case links[call].sending of {
         ProjectedSend { val begin <-, } -> case links[call].receiving of {
-            EnterInputs { val first <-, } -> lower_input_steps(code, plan, state, begin, first, state.exception_target, no_node());
+            EnterInputs { val first <-, } -> lower_input_steps(facts, code, plan, state, begin, first, state.exception_target, no_node());
             _ -> (plan.diagnostic <- invalid_native_module()):void
         };
         _ -> {}
@@ -2166,7 +2212,7 @@ func invoke(nodes:const ExprNodes in N, links:const NameWork in L, facts:const O
     };
     case links[call].receiving of {
         EnterInputs { val start <- first, val past <-, } | start < past -> {
-            lower_input_steps(code, plan, state, start, past,
+            lower_input_steps(facts, code, plan, state, start, past,
                 if (links[call].tail_invocation) { (state.tail_failure) } else { (state.exception_target) },
                 region_controller(state, consumed))
         };
@@ -3166,7 +3212,7 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
     };
     val order <- invocation_argument_order(nodes, links, state.syntax_used, at);
     prepare_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, first_argument, order);
-    prepare_defaults(links, code, plan, state, at);
+    prepare_defaults(facts, links, code, plan, state, at);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     # A binary text query retains the first spelling across the second
     # evaluation. Pass the resolved header through the usual text ABI.
@@ -10791,7 +10837,7 @@ func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings 
         };
         if (state.live && plan.diagnostic == 0:UInt8) {
             prepare_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, first, FormalArgumentOrder:ArgumentOrder);
-            prepare_defaults(links, code, plan, state, call)
+            prepare_defaults(facts, links, code, plan, state, call)
         }
     } else {
         if (call >= state.here.size || !(case state.here[call].operation of {
@@ -12896,7 +12942,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
             }
         };
         prepare_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, argument, FormalArgumentOrder:ArgumentOrder);
-        prepare_defaults(links, code, plan, state, action.invocation);
+        prepare_defaults(facts, links, code, plan, state, action.invocation);
         if (state.live && plan.diagnostic == 0:UInt8) {
             if (names[at].repeated_defer) {
                 register_repeated_action(links, code, plan, state, at, argument,

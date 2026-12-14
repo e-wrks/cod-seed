@@ -1,9 +1,9 @@
-using "./ArgumentReceiving.cod" { InputSteps, CheckedInput { ConstantInput, SymbolInput, CallerSlot, ReceivedSlot, ComputeInput, SaveInput } };
+using "./ArgumentReceiving.cod" { InputSteps, CheckedInput { ConstantInput, SymbolInput, CallerSlot, WriteCallerSlot, ReceivedSlot, ReadInputElement, ComputeInput, SaveInput } };
 using "./../graph/ModuleExportStorage.cod" InputOperation;
 using "./ArgumentReceiving.cod" { input_expression, published_input, reserve_steps };
 using "./../syntax/ParserStorage.cod" parameter_default_first;
 using "./NameResolution.cod" { input_instruction, ParameterReception { EnterInputs } };
-using "./../graph/ModuleExportStorage.cod" InputOperation { UnavailableInput, InputNumber, InputSymbol, InputName, InputArithmetic };
+using "./../graph/ModuleExportStorage.cod" InputOperation { UnavailableInput, InputNumber, InputSymbol, InputName, InputArithmetic, InputIndex, InputStore };
 using "./NameResolution.cod" { labelled_send, projected_send, sent_parameter, requested_input,
     SendOrder { PendingImportedSend, ProjectedSend, SentOperand, RequestedInput } };
 using "./NativeDeclarations.cod" { missing_call_argument, extra_call_argument, unknown_argument_label };
@@ -168,7 +168,7 @@ using "./../syntax/ParserStorage.cod" SignatureSyntax {
     InvalidSignature, OtherSignatureSyntax,
 };
 using "./../syntax/ParserStorage.cod" DeclarationSyntax {
-    NominalRecord, EnumTypeDeclaration, LocalPublication, LexicalRecordDeclaration, OtherDeclaration
+    NominalRecord, ArrayTypeDeclaration, EnumTypeDeclaration, LocalPublication, LexicalRecordDeclaration, OtherDeclaration
 };
 using "./../syntax/ParserStorage.cod" BinarySyntax { ArithmeticBinary, ComparisonBinary, IdentityBinary, ConcatBinary, InvalidBinary };
 using "./../syntax/ParserStorage.cod" ArithmeticOperation {
@@ -10198,16 +10198,38 @@ func select_projection(source:const SourceBytes in S, nodes:const ExprNodes in N
         imported, used, revision)
 }
 
+# Local nominal array formals can carry just the declaration, without
+# the cached axis and element kinds used on array expressions.
+func input_array(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+    declaration:UInt64, used:UInt64, revision:UInt64) -> bool where {const owner N, const owner B, const owner F} {
+    if (facts[declaration].kind != source_array_loan() || facts[declaration].reception != borrowed_ref() ||
+        array_slot_alias(facts, declaration) || array_payload_readiness(facts, declaration) != (ReadyPayload:PayloadReadiness) ||
+        facts[declaration].identity_module != 0:UInt64 || facts[declaration].identity >= used) return false;
+    ref schema = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    return inspect_declaration(nodes, revision, used, facts[declaration].identity, schema) == ArrayTypeDeclaration &&
+        schema.index_type < used && schema.value_type < used &&
+        names[schema.index_type].kind == builtin_u64() && names[schema.value_type].kind == builtin_u64()
+}
+
 # Ordinary free names use the live caller's lexical prefix. Definition
 # names can read an already initialized input of this very signature.
 func select_input_name(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
     links:const NameWork in L, facts:const OperandFacts in F, call:UInt64, used:UInt64, revision:UInt64,
     labels:const SourceBytes in H, first:UInt64, past:UInt64, inputs:const InputPositions in P,
-    start:UInt64, position:UInt64, steps:InputSteps in F, target:UInt64, out:UInt64) -> bool
+    start:UInt64, position:UInt64, steps:InputSteps in F, target:UInt64, out:UInt64, indexed:UInt64, store:bool) -> bool
     where {const owner S, const owner N, const owner B, const owner L, owner F, const owner H, const owner P} {
     if (!inputs[position].caller) {
+        if (store) return false;
         for (prior in start .. position) {
             if (same_bytes(labels, first, past, labels, inputs[prior].label_first, inputs[prior].label_past)) {
+                if (indexed != no_node()) {
+                    if (!input_array(nodes, names, facts, inputs[prior].parameter, used, revision) || inputs[prior].operand == no_node()) return false;
+                    steps[out] <- make ReadInputElement { binding <- inputs[prior].argument; byte <- indexed };
+                    return true
+                };
                 if (inputs[prior].kind != inputs[position].kind || inputs[prior].reception != local_place()) return false;
                 steps[out] <- make ReceivedSlot { index <- target - (position - prior) };
                 return true
@@ -10224,12 +10246,24 @@ func select_input_name(source:const SourceBytes in S, nodes:const ExprNodes in N
         if (active >= used) return false;
         if (same_bytes(labels, first, past, source, syntax_first(nodes, used, active), syntax_past(nodes, used, active))) {
             declaration <- names[active].declaration;
-            if (declaration >= call || facts[declaration].kind != inputs[position].kind ||
+            if (declaration >= call ||
+                enclosing_callable(nodes, names, names[declaration].scope) != enclosing_callable(nodes, names, names[call].scope))
+                return false;
+            if (indexed != no_node()) {
+                if (names[active].kind != formal_binding() || !input_array(nodes, names, facts, declaration, used, revision)) return false;
+                steps[out] <- make ReadInputElement { binding <- declaration; byte <- indexed };
+                return true
+            };
+            if (facts[declaration].kind != inputs[position].kind ||
                 facts[declaration].reception != local_place() ||
-                enclosing_callable(nodes, names, names[declaration].scope) != enclosing_callable(nodes, names, names[call].scope) ||
                 !(names[active].kind == formal_binding() || (names[active].kind == local_binding() &&
-                    inspect_local_binding(nodes, revision, used, declaration, local) && local.mode == ValueLocal))) return false;
-            steps[out] <- make CallerSlot { declaration <- declaration };
+                    inspect_local_binding(nodes, revision, used, declaration, local) && local.mode == ValueLocal &&
+                    local.initializer < declaration))) return false;
+            if (store) {
+                if (names[active].kind != local_binding() || local.declaration_const ||
+                    facts[declaration].target_readonly != 0:UInt8) return false;
+                (steps[out] <- make WriteCallerSlot { declaration <- declaration }):void
+            } else { (steps[out] <- make CallerSlot { declaration <- declaration }):void };
             return true
         };
         (active <- links[active].input_scope):void
@@ -10247,6 +10281,12 @@ func prepare_input(source:const SourceBytes in S, nodes:const ExprNodes in N, na
     val matched <- false;
     val caller_function <- is_function(nodes, enclosing_callable(nodes, names, names[call].scope));
     case step of {
+        InputIndex { val target <-, } -> {
+            if (imported || inputs[i].kind != scalar_u64() || target >= operand ||
+                !select_input_name(source, nodes, names, links, facts, call, used, revision, source,
+                    syntax_first(nodes, used, target), syntax_past(nodes, used, target),
+                    inputs, start, i, steps, next, out, byte, false)) return unsupported_parameter_default()
+        };
         InputArithmetic { val operation <-, } -> {
             if (inputs[i].kind != scalar_u64()) return unsupported_parameter_default();
             (steps[out] <- make ComputeInput { operation <- operation; byte <- byte; source_unit <- source_unit }):void
@@ -10258,15 +10298,27 @@ func prepare_input(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                 word <- magnitude
             }):void
         };
+        InputStore { val name <-, } -> {
+            matched <- if (imported) {
+                select_input_name(source, nodes, names, links, facts, call, used, revision,
+                    spellings, rows[operand:InterfaceRow].name_first, rows[operand:InterfaceRow].name_past,
+                    inputs, start, i, steps, next, out, no_node(), true)
+            } else {
+                select_input_name(source, nodes, names, links, facts, call, used, revision,
+                    source, syntax_first(nodes, used, name), syntax_past(nodes, used, name),
+                    inputs, start, i, steps, next, out, no_node(), true)
+            };
+            if (!matched) return unsupported_parameter_default()
+        };
         InputName -> {
             matched <- if (imported) {
                 select_input_name(source, nodes, names, links, facts, call, used, revision,
                     spellings, rows[operand:InterfaceRow].name_first, rows[operand:InterfaceRow].name_past,
-                    inputs, start, i, steps, next, out)
+                    inputs, start, i, steps, next, out, no_node(), false)
             } else {
                 select_input_name(source, nodes, names, links, facts, call, used, revision,
                     source, syntax_first(nodes, used, operand), syntax_past(nodes, used, operand),
-                    inputs, start, i, steps, next, out)
+                    inputs, start, i, steps, next, out, no_node(), false)
             };
             if (!matched) return unsupported_parameter_default()
         };
@@ -10293,7 +10345,7 @@ func check_input_expression(source:const SourceBytes in S, nodes:const ExprNodes
     links:const NameWork in L, facts:const OperandFacts in F, rows:const ModuleInterfaces in I,
     spellings:const SourceBytes in I, ref var steps:InputSteps in F, report:OperandCheckResult in R,
     call:UInt64, inputs:const InputPositions in P, choice:const ProjectedMethod in P, imported:bool,
-    used:UInt64, revision:UInt64, i:UInt64, target:UInt64, numeric:bool in T, reads_local:bool in T)
+    used:UInt64, revision:UInt64, i:UInt64, target:UInt64, numeric:bool in T, bounds:bool in T, reads_local:bool in T)
     -> UInt8 where {const owner S, const owner N, const owner B, const owner L, owner F, const owner I,
                     owner R, const owner P, owner T} {
     if (inputs[i].reception != local_place() || !fixed_integer_kind(inputs[i].kind))
@@ -10334,10 +10386,19 @@ func check_input_expression(source:const SourceBytes in S, nodes:const ExprNodes
                 call, inputs, choice.first, choice.method, imported, used, revision, i, target, out, byte, source_unit, operand, step);
             if (problem != 0:UInt8) return problem;
             case steps[out] of {
+                ReadInputElement -> {
+                    if (depth == 0:UInt64) return invalid_operand_tree();
+                    if (inputs[i].caller) { (reads_local <- true):void };
+                    (bounds <- true):void
+                };
                 ComputeInput -> {
                     if (depth < 2:UInt64) return invalid_operand_tree();
                     depth <- depth - 1:UInt64;
                     (numeric <- true):void
+                };
+                WriteCallerSlot -> {
+                    if (depth == 0:UInt64) return invalid_operand_tree();
+                    (reads_local <- true):void
                 };
                 CallerSlot -> {
                     reads_local <- true;
@@ -10365,6 +10426,7 @@ func retain_projection(source:const SourceBytes in S, nodes:const ExprNodes in N
     val argument <- no_node();
     val begin <- report.steps_used;
     val problem <- 0:UInt8;
+    ref bounds = make bool { false };
     ref reads_local = make bool { false };
     ref preparing = make bool { false };
     for (i in choice.first .. choice.past) {
@@ -10376,7 +10438,7 @@ func retain_projection(source:const SourceBytes in S, nodes:const ExprNodes in N
             if (argument != no_node()) { (links[argument].sending <- make RequestedInput {}):void };
             if (inputs[i].caller) {
                 problem <- check_input_expression(source, nodes, names, links, facts, rows, spellings, input_steps,
-                    report, call, inputs, choice, imported, used, revision, i, next, preparing, reads_local);
+                    report, call, inputs, choice, imported, used, revision, i, next, preparing, bounds, reads_local);
                 if (problem != 0:UInt8) return problem
             }
         } else {
@@ -10387,7 +10449,7 @@ func retain_projection(source:const SourceBytes in S, nodes:const ExprNodes in N
         next <- next + 1:UInt64
     };
     links[call].sending <- make ProjectedSend {
-        first <- first; past <- next; begin <- begin; reads_local <- reads_local; numeric <- preparing
+        first <- first; past <- next; begin <- begin; reads_local <- reads_local; numeric <- preparing; bounds <- bounds
     };
     report.sends_used <- next;
     return check_entry_inputs(source, nodes, names, links, facts, rows, spellings, input_steps, report,
@@ -10405,17 +10467,18 @@ func check_entry_inputs(source:const SourceBytes in S, nodes:const ExprNodes in 
                     owner R, const owner P} {
     val begin <- report.steps_used;
     val problem <- 0:UInt8;
+    ref bounds = make bool { false };
     ref reads_local = make bool { false };
     ref numeric = make bool { false };
     for (i in choice.first .. choice.past) {
         if (inputs[i].operand == no_node() && !inputs[i].caller) {
             problem <- check_input_expression(source, nodes, names, links, facts, rows, spellings, steps, report,
-                call, inputs, choice, imported, used, revision, i, first + (i - choice.first), numeric, reads_local);
+                call, inputs, choice, imported, used, revision, i, first + (i - choice.first), numeric, bounds, reads_local);
             if (problem != 0:UInt8) return problem
         }
     };
     if (reads_local) return invalid_operand_tree();
-    links[call].receiving <- make EnterInputs { first <- begin; past <- report.steps_used; numeric <- numeric };
+    links[call].receiving <- make EnterInputs { first <- begin; past <- report.steps_used; numeric <- numeric; bounds <- bounds };
     return 0:UInt8
 }
 
