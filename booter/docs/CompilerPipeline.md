@@ -130,17 +130,47 @@ Use one semantic graph for declaration checking, provider generation and executi
 | Question | Evidence and consumer |
 | --- | --- |
 | Which declarations participate? | The selected view supplies family and method identities. Resolve declared parameter order, types, modes, owners, access, constraints, defaults, callable kind and explicit result independently of body syntax. Preserve the written alias for diagnostics. |
-| Which call does the source express? | Apply ordinary applicability and specificity to the visible candidates. Record the selected identity, substitutions and argument binding. Preserve written evaluation order and distinguish a fixed selection from invocation of a runtime function value. |
+| Which call does the source express? | Apply ordinary applicability and specificity to the visible candidates. Record the selected identity and substitutions. Use the [sending and receiving facts](#argument-sending-and-receiving) to preserve operand order and parameter contracts. Distinguish a fixed selection from invocation of a runtime function value. |
 | What remains to prove? | Record dependencies on inference, initialization, incoming effects, lifetime, failure and cleanup. Check each obligation needed by the requested operation. Report an unavailable proof at its use when the operation requires it. |
 | How will the call execute? | Lowering consumes the selected call and its established obligations to prepare placement, argument representation, control flow and the entry point. Source checks can finish without an object ordinal or LLVM session. |
 
 This is a review rule for producers and consumers. The graph can use ordinary mutable storage. Checking can add evidence and diagnostics and prevent delivery. It reads established execution facts without rewriting them. Schedule any missing prerequisites through recorded dependencies. An independent checker can traverse the same edges in its own order. No second graph, persistent cache or general immutability mechanism is required.
 
+### Argument sending and receiving
+
+**Agreed design, pending implementation.** [Issue #4](https://github.com/e-wrks/cod-seed/issues/4) tracks general parameter defaults. The current [sheet report](../../workloads/level-3/sheet-method-parameters/__main__.cod) can omit one Slice selector. The scalar cases below describe required behavior beyond that profile.
+
+In [Mode](../../workloads/level-2/tail-transfer/Mode.cod), `check` installs 1 for `@mode`. The relay installs 2 and calls `receive`, which returns `snapshot * 10 + @mode`. Omit `snapshot` and vary its declaration.
+
+| Formal in `receive` | `return receive()` | `effect return receive()` |
+| --- | --- | --- |
+| `snapshot:UInt64 {{ return @mode }}` | 22 | 21 |
+| `snapshot:UInt64 { @mode }` | 22 | 11 |
+
+The caller can prepare 2 while its installation is live. A surviving transfer restores 1 before the callee initializes its parameters. Moving either read across that boundary changes the answer. [CoD v0.4.0 call order](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#argument-binding-and-defaults) · [Explicit tail transfer](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/ResultsAndCleanup.md#explicit-tail-transfer)
+
+Give **argument sending** and **argument receiving** independent intermediate representations in the shared semantic graph. Each has its own producer. Checking, completion analysis and emission read the same facts for each side. Use the selected signature and its parameter identities to connect them. In the language specification, *argument binding* names the rules a call must satisfy. Keep those rules with the producers and consumers responsible for them. Avoid a combined argument-binding representation or pass that owns both sides.
+
+| | Argument sending | Argument receiving |
+| --- | --- | --- |
+| Origin | A call site in its caller’s lexical and module context | The public parameter contract and the selected entry under its substitutions |
+| Order | Evaluate the callable, receiver where applicable and explicit operands once in the specified order. Then prepare used caller-context defaults in parameter order. | At entry take responsibility for all transferred inputs. Initialize parameters in declaration order from prepared inputs or their definition-context defaults. Start the body only after successful initialization. |
+| Retained facts | Written sites, destination parameter identities, explicit default requests and omissions, conversions, prepared values, selected targets, actual owners and required lifetimes | Public names, modes, types, roles, access, default kind and origin per parameter, incoming representations, readiness and cleanup obligations |
+| Failure | Stop preparation at the failing operation. Preserve earlier effects and discharge the caller’s obligations. | Stop initialization and clean up transferred inputs, including inputs for parameters still awaiting initialization. |
+
+Publish the receiving contract independently of any particular call. The checker can use this contract for an imported call without a native entry ordinal. Keep caller-local selections on the sending side. Store the reference to a default at its originating parameter and any use of a caller-context default at the selected call. Two callers can omit the same parameter under different lexical declarations. A caller-context default can read and update the caller’s live slots subject to ordinary access checks. Its symbolic references retain their defining identities. Check the [incoming requirements and failure destinations](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#incoming-bindings-and-checked-departures) separately for preparation and entry.
+
+**Selecting a method.** Compare the written operands with each candidate’s declared parameter metadata. A labelled operand identifies a slot without changing its evaluation position. An explicit null supplies a value. A bare `-> name` requests a default. Check for identical positional signatures introduced by trailing defaults when forming the family. An arity shortcut needs proof that omitted positions cannot introduce another candidate.
+
+Apply ordinary specificity first. An exact `UInt32` match with a default beats widening to `UInt64` with no default. For otherwise tied matches, prefer the candidate using fewer defaults. Incomparable candidates remain ambiguous. Inspect a default expression only for a selected use. An explicit operand skips its default. A diagnostic in a selected default cannot reopen selection. Preserve these decisions through a renamed re-export.
+
+**Separating preparation from entry.** For a [plain deferred call](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/ResultsAndCleanup.md#deferred-registration-and-execution), finish sending at registration and receive at invocation. For a pending transfer, retain the prepared values and loans through cleanup. Preserve each selected target through rebinding or relocation. Cancellation releases abandoned resources once and skips receiving. The callee never needs a retired caller frame to initialize a parameter.
+
 ### Where demand stops
 
 Demand determines which work to schedule. A body recognizer can request extra analysis. It cannot remove a declared candidate, shorten its parameter list, resolve a tie or redirect a call to a fallback. If applicability itself depends on an unresolved operand type, keep that dependency explicit until the type is established or report why selection cannot finish.
 
-A body can supply real semantic information. Infer an omitted result from independent evidence. An expected result at the call cannot choose a method. A change to a body can also change its incoming requirements or possible departures. Preserve family-wide requirements after accounting for local installations. Callers that need a proved exit must distinguish an unknown exit from a proved absence of failure. See CoD v0.3.0 [callable selection](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Calls.md#callable-selection-and-storage), [argument binding](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Calls.md#argument-binding-and-defaults), [incoming requirements](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Calls.md#incoming-bindings-and-checked-departures) and [result inference](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/ResultsAndCleanup.md#establishing-a-callable-result).
+A body can supply real semantic information. Infer an omitted result from independent evidence. An expected result at the call cannot choose a method. A change to a body can also change its incoming requirements or possible departures. Preserve family-wide requirements after accounting for local installations. Callers that need a proved exit must distinguish an unknown exit from a proved absence of failure. See CoD v0.4.0 [callable selection](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#callable-selection-and-storage), [argument binding](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#argument-binding-and-defaults), [incoming requirements](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#incoming-bindings-and-checked-departures) and [result inference](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/ResultsAndCleanup.md#establishing-a-callable-result).
 
 For `pair`, the declared type of each function value suffices to check its input and output. Invoking a predicate can still fail. If `head` returns false, `following` remains uninvoked. If either entered predicate fails, preserve its failure and the caller's cleanup. An analysis that lacks the target's full behavior must retain the relevant possibilities or diagnose the missing proof.
 
