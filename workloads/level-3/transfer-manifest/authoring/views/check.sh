@@ -108,3 +108,14 @@ accept Limited "$moves"
 sed '/effect @reject = () => { return 0:UInt64 }/d' Limited.cod > Absent.cod
 refuse Absent 'no installed here symbol'
 echo 'Direct and installed method calls, access, selection and the required rejection handler matched'
+sed -e 's/proc Count.advance(n:/proc Count.advance(a:UInt64, n:/' \
+    -e 's/self.n + n/self.n + n + a * 10:UInt64/' \
+    -e 's/it.advance(1:UInt64)/it.advance(1:UInt64 -> n, 0:UInt64 -> a)/' \
+    -e 's/@count.advance(2:UInt64)/@count.advance(2:UInt64 -> n, 0:UInt64 -> a)/' Methods.cod > Reordered.cod
+accept Reordered 41
+sed 's/ -> a)/ -> unknown)/' Reordered.cod > BadLabel.cod
+refuse BadLabel 'no parameter with this label'
+sed -e 's/advance(1:UInt64)/advance(1)/;s/advance(2:UInt64)/advance(2)/' \
+    -e '/^proc run/i const proc Count.status() -> UInt64 { return self.n }\nproc Count.later(n:UInt64) -> UInt64 { defer { self.n <- self.n + n }; return self.n }' \
+    -e 's/return peek(it)/assert it.later(1) == 41:UInt64; return @count.status()/' Methods.cod > Cleanup.cod
+accept Cleanup 42
