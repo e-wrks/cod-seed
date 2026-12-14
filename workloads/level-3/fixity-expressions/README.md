@@ -212,3 +212,25 @@ Run the reference in tooling mode to see both its registered errors and the root
 "$stage/reference" --tooling "$workload/tooling-missing.cost" \
     "$workload/tooling-started.cost" "$workload/tooling-eof.cost"
 ```
+
+## Depth and repeated parsing
+
+[Depth.cod](Depth.cod) and [Depth.hs](Depth.hs) observe the same declarations. The name identifies the generated shape. The parser receives no shape argument. Check every node, span, operator, argument and the end of the argument list. For recovery omit the outermost call closer, check the single error at LF and require only the following declaration to survive. Check the CoD tree after the parse region closes. The dedicated tree walk follows one spine, so it adds no recursive traversal of its own.
+
+Use Linux with a built checkout and set `TMPDIR` to a scratch directory. For the Haskell run use GHC with the packages listed above on its package path.
+
+```sh
+cd workloads/level-3/fixity-expressions
+for variant in recursive ordinary transfer current megaparsec; do
+    REPEATS=3 ./depth.sh "$variant" 8 32 64
+done
+REPEATS=3 ./depth.sh megaparsec 1000 100000
+```
+
+`recursive` builds the tagged e4e5134 grammar and pcl with the current checked compiler. `ordinary` and `transfer` add the same forwarding procedure around the recursive open-expression call. Both reach an independent transfer before the test, selecting the same graph-wide calling convention. Only the latter forwards the supplier with `effect return`. See [CoD v0.4.0, Explicit tail transfer](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/ResultsAndCleanup.md#explicit-tail-transfer). A direct transfer of the full call with a generic result slot reaches a compiler limit on 58076d8. The forwarding procedure measures a narrower change. Pending calls, grouping and reductions still use the recursive grammar.
+
+`current` uses the checkout. For a staged trial set `PCL_CLIENT` to the absolute directory of its cost sources and `PCL_COMPILER` to the absolute path of the booter paired with its library. `STACK_KIB` sets the native stack limit for execution only. Avoid deep runs on recursive variants unless testing exhaustion. `GHC_STACK` separately controls the GHC runtime stack limit.
+
+Each row runs in a fresh process on one source revision. The timers exclude compilation, process startup and loading the file. CoD reuses the index and grammar across repeated parses. The grammar column covers construction. Parse time includes result-region creation, diagnostics and parse-region release. Verified time also includes the tree walk and result release. Both are totals across repetitions. The observer samples the address of a local at calls from the generated object to the region reserve primitive during the first parse. The span is a lower bound. Request bytes exclude alignment and internal runtime allocations. P and N are used extents at parse release and before verification respectively. These include retained scratch, abandoned nodes and region metadata. They do not measure live AST bytes alone.
+
+The Megaparsec column forces the matched observations on every call using one parser. Lazy preparation can occur during the first parse. GHC allocation counts use RTS snapshots around the batch with a collection at each boundary. They include measurement overhead. Compare verified time, keeping the different preparation, stack and allocation boundaries visible. Use separate processes for repeated samples. A single run gives no stable speed ranking.

@@ -1,0 +1,187 @@
+using "pcl" { Diagnostic, ParseOutcome, ParseRun, ParseSession, SourceBytes, SourceLines, ResultSlot, OperatorSpan,
+    Associativity, fresh_run, repeat_to_end };
+using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
+using "./../../../booter/cod/NativeSource.cod" {
+    Path, PathOwner, PathNotReadyException, PathStorageException, SourceOpenException, SourceRevision,
+    prepare_written_path,
+};
+using "./../../../booter/cod/NativeSourceUse.cod" { prepare_source_revision, with_source };
+using "./Expressions.cod" { Argument, Arguments, Cost, CostFile, Expr, Expr { Name, Call, Group, Binary } };
+using "./CostFile.cod" parse_line;
+using "./CostGrammar.cod" { CostGrammar, CostRule, fresh_cost_grammar };
+using symbol "std:io" @print;
+
+region Result { ref file:CostFile }
+
+func leaf(ref node:const Expr in N, at:UInt64) -> bool where {const owner N} {
+    return case node of {
+        Name { val first <-, val past <- } -> first == at && past == at + 1:UInt64;
+        _ -> false
+    }
+}
+
+func siblings(ref list:const Arguments in N, past:UInt64) -> bool where {const owner N} {
+    ptr item:const Argument in N = list.first;
+    val at <- 11:UInt64;
+    while (at < past) {
+        case item of {
+            null -> { return false };
+            ref argument:const Argument in N -> {
+                if (!leaf(argument.expression, at)) return false;
+                (item = argument.next):void
+            }
+        };
+        (at <- at + 2:UInt64):void
+    };
+    return at == past && case item of { null -> true; _ -> false }
+}
+
+proc single(ref slot:ResultSlot[Expr] in N, ref arguments:const Arguments in N) -> bool where {owner N} {
+    ptr first:const Argument in N = arguments.first;
+    case first of {
+        null -> {};
+        ref item:const Argument in N -> {
+            case item.next of { null -> { slot.node = item.expression; return true }; _ -> {} }
+        }
+    };
+    return false
+}
+
+proc next_node(ref slot:ResultSlot[Expr] in N, ref node:const Expr in N, shape:UInt8, lo:UInt64, hi:UInt64)
+    -> bool where {owner N} {
+    case node of {
+        Group { val first <-, val past <-, const ref child = } -> {
+            if (shape == 103:UInt8 && first == lo && past == hi) { slot.node = child; return true }
+        };
+        Call { val first <-, val past <-, val name_past <-, const ref arguments = } -> {
+            if (first != lo || past != hi || name_past != lo + 1:UInt64) return false;
+            if (shape == 97:UInt8 && siblings(arguments, past)) return true;
+            if (shape != 99:UInt8) return false;
+            return single(slot, arguments)
+        };
+        Binary { val first <-, val past <-, val op <-, const ref left =, const ref right = } -> {
+            if (first != lo || past != hi) return false;
+            if (shape == 108:UInt8 && op == 43:UInt8 && leaf(right, hi - 1:UInt64)) { slot.node = left; return true };
+            if (shape == 112:UInt8 && op == 94:UInt8 && leaf(left, lo)) { slot.node = right; return true }
+        };
+        _ -> {}
+    };
+    return false
+}
+
+# All generated shapes have at most one non-leaf child per node.
+proc spine(ref slot:ResultSlot[Expr] in N, ref row:const Cost in N, shape:UInt8) -> bool where {owner N} {
+    slot.node = row.value;
+    val lo <- row.first + 9:UInt64;
+    val hi <- row.past;
+    while (hi > lo + 1:UInt64) {
+        case slot.node of {
+            null -> { return false };
+            ref node:const Expr in N -> { if (!next_node(slot, node, shape, lo, hi)) return false }
+        };
+        if (shape == 97:UInt8) return true;
+        if (shape == 108:UInt8) { (hi <- hi - 2:UInt64):void }
+        else { if (shape == 112:UInt8) { (lo <- lo + 2:UInt64):void }
+        else {
+            lo <- lo + 1:UInt64;
+            if (shape == 99:UInt8) { (lo <- lo + 1:UInt64):void };
+            (hi <- hi - 1:UInt64):void
+        } }
+    };
+    return case slot.node of {
+        null -> false;
+        ref last:const Expr in N -> hi == lo + 1:UInt64 && leaf(last, lo)
+    }
+}
+
+proc verify(ref file:CostFile in N, shape:UInt8, size:UInt64) -> bool where {owner N} {
+    const ref slot = make ResultSlot[Expr] in N { node = null };
+    val start <- if (shape == 114:UInt8) { size - 11:UInt64 } else { 0:UInt64 };
+    return case file.last of {
+        null -> false;
+        ref row:const Cost in N -> {
+            case row.previous of { null -> {}; _ -> { return false } };
+            return row.first == start && row.name_first == start + 5:UInt64 && row.name_past == start + 6:UInt64 &&
+                row.past == size - 1:UInt64 && spine(slot, row, shape)
+        }
+    }
+}
+
+proc parse_lines(ref rule:const CostRule in G, ref source:const SourceBytes in S, ref lines:const SourceLines in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
+    ref tentative:ResultSlot[Expr] in N, ref file:CostFile in N)
+    -> void where {const owner G, const owner S, owner P, owner N} {
+    const ref captured_draft = tentative;
+    repeat_to_end(() => {{
+        parse_line(rule, source, lines, run, issue, token, captured_draft, file)
+    }}, source, run, issue)
+}
+
+proc parse_source(ref rule:const CostRule in G, ref source:const SourceBytes in S, ref lines:const SourceLines in S,
+    width:UInt64,
+    ref file:CostFile in N)
+    -> bool where {const owner G, const owner S, owner N} {
+    own region parsing:ParseRun <- fresh_run(width);
+    const ref token = make OperatorSpan in parsing {
+        first <- 0:UInt64; past <- 0:UInt64; next <- 0:UInt64; row <- 0:UInt64;
+        available <- false; rank <- 0:UInt64; associativity <- Leftward:Associativity; limit <- source.size
+    };
+    const ref draft = make ResultSlot[Expr] in N { node = null };
+    const ref run = parsing.session;
+    const ref issue = parsing.issue;
+    parse_lines(rule, source, lines, run, issue, token, draft, file);
+    if (run.outcome != (ConsumedSuccess:ParseOutcome) || run.state.published != 1:UInt64 ||
+        run.state.offset != source.size) return false;
+    const ref bundle = run.finish_diagnostics(issue);
+    if (source[5:UInt64] != 114:UInt8) return bundle.size == 0:UInt64;
+    val offset <- 0:UInt64;
+    bundle.visit() (saved) => {{ (offset <- saved.offset):void }};
+    return bundle.size == 1:UInt64 && offset == source.size - 12:UInt64
+}
+
+proc one(ref rule:const CostRule in G, ref source:const SourceBytes in S, ref lines:const SourceLines in S,
+    width:UInt64) -> bool where {const owner G, const owner S} {
+    behave @print(30:UInt64);
+    own region result:Result <- make region(128:UInt64 -> capacity_hint, width -> ptr_bits) {
+        file = make CostFile { last = null }
+    };
+    behave @print(40:UInt64);
+    if (!parse_source(rule, source, lines, width, result.file)) return false;
+    behave @print(50:UInt64);
+    return verify(result.file, source[5:UInt64], source.size)
+}
+
+proc inspect(ref source:const SourceBytes in S, ref lines:const SourceLines in S, width:UInt64)
+    -> bool where {const owner S} {
+    behave @print(10:UInt64);
+    own region grammar:CostGrammar <- fresh_cost_grammar(width, false, true);
+    behave @print(20:UInt64);
+    val iterations <- 1:UInt64;
+    while (iterations != 0:UInt64) {
+        if (!one(grammar.entry, source, lines, width)) return false;
+        behave @print(60:UInt64);
+        (iterations <- iterations - 1:UInt64):void
+    };
+    return true
+}
+
+proc check_index(path:const CString in I) -> UInt64 where {const owner I} {
+    try {
+        own handle path_owner:PathOwner <- make own handle PathOwner();
+        if (!prepare_written_path(path_owner, path)) return 6:UInt64;
+        handle input:Path = make handle Path() in path_owner;
+        own handle revision:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(revision, input);
+        val result <- 0:UInt64;
+        val status <- with_source(revision) (source, lines) => {
+            if (inspect(source, lines, 64:UInt64)) { (result <- 1:UInt64):void };
+            continue Complete
+        };
+        if (status == Complete) return result;
+        return 2:UInt64
+    } catch (failure:const SourceOpenException) { return 3:UInt64 }
+      catch (failure:const PathStorageException) { return 4:UInt64 }
+      catch (failure:const PathNotReadyException) { return 5:UInt64 }
+}
+
+behave @print(check_index("depth.cost":CString));
