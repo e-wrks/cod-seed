@@ -106,7 +106,7 @@ For production acceptance, exercise parse-only feedback with damaged source, ind
 
 ## Shared call semantics across compiler commands
 
-**Agreed design, implementation pending.** [Issue #2](https://github.com/e-wrks/cod-seed/issues/2) tracks the refactor and verification. The [tested baseline](https://github.com/e-wrks/cod-seed/tree/booter/checker-baseline) still has the discrepancy below.
+[Issue #2](https://github.com/e-wrks/cod-seed/issues/2) tracks the refactor. The [tested baseline](https://github.com/e-wrks/cod-seed/tree/booter/checker-baseline) preserves the previous behavior for comparison.
 
 A grammar accepts a lower-case initial letter and allows a decimal digit in the next position. Its [predicate helper](../../workloads/level-3/fixity-expressions/PredicatePair.cod) takes two independent function values.
 
@@ -117,7 +117,11 @@ export func pair(head:func(UInt8)->bool, following:func(UInt8)->bool,
 }
 ```
 
-For `a9`, `pair(lower, identifier_byte, …)` accepts and swapping the predicates rejects. With `9a` the result depends on which predicate the caller selected at runtime. The [caller](../../workloads/level-3/fixity-expressions/CheckPredicateArguments.cod) prints `1`, `0`, `0`, `1` when hosted. Declaration checking stops at its first call to `pair`. The [byte-run parser](../library/pcl/ByteStream.cod) can already use these predicate types alongside loans of the source and session.
+For `a9`, `pair(lower, identifier_byte, …)` accepts and swapping the predicates rejects. With `9a` the result depends on which predicate the caller selected at runtime. The [caller](../../workloads/level-3/fixity-expressions/CheckPredicateArguments.cod) prints `1`, `0`, `0`, `1` when hosted. The baseline rejected the first call to `pair` in declaration and provider commands. The [byte-run parser](../library/pcl/ByteStream.cod) already accepted these predicate types alongside loans of the source and session.
+
+[The module graph](../cod/graph/ModuleGraph.cod) stages fixed signatures with independent scalar results and scalar or function-value inputs before preparing specialized source interfaces. [Operand checking](../cod/semantics/OperandChecking.cod) publishes the resolved kinds and each function parameter’s input and output in formal order. A checked signature has a separate marker from its exit summary and object ordinal. All three commands bind the same slots. Object delivery also verifies the entry against its defining visit.
+
+The fixed family check follows the complete method chain. Distinct arities can identify the selected member while each signature still undergoes its own placement checks. In particular, the two overloads of `take_byte_run` need the actual session and source owners. [Run the comparison](../../workloads/level-3/fixity-expressions/README.md#imported-predicates-and-callable-checking) to exercise both forms and the independent predicate helper.
 
 ### What the commands share
 

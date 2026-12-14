@@ -145,9 +145,21 @@ Run [CheckImportedOffer.cod](imported-offer/CheckImportedOffer.cod) with the sam
 
 Standalone checking of [ForeignChild.cod](ForeignChild.cod) and [WrongChild.cod](WrongChild.cod) rejects the initializer at `child = child`. The first child belongs to a different region. The second has the same leaf fields as `Name` and belongs to a different nominal sum.
 
-Run `CheckPredicateArguments.cod` with the same hosted booter and linker wrapper. It needs no source-driver archive. The output is `1`, `0`, `0`, `1` on separate lines. It exercises two argument positions through one imported signature, a renamed selection and a runtime-selected function value. [Predicate witness](CheckPredicateArguments.cod)
+### Imported predicates and callable checking
 
-Run [CheckByteRunSpan.cod](CheckByteRunSpan.cod) the same way. It selects `take_byte_run` once and exercises both forms. It prints `1` at each width after checking an available LF and preservation of the previous destination on a rejected head, EOF and departure from a continuation predicate.
+From the checkout run `bash workloads/level-3/fixity-expressions/check-callables.sh build/checked/bin/cod-booter`. The script checks each caller with `--check-declarations`, `--emit-c-provider` and `--run`. Each accepted program has its own expected output. Rejections check the diagnostic at the use or the invalid declaration. The script uses the default compiler pointer width and needs no source-driver archive.
+
+| Caller | Observation |
+| --- | --- |
+| [CheckPredicateArguments](CheckPredicateArguments.cod) | `1 0 0 1` on separate lines. Both predicate positions, the renamed selection and the runtime choice affect the answer. |
+| [CheckPredicateExits](CheckPredicateExits.cod) | `12 41 12 41`. A rejected head skips the faulty second predicate. A fault in either entered predicate leaves the pending Boolean unchanged and the caller runs its defer once. |
+| [CheckByteRunSpan](CheckByteRunSpan.cod) | `1 1`. Both arities of `take_byte_run` check the scanner's real loans, the line boundary and preservation of the previous cursor and span on failure. |
+
+The isolated modules vary one- and two-byte signatures independently of the return expression. A function calls the renamed import with a constant, local-binding or conditional body in the provider. The invalid predicate arguments differ in parameter type or callable kind. Two overloads test selection before a bounds failure and a wider successful call. A third introduces an ambiguity. A bad return in the selected method must remain an error with the wider overload available. Finally a generic body with an unavailable member is harmless while unused and must fail at a demand.
+
+See CoD v0.3.0 [Callable selection and storage](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Calls.md#callable-selection-and-storage) and [Incoming bindings and checked departures](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Calls.md#incoming-bindings-and-checked-departures).
+
+### Keyword and hint controls
 
 Run `CheckKeywordState.cod` the same way. It prints `1` at each width and checks the unchanged entry cursor on a rejected prefix, the distinct diagnostic offset, an accepted delimiter, and the empty and consuming successes at EOF. Its failing predicate verifies that the operation skips the predicate on a short match and at EOF. [Keyword state witness](CheckKeywordState.cod)
 
