@@ -1,0 +1,269 @@
+using "pcl" { Diagnostic, DiagnosticBundle, ParseOutcome, ParseSession, ParseRun, fresh_run, SourceBytes, SourceLine, SourceLines,
+    expect_chunk, with_line_recovery };
+using "std:text-storage" utf8_byte;
+using symbol "std:io" @print;
+
+# A call waits at rank zero. An operator waits with its completed left child.
+data Frame { at:UInt64, left:UInt64, rank:UInt64 }
+array Frames[UInt64]:Frame;
+# For a leaf, token is its only byte. For a call it is the opener.
+# A child index equal to the node's own index means no child on that side.
+data Node { first:UInt64, past:UInt64, token:UInt64, left:UInt64, right:UInt64 }
+array Nodes[UInt64]:Node;
+region Result { ref tree:Nodes }
+region Input { ref bytes:SourceBytes }
+
+func push(ref work:Frames in P, top:UInt64, at:UInt64, left:UInt64, rank:UInt64, peak:UInt64)
+    -> UInt64 where {const owner P} {
+    work[top].at <- at;
+    work[top].left <- left;
+    work[top].rank <- rank;
+    return if (top < peak) { peak } else { top + 1:UInt64 }
+}
+
+func publish(ref tree:Nodes in N, index:UInt64, first:UInt64, past:UInt64, token:UInt64,
+    left:UInt64, right:UInt64) -> void where {const owner N} {
+    tree[index].first <- first;
+    tree[index].past <- past;
+    tree[index].token <- token;
+    tree[index].left <- left;
+    (tree[index].right <- right):void
+}
+
+# Single-letter names and single-argument calls. A zero root means failure.
+# A successful root is one plus the final node index.
+proc descend(here done(count:UInt64, peak:UInt64, root:UInt64) -> void,
+    ref input:const SourceBytes in S, ref run:ParseSession in P, ref work:Frames in P,
+    ref tree:Nodes in N, top:UInt64, peak:UInt64, count:UInt64)
+    -> void where {const owner S, owner P, owner N} {
+    behave @print(0:UInt64);
+    val at <- run.state.offset;
+    if (at == input.size || input[at] < 97:UInt8 || input[at] > 122:UInt8) {
+        run.finish_error(120:UInt8, at);
+        effect return done(count, peak, 0:UInt64)
+    };
+    val next <- at + 1:UInt64;
+    if (next < input.size && input[next] == 40:UInt8) {
+        val high <- push(work, top, at, count, 0:UInt64, peak);
+        run.move_cursor(next + 1:UInt64);
+        effect return descend(done, input, run, work, tree, top + 1:UInt64, high, count)
+    };
+    publish(tree, count, at, next, at, count, count);
+    run.move_cursor(next);
+    effect return resume(done, input, run, work, tree, top, peak, count + 1:UInt64)
+}
+
+proc resume(here done(count:UInt64, peak:UInt64, root:UInt64) -> void,
+    ref input:const SourceBytes in S, ref run:ParseSession in P, ref work:Frames in P,
+    ref tree:Nodes in N, top:UInt64, peak:UInt64, count:UInt64)
+    -> void where {const owner S, owner P, owner N} {
+    behave @print(0:UInt64);
+    val at <- run.state.offset;
+    val byte <- if (at < input.size) { input[at] } else { 10:UInt8 };
+    val rank <- if (byte == 43:UInt8) { 1:UInt64 } else {
+        if (byte == 94:UInt8) { 2:UInt64 } else { 0:UInt64 }
+    };
+    val right <- count - 1:UInt64;
+    # Equal ranks associate to the right only for ^.
+    if (rank != 0:UInt64 && (top == 0:UInt64 || rank == 2:UInt64 || work[top - 1:UInt64].rank < rank)) {
+        val high <- push(work, top, at, right, rank, peak);
+        run.move_cursor(at + 1:UInt64);
+        effect return descend(done, input, run, work, tree, top + 1:UInt64, high, count)
+    };
+    if (top == 0:UInt64) {
+        if (byte != 10:UInt8) {
+            run.finish_error(10:UInt8, at);
+            effect return done(count, peak, 0:UInt64)
+        };
+        effect return done(count, peak, count)
+    };
+    val prior <- top - 1:UInt64;
+    val start <- work[prior].at;
+    if (work[prior].rank == 0:UInt64) {
+        if (byte != 41:UInt8) {
+            run.finish_error(41:UInt8, at);
+            effect return done(count, peak, 0:UInt64)
+        };
+        publish(tree, count, start, at + 1:UInt64, start + 1:UInt64, count, right);
+        run.move_cursor(at + 1:UInt64)
+    } else {
+        val left <- work[prior].left;
+        publish(tree, count, tree[left].first, at, start, left, right)
+    };
+    effect return resume(done, input, run, work, tree, prior, peak, count + 1:UInt64)
+}
+
+func node(ref tree:const Nodes in N, index:UInt64, first:UInt64, past:UInt64, token:UInt64,
+    left:UInt64, right:UInt64) -> bool where {const owner N} {
+    return tree[index].first == first && tree[index].past == past && tree[index].token == token &&
+        tree[index].left == left && tree[index].right == right
+}
+
+# f(g(x))+a+b^c^d groups as (f(g(x))+a)+(b^(c^d)).
+func mixed(ref tree:const Nodes in N) -> bool where {const owner N} {
+    return node(tree, 0, 4, 5, 4, 0, 0) &&
+        node(tree, 1, 2, 6, 3, 1, 0) &&
+        node(tree, 2, 0, 7, 1, 2, 1) &&
+        node(tree, 3, 8, 9, 8, 3, 3) &&
+        node(tree, 4, 0, 9, 7, 2, 3) &&
+        node(tree, 5, 10, 11, 10, 5, 5) &&
+        node(tree, 6, 12, 13, 12, 6, 6) &&
+        node(tree, 7, 14, 15, 14, 7, 7) &&
+        node(tree, 8, 12, 15, 13, 6, 7) &&
+        node(tree, 9, 10, 15, 11, 5, 8) &&
+        node(tree, 10, 0, 15, 9, 4, 9)
+}
+
+func calls(ref tree:const Nodes in N, depth:UInt64) -> bool where {const owner N} {
+    val center <- depth * 2:UInt64;
+    val first <- 0:UInt64;
+    if (!node(tree, 0, center, center + 1:UInt64, center, 0, 0)) return false;
+    for (i in 0:UInt64 .. depth) {
+        first <- center - (i + 1:UInt64) * 2:UInt64;
+        if (!node(tree, i + 1:UInt64, first, center + i + 2:UInt64, first + 1:UInt64, i + 1:UInt64, i)) return false
+    };
+    return true
+}
+
+func powers(ref tree:const Nodes in N, depth:UInt64) -> bool where {const owner N} {
+    val past <- depth * 2:UInt64 + 1:UInt64;
+    val first <- 0:UInt64;
+    val left <- 0:UInt64;
+    for (i in 0:UInt64 .. depth + 1:UInt64) {
+        first <- i * 2:UInt64;
+        if (!node(tree, i, first, first + 1:UInt64, first, i, i)) return false
+    };
+    for (i in 0:UInt64 .. depth) {
+        left <- depth - i - 1:UInt64;
+        first <- left * 2:UInt64;
+        if (!node(tree, depth + i + 1:UInt64, first, past, first + 1:UInt64, left, depth + i)) return false
+    };
+    return true
+}
+
+# The run and its work stack end before the caller inspects any node.
+proc parse(ref bytes:const SourceBytes in S, ref tree:Nodes in N, expected:UInt64, high:UInt64)
+    -> bool where {const owner S, owner N} {
+    own region parsing:ParseRun <- fresh_run(64:UInt64);
+    const ref work = make Frames(bytes.size, make Frame { at <- 0:UInt64; left <- 0:UInt64; rank <- 0:UInt64 }) in parsing;
+    val outcomes <- 0:UInt64;
+    val valid <- false;
+    descend((count, peak, root) => {
+        behave @print(0:UInt64);
+        outcomes <- outcomes + 1:UInt64;
+        (valid <- count == expected && peak == high && root == count):void
+    }, bytes, parsing.session, work, tree, 0:UInt64, 0:UInt64, 0:UInt64);
+    return outcomes == 1:UInt64 && valid && parsing.session.state.offset == bytes.size
+}
+
+proc check(depth:UInt64, nested:bool) -> UInt64 {
+    val n <- if (depth == 0:UInt64) { 15:UInt64 } else {
+        if (nested) { depth * 3:UInt64 + 1:UInt64 } else { depth * 2:UInt64 + 1:UInt64 }
+    };
+    own region input:Input <- make region(64:UInt64 -> ptr_bits) { bytes = make SourceBytes(n, 120:UInt8) };
+    const ref bytes = input.bytes;
+    own region output:Result <- make region(64:UInt64 -> ptr_bits) {
+        tree = make Nodes(n, make Node { first <- 0:UInt64; past <- 0:UInt64; token <- 0:UInt64; left <- 0:UInt64; right <- 0:UInt64 })
+    };
+    const ref tree = output.tree;
+    if (depth == 0:UInt64) {
+        for (i in 0:UInt64 .. n) { bytes[i] <- utf8_byte("f(g(x))+a+b^c^d", i) };
+        if (parse(bytes, tree, 11, 3) && mixed(tree)) return 41:UInt64;
+        return 1:UInt64
+    };
+    for (i in 0:UInt64 .. depth) {
+        if (nested) {
+            bytes[2:UInt64 * i] <- 102:UInt8;
+            bytes[2:UInt64 * i + 1:UInt64] <- 40:UInt8;
+            bytes[n - i - 1:UInt64] <- 41:UInt8
+        } else { bytes[2:UInt64 * i + 1:UInt64] <- 94:UInt8 }
+    };
+    val count <- if (nested) { depth + 1:UInt64 } else { n };
+    if (!parse(bytes, tree, count, depth)) return 2:UInt64;
+    if (nested && !calls(tree, depth)) return 3:UInt64;
+    if (!nested && !powers(tree, depth)) return 4:UInt64;
+    return 41:UInt64
+}
+
+
+# A declaration consumes its header before entering the expression.
+# On failure keep the completed prefix private and report at the cursor.
+proc declaration(ref bytes:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    ref work:Frames in P, ref tree:Nodes in N) -> UInt64 where {const owner S, owner P, owner N} {
+    val root <- 0:UInt64;
+    val outcomes <- 0:UInt64;
+    descend((count, peak, published) => {
+        behave @print(0:UInt64);
+        outcomes <- outcomes + 1:UInt64;
+        (root <- published):void
+    }, bytes, run, work, tree, 0:UInt64, 0:UInt64, 0:UInt64);
+    if (outcomes != 1:UInt64) return bytes.size + 1:UInt64;
+    if (root == 0:UInt64) {
+        if (run.error.expected != 41:UInt8 || expect_chunk(run, bytes, issue, ")")) return bytes.size + 1:UInt64;
+        (run.outcome <- ConsumedFailure:ParseOutcome):void
+    } else { (run.outcome <- ConsumedSuccess:ParseOutcome):void };
+    return root
+}
+
+proc saved_at(ref bundle:const DiagnosticBundle in P, offset:UInt64) -> bool where {const owner P} {
+    val found <- false;
+    bundle.visit() (saved) => {{ (found <- saved.offset == offset):void }};
+    return bundle.size == 1:UInt64 && found
+}
+
+proc next_declaration(ref bytes:const SourceBytes in S, ref lines:const SourceLines in S,
+    ref tree:Nodes in N, stop:UInt64) -> bool where {const owner S, owner N} {
+    own region parsing:ParseRun <- fresh_run(64:UInt64);
+    const ref run = parsing.session;
+    const ref issue = parsing.issue;
+    const ref work = make Frames(bytes.size, make Frame { at <- 0:UInt64; left <- 0:UInt64; rank <- 0:UInt64 }) in parsing;
+    val first <- bytes.size;
+    if (!expect_chunk(run, bytes, issue, "a=")) return false;
+    with_line_recovery(() => {{
+        (first <- declaration(bytes, run, issue, work, tree)):void
+    }}, bytes, lines, run, issue);
+    if (first != 0:UInt64 || issue.offset != stop || run.state.registered != 1:UInt64 ||
+        run.state.offset != stop + 1:UInt64 || run.outcome != (ConsumedSuccess:ParseOutcome)) return false;
+    if (!expect_chunk(run, bytes, issue, "b=")) return false;
+    if (declaration(bytes, run, issue, work, tree) != 2:UInt64 ||
+        run.state.offset != bytes.size || run.outcome != (ConsumedSuccess:ParseOutcome)) return false;
+    issue.custom_failure(0:UInt64, "working header reused");
+    const ref bundle = run.finish_diagnostics(issue);
+    return saved_at(bundle, stop)
+}
+
+# a=f(f(...x...) is missing the outer close. b=y(z) follows immediately.
+proc recover(depth:UInt64) -> UInt64 {
+    val stop <- 2:UInt64 + depth * 3:UInt64;
+    val n <- stop + 7:UInt64;
+    own region input:Input <- make region(64:UInt64 -> ptr_bits) { bytes = make SourceBytes(n, 120:UInt8) };
+    const ref bytes = input.bytes;
+    const ref rows = make SourceLines(2:UInt64, make SourceLine { first <- 0:UInt64; past <- 0:UInt64 }) in input;
+    rows[0:UInt64].past <- stop;
+    rows[1:UInt64].first <- stop + 1:UInt64;
+    rows[1:UInt64].past <- n;
+    bytes[0:UInt64] <- 97:UInt8;
+    bytes[1:UInt64] <- 61:UInt8;
+    for (i in 0:UInt64 .. depth) {
+        bytes[2:UInt64 + i * 2:UInt64] <- 102:UInt8;
+        bytes[3:UInt64 + i * 2:UInt64] <- 40:UInt8;
+        if (i != 0:UInt64) { bytes[stop - i] <- 41:UInt8 }
+    };
+    for (i in 0:UInt64 .. 7:UInt64) { bytes[stop + i] <- utf8_byte("\nb=y(z)", i) };
+    own region output:Result <- make region(64:UInt64 -> ptr_bits) {
+        tree = make Nodes(n, make Node { first <- 0:UInt64; past <- 0:UInt64; token <- 0:UInt64; left <- 0:UInt64; right <- 0:UInt64 })
+    };
+    const ref tree = output.tree;
+    if (!next_declaration(bytes, rows, tree, stop)) return 5:UInt64;
+    if (!node(tree, 0, n - 2:UInt64, n - 1:UInt64, n - 2:UInt64, 0, 0)) return 6:UInt64;
+    if (!node(tree, 1, n - 4:UInt64, n, n - 3:UInt64, 1, 0)) return 7:UInt64;
+    return 41:UInt64
+}
+
+behave @print(check(0:UInt64, false));
+behave @print(check(8:UInt64, true));
+behave @print(check(100000:UInt64, true));
+behave @print(check(8:UInt64, false));
+behave @print(check(100000:UInt64, false));
+behave @print(recover(8:UInt64));
+behave @print(recover(100000:UInt64));
