@@ -4,7 +4,7 @@ using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, Symb
 using "./../graph/ModuleExportStorage.cod" { BackedLayout, InterfacePayload { DisplayPair } };
 using "./../semantics/OperandChecking.cod" { CallTarget, CallTargets, owner_parameter };
 using "./../semantics/OperandChecking.cod" {
-    static_function_value, CallableEvidence { UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DisplayPairInvocation, DerivedEqualityInvocation }
+    static_function_value, CallableEvidence { UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DirectTailInvocation, DisplayPairInvocation, DerivedEqualityInvocation }
 };
 using "./../semantics/NameResolution.cod" { enclosing_callable, implicit_receiver_binding, named_member_call_head };
 using "./../semantics/OperandChecking.cod" scalar_rune;
@@ -2099,7 +2099,11 @@ func invoke(nodes:const ExprNodes in N, links:const NameWork in L, facts:const O
             if (allocator != no_node()) { emit(code, plan, pass_argument(), allocator, 0:UInt64) };
             if (caller_owner != no_node()) { emit(code, plan, pass_argument(), caller_owner, 0:UInt64) };
             if (destination != no_node()) { emit(code, plan, pass_argument(), destination, 0:UInt64) };
-            command(code, plan, invoke_function(), target, slot(call), call_category(), call_site());
+            if (links[call].tail_invocation) {
+                command(code, plan, transfer_function(), target, 0:UInt64, 0:UInt64, 0:UInt64)
+            } else {
+                command(code, plan, invoke_function(), target, slot(call), call_category(), call_site())
+            };
             return destination
         };
         pass_prepared_operand(code, plan, slot(argument), facts[argument].owner_chain);
@@ -10628,16 +10632,31 @@ func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings 
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, operand:UInt64) -> void
     where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
     val call <- ungrouped(nodes, state.syntax_revision, state.syntax_used, operand);
-    if (state.tail_slot == no_node() || call >= state.here.size || !links[call].tail_invocation ||
-        !(case state.here[call].operation of {
+    if (state.tail_slot == no_node() || call >= state.syntax_used || !links[call].tail_invocation) {
+        plan.diagnostic <- native_unsupported();
+        return
+    };
+    val direct <- case facts[call].callable of { DirectTailInvocation -> true; _ -> false };
+    val first <- case facts[call].callable of { DirectTailInvocation { val argument <- first, } -> argument; _ -> no_node() };
+    val receiver <- case facts[call].callable of { DirectTailInvocation { val head <- receiver, } -> head; _ -> no_node() };
+    if (direct) {
+        if (receiver != no_node()) {
+            prepare_named_receiver(nodes, names, links, interfaces, facts, sites, code, plan, state, receiver)
+        };
+        if (state.live && plan.diagnostic == 0:UInt8) {
+            prepare_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, first, FormalArgumentOrder:ArgumentOrder)
+        }
+    } else {
+        if (call >= state.here.size || !(case state.here[call].operation of {
             HereEnter -> true;
             HereLaunch { val receiver <-, val trailing <-, } -> receiver == no_node() && trailing == no_node();
             _ -> false
         })) {
-        plan.diagnostic <- native_unsupported();
-        return
+            plan.diagnostic <- native_unsupported();
+            return
+        };
+        prepare_here_call(nodes, names, links, interfaces, facts, sites, code, plan, state, call):void
     };
-    prepare_here_call(nodes, names, links, interfaces, facts, sites, code, plan, state, call):void;
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     emit(code, plan, word_constant(), state.tail_slot, call + 1:UInt64);
     state.local_return <- true;
@@ -10651,6 +10670,11 @@ func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings 
     position(code, plan, state, state.tail_dispatch);
     command(code, plan, branch_equal(), state.tail_slot, call + 1:UInt64, enter, next);
     position(code, plan, state, enter);
+    if (direct) {
+        invoke(nodes, links, facts, code, plan, state, call, no_node(), first, false, no_node(), 0:UInt64, receiver):void;
+        (state.live <- false):void;
+        return
+    };
     case state.here[call].operation of {
         HereEnter { val offers <-, val ordered <-, } ->
             emit_here_entry(links, code, plan, state, call, offers, ordered, true);

@@ -395,6 +395,7 @@ export data CallableEvidence = NoCallableEvidence {} |
     LexicalFunctionValue { input:UInt8, output:UInt8 } |
     SelectedFunctionValue { input:UInt8, output:UInt8, definition:UInt64, method:InterfaceRow } |
     FunctionValueInvocation { callee:UInt64, argument:UInt64 } |
+    DirectTailInvocation { first:UInt64, receiver:UInt64, } |
     DerivedEqualityInvocation { comparison:InterfaceRow, } |
     HashCollectionConstruction { hash_method:InterfaceRow, equality:InterfaceRow, } |
     DisplayPairInvocation { recipe:InterfaceRow, left:InterfaceRow, right:InterfaceRow };
@@ -2787,7 +2788,13 @@ func check_formals(nodes:const ExprNodes in N, names:const NameBindings in B, li
             definition, module, revision, used);
         if (report.diagnostic != 0:UInt8) { report.node <- formal; return; } else {};
         owner_site <- facts[formal].owner;
-        # Publish the owner role for a scalar loan without requiring a regional placement.
+        # An ordinary word loan travels with its owner view. Two distinct roles
+        # can denote the same region, including a role that permits growth.
+        if (array_placement && names[definition].kind == callable_binding() &&
+            facts[formal].kind == scalar_u64() && facts[formal].reception == borrowed_ref()) {
+            mark_storage_locator_operand(facts, formal);
+            if (!source_only) { require_owner(facts, owner_site, OwnerPlacement:OwnerRequirement) }
+        };
         if (readonly_rune_loan(facts, formal)) { (report.rune_loans <- true):void };
         if (facts[formal].kind == stored_action_loan()) { (report.regional_roles <- true):void };
         if (array_placement && facts[formal].kind == source_array_loan()) {
@@ -4176,6 +4183,8 @@ func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, sele
     val regional_word <- pointer && kind == scalar_u64() && !local.declaration_const &&
         required_owner < used && region_placement_access(nodes, required_owner) != NotRegionHolder;
     if (placed_scalar_loan_bytes(facts, initializer) != 0:UInt64 ||
+        (kind == scalar_u64() && reception == borrowed_ref() && region_scalar_bytes(facts, initializer) == 8:UInt64 &&
+         region_placement_access(nodes, owner_site) != NotRegionHolder) ||
         (regional_word && facts[initializer].kind == null_literal())) { mark_storage_locator_operand(facts, at) };
     if (immutable_text_kind(kind) && !local.declaration_const && region_placement_access(nodes, owner_site) != NotRegionHolder) {
         set_operand_text_nul(facts, at, 0:UInt64)
@@ -6850,6 +6859,8 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
                                              facts[formal].identity, facts[formal].identity_module,
                                              facts[formal].target_readonly, false, used, revision);
     if (diagnostic != 0:UInt8 || wanted == local_place()) return diagnostic;
+    if (links[invocation].tail_invocation && (!owner_parameter(nodes, facts[argument].owner) ||
+        facts[facts[argument].owner].passes_owner == 0:UInt8)) return unsupported_tail_invocation();
     if (storage_locator_operand(facts, formal)) { mark_storage_locator_operand(facts, argument) };
     return record_owner_argument(nodes, facts, owners, formal, facts[argument].owner, argument, invocation);
 }
@@ -8551,7 +8562,10 @@ func check_ordinary_here_invocation(nodes:const ExprNodes in N, names:const Name
         if (input >= argument || argument >= at || checked_ref_argument(nodes, argument)) return invalid_operand_tree();
         can_enter <- can_enter && facts[input].kind != never_result();
         if (can_enter) {
-            if (links[at].tail_invocation && !scalar_kind(facts[input].kind)) return unsupported_tail_invocation();
+            if (links[at].tail_invocation && !scalar_kind(facts[input].kind) &&
+                !(owner_parameter(nodes, facts[input].owner) && facts[facts[input].owner].passes_owner != 0:UInt8 &&
+                  (case views[offer] of { OrdinaryHereRecordFormal -> true; _ -> false })))
+                return unsupported_tail_invocation();
             diagnostic <- check_ordinary_here_offer(nodes, names, facts, views, offer, input, used, revision, source_only);
             if (diagnostic != 0:UInt8) return diagnostic;
             if (!source_only && (case views[offer] of {
@@ -10035,6 +10049,13 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
         links[at].imported_numeric_fault <- interfaces[record_method].source_numeric_fault;
         member_problem <- check_imported_call(nodes, names, selected, links, facts, cases, views, interfaces,
             published, members, module, at, arguments, used, revision, source_only, false);
+        if (member_problem == 0:UInt8 && links[at].tail_invocation) {
+            val role <- facts[member_head].owner;
+            if (builder || arguments != no_node() || !owner_parameter(nodes, role) || facts[role].passes_owner == 0:UInt8 ||
+                !storage_locator_operand(facts, member_head) || interfaces[record_method].entry_count != 0:UInt64 ||
+                !scalar_kind(facts[at].kind) || borrowed_reception(facts[at].reception)) return unsupported_tail_invocation();
+            (facts[at].callable <- make DirectTailInvocation { first <- no_node(); receiver <- member_head }):void
+        };
         # The actual receiver can first become known after policy discovery.
         if (member_problem == 0:UInt8 && interfaces[record_method].symbol_needs_count != 0:UInt64) {
             (report.member_symbol_needs <- true):void
@@ -10424,7 +10445,13 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
     val loans_scoped_aggregate <- false;
     val loans_array_slot <- false;
     ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
-    inspect_callable(nodes, revision, used, definition, callable);
+    val form <- inspect_callable(nodes, revision, used, definition, callable);
+    val direct_tail <- links[at].tail_invocation && !ordinary_here;
+    if (direct_tail && (form != ModuleCallable || names[callee].kind != callable_binding() ||
+        names[definition].template_body || free_receiver != no_node() || builder_method != no_node() ||
+        order != FormalArgumentOrder || pending || slice_method != no_node() || formatting ||
+        facts[at].first_call_target < facts[at].past_call_target ||
+        borrowed_reception(facts[definition].reception))) return unsupported_tail_invocation();
     val checks_slot_call <- prepared_array_signature(nodes, links, views,
         callable.signature, used, revision) == (ArrayReferenceSlotFormal:SourceArrayFormals);
     val checked_mixed_loan <- mixed_aggregate_loan || (source_only && prepared_workspace_loans(views, definition));
@@ -10487,6 +10514,9 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
                     (facts[at].owner <- owners[result_owner].actual_owner):void
                 }
             };
+            if (direct_tail) {
+                (facts[at].callable <- make DirectTailInvocation { first <- first_actual; receiver <- no_node() }):void
+            };
             facts[at].call_definition <- definition;
             facts[at].selector_slice_callee <- slice_method;
             facts[at].selector_dispatch_argument <- selector_argument;
@@ -10522,6 +10552,9 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
                 }
             }
         } else { (here_operand <- false):void };
+        if (direct_tail && !(facts[formal].reception == local_place() && scalar_kind(facts[formal].kind)) &&
+            !(facts[formal].reception == borrowed_ref() && placed_word_loan(facts, formal)))
+            return unsupported_tail_invocation();
         if (!here_operand && (facts[definition].kind == never_result() || slice_method != no_node() ||
             ordinary_here || indexed_transfer || membership ||
             checks_slot_call || checks_scoped_call || pending || facts[formal].kind == function_value_result() ||
@@ -14446,7 +14479,7 @@ func scalar_loan_result(facts:const OperandFacts in F, definition:UInt64) -> boo
     return borrowed_reception(facts[definition].reception) && (kind == scalar_u64() || kind == scalar_bool())
 }
 
-# A nullable word-sized field loan uses the first record formal's placement.
+# Word loans use their checked owner view for both direct and field targets.
 export func placed_word_loan(facts:const OperandFacts in F, at:UInt64) -> bool where {const owner F} {
     return facts[at].kind == scalar_u64() && borrowed_reception(facts[at].reception) && storage_locator_operand(facts, at)
 }
@@ -26457,12 +26490,13 @@ func tail_entry_ready(nodes:const ExprNodes in N, links:const NameWork in L, fac
     views:const SuppliedViews in H, scope:UInt64, operand:UInt64, used:UInt64, revision:UInt64) -> bool
     where {const owner N, const owner L, const owner F, const owner H} {
     val call <- ungrouped(nodes, revision, used, operand);
-    if (call >= views.size || scope >= used || !links[call].tail_invocation || !links[scope].has_tail_transfer ||
-        !(case views[call] of {
+    if (call >= used || scope >= used || !links[call].tail_invocation || !links[scope].has_tail_transfer) return false;
+    if (!(case facts[call].callable of { DirectTailInvocation -> true; _ -> false }) &&
+        (call >= views.size || !(case views[call] of {
             OrdinaryHereInvocation -> true;
             OrdinaryHereCall { val receiver <-, } -> receiver == no_node();
             _ -> false
-        })) return false;
+        }))) return false;
     val kind <- facts[call].kind;
     return kind == never_result() || (kind == facts[scope].kind &&
         (kind == void_result() || (scalar_kind(kind) && facts[scope].reception == independent_value())))

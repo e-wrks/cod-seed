@@ -55,3 +55,36 @@ Expect results 210, 21000000, 41 and 41. Each pair of runs has 22 and
 2000002 samples. Compare the address spans within each pair. A fixed
 span under increasing transfer counts checks the emitted code at these
 sites. Its byte count depends on the build and is not a stack bound.
+
+## Direct calls and live targets
+
+[Mode](Mode.cod) prepares 2 under the local installation and the named
+procedure reads 1 on entry, giving 21. Removing the installation of 1 must
+fail. [Method](Method.cod) transfers to the selected readonly method from
+[Price](Price.cod) and receives 17. [Retired](Retired.cod) must fail at the
+attempt to lend a local target past the end of its owner.
+
+The movement clients exercise 32-bit and 64-bit regional owners. Use the
+default compiler width. [AfterGrowth](AfterGrowth.cod) is an ordinary call
+that writes through a loan after allocating in its owner. The caller must
+read 41. [Loans](Loans.cod) prints 17, 17 and 41 for each owner. The
+ordinary call snapshots 17 before cleanup. Rebinding the local choice to
+31 and growing the owner preserves the selected target. A write of 41
+through the original loan during cleanup is visible to the transferred
+reader. [SharedOwner](SharedOwner.cod) prints 41 twice. Its readonly and
+allocating roles select the same owner and growth happens inside the
+transferred callee.
+
+Run with the existing movement observer to force a new backing. Expect
+one movement report before each number.
+
+```sh
+d=workloads/level-2/tail-transfer
+for test in AfterGrowth Loans SharedOwner
+do
+    build/checked/bin/cod-booter "$d/$test.cod" "$stage/move.o"
+    .deps/llvm/bin/clang "$stage/move.o" workloads/level-3/fixity-expressions/observe_move.c \
+        -Wl,--wrap=mremap build/lib/libcod-runtime.a -o "$stage/move"
+    "$stage/move"
+done
+```
