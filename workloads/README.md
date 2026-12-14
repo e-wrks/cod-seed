@@ -28,17 +28,19 @@ Run `bash workloads/level-2/booter-cli/check-view-declarations.sh build/bin/cod-
 
 ## Writing a grammar with `pcl`
 
-Start with the [recursive cost grammar](level-3/fixity-expressions/README.md#cod-comparison).
+Start with the [cost grammar](level-3/fixity-expressions/README.md#cod-comparison).
 It reads indexed bytes, borrows a grammar built in memory and writes the AST to a
-separate result region. The same grammar parses a second file with a fresh run.
+separate result region. The same grammar parses a second file with a fresh run. The expression loop stores unfinished reductions and delimiters explicitly.
 Keep the source revision alive to interpret byte spans after the run closes.
 
 | Production | Megaparsec 9.8.3 | CoD using `"pcl"` |
 | --- | --- | --- |
-| Expression | [`makeExprParser`](level-3/authored-operators/Reference.hs#L117-L139) takes a recursive term and rows of `InfixL`, `InfixR` or `InfixN`. | [`infix_phrase`](level-3/authored-operators/NumericTerms.cod#L90-L115) takes the term, token scanner and binary constructor with the runtime table. The same production serves groups and complete lines. |
-| Call arguments | [`optional` and `sepBy`](level-3/fixity-expressions/Reference.hs#L148-L161) distinguish a name from a call. | [NamedTerm](level-3/fixity-expressions/NamedTerm.cod) makes only the opener optional. Once it matches, `expression_arguments` uses the recursive parser for every argument. |
+| Expression | [`makeExprParser`](level-3/authored-operators/Reference.hs#L117-L139) takes a recursive term and rows of `InfixL`, `InfixR` or `InfixN`. | [NumericTerms](level-3/authored-operators/NumericTerms.cod) calls `expression_line` with the runtime table, scanner and trivia. `build_terms` handles atoms, groups and binary construction with typed children. |
+| Call arguments | [`optional` and `sepBy`](level-3/fixity-expressions/Reference.hs#L148-L161) distinguish a name from a call. | [NamedTerm](level-3/fixity-expressions/NamedTerm.cod) makes only the opener optional. After it matches, [CostParser](level-3/fixity-expressions/CostParser.cod) supplies opening, append and finish actions to `build_arguments` inside `expression_phrase`. |
 | Counted bytes | [`try` and `count`](level-3/transfer-manifest/Reference.hs#L80-L89) allow alias fallback until `[` and then read the declared size. | [InlineFrame](level-3/transfer-manifest/InlineFrame.cod) limits `attempt` to the head. The length parser passes the count to the payload parser, which checks the indexed line boundary. |
 | Malformed declaration | [`withRecovery recover`](level-3/fixity-expressions/Reference.hs#L186-L191) retains the error and skips to the next line. | [`with_line_recovery`](level-3/fixity-expressions/CostFile.cod) applies that policy. [Tooling](level-3/fixity-expressions/Tooling.cod) uses `with_recovery` inside the statement when it can insert a missing initializer. |
+
+For a new expression grammar, use one empty `ExpressionDrafts` per live invocation. The grammar supplies typed construction and decides when to publish. Use `expression_phrase` when tooling needs the expected set before finishing a line. The ordinary recursive `infix_phrase` and `expression_arguments` entries remain available. See the [authoring and measurement review](level-3/fixity-expressions/Evaluation.md) and [prebuilt reader](level-3/fixity-expressions/reader/README.md).
 
 Three short comparisons exercise the public entry points.
 

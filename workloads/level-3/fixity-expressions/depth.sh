@@ -19,7 +19,7 @@ if [[ $mode == megaparsec ]]; then
     sed 's/^module Main (main) where/module Main where/' "$here/Reference.hs" > Main.hs
     ghc -O2 -Wall -Werror -rtsopts -outputdir . -main-is Depth.main -package megaparsec-9.8.3 \
         -package parser-combinators-1.3.0 "$here/Depth.hs" Main.hs -o depth >&2
-    echo 'shape,n,iterations,verified_ns,allocated_bytes'
+    echo 'shape,n,iterations,verified_ns,allocated_bytes,read_ns,grammar_whnf_ns,live_at_gc_B,rts_peak_B,rss_peak_KiB,launch_ns,executable_B'
 else
     clang="$repo/.deps/llvm/bin/clang"
     booter="$repo/build/checked/bin/cod-booter"
@@ -65,14 +65,26 @@ else
         depth.o "$here/observe_depth.c" "$repo/build/first/cod_providers.c" \
         booter/native/{path,source,source_use}_provider.c "$repo/build/lib/libcod-runtime.a" -o depth
     if [[ $mode == reader ]]; then printf 'entry,'; fi
-    echo 'shape,n,sampled_span_B,requests,requested_B,P_used_B,N_used_B,grammar_ns,iterations,parse_ns,verified_ns'
+    echo 'shape,n,sampled_span_B,requests,requested_B,P_used_B,N_used_B,grammar_ns,iterations,parse_ns,verified_ns,load_index_ns,G_used_B,G_capacity_B,P_capacity_B,N_capacity_B,rss_peak_KiB,launch_ns,executable_B'
 fi
 ulimit -s "${STACK_KIB:-65536}"
+# A fresh process per input. The parent samples wall time outside exec.
+cat > launch.py <<'PYTHON'
+import os
+import subprocess
+import sys
+import time
+
+started = time.monotonic_ns()
+output = subprocess.check_output(sys.argv[1:], text=True).strip()
+elapsed = time.monotonic_ns() - started
+print(output, elapsed, os.stat(sys.argv[1]).st_size, sep=",")
+PYTHON
 measure() {
     if [[ $mode == megaparsec ]]; then
-        ./depth "$iterations" +RTS -T "-K${GHC_STACK:-256m}"
+        python3 launch.py ./depth "$iterations" +RTS -T "-K${GHC_STACK:-256m}"
     else
-        ./depth
+        python3 launch.py ./depth
     fi
 }
 # Exercise mixed precedences in a separate process before collecting rows.

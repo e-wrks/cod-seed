@@ -6,7 +6,7 @@ import Control.Monad (replicateM_, unless)
 import qualified Data.ByteString.Char8 as B
 import Data.Functor.Identity (Identity)
 import GHC.Clock (getMonotonicTimeNSec)
-import GHC.Stats (allocated_bytes, getRTSStats)
+import GHC.Stats (allocated_bytes, getRTSStats, max_live_bytes, max_mem_in_use_bytes)
 import qualified Main as Cost
 import Main (Entry(..), Declaration(..), Expr(..), Span(..))
 import System.Environment (getArgs)
@@ -59,8 +59,11 @@ check grammar input =
 main :: IO ()
 main = do
     [count] <- getArgs
+    loading <- getMonotonicTimeNSec
     input <- B.readFile "depth.cost"
+    loaded <- getMonotonicTimeNSec
     grammar <- evaluate (Cost.sourceFile (Cost.fixities False) True)
+    prepared <- getMonotonicTimeNSec
     performGC
     before <- allocated_bytes <$> getRTSStats
     start <- getMonotonicTimeNSec
@@ -69,5 +72,13 @@ main = do
         unless ok (fail "unexpected depth result")
     end <- getMonotonicTimeNSec
     performGC
-    after <- allocated_bytes <$> getRTSStats
-    putStrLn (count ++ "," ++ show (end - start) ++ "," ++ show (after - before))
+    stats <- getRTSStats
+    status <- B.readFile "/proc/self/status"
+    let peaks = [value | row <- B.lines status, [field, value, unit] <- [B.words row],
+                 field == B.pack "VmHWM:", unit == B.pack "kB"]
+    peak <- case peaks of
+        [value] -> pure (B.unpack value)
+        _ -> fail "missing VmHWM"
+    putStrLn (count ++ "," ++ show (end - start) ++ "," ++ show (allocated_bytes stats - before)
+        ++ "," ++ show (loaded - loading) ++ "," ++ show (prepared - loaded)
+        ++ "," ++ show (max_live_bytes stats) ++ "," ++ show (max_mem_in_use_bytes stats) ++ "," ++ peak)
