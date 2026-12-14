@@ -1,5 +1,7 @@
 # Editing a grammar with public pcl
 
+This assessment describes [16e6c8e](https://github.com/e-wrks/cod-seed/tree/16e6c8e/workloads/level-3/operator-declarations). The subsequent reader binds the rank with [decimal_then](Reader.cod#L196).
+
 **The local edits got easier. General authoring parity with Megaparsec remains open.**
 The expression loop now supplies both uses in a conflict and can apply different
 comma policies inside a single expression. The cost and manifest authors can
@@ -17,14 +19,14 @@ use [v0.4.0, Parser][parser]. They use the checked booter at 18d11f6.
 
 ## A declaration and its next use
 
-| Author's work | [Megaparsec source][hs] | [Original CoD][old] and [candidate](Reader.cod) |
+| Author's work | [Megaparsec source][hs] | [Original CoD][old] and [candidate](https://github.com/e-wrks/cod-seed/blob/16e6c8e/workloads/level-3/operator-declarations/Reader.cod) |
 | --- | --- | --- |
-| Retain identity | [Token, Decl, Row and Expr][types] carry spellings, offsets and the selected declaration. | [Types and construction](Reader.cod#L18-L105) retain source spans, the definition offset on each binary and an ordered file of rows. Two cursors build a linked argument list. Each published call keeps its own chain. |
-| Parse the head | [declaration][decl] binds `rank <- lexeme L.decimal` and `sym <- between (punct '(') (punct ')') symbol`. | [declaration and spelling](Reader.cod#L166-L212) use a local UInt64, a continuation for the decimal and three for the parenthesized run. Once the keyword matches, failure commits. |
-| Select in source order | [source][source] runs `statement ops <* end` inside recovery. `Map.insert (spelling sym) d ops` applies only to an accepted definition. | [statement](Reader.cod#L237-L287) borrows `infix_table(file.bytes, file.rows, file.count)`. An expression finishes its line in the loop. A declaration checks LF or EOF before writing the new row and advancing the count. A repeat keeps the original site. |
-| Parse a call | [named][climb] uses `optional` around the whole suffix. The opener commits to the remaining arguments and close. | [named](Reader.cod#L118-L132) makes just the opener optional. `open_call(step, name.past, false)` starts a strict list. [expression](Reader.cod#L142-L165) supplies three term actions and three argument actions, including construction of the final call. |
+| Retain identity | [Token, Decl, Row and Expr][types] carry spellings, offsets and the selected declaration. | [Types and construction](https://github.com/e-wrks/cod-seed/blob/16e6c8e/workloads/level-3/operator-declarations/Reader.cod#L18-L105) retain source spans, the definition offset on each binary and an ordered file of rows. Two cursors build a linked argument list. Each published call keeps its own chain. |
+| Parse the head | [declaration][decl] binds `rank <- lexeme L.decimal` and `sym <- between (punct '(') (punct ')') symbol`. | [declaration and spelling](https://github.com/e-wrks/cod-seed/blob/16e6c8e/workloads/level-3/operator-declarations/Reader.cod#L166-L212) use a local UInt64, a continuation for the decimal and three for the parenthesized run. Once the keyword matches, failure commits. |
+| Select in source order | [source][source] runs `statement ops <* end` inside recovery. `Map.insert (spelling sym) d ops` applies only to an accepted definition. | [statement](https://github.com/e-wrks/cod-seed/blob/16e6c8e/workloads/level-3/operator-declarations/Reader.cod#L237-L287) borrows `infix_table(file.bytes, file.rows, file.count)`. An expression finishes its line in the loop. A declaration checks LF or EOF before writing the new row and advancing the count. A repeat keeps the original site. |
+| Parse a call | [named][climb] uses `optional` around the whole suffix. The opener commits to the remaining arguments and close. | [named](https://github.com/e-wrks/cod-seed/blob/16e6c8e/workloads/level-3/operator-declarations/Reader.cod#L118-L132) makes just the opener optional. `open_call(step, name.past, false)` starts a strict list. [expression](https://github.com/e-wrks/cod-seed/blob/16e6c8e/workloads/level-3/operator-declarations/Reader.cod#L142-L165) supplies three term actions and three argument actions, including construction of the final call. |
 | Resolve ties | [climb and decide][climb] retain the earlier token with the recursive threshold. | The [baseline walk][walk] scans back over nested groups and tighter operators. [expression_line_sites][sites] gets the initiating span from the current operand or its direct child. The caller supplies a separate span and reads it on failure. |
-| Recover | [rows][source] skips the failed line and recurs with the old map. | [line](Reader.cod#L270-L287) uses `with_line_recovery`. A rejected row records the error. Publication and the active vocabulary stay unchanged. |
+| Recover | [rows][source] skips the failed line and recurs with the old map. | [line](https://github.com/e-wrks/cod-seed/blob/16e6c8e/workloads/level-3/operator-declarations/Reader.cod#L270-L287) uses `with_line_recovery`. A rejected row records the error. Publication and the active vocabulary stay unchanged. |
 
 For `a <=> f(b <=> c) ** d <=> e`, the last use at 50 conflicts with
 30. The inner use at 38 and declaration at 9 have other roles. The [ten
@@ -39,7 +41,7 @@ and the Haskell reader matched the ten rows.
 | --- | --- | --- | --- |
 | Prior choice | `declaration ops <\|> Parsed <$> expression ops` | Two suppliers to `ordered_choice` | Same |
 | New branch | `<\|> inherit ops` | Nest `ordered_choice` for the last two suppliers | Select `choice_of_three` and insert `() => {{ inherit(table, input, run, issue, row) }}` |
-| Complete new rule and surrounding edits | [Haskell patch][hpatch] | [Original patch][opatch] | [Candidate patch](inherit.diff) |
+| Complete new rule and surrounding edits | [Haskell patch][hpatch] | [Original patch][opatch] | [Candidate patch](https://github.com/e-wrks/cod-seed/blob/16e6c8e/workloads/level-3/operator-declarations/inherit.diff) |
 
 Each version adds one rule and changes one choice. The candidate also
 changes the import. Both CoD versions reuse `spelling` and look up the
@@ -69,7 +71,7 @@ and six edit rows, before and after, for each implementation.
   Physical lines include whitespace. These boundaries describe where to
   read the code, without treating a line as a unit of effort.
 * **Runner and output.** The remaining 155 CoD lines [own the result,
-  read files, walk trees and emit observations](Reader.cod#L288-L442).
+  read files, walk trees and emit observations](https://github.com/e-wrks/cod-seed/blob/16e6c8e/workloads/level-3/operator-declarations/Reader.cod#L288-L442).
   Input and index share one revision. Each file copies the bytes into
   the result region and reserves one fixity slot per indexed line. It emits
   diagnostics while the run lives and walks the results after it closes.

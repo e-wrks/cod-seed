@@ -2,6 +2,8 @@
 # Apply the edits outside the checkout. The original three-branch driver
 # continues to test its own vocabulary and expected sets.
 set -euo pipefail
+controls=
+if (( $# )); then controls=$(realpath "$1"); fi
 here=$(dirname "$(realpath "$0")")
 cd "$here/../../../.."
 repo=$PWD
@@ -12,19 +14,32 @@ ulimit -s 65536
 mkdir -p "$stage/workloads/level-3" "$stage/bin" "$stage/lib"
 ln -s "$repo/booter" "$stage/booter"
 ln -s "$repo/booter/library" "$stage/lib/cod"
+ln -s "$repo/build/lib/libcod-runtime.a" "$stage/lib/libcod-runtime.a"
 ln -s "$repo/.deps/llvm/bin/clang" "$stage/bin/clang"
 cp build/checked/bin/cod-booter "$stage/bin/"
 git archive 119ffe1 booter/library | tar -xC "$stage/lib" --strip-components=1
-for mode in candidate baseline; do
+if [[ -n $controls ]]; then bash "$controls/check.sh" "$repo"; fi
+for mode in candidate dependent baseline; do
     src=$stage/workloads/level-3/$mode
     mkdir "$src"
-    cp "$here"/../{*.cod,Reference.hs} "$here"/{Edits.cod,changes.manifest} "$src/"
+    git archive 16e6c8e workloads/level-3/transfer-manifest | tar -xC "$src" --strip-components=3
+    cp "$here"/{Edits.cod,changes.manifest} "$src/"
     patch -s -d "$src" -p1 --fuzz=0 < "$here/limits.diff"
     prefix=
     if [[ $mode == baseline ]]; then
         ln -sfn "$stage/lib/library" "$stage/lib/cod"
         prefix=baseline-
         patch -s -d "$src" -p1 --fuzz=0 < "$here/baseline-limits.diff"
+    fi
+    if [[ $mode == dependent ]]; then
+        cp "$here/.."/{InlineFrame,ManifestTokens}.cod "$src/"
+    fi
+    if [[ -n $controls ]]; then
+        cp "$here/Observe.cod" "$src/"
+        "$stage/bin/cod-booter" --check-declarations "$src/Observe.cod"
+        "$stage/bin/cod-booter" --run "$src/Observe.cod" | python3 "$here/probe.py" > "$stage/probe.out"
+        diff -u "$controls/probe.expected" "$stage/probe.out"
+        echo "$mode matched 15 choice and payload observations"
     fi
     for edit in limits copy reorder; do
         if [[ $edit != limits ]]; then

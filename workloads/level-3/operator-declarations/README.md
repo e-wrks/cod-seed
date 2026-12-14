@@ -27,6 +27,11 @@ from the previous left operand. The expected first sites are 112 and 133.
 
 ## Grammar and candidate
 
+[The current declaration](Reader.cod#L188-L208) uses the same
+`decimal_then` as the [manifest](../transfer-manifest/InlineFrame.cod).
+It turns off the digit hint and accepts the spelling before copying the
+rank into the draft. A wrong `(rank:bool)` receiver is rejected at 196:111.
+
 Read `statement` for publication and `line` for recovery. Each statement gets
 a draft. A declaration can only change the visible prefix after its terminator
 has succeeded. The expression entry consumes its own terminator. A binary node

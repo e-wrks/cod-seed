@@ -5,7 +5,7 @@ built checkout with GHC, Megaparsec 9.8.3, Python 3 and GNU patch.
 The script stages each edit in a private directory so that the original
 manifest reader still has its three original alternatives and expected sets.
 
-Start with [InlineFrame](../InlineFrame.cod), [Manifest](../Manifest.cod)
+Start with [InlineFrame at 16e6c8e](https://github.com/e-wrks/cod-seed/blob/16e6c8e/workloads/level-3/transfer-manifest/InlineFrame.cod), [Manifest](../Manifest.cod)
 and [Reference.hs](../Reference.hs). Each patch includes the complete
 production and import changes to the two readers. The driver and observer
 stay fixed.
@@ -16,7 +16,14 @@ stay fixed.
 | Accept `copy dispatch from notice` as an alias | [copy](copy.diff) | [baseline-copy](baseline-copy.diff) |
 | Move route before copy | [reorder](reorder.diff) | [baseline-reorder](baseline-reorder.diff) |
 
-The two paths produce identical Haskell sources at each step. Both run
+The script archives the original sources at 16e6c8e for the two historical
+edits. The dependent path also runs the [current productions](../InlineFrame.cod)
+and [tokens](../ManifestTokens.cod) in place of the corresponding modules.
+With the optional archived `papers/examples/dependent-rules` directory as
+argument it checks [15 observations](Observe.cod) on every path against
+[the reference](https://github.com/e-wrks/cod-effects/tree/30faf9b25b9efaac6a04a83b9b598708a0956e6f/papers/examples/dependent-rules).
+
+The three paths produce identical Haskell sources at each step. All run
 against [fixed expectations](changes.expected), first 15 rows, then all 21
 in either order. Success rows report the declaration, name and value spans,
 each as first and past offsets. Failures report the byte offset and sorted

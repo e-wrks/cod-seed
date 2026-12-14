@@ -1,8 +1,8 @@
 using "pcl" {
     Diagnostic, ParseSession, SourceBytes, SourceLines,
-    attempt, continue_with, expect_chunk, label, take_bounded_bytes, try_line_past,
+    attempt, continue_with, decimal_then, expect_chunk, label, line_bytes_after,
 };
-using "./ManifestTokens.cod" { ByteSpan, length_then, read_frame_name, skip_manifest_space };
+using "./ManifestTokens.cod" { ByteSpan, read_frame_name, read_keyword_name, skip_manifest_space, take_manifest_space };
 
 export data InlineFrameRule { maximum:UInt64 }
 export data InlineFrame {
@@ -14,27 +14,34 @@ export data InlineFrame {
 proc parse_inline_head(source:const SourceBytes in S, ref run:ParseSession in P, issue:Diagnostic in P,
     result:InlineFrame in N) -> void where {const owner S, owner P, const owner N} {
     if (!read_frame_name(source, run, issue, result.name)) return;
-    continue_with(() => {{ expect_chunk(run, source, issue, "["):void }}, run, issue):void
+    if (continue_with(() => {{ expect_chunk(run, source, issue, "["):void }}, run, issue)) {
+        skip_manifest_space(source, run)
+    }
 }
 
-proc counted_body(count:UInt64, source:const SourceBytes in S, lines:const SourceLines in S,
-    ref run:ParseSession in P, issue:Diagnostic in P, result:InlineFrame in N) -> void
-    where {const owner S, owner P, const owner N} {
-    val past <- 0:UInt64;
-    const val indexed <- try_line_past(source, lines, run.state.offset, past);
-    assert indexed;
-    take_bounded_bytes(run, source, issue, result.payload, count, past, "payload byte"):void
-}
-
-proc payload_after_length(count:UInt64, source:const SourceBytes in S, lines:const SourceLines in S,
-    ref run:ParseSession in P, issue:Diagnostic in P, result:InlineFrame in N) -> void
-    where {const owner S, owner P, const owner N} {
-    label(() => {{ expect_chunk(run, source, issue, "]"):void }}, run, issue, "closing payload bracket");
+proc separator(source:const SourceBytes in S, ref run:ParseSession in P, issue:Diagnostic in P)
+    -> void where {const owner S, owner P} {
+    take_manifest_space(source, run);
     if (!continue_with(() => {{
-        skip_manifest_space(source, run);
-        expect_chunk(run, source, issue, ":"):void
+        label(() => {{ expect_chunk(run, source, issue, "]"):void }}, run, issue, "closing payload bracket")
     }}, run, issue)) return;
-    continue_with(() => {{ counted_body(count, source, lines, run, issue, result) }}, run, issue):void
+    skip_manifest_space(source, run);
+    continue_with(() => {{ expect_chunk(run, source, issue, ":"):void }}, run, issue):void
+}
+
+export proc parse_note(source:const SourceBytes in S, lines:const SourceLines in S,
+    ref run:ParseSession in P, issue:Diagnostic in P, result:InlineFrame in N) -> bool
+    where {const owner S, owner P, const owner N} {
+    val start <- run.state.offset;
+    if (!read_keyword_name(source, run, issue, result.name, "note", "note name")) return false;
+    if (!decimal_then(run, source, issue, 3:UInt64, "note length", "note exceeds 3 bytes", true -> hint) (size) => {
+        take_manifest_space(source, run);
+        continue_with(() => {{ expect_chunk(run, source, issue, ":"):void }}, run, issue):void;
+        line_bytes_after(run, source, lines, issue, result.payload, size, "note byte"):void
+    }) return false;
+    result.declaration.first <- start;
+    result.declaration.past <- run.state.offset;
+    return true
 }
 
 export proc parse_inline_frame(rule:const InlineFrameRule in G, source:const SourceBytes in S, lines:const SourceLines in S,
@@ -42,10 +49,10 @@ export proc parse_inline_frame(rule:const InlineFrameRule in G, source:const Sou
     where {const owner G, const owner S, owner P, const owner N} {
     val start <- run.state.offset;
     attempt(() => {{ parse_inline_head(source, run, issue, result) }}, run);
-    if (!continue_with(() => {{
-        length_then((count) => {{ payload_after_length(count, source, lines, run, issue, result) }},
-            rule.maximum, source, run, issue)
-    }}, run, issue)) return false;
+    if (!decimal_then(run, source, issue, rule.maximum, "payload length", "payload length exceeds 65535 bytes", true -> hint) (size) => {
+        separator(source, run, issue);
+        line_bytes_after(run, source, lines, issue, result.payload, size, "payload byte"):void
+    }) return false;
     result.declaration.first <- start;
     result.declaration.past <- run.state.offset;
     return true

@@ -73,11 +73,11 @@ Run `cabal run ./Reference.hs -- sequence.manifest` for the [four malformed head
 
 Run `cabal run ./Reference.hs -- --continuations` for two ways to reach byte 2 of `12xy`. After the length, an attempted step rewinds and the combined failure stays committed. The diagnostic is at 3 and expects both `]` and `payload length`. An empty recovery at byte 2 lets the following empty failure take the fallback at 0. [CheckDecimalHint.cod](CheckDecimalHint.cod) checks both classifications directly, including the skipped steps and an exception from the next step. The choice probe first accepts empty input, then expects `2` at byte 0. The untried `1` branch would permit the sequence to succeed. CoD counts zero entries into that branch, and the reference takes the outer fallback.
 
-Megaparsec binds the accepted length with `size <- payloadLength`. The CoD manifest's `length_then((count) => {{ ... }}, ...)` offers the accepted count after decimal parsing and horizontal trivia. A missing or overflowing length skips the callback. The receiving production uses that count through the closing bracket, colon and raw payload. In `[12x]`, the unexpected `x` is reported with both `closing payload bracket` and `payload length` expected. In `[12 x]`, the space consumes input and drops the length expectation. After a successful bracket, the missing colon in `[2]x` expects only `:`. All three files recover to a route on the next line. [CoD length rule](ManifestTokens.cod) · [CoD payload](InlineFrame.cod) · [Megaparsec payload](Reference.hs#L74-L88) · [Adjacent input](length-adjacent.manifest) · [Spaced input](length-spaced.manifest) · [Colon input](colon-after-length.manifest)
+Megaparsec binds the accepted length with `size <- payloadLength`. The CoD manifest's `decimal_then(..., true -> hint) (size) => { ... }` offers the accepted count before the separator consumes any horizontal trivia. A missing or overflowing length skips the callback. The receiving production uses that count through the closing bracket, colon and raw payload. In `[12x]`, the unexpected `x` is reported with both `closing payload bracket` and `payload length` expected. In `[12 x]`, the space consumes input and drops the length expectation. After a successful bracket, the missing colon in `[2]x` expects only `:`. All three files recover to a route on the next line. [CoD decimal and byte rules](../../../booter/library/pcl/ByteStream.cod#L287) · [CoD payload](InlineFrame.cod) · [Megaparsec payload](Reference.hs#L74-L88) · [Adjacent input](length-adjacent.manifest) · [Spaced input](length-spaced.manifest) · [Colon input](colon-after-length.manifest)
 
 [Payload policies](payload-policies.manifest) compares two ways to admit a frame length after the shared head. Both reject `1048577` at byte 19. Ordered choice retains both custom messages in either branch order, and the renderer displays each on its own line in byte order. Wrapping both policies in `attempt` restores the cursor to 12 while retaining the diagnostic at 19. Repeating one policy yields one message. The stream policy accepts `65536` after batch rejection. Recovery registers the combined diagnostic once and keeps the route at `[29,47)` readable after the run closes. Run `cabal run ./Reference.hs -- --payload-policies payload-policies.manifest` for the independent comparison. [CoD policy check](CheckPayloadPolicies.cod)
 
-[CheckDecimalHint.cod](CheckDecimalHint.cod) checks hint restoration after lookahead, retention through empty success and preservation in a formed failure after attempt. The actual `length_then` offers 12 once, then a consumer attempt rewinds to byte 2 while its error remains at byte 3 and expects both `]` and `payload length`. The check also observes one delivery of zero and no delivery for a missing or overflowing length. It prints `1` at each owner width.
+[CheckDecimalHint.cod](CheckDecimalHint.cod) checks hint restoration after lookahead, retention through empty success and preservation in a formed failure after attempt. The actual `decimal_then` offers 12 once, then a consumer attempt rewinds to byte 2 while its error remains at byte 3 and expects both `]` and `payload length`. The check also observes one delivery of zero and no delivery for a missing or overflowing length. It prints `1` at each owner width.
 
 [CheckScalarHere.cod](CheckScalarHere.cod) checks the imported callbacks that can pass a parsed length by value. The first callback returns a `UInt64` and the second receives it once. The check prints `1` for zero and the maximum `UInt64`, including a failing callback that skips delivery. Run it with `--check-declarations` and `--run` at each `--ptr-bits` setting.
 
@@ -131,6 +131,13 @@ The fixture checks the renderer's text separately from the structured Megaparsec
   unexpected "unkno"
   expected "frame" or "route"
 ```
+
+[CheckDependent.cod](CheckDependent.cod) expects 41. A failed prefix skips
+the number and the byte read, even without an index row. A failed action
+under a successful number commits the parse. A thrown assertion skips the
+pending assignment and drains the enclosing full scope once. The
+[paired productions](authoring/README.md) include the separate note syntax
+and a control for the scope of the attempt.
 
 ## Counted payload cost
 
