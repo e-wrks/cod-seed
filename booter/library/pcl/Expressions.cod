@@ -503,7 +503,7 @@ data Level {
     first:UInt64, past:UInt64, next:UInt64, row:UInt64,
     rank:UInt64, mode:UInt64,
     last_rank:UInt64, last_mode:UInt64,
-    initial:bool,
+    can_close:bool, trailing_comma:bool,
 }
 
 func root_level(ref session:ParseSession in P) -> ref Level in P where {owner P} {
@@ -511,7 +511,7 @@ func root_level(ref session:ParseSession in P) -> ref Level in P where {owner P}
         parent = null; child = null; boundary <- Outer:Boundary;
         first <- session.state.offset; past <- 0:UInt64; next <- 0:UInt64; row <- 0:UInt64;
         rank <- 0:UInt64; mode <- 0:UInt64; last_rank <- 0:UInt64; last_mode <- 0:UInt64;
-        initial <- true
+        can_close <- true; trailing_comma <- false
     };
     return root
 }
@@ -522,7 +522,7 @@ func new_level(ref outer:Level in P, boundary:Boundary, first:UInt64, past:UInt6
         parent = outer; child = null; boundary <- boundary;
         first <- first; past <- past; next <- 0:UInt64; row <- 0:UInt64;
         rank <- 0:UInt64; mode <- 0:UInt64; last_rank <- 0:UInt64; last_mode <- 0:UInt64;
-        initial <- true
+        can_close <- true; trailing_comma <- false
     };
     outer.child = fresh;
     return fresh
@@ -539,7 +539,8 @@ func descend(ref outer:Level in P, boundary:Boundary, first:UInt64, past:UInt64)
             reused.rank <- 0:UInt64;
             reused.mode <- 0:UInt64;
             reused.last_mode <- 0:UInt64;
-            reused.initial <- true;
+            reused.can_close <- true;
+            reused.trailing_comma <- false;
             return reused
         }
     }
@@ -554,7 +555,16 @@ enum ExpressionAction:UInt8 {
 export data ExpressionStep {
     action:ExpressionAction,
     first:UInt64, past:UInt64, name_past:UInt64,
-    call:bool, ready:bool,
+    call:bool, ready:bool, trailing_comma:bool,
+}
+
+# Select the list policy when the named opener succeeds. The default is
+# strict. Only an empty failure followed by the closer can end a list.
+export proc open_call(ref step:ExpressionStep in P, name_past:UInt64, allow_trailing:bool)
+    -> void where {const owner P} {
+    step.name_past <- name_past;
+    step.call <- true;
+    (step.trailing_comma <- allow_trailing):void
 }
 
 # Delimiters start a new exit. An operator shares its enclosing exit.
@@ -636,10 +646,10 @@ proc expression_loop(
     ptr current:Level in P = root;
     const ref step = make ExpressionStep in P {
         action <- ReadAtom:ExpressionAction; first <- 0:UInt64; past <- 0:UInt64;
-        name_past <- 0:UInt64; call <- false; ready <- false
+        name_past <- 0:UInt64; call <- false; ready <- false; trailing_comma <- false
     };
     val want_term <- true;
-    val empty_call <- false;
+    val closed_without_item <- false;
     val delimiters <- 0:UInt64;
     while (true) {
         case current of {
@@ -657,16 +667,17 @@ proc expression_loop(
                         step.action <- ReadAtom:ExpressionAction;
                         step.name_past <- 0:UInt64;
                         step.call <- false;
+                        step.trailing_comma <- false;
                         step.ready <- false;
                         build(step);
                         if (expression_rejected(session) || (!step.call && !step.ready)) {
                             if (!expression_rejected(session)) { missing_result(session, issue) };
-                            if (level.boundary == (Arguments:Boundary) && level.initial && empty_failure(session)) {
+                            if (level.boundary == (Arguments:Boundary) && level.can_close && empty_failure(session)) {
                                 if (!close_empty_arguments(source, session, issue, exit, "closing parenthesis", step.first)) {
                                     reset_exit(exit, step.first);
                                     return
                                 };
-                                empty_call <- true;
+                                closed_without_item <- true;
                                 (want_term <- false):void
                             } else {
                                 failed_expression(level, source, session, issue, token, exit, table);
@@ -683,6 +694,10 @@ proc expression_loop(
                                 };
                                 delimiters <- delimiters + 1:UInt64;
                                 current = descend(level, Arguments:Boundary, step.first, step.name_past);
+                                case current of {
+                                    null -> {};
+                                    ref args:Level in P -> { (args.trailing_comma <- step.trailing_comma):void }
+                                };
                                 step.action <- BeginCall:ExpressionAction;
                                 step.ready <- false;
                                 build(step);
@@ -693,7 +708,7 @@ proc expression_loop(
                         }
                     }
                 } else {
-                    if (!empty_call) {
+                    if (!closed_without_item) {
                         start_scan(session, token);
                         scan(token, table);
                         if (admits(token, level.rank, level.mode)) {
@@ -743,7 +758,7 @@ proc expression_loop(
                                 if (!close_parenthesis(source, session, issue, exit, "closing parenthesis")) { commit(session); return };
                                 (step.action <- BuildGroup:ExpressionAction):void
                             } else {
-                                if (!empty_call) {
+                                if (!closed_without_item) {
                                     if (!require_argument_progress(session, issue, level.next, source.size)) return;
                                     step.action <- AddArgument:ExpressionAction;
                                     step.ready <- false;
@@ -751,7 +766,7 @@ proc expression_loop(
                                     if (!step.ready) { missing_result(session, issue); commit(session); return };
                                     if (consume_comma(source, session)) {
                                         trivia();
-                                        level.initial <- false;
+                                        level.can_close <- level.trailing_comma;
                                         level.next <- session.state.offset;
                                         level.last_mode <- 0:UInt64;
                                         (want_term <- true):void
@@ -759,7 +774,7 @@ proc expression_loop(
                                         if (!finish_arguments(source, session, issue, exit, "closing parenthesis")) return
                                     }
                                 };
-                                empty_call <- false;
+                                closed_without_item <- false;
                                 (step.action <- BuildCall:ExpressionAction):void
                             };
                             if (!want_term) {
