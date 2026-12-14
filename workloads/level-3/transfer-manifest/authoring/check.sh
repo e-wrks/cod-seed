@@ -19,9 +19,18 @@ ln -s "$repo/.deps/llvm/bin/clang" "$stage/bin/clang"
 cp build/checked/bin/cod-booter "$stage/bin/"
 git archive 119ffe1 booter/library | tar -xC "$stage/lib" --strip-components=1
 if [[ -n $controls ]]; then bash "$controls/check.sh" "$repo"; fi
+link_driver() {
+    "$stage/bin/cod-booter" --check-declarations "$src/$1.cod"
+    "$stage/bin/cod-booter" "$src/$1.cod" "$stage/edits.o"
+    "$stage/bin/clang" -O1 -Wl,--gc-sections -ffunction-sections -fdata-sections \
+        -Ibooter/shared -Ibooter/shared/include -Ibuild/first \
+        "$stage/edits.o" build/first/cod_providers.c booter/native/{path,source,source_use}_provider.c \
+        build/lib/libcod-runtime.a -o "$stage/edits"
+}
+
 modes=(candidate dependent entry)
 if [[ -n $controls && -f $controls/factored.diff ]]; then modes+=(factored); fi
-for mode in "${modes[@]}" reject baseline; do
+for mode in "${modes[@]}" reject explicit dynamic baseline; do
     src=$stage/workloads/level-3/$mode
     mkdir "$src"
     git archive 16e6c8e workloads/level-3/transfer-manifest | tar -xC "$src" --strip-components=3
@@ -54,6 +63,9 @@ for mode in "${modes[@]}" reject baseline; do
     if [[ $mode == factored ]]; then
         cp "$here/../ManifestTokens.cod" "$here/entry/InlineFrame.cod" "$src/"
         patch -s --fuzz=0 -d "$src" -p1 < "$controls/factored.diff"
+    fi
+    if [[ $mode == explicit || $mode == dynamic ]]; then
+        cp "$here/../ManifestTokens.cod" "$here/reject/Reject.cod" "$here/views/$mode/InlineFrame.cod" "$src/"
     fi
     if [[ $mode == reject ]]; then
         cp "$here/../ManifestTokens.cod" "$here/reject"/{Reject,Rules,InlineFrame,Policies,Boundaries}.cod "$src/"
@@ -93,12 +105,7 @@ for mode in "${modes[@]}" reject baseline; do
             cmp "$stage/$edit.hs" "$src/Reference.hs"
         fi
         cp "$src/Reference.hs" "$stage/$edit.hs"
-        "$stage/bin/cod-booter" --check-declarations "$src/Edits.cod"
-        "$stage/bin/cod-booter" "$src/Edits.cod" "$stage/edits.o"
-        "$stage/bin/clang" -O1 -Wl,--gc-sections -ffunction-sections -fdata-sections \
-            -Ibooter/shared -Ibooter/shared/include -Ibuild/first \
-            "$stage/edits.o" build/first/cod_providers.c booter/native/{path,source,source_use}_provider.c \
-            build/lib/libcod-runtime.a -o "$stage/edits"
+        link_driver Edits
         (cd "$src" && "$stage/edits") | python3 "$here/rows.py" cod > "$stage/cod.rows"
         diff -u "$stage/expected" "$stage/cod.rows"
         cp "$here/trivia.manifest" "$src/changes.manifest"
@@ -106,4 +113,13 @@ for mode in "${modes[@]}" reject baseline; do
         diff -u "$here/trivia.expected" "$stage/cod.rows"
         echo "$mode $edit matched $(wc -l < "$stage/expected") statements and 8 trivia cases"
     done
+    if [[ $mode == explicit || $mode == dynamic ]]; then
+        # Keep the new rule. Restore the original three alternatives
+        # and their independent diagnostics, recovery and span checks.
+        cp "$here/../Manifest.cod" "$src/"
+        link_driver IndexedManifest
+        (cd "$src" && "$stage/edits") > "$stage/indexed"
+        diff -u <(printf '%s\n' 123201423601 14395455 22 21 25 6 16 17 5473 19 1 37 1919 1 31 15 5213147 13 14 14) "$stage/indexed"
+        echo "$mode matched 20 linked manifest results"
+    fi
 done

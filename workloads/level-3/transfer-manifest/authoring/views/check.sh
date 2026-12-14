@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Local lexical views and a parser activation using its caller's slots.
+set -euo pipefail
+here=$(dirname "$(realpath "$0")")
+cd "$here/../../../../.."
+booter=$(realpath "${1:-build/checked/bin/cod-booter}")
+stage=$(mktemp -d "${TMPDIR:-/tmp}/parser-views.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+export TMPDIR=$stage
+cp "$here"/*.cod "$here/../reject/Reject.cod" "$stage/"
+cd "$stage"
+
+accept() {
+    "$booter" --check-declarations "$1.cod"
+    "$booter" --run "$1.cod" > actual
+    diff -u <(printf '%s\n' "$2") actual
+}
+
+refuse() {
+    local mode status
+    for mode in --check-declarations --run; do
+        if "$booter" "$mode" "$1.cod" > actual 2>&1; then
+            echo "Unexpected acceptance of $1 ($mode)" >&2
+            exit 1
+        else
+            status=$?
+        fi
+        if (( status > 2 )) || ! grep -Fq "$1.cod:" actual || ! grep -Fq "$2" actual; then
+            cat actual >&2
+            exit 1
+        fi
+    done
+}
+
+accept Counter 41
+accept Replay 1
+accept Switch 1
+sed 's/@choice:Choice/@choice:const Choice/; /^proc change()/,/^}/d; /    change();/d' Switch.cod > Peek.cod
+accept Peek 2
+sed 's/    ref selected/    const ref selected/' Switch.cod > Fixed.cod
+sed 's/@choice:Choice/@choice:const Choice/' Switch.cod > Locked.cod
+sed '/^proc test/i proc escape(other:const String in S) -> ref const String in S where {const owner S} { return @choice.next }' Switch.cod > Escape.cod
+refuse Fixed '15:6:'
+refuse Locked '15:6:'
+refuse Escape 'does not retain its declared owner'
+
+sed 's/effect @count = it/effect @count <- it/' Counter.cod > Bits.cod
+sed 's/effect @count = it/effect @count := it/' Counter.cod > Fresh.cod
+sed '/effect @count = it/d' Counter.cod > Missing.cod
+sed '/^proc run/i proc consume() -> UInt64 { return @count.n }
+     /    @count.advance();/c\    effect return consume()
+     /return it.n/d' Counter.cod > Retire.cod
+sed 's/view symbol @count:Count;/view Quantity { val n:UInt64 }\nview symbol @count:Quantity;/;s/@count.advance();/@count.n <- 17:UInt64;/' Counter.cod > Foreign.cod
+sed '/^proc run/i func visible() -> UInt64 { return @count.n }' Counter.cod > PureRead.cod
+refuse Foreign '9:5:'
+refuse PureRead '6:35:'
+refuse Bits 'effect operator'
+refuse Fresh '8:19:'
+refuse Missing 'supply is unproved'
+refuse Retire 'supply is unproved'
+
+cp "$here/../entry/trials/View.cod" Read.cod
+accept Read 1
+sed '/^proc exercise/i proc relay(view ctx:Input[S,P]) -> void where {const owner S, const owner P} { read(ctx) }' Read.cod > DeniedCall.cod
+sed '/^proc read/i view symbol @parser:Input[S,P] where {const owner S, owner P};' Read.cod > Base.cod
+sed '/^proc exercise/i proc install(view ctx:Input[S,P]) -> void where {const owner S, const owner P} { effect @parser = ctx }' Base.cod > DeniedInstall.cod
+sed 's/@parser:Input\[S,P\] where {const owner S, owner P}/@parser:Input[P,P] where {owner P}/;s/    read(it);/    effect @parser = it;/' Base.cod > Split.cod
+sed 's/@parser:Input/@parser:const Input/' Base.cod > Readonly.cod
+sed 's/where {const owner S, owner P};/where {owner S, owner P};/' Base.cod > WrongRole.cod
+refuse DeniedCall 'const owner cannot supply'
+refuse DeniedInstall 'const owner cannot supply'
+refuse Split 'operand checking failed (code 6)'
+refuse Readonly 'requires a writable-target input'
+refuse WrongRole 'requires a writable-target input'
+
+# Force the backing to move even when the host would grow it in place.
+export VIEW_CLANG
+VIEW_CLANG=$(realpath "$(dirname "$booter")/clang")
+"$VIEW_CLANG" -c "$here/../../../fixity-expressions/observe_move.c" -o "$stage/move.o"
+cat > link <<'LINK'
+#!/bin/sh
+exec "$VIEW_CLANG" -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=mremap "$@" "$TMPDIR/move.o"
+LINK
+chmod +x link
+export CC=$stage/link
+moves=$'result region moved\n41\nresult region moved\n41'
+accept Reentry "$moves"
+sed 's/@parser:Input\[S,P\] where {const owner S, owner P}/@parser:Input[P,P] where {owner P}/' Reentry.cod > Same.cod
+accept Same "$moves"
+sed 's/proc grow(view p:Input\[S,P\])/func Input[S,P].grow()/;s/grow(@parser)/@parser.grow()/' Reentry.cod > Member.cod
+accept Member "$moves"
+echo 'View slots, replay, role checks, reentry and forced movement matched'

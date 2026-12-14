@@ -1,5 +1,11 @@
 # Borrowing the parser context
 
+This page records the earlier v0.4.0 experiment. The
+[working contract and executable comparison](../../views/README.md)
+supersede the lending sketch below. The current checker accepts Indexed
+and View, which each return 1. Lexical now passes declaration checking
+and still has a hosted layout limit. The script checks these outcomes.
+
 The [working rules](../Rules.cod) pass four references. Source bytes
 and their line index share readonly S. Session and diagnostic share
 writable P. For example, `expect_chunk` can allocate an expectation
@@ -63,10 +69,9 @@ while leaving the previous run active. Requiring named region roots
 also loses callers with an arbitrary input owner. Installing an owning
 region symbol would change the lifetime contract of this borrowed input.
 
-## One possible design for review
+## Historical lending sketch at 27f1f13
 
-This is pseudocode for a language choice. No new symbol form or
-allocation permission has been implemented. Use one installation that
+This was pseudocode for a possible language choice. Use one installation that
 borrows a lexical record and explicitly lends the caller's existing
 allocation authority in P for its dynamic extent.
 
@@ -152,7 +157,6 @@ callback cannot outlive the selected activation or any of its owners.
 A successful draft in N must store only the independent result. No
 loan of the reader or its diagnostics can be published in that draft.
 
-The executable evidence supports the explicit-context trial. Deciding
-whether implicit context warrants new rules for the dynamic borrow,
-and how authority should be lent, remains with the user. None of the
-failed programs measures the execution cost of that choice.
+The subsequent design uses ordinary view permissions at installation.
+The [dynamic reader](../../views/dynamic/InlineFrame.cod) shows the
+actual syntax and the complete adapters.

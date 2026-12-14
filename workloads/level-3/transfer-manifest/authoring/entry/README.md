@@ -144,7 +144,8 @@ checked booter at 18d11f6. Use `--check-declarations` on each.
   with the source still in S. The formal hits the product storage limit
   at 6:11. The extra regional object would also need a lifetime policy.
 
-These limits prevent a fair execution comparison of either bundle.
+The [later view trial](../views/README.md) exercises the lexical bundle
+under the subsequent language rules.
 The trial keeps the original owner roles and checks. See
 [lexical records](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Storage.md#lexical-records)
 and [owner-qualified construction](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Storage.md#owner-qualified-construction).

@@ -1,5 +1,8 @@
 # Changing a manifest grammar
 
+[Borrowing the parser context](views/README.md) compares an explicit
+lexical record with a view symbol in both complete productions.
+
 [Scoped rejection](reject/README.md) tests a straight-line number binding,
 nested rollback and recovery with one bottom-returning here symbol. It
 keeps the installed library and manifest API intact.

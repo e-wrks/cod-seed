@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Characterize the 0749907 compiler. A profile limit disappearing calls
-# for rechecking the behavior of that case, not preserving the diagnostic.
+# Revisit the earlier trials under the working view rules.
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 cd "$here/../../../../../.."
@@ -16,7 +15,7 @@ patch -s -p1 --fuzz=0 -d "$stage" < "$here/across.diff"
 passes() {
     "$booter" --check-declarations "$1"
     "$booter" --run "$1" > "$stage/seen"
-    diff -u <(echo 41) "$stage/seen"
+    diff -u <(echo "${2:-41}") "$stage/seen"
 }
 
 stops() {
@@ -42,6 +41,12 @@ stops "$stage/WrongAccess.cod" 'WrongAccess.cod:33:5:'
 stops "$here/../trials/Caller.cod" 'no installed here symbol'
 stops "$stage/Scoped.cod" 'this scalar symbol supply is unproved'
 stops "$here/Grouped.cod" 'Grouped.cod:4:30:'
-stops "$here/Indexed.cod" 'Indexed.cod:25:16:' 'lexical record is outside'
-stops "$here/../Lexical.cod" 'Lexical.cod:28:16:' 'lexical record is outside'
+passes "$here/Indexed.cod" 1
+passes "$here/../../entry/trials/View.cod" 1
+"$booter" --check-declarations "$here/../Lexical.cod"
+if "$booter" --run "$here/../Lexical.cod" > "$stage/seen" 2>&1; then
+    echo 'Recheck scalar reference slots in Lexical.cod' >&2
+    exit 1
+fi
+grep -Fq 'Lexical.cod:13:8: error: lexical record is outside' "$stage/seen"
 echo "Scoped loans, guard placement, access and current profile limits agree"
