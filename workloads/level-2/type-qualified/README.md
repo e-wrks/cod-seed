@@ -173,6 +173,24 @@ must survive publication.
   [ReverseConflict](public/parcel/seasonal/ReverseConflict.cod) reject
   without a call. The lists disagree on the order of Handling and Peak.
 
+For the local variant, use a scratch copy of the seasonal directory
+and its relative Rates dependency. Replace Shipment with these four lines.
+Select only its Parcel in a client and print `Parcel::minimum()`.
+
+```cod
+using "./../../Rates.cod" { Handling, Peak, ExpressHandling }
+export data Parcel <: Handling { grams:UInt64 }
+data Parcel <: Peak;
+data Parcel <: ExpressHandling;
+```
+
+Expect 200, then 145 with the two additions reversed. From the original
+four lines replace ExpressHandling with CombinedService in both places
+and expect 230. Then swap Handling and Peak on lines 2 and 3. Expect
+an inconsistent order at 4:1 with notes at 2:8 and 3:1. The declared
+parent contributes once and every local addition keeps its own site.
+[CoD v0.4.0, A type in the receiving module world](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Modules.md#a-type-in-the-receiving-module-world)
+
 These imported bodies are independent niladic functions. The local
 Tariff and ChainDeparture examples exercise cooperative calls separately.
 

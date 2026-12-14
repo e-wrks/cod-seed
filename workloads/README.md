@@ -8,6 +8,8 @@
 
 An observer or helper stays with the source it serves. A hosted command starts at its entry module. Some component workloads expose functions or C providers and are exercised by their associated caller.
 
+The [saved report actions](level-2/saved-report-actions/README.md) reopen two regional images. They distinguish repeated selections with independent receiver values, compatible report actions and separate batch actions.
+
 The [argument sending and receiving clients](level-2/argument-defaults/README.md) exercise labelled selection, caller and entry defaults, transfer cleanup, failure destinations and retained targets. CheckMode distinguishes the two times a default can read the active installation.
 
 The [explicit tail transfer clients](level-2/tail-transfer/README.md) exercise cleanup, surviving owners, discarded calls and mutual transfers ending in a forwarded callback. The [parser depth check](level-3/stored-expression-rule/README.md#pending-calls-and-operators) measures native stack separately from unfinished grammar work and AST storage. Both use the same stack observer.

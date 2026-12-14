@@ -374,23 +374,65 @@ proc add_projection_recipe(ref var rows:NativeCommands in C, recipes:DbmrRecipes
             projection.offset32, projection.offset64, target * 16:UInt64 + flags)
 }
 
+func projection_matches(projections:const PreparedProjectionActions in P, at:UInt64,
+    result:UInt64, result_module:UInt64) -> bool where {const owner P} {
+    return projections[at].entry != no_node() && projections[at].result == result &&
+        projections[at].result_module == result_module
+}
+
+# Consecutive member indices and regularly spaced method rows give
+# an odd stride in a power-of-two table. Only an exact pair can reuse
+# the first eligible site. Reduce both indices before checked arithmetic.
+func projection_bucket(projections:const PreparedProjectionActions in P, at:UInt64,
+    buckets:const DbmrOrdinals in B) -> UInt64 where {const owner P, const owner B} {
+    val member <- projections[at].member;
+    val method <- projections[at].method;
+    val hash <- member % buckets.size + 2:UInt64 * (method % buckets.size);
+    val slot <- hash % buckets.size;
+    val previous <- no_node();
+    for (probe in 0:UInt64 .. buckets.size) {
+        previous <- buckets[slot];
+        if (previous == no_node() ||
+            (projections[previous].member == member && projections[previous].method == method)) return slot;
+        slot <- (slot + 1:UInt64) % buckets.size
+    };
+    return buckets.size
+}
+
 proc add_projection_choices(ref var rows:NativeCommands in C, recipes:DbmrRecipes in R,
     projections:const PreparedProjectionActions in P, result:UInt64, result_module:UInt64, target:UInt64) -> bool
     where {owner C, owner R, const owner P} {
-    val first <- recipes.used;
-    val previous <- no_node();
-    val duplicate <- false;
+    # Projections are indexed by syntax site. Size scratch for this
+    # shape's candidates only. Empty and singleton choices need no table.
+    val count <- 0:UInt64;
+    val first <- no_node();
+    val past <- 0:UInt64;
     for (at in 0:UInt64 .. projections.size) {
-        if (projections[at].entry != no_node() && projections[at].result == result &&
-            projections[at].result_module == result_module) {
-            duplicate <- false;
-            for (choice in first .. recipes.used) {
-                previous <- rows[choice].b;
-                if (projections[previous].member == projections[at].member &&
-                    projections[previous].method == projections[at].method) { (duplicate <- true):void }
-            };
-            if (!duplicate && !add_recipe_command(rows, recipes, dbmr_action_choice(),
-                projections[at].entry, at, 0:UInt64, target)) return false
+        if (projection_matches(projections, at, result, result_module)) {
+            if (count == 0:UInt64) { (first <- at):void };
+            past <- at + 1:UInt64;
+            count <- count + 1:UInt64
+        }
+    };
+    if (count == 0:UInt64) return true;
+    if (count == 1:UInt64) return add_recipe_command(rows, recipes, dbmr_action_choice(),
+        projections[first].entry, first, 0:UInt64, target);
+    val capacity <- 4:UInt64;
+    while (capacity / 2:UInt64 < count) {
+        if (capacity > no_node() / 8:UInt64) return false;
+        capacity <- capacity * 2:UInt64
+    };
+    ref buckets = make DbmrOrdinals(capacity, no_node());
+    val slot <- no_node();
+    for (at in first .. past) {
+        if (projection_matches(projections, at, result, result_module)) {
+            slot <- projection_bucket(projections, at, buckets);
+            if (slot >= buckets.size) return false;
+            if (buckets[slot] == no_node()) {
+                buckets[slot] <- at;
+                if (!add_recipe_command(rows, recipes, dbmr_action_choice(),
+                    projections[at].entry, at, 0:UInt64, target)) return false
+            }
         }
     };
     return true
