@@ -9,9 +9,17 @@ Pass a booter path to check a particular installation.
   the **same slot** once. An unconstrained generic takes the view without
   advancing it. Inside lends a dynamically installed view to that generic.
 * FixedHead instead fixes the imported Count and varies the limit type.
-  The implementation returns the limit. FixedUse and Checked obtain 42
-  directly and through the bound. Another module's Count has the same
+  The implementation forwards the slots to Data.add. FixedUse and
+  Checked add 2 to 40 and obtain 42 directly and through the bound.
+  Another module’s Count has the same
   spelling and layout and fails the fixed signature.
+* Worlds calls the same relay with two independently selected implementations
+  on Count. One advances to 41 and one returns the limit 42. Reverse the
+  imports to vary which implementation the compiler encounters first.
+* Repeated checks two occurrences of the same type parameter. The checker
+  accepts two Cell[UInt64] views and rejects Cell[UInt8] for the second.
+  This is a declaration check only. The applied cell layout is outside the
+  hosted examples.
 * A dotted method alone supplies no free operation. A second implementation
   conflicts in either selection order. The script also varies callable
   kind, access, ordinary loan versus view, allocation authority, local

@@ -30,11 +30,19 @@ refuse() {
 }
 
 accept CheckCount 42
+accept Worlds $'41\n42'
+sed -e '2,3d;1a using "./Limit.cod" return_limit\nusing "./Advance.cod" advance_once;' Worlds.cod > Reversed.cod
+accept Reversed $'41\n42'
 accept FixedUse 42
 accept Checked 42
 sed 's@./Data.cod@./CounterImpl.cod@' Checked.cod > Foreign.cod
 refuse Foreign "7:12:"
 accept Inside 41
+# Applied lexical record layouts are currently checked in source mode.
+"$booter" --check-declarations Repeated.cod
+sed 's/b:Cell\[UInt64\]/b:Cell[UInt8]/' Repeated.cod > Mixed.cod
+if "$booter" --check-declarations Mixed.cod > actual 2>&1; then exit 1; fi
+grep -Fq "Mixed.cod:4:12:" actual
 refuse Unbound 'no selected knowhow implementation'
 
 # Either import order must see both implementations. Use only the relay.
