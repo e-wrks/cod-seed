@@ -152,6 +152,23 @@ operators.diff and **before** inherit.diff. Apply each in a fresh copy.
   The compiler still reports unproved supply at 7:15. No reader in
   this comparison relies on that path.
 
+### Can the shared module take the entire view?
+
+[Split the one-token reader](trials/split.sh) while keeping its driver
+and activation together. The local reader ends at byte one. Exporting
+Input, its factory and read fails at the exported read signature.
+Exporting just the type and factory and keeping read local fails at
+the `Input[S,P]` application. Inferring the factory result and leaving
+it unused runs with cursor zero. Reading `it.session` directly in the
+driver then fails on the first projection.
+
+All three split readers should eventually end at one. This is a
+separate compiler limit on importing a lexical record with source and
+session owners. It needs no installed symbol or forwarded supplier.
+The working Count operation borrows a closed record across modules.
+For the two real grammars the five manifest helpers still project the
+local context and the shared module receives explicit inputs.
+
 ## Reproduce
 
 Use a built checkout with the historical revisions available, Bash,
@@ -166,6 +183,7 @@ git -C ../cod-effects archive 6719bea3e825dd2bb7a8e1b1a197c7412997f915 \
 examples=$scratch/papers/examples
 manifest=workloads/level-3/transfer-manifest/authoring
 bash workloads/level-2/knowhow/views/check.sh
+bash workloads/level-3/reader-adapters/trials/split.sh
 bash "$manifest/views/check.sh"
 bash "$manifest/check.sh" "$examples/dependent-rules" --shared
 bash workloads/level-3/operator-declarations/check.sh "$examples/grammar-authoring" --shared
