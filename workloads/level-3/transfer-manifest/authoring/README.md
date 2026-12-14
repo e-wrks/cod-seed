@@ -1,5 +1,9 @@
 # Changing a manifest grammar
 
+[Feeding a parsed value to the next rule](Dependent.md) compares the
+current productions with the earlier edits below. It includes the operator
+rank caller, fresh alternatives and the unsuccessful designs.
+
 Run `bash workloads/level-3/transfer-manifest/authoring/check.sh` in the
 built checkout with GHC, Megaparsec 9.8.3, Python 3 and GNU patch.
 The script stages each edit in a private directory so that the original
@@ -32,8 +36,8 @@ expected items or a custom message. The comparison omits unexpected text.
 failure past the head and the previous payload and target ends on failure.
 
 The `note` and `frame` branches produce the same typed result. Their
-separators differ. Both pass the limit, length label, overflow message and
-byte label at the call. [counted_line_bytes](../../../../booter/library/pcl/ByteStream.cod)
+separators differ. In the historical candidate both pass the limit, length
+label, overflow message and byte label at one call. [counted_line_bytes](../../../../booter/library/pcl/ByteStream.cod)
 requires a covering index for the payload start. It keeps the length hint
 through the separator, obtains one line bound, and publishes the span only
 on complete success. A short payload stops at LF. The decimal and separator
