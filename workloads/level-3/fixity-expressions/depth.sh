@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 repo=$(realpath "$here/../../..")
 work=workloads/level-3/fixity-expressions
-mode=${1:?current, handwritten, recursive, ordinary, transfer or megaparsec}
+mode=${1:?current, reader, handwritten, recursive, ordinary, transfer or megaparsec}
 shift
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
@@ -26,6 +26,9 @@ else
     mkdir -p "$work"
     ln -s "$repo/booter" booter
     case $mode in
+        reader)
+            cp "$here"/*.cod "$work/"
+            cp "$here"/reader/*.cod "$work/" ;;
         handwritten)
             cp "$here"/*.cod "$work/"
             sed -i 's@CostParser.cod" formula@FixedFormula.cod" formula@' "$work/CostFile.cod" ;;
@@ -61,6 +64,7 @@ else
         -ffunction-sections -fdata-sections -Ibooter/shared -Ibooter/shared/include -I"$repo/build/first" \
         depth.o "$here/observe_depth.c" "$repo/build/first/cod_providers.c" \
         booter/native/{path,source,source_use}_provider.c "$repo/build/lib/libcod-runtime.a" -o depth
+    if [[ $mode == reader ]]; then printf 'entry,'; fi
     echo 'shape,n,sampled_span_B,requests,requested_B,P_used_B,N_used_B,grammar_ns,iterations,parse_ns,verified_ns'
 fi
 ulimit -s "${STACK_KIB:-65536}"
@@ -73,7 +77,14 @@ measure() {
 }
 # Exercise mixed precedences in a separate process before collecting rows.
 echo 'cost m = f(g(x))+a+b^c^d' > depth.cost
-measure >/dev/null
+if [[ $mode == reader ]]; then
+    for entry in E S; do
+        sed "s/^E/$entry/" "$here/reader/cost.graph" >cost.graph
+        measure >/dev/null
+    done
+else
+    measure >/dev/null
+fi
 for n in "$@"; do
     [[ $n =~ ^[1-9][0-9]*$ ]]
     for shape in calls groups arguments left powers recovery; do
@@ -90,7 +101,15 @@ expr = {
 }[shape]
 print("cost " + shape[0] + " = " + expr)
 PY
-        sample=$(measure)
-        printf '%s,%s,%s\n' "$shape" "$n" "$sample"
+        if [[ $mode == reader ]]; then
+            for entry in E S; do
+                sed "s/^E/$entry/" "$here/reader/cost.graph" >cost.graph
+                sample=$(measure)
+                printf '%s,%s,%s,%s\n' "$entry" "$shape" "$n" "$sample"
+            done
+        else
+            sample=$(measure)
+            printf '%s,%s,%s\n' "$shape" "$n" "$sample"
+        fi
     done
 done

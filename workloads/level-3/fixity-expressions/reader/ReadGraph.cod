@@ -1,0 +1,119 @@
+using "pcl" { SourceBytes };
+using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
+using "./../../../booter/cod/NativeSource.cod" {
+    Path, PathOwner, PathNotReadyException, PathStorageException, SourceOpenException, SourceRevision,
+    prepare_written_path,
+};
+using "./../../../booter/cod/NativeSourceUse.cod" { prepare_source_revision, with_source };
+
+export array Instructions[UInt64]:Instruction;
+export enum Operation:UInt8 { Identifier, Restricted, AsName, OptionalCall, Quoted, Grouped, Expression }
+export data Instruction { op:Operation, a:UInt64, b:UInt64, c:UInt64 }
+export data Plan {
+    const ref code:const Instructions,
+    entry:UInt64,
+    leaf:UInt64,
+    calls:bool,
+    specialized:bool,
+}
+
+func edge(byte:UInt8) -> UInt64 {
+    if (byte == 45:UInt8) return 10:UInt64;
+    if (byte >= 48:UInt8 && byte <= 57:UInt8) return byte:UInt64 - 48:UInt64;
+    return 11:UInt64
+}
+
+func is_leaf(ref code:const Instructions in G, row:UInt64) -> bool where {const owner G} {
+    return code[row].op == (Identifier:Operation) || code[row].op == (Restricted:Operation)
+}
+
+# Rows have three operand positions. A dash denotes an unused position.
+# Only a consumed group or named opener may reenter the last row.
+func check_row(ref code:Instructions in G, row:UInt64, entry:UInt64, op:UInt8,
+    a:UInt64, b:UInt64, c:UInt64) -> bool where {const owner G} {
+    code[row].a <- a;
+    code[row].b <- b;
+    code[row].c <- c;
+    if (row == entry) {
+        if ((op != 69:UInt8 && op != 83:UInt8) || a >= row || b >= row || c >= row) return false;
+        code[row].op <- Expression:Operation;
+        return code[a].op == (Quoted:Operation) && code[b].op == (Grouped:Operation) &&
+            (code[c].op == (AsName:Operation) || code[c].op == (OptionalCall:Operation))
+    };
+    if (op == 67:UInt8) {
+        if (a >= row || b >= row || c != entry) return false;
+        code[row].op <- OptionalCall:Operation;
+        return is_leaf(code, a) && code[b].op == (AsName:Operation) && code[b].a == a
+    };
+    if (b != 10:UInt64 || c != 10:UInt64) return false;
+    if (op == 77:UInt8) {
+        code[row].op <- AsName:Operation;
+        return a < row && is_leaf(code, a)
+    };
+    if (op == 71:UInt8) {
+        code[row].op <- Grouped:Operation;
+        return a == entry
+    };
+    if (a != 10:UInt64) return false;
+    if (op == 78:UInt8) { code[row].op <- Identifier:Operation; return true };
+    if (op == 82:UInt8) { code[row].op <- Restricted:Operation; return true };
+    if (op == 81:UInt8) { code[row].op <- Quoted:Operation; return true };
+    return false
+}
+
+proc decode(ref plan:Plan in G, ref code:Instructions in G, ref bytes:const SourceBytes in S)
+    -> bool where {owner G, const owner S} {
+    if (bytes.size < 5:UInt64 || bytes.size % 5:UInt64 != 0:UInt64) return false;
+    val count <- bytes.size / 5:UInt64;
+    if (count > code.size) return false;
+    val entry <- count - 1:UInt64;
+    val row <- 0:UInt64;
+    val at <- 0:UInt64;
+    while (row < count) {
+        at <- row * 5:UInt64;
+        if (bytes[at + 4:UInt64] != 10:UInt8 || !check_row(code, row, entry, bytes[at],
+            edge(bytes[at + 1:UInt64]), edge(bytes[at + 2:UInt64]), edge(bytes[at + 3:UInt64]))) return false;
+        (row <- row + 1:UInt64):void
+    };
+    val named <- code[entry].c;
+    plan.leaf <- code[named].a;
+    plan.calls <- code[named].op == (OptionalCall:Operation);
+    plan.specialized <- bytes[entry * 5:UInt64] == 83:UInt8;
+    plan.entry <- entry;
+    return true
+}
+
+export proc load(ref plan:Plan in G, ref code:Instructions in G) -> bool where {owner G} {
+    try {
+        own handle path_owner:PathOwner <- make own handle PathOwner();
+        if (!prepare_written_path(path_owner, "cost.graph":CString)) return false;
+        handle input:Path = make handle Path() in path_owner;
+        own handle revision:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(revision, input);
+        val ready <- false;
+        val status <- with_source(revision) (source, lines) => {
+            (ready <- decode(plan, code, source)):void;
+            continue Complete
+        };
+        return status == Complete && ready
+    } catch (failure:const SourceOpenException) { return false }
+      catch (failure:const PathStorageException) { return false }
+      catch (failure:const PathNotReadyException) { return false }
+}
+
+export func offers_calls(ref plan:const Plan in G) -> bool where {const owner G} {
+    if (plan.specialized) return plan.calls;
+    const ref code = plan.code;
+    return code[code[plan.entry].c].op == (OptionalCall:Operation)
+}
+
+export func restrict_names(ref plan:const Plan in G) -> bool where {const owner G} {
+    const ref code = plan.code;
+    val leaf <- plan.leaf;
+    if (!plan.specialized) {{
+        val named <- code[plan.entry].c;
+        val adapter <- if (code[named].op == (OptionalCall:Operation)) { code[named].b } else { named };
+        (leaf <- code[adapter].a):void
+    }};
+    return code[leaf].op == (Restricted:Operation)
+}
