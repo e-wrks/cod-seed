@@ -1,8 +1,8 @@
 # A declaration changes the next expression
 
 This ordinary public pcl client reads the [reduced input language](https://github.com/e-wrks/cod-effects/blob/eaa1ac6403e6e6000013d7d247849b2d96c3e4e0/papers/AuthoringComposableParsers.md#a-small-language-for-the-comparison).
-The baseline uses the expression loop from d1b01a6 and the checked compiler at
-18d11f6. Use the root build and selfcheck, GHC with Megaparsec 9.8.3, Python 3,
+The [baseline](https://github.com/e-wrks/cod-seed/tree/119ffe1/workloads/level-3/operator-declarations) uses the public loop from d1b01a6 and the installed checker at 18d11f6.
+This revision uses the same compiler with the candidate library. Use the root build and selfcheck, GHC with Megaparsec 9.8.3, Python 3,
 Bash and GNU patch. From the repository root, with a local cod-effects checkout
 containing the paper revision and a fresh writable scratch directory in `$stage`, run
 
@@ -16,19 +16,29 @@ TMPDIR="$stage" workloads/level-3/operator-declarations/check.sh \
 Both readers must match 34 statements each. The two-file invocation passes
 both paths to one CoD process. The final row of the second file ends at EOF.
 The second invocation tests the grammar edit in `inherit.diff`. The additional
-six rows in `ties.input` exercise the earlier occurrence across a call and a
+ten rows in `ties.input` exercise the earlier occurrence across a call and a
 tighter operator, then an inner conflict, a nested miss and a successful call.
 The outer conflict at 50 cites 30, distinct from the definition at 9.
 
-## Baseline
+The last four rows reuse argument levels and distinguish a right threshold
+from the previous left operand. The expected first sites are 112 and 133.
+
+## Grammar and candidate
 
 Read `statement` for publication and `line` for recovery. Each statement gets
 a draft. A declaration can only change the visible prefix after its terminator
 has succeeded. The expression entry consumes its own terminator. A binary node
-retains both the operator span and its definition offset. This alphabet has
-no quoting, so the extra backwards walk on an ambiguous use can skip balanced
-parentheses and tighter operators. It is application code needed to recover
-the earlier occurrence missing from the loop's error.
+retains both the operator span and its definition offset. The baseline needed a backwards scan
+over tighter operators and balanced parentheses to report both sites on
+ambiguity. Here `expression_line_sites` supplies the actual earlier span at
+the point of failure. It clears the span at entry. The existing token and
+diagnostics still describe the offending operator and legal continuations.
+
+Compare the two `inherit.diff` files. Both add one rule, reuse the same
+spelling parser and leave scanning, recovery and publication alone. The
+candidate replaces the nested callback with a third alternative and a change
+of import. It still needs explicit owners and a mutable row, and the new
+three-way helper still performs two ordinary choices if both are reached.
 
 `Reader.cod` contains the entire grammar. The part from `region Result` on
 is the driver. It keeps the file, spelling bytes, fixity rows and trees in

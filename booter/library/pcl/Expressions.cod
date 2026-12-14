@@ -1,4 +1,4 @@
-using "./IndexedSource.cod" SourceBytes;
+using "./IndexedSource.cod" { SourceBytes, ByteSpan };
 using "./Session.cod" { ParseOutcome, ParseSession };
 using "./ByteStream.cod" match_chunk;
 using "./Diagnostics.cod" {
@@ -616,7 +616,8 @@ export proc expression_phrase(
     if (complete_line) {
         return expression_line(build, trivia, scan, session, issue, token, table, source, line_past, label)
     };
-    expression_loop(build, trivia, scan, session, issue, token, table, source, exit, 0:UInt64, false);
+    ref unused = make ByteSpan { first <- 0; past <- 0 };
+    expression_loop(build, trivia, scan, session, issue, token, table, source, exit, 0:UInt64, false, unused);
     return !expression_rejected(session)
 }
 
@@ -628,10 +629,46 @@ export proc expression_line(
     ref table:const InfixTable in G, ref source:const SourceBytes in S,
     line_past:UInt64, label:const String in L)
     -> bool where {owner P, const owner G, const owner S, const owner L} {
+    ref unused = make ByteSpan { first <- 0; past <- 0 };
+    return expression_line_sites(build, trivia, scan, session, issue, token, table, source, line_past, label, unused)
+}
+
+# Same completion and expected items as expression_line. On a grouping
+# conflict token holds the offending use and prior the other use.
+# An empty prior distinguishes all other outcomes.
+export proc expression_line_sites(
+    here build(ref step:ExpressionStep in P) -> void,
+    here trivia() -> void,
+    here scan(ref token:OperatorSpan in P, ref table:const InfixTable in G) -> void,
+    ref session:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
+    ref table:const InfixTable in G, ref source:const SourceBytes in S,
+    line_past:UInt64, label:const String in L, ref prior:ByteSpan in A)
+    -> bool where {owner P, const owner G, const owner S, const owner L, const owner A} {
+    prior.first <- 0:UInt64;
+    prior.past <- 0:UInt64;
     const ref exit = expression_exit(issue);
     val confirmed <- indexed_line_stop(source, session, line_past);
-    expression_loop(build, trivia, scan, session, issue, token, table, source, exit, confirmed, true);
+    expression_loop(build, trivia, scan, session, issue, token, table, source, exit, confirmed, true, prior);
     return close_line(source, session, issue, exit, label)
+}
+
+# Against the right threshold the initiating operator belongs to this
+# level. Otherwise the last reduced operand remains in its child until
+# the next descent. A grouped subexpression has its own child chain.
+proc conflict_site(ref level:const Level in P, ref token:const OperatorSpan in P,
+    ref prior:ByteSpan in A) -> void where {const owner P, const owner A} {
+    if (level.mode == 2:UInt64 && level.rank == token.rank) {
+        prior.first <- level.first;
+        prior.past <- level.past;
+        return
+    };
+    case level.child of {
+        null -> {};
+        ref child:const Level in P -> {
+            prior.first <- child.first;
+            (prior.past <- child.past):void
+        }
+    }
 }
 
 proc expression_loop(
@@ -640,8 +677,8 @@ proc expression_loop(
     here scan(ref token:OperatorSpan in P, ref table:const InfixTable in G) -> void,
     ref session:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
     ref table:const InfixTable in G, ref source:const SourceBytes in S,
-    ref exit:Diagnostic in P, line_stop:UInt64, private_exit:bool)
-    -> void where {owner P, const owner G, const owner S} {
+    ref exit:Diagnostic in P, line_stop:UInt64, private_exit:bool, ref prior:ByteSpan in A)
+    -> void where {owner P, const owner G, const owner S, const owner A} {
     const ref root = root_level(session);
     ptr current:Level in P = root;
     const ref step = make ExpressionStep in P {
@@ -714,6 +751,7 @@ proc expression_loop(
                         if (admits(token, level.rank, level.mode)) {
                             if (conflicts(token, level.rank, level.mode, level.last_rank, level.last_mode)) {
                                 finish_exit(session, token, exit, table, level.rank, level.mode, level.last_rank, level.last_mode);
+                                conflict_site(level, token, prior);
                                 report_conflict(session, issue, token, exit);
                                 failed_expression(level, source, session, issue, token, exit, table);
                                 return

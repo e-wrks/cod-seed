@@ -8,7 +8,7 @@ using "os" argv;
 using symbol "std:io" @print;
 using "pcl" { ParseRun, fresh_run, Fixity, Fixities, ExpectedItem };
 using "pcl" {
-    build_terms, build_arguments, ExpressionDrafts, ExpressionStep, expression_line,
+    build_terms, build_arguments, ExpressionDrafts, ExpressionStep, expression_line_sites, open_call,
     classify_operator, line_trivia_end, OptionalMatch, optional,
     Associativity, ByteSpan, Diagnostic, Expectation, infix_table, InfixTable, OperatorSpan, ParseSession, ParseOutcome,
     SourceBytes, SourceLines, ResultSlot, continue_with, ordered_choice, match_keyword, take_byte_run,
@@ -126,8 +126,7 @@ proc named(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issu
     }}, run, issue)) return;
     if (opener == (Absent:OptionalMatch)) { name_node(output, name.first, name.past) };
     if (opener == (Present:OptionalMatch)) {
-        step.name_past <- name.past;
-        (step.call <- true):void
+        open_call(step, name.past, false)
     }
 }
 
@@ -142,9 +141,9 @@ proc scan(ref input:const SourceBytes in S, ref token:OperatorSpan in P, ref tab
 
 proc expression(ref table:const InfixTable in G, ref input:const SourceBytes in S,
     ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
-    ref output:ResultSlot[Expr] in N, past:UInt64) -> bool where {const owner G, const owner S, owner P, owner N} {
+    ref output:ResultSlot[Expr] in N, past:UInt64, ref prior:ByteSpan in P) -> bool where {const owner G, const owner S, owner P, owner N} {
     const ref slots = make ExpressionDrafts[Expr,ArgumentDraft] in N { first = null; active = null; draft = null };
-    return expression_line(
+    return expression_line_sites(
         (step) => {{
             build_terms(
                 (head, draft) => {{ named(input, run, issue, head, draft) }},
@@ -161,7 +160,7 @@ proc expression(ref table:const InfixTable in G, ref input:const SourceBytes in 
         }},
         () => {{ spaces(input, run) }},
         (token, operators) => {{ scan(input, token, operators) }},
-        run, issue, operator, table, input, past, "end of statement")
+        run, issue, operator, table, input, past, "end of statement", prior)
 }
 
 proc spelling(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
@@ -211,33 +210,6 @@ proc declaration(ref table:const InfixTable in N, ref input:const SourceBytes in
     reject(row, Conflict:Kind, run, issue)
 }
 
-# The loop reports only the second occurrence. Locate the other use
-# at this depth on failure, skipping grouped arguments and tighter operators.
-proc conflict(ref table:const InfixTable in N, ref input:const SourceBytes in S, ref row:Row in N, rank:UInt64)
-    -> void where {owner N, const owner S} {
-    val depth <- 0:UInt64;
-    val cursor <- row.first;
-    val past <- cursor;
-    val found <- table.count;
-    while (cursor > 0:UInt64) {
-        cursor <- cursor - 1:UInt64;
-        if (input[cursor] == 41:UInt8) { (depth <- depth + 1:UInt64):void }
-        else if (input[cursor] == 40:UInt8) { (depth <- depth - 1:UInt64):void }
-        else if (depth == 0:UInt64 && symbol(input[cursor])) {
-            past <- cursor + 1:UInt64;
-            while (cursor > 0:UInt64 && symbol(input[cursor - 1:UInt64])) { cursor <- cursor - 1:UInt64 };
-            found <- table.infix_at(input, cursor, past);
-            if (found < table.count && table.rows[found].rank == rank) {
-                row.kind <- Ambiguous:Kind;
-                row.original <- cursor;
-                row.end <- past;
-                return
-            }
-        }
-    };
-    assert row.kind == (Ambiguous:Kind)
-}
-
 proc parsed(ref table:const InfixTable in N, ref input:const SourceBytes in S, ref run:ParseSession in P,
     ref issue:Diagnostic in P, ref row:Row in N, past:UInt64) -> void where {owner N, const owner S, owner P} {
     const ref token = make OperatorSpan in P {
@@ -245,7 +217,9 @@ proc parsed(ref table:const InfixTable in N, ref input:const SourceBytes in S, r
         associativity <- Leftward:Associativity; limit <- input.size
     };
     const ref output = make ResultSlot[Expr] in N { node = null };
-    if (expression(table, input, run, issue, token, output, past)) {
+    const ref prior = make ByteSpan in P { first <- 1; past <- 2 };
+    if (expression(table, input, run, issue, token, output, past, prior)) {
+        assert prior.first == prior.past;
         row.expression = output.node;
         return
     };
@@ -253,7 +227,11 @@ proc parsed(ref table:const InfixTable in N, ref input:const SourceBytes in S, r
     row.first <- token.first;
     row.past <- token.past;
     if (!token.available) { row.kind <- Unknown:Kind; return };
-    conflict(table, input, row, token.rank)
+    if (prior.first < prior.past) {
+        row.kind <- Ambiguous:Kind;
+        row.original <- prior.first;
+        (row.end <- prior.past):void
+    }
 }
 
 proc statement(ref file:File in N, ref input:const SourceBytes in S, ref lines:const SourceLines in S,
