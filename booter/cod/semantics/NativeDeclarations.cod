@@ -75,7 +75,7 @@ using "./../syntax/ParserStorage.cod" {
 };
 using "./../syntax/ParserStorage.cod" DeclarationSyntax {
     InvalidDeclaration, ConformanceDeclaration, NominalRecord, NativeRecord, HandleTypeDeclaration, ArrayTypeDeclaration,
-    AbstractTypeDeclaration, NativeSymbolDeclaration, ReferenceSymbolDeclaration, ValueSymbolDeclaration, LocalPublication, EnumTypeDeclaration,
+    AbstractTypeDeclaration, NativeSymbolDeclaration, ReferenceSymbolDeclaration, ViewSymbolDeclaration, ValueSymbolDeclaration, LocalPublication, EnumTypeDeclaration,
     NominalSum, NamedRegion, NumericBrandDeclaration, OpaqueBrandDeclaration, GenericAbstractTypeDeclaration,
     GenericProductDeclaration, ProcedureFamilySymbolDeclaration, HereSymbolDeclaration, PositionalHereSymbolDeclaration, LexicalRecordDeclaration,
 };
@@ -2513,8 +2513,20 @@ func scalar_symbol_contract(nodes:const ExprNodes in N, names:const NameBindings
             index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
         };
         if (names[name].kind == reference_symbol_binding()) {
-            if (inspect_declaration(nodes, revision, used, definition, target) != ReferenceSymbolDeclaration ||
-                names[target.value_type].kind != builtin_u64()) return false;
+            val view_shape <- inspect_declaration(nodes, revision, used, definition, target);
+            if (view_shape == ViewSymbolDeclaration) {
+                if (names[target.value_type].kind != lexical_record_type()) return false;
+                contract.module <- 0:UInt64;
+                contract.identity <- definition;
+                contract.mode <- ViewFormal;
+                contract.readonly <- target.readonly;
+                contract.command_default <- false;
+                contract.payload.kind <- lexical_record_type();
+                contract.payload.defining_module <- 0:UInt64;
+                contract.payload.identity <- target.value_type;
+                return true
+            };
+            if (view_shape != ReferenceSymbolDeclaration || names[target.value_type].kind != builtin_u64()) return false;
             contract.module <- 0:UInt64;
             contract.identity <- definition;
             contract.mode <- if (target.nullable) { PointerFormal } else { ReferenceFormal };
@@ -7895,6 +7907,42 @@ func pending_here_receiver(nodes:const ExprNodes in N, names:const NameBindings 
     }
 }
 
+# The supplier signature needs the role before ordinary operand
+# checking validates the actual type and access of this projection.
+func view_component_owner(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    work:const NameWork in W, input:UInt64, used:UInt64, revision:UInt64) -> UInt64
+    where {const owner S, const owner N, const owner B, const owner W} {
+    ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+    if (!inspect_field_selection(nodes, revision, used, input, field)) return no_node();
+    val declaration <- names[field.receiver].declaration;
+    if (declaration >= used) return no_node();
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ViewFormal };
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    ref type = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    val annotation <- no_node();
+    if (names[field.receiver].kind == formal_binding() &&
+        typed_formal(nodes, revision, used, declaration, formal, binding) && formal.mode == ViewFormal) {
+        (annotation <- binding.target_type):void
+    } else { if (names[field.receiver].kind == reference_symbol_binding() &&
+        inspect_declaration(nodes, revision, used, declaration, type) == ViewSymbolDeclaration) {
+        (annotation <- type.value_type):void
+    } };
+    if (annotation >= used || names[annotation].kind != lexical_record_type() ||
+        inspect_declaration(nodes, revision, used, names[annotation].declaration, type) != LexicalRecordDeclaration)
+        return no_node();
+    val component <- find_named_field(source, nodes, work, type.entries, field.field, revision, used);
+    if (component >= used || inspect_formal(nodes, revision, used, component, formal) != OrdinaryFormal ||
+        inspect_binding(nodes, revision, used, formal.binding, binding) != TypedBinding ||
+        formal.mode != ReferenceFormal || binding.owner_name >= used) return no_node();
+    val role <- lexical_record_type_argument(nodes, annotation, names[binding.owner_name].declaration, used, revision);
+    return if (role < used) { (names[role].declaration) } else { no_node() }
+}
+
 func projected_here_actual_owner(source:const SourceBytes in S, nodes:const ExprNodes in N,
     names:const NameBindings in B, selected:const SelectedExports in E, interfaces:const ModuleInterfaces in I,
     spellings:const SourceBytes in I, published:UInt64, input:UInt64, used:UInt64, revision:UInt64)
@@ -8723,6 +8771,9 @@ func bind_imported_ordinary_here_call(record_views:const RecordViews in RV, sour
             slots[slot].input <- input;
             if (!slots[slot].descriptor) {
                 slots[slot].owner <- declared_here_actual_owner(nodes, names, views, input, used, revision);
+                if (slots[slot].owner == no_node()) {
+                    (slots[slot].owner <- view_component_owner(source, nodes, names, work, input, used, revision)):void
+                };
                 if (slots[slot].owner == no_node()) {
                     (slots[slot].owner <- projected_here_actual_owner(source, nodes, names, selected, interfaces,
                         spellings, published, input, used, revision)):void

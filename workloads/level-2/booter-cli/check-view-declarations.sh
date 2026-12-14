@@ -306,8 +306,12 @@ proc store(view it:const Slot[O]) -> void where {const owner O} {
     it.cell <- 7:UInt64;
     return
 }" 'operand checking failed (code 7)'
-check_rejected "$mutable_target
+check_accepted "$mutable_target
 proc allocate(view it:Slot[O]) -> void where {owner O} {
+    return
+}"
+check_rejected "$mutable_target
+proc allocate(view it:const Slot[O]) -> void where {owner O} {
     return
 }" 'allocation through an owner requires a writable-target input or declared result under that owner'
 check_rejected "$mutable_target

@@ -1,3 +1,4 @@
+using "./../syntax/ParserStorage.cod" { DeclarationSites, inspect_declaration, DeclarationSyntax { ViewSymbolDeclaration } };
 using "./../semantics/NameResolution.cod" ParameterReception { EnterInputs };
 using "./../semantics/ArgumentReceiving.cod" { InputSteps, CheckedInput { NoInputStep, ConstantInput, SymbolInput, CallerSlot, WriteCallerSlot, ReceivedSlot, ReadInputElement, ComputeInput, SaveInput } };
 using "./../semantics/NameResolution.cod" { requested_input, SendOrder { SentOperand, ProjectedSend } };
@@ -133,7 +134,7 @@ using "./../syntax/ParserStorage.cod" ExprPayload {
     HandleType, EnumDefinition, TypeSynonym, ScalarBrand,
     OwningHandleBinding, BorrowedHandleBinding,
     RecordDefinition, GenericRecordDefinition, LexicalRecordDefinition, DataConformance, AbstractType, OrderedAbstractType, GenericAbstractType, SumDefinition, ArrayDefinition, GenericArrayDefinition,
-    RegionDefinition, Publication, ProcedureSymbol, ProcedureFamilySymbol, HereSymbol, PositionalHereSymbol, ValueSymbol, ReferenceSymbol, TextLiteral, NullLiteral,
+    RegionDefinition, Publication, ProcedureSymbol, ProcedureFamilySymbol, HereSymbol, PositionalHereSymbol, ValueSymbol, ViewSymbol, ReferenceSymbol, TextLiteral, NullLiteral,
     BlockSyntax, ScopeSyntax, DiscardedExpression, CheckedTypeAssertion, RefReadinessAssertion, TypeMembership, PredicateAssertion, ProtectedBlock, CaseExpression,
     ReturningCondition, LabelledResult, LexicalRecordBinding,
     BreakValue, BreakVoid, ContinueValue, ContinueVoid, CaseFallthrough, CaseFailure, RaiseValue, RaisePending, NamedThrow,
@@ -403,6 +404,7 @@ data ReferenceOperation =
     ReadReferenceSymbol {} |
     InstallReferenceSymbol { input:UInt64, group:UInt64, } |
     InstallHereSymbol { outline:UInt64, group:UInt64, } |
+    InstallViewSymbol { input:UInt64, group:UInt64, } |
     InstallScalarSymbol { input:UInt64, group:UInt64, };
 
 data ReferenceSite {
@@ -3476,6 +3478,21 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
                       plan:NativePlan in P, state:LoweringState in R, at:UInt64,
                       place:UInt64, input:UInt64, rebind:bool) -> void
     where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
+    if (rebind && facts[place].kind == string_kind()) {
+        ref target = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+        if (inspect_field_selection(nodes, state.syntax_revision, state.syntax_used, place, target) &&
+            facts[target.receiver].kind == lexical_view_place()) {
+            lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, target.receiver);
+            if (!state.live || plan.diagnostic != 0:UInt8) return;
+            lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
+            if (!state.live || plan.diagnostic != 0:UInt8) return;
+            val controller <- retain_view_loan(facts, code, plan, state, input);
+            val offset <- facts[facts[place].selection].word_offset;
+            emit(code, plan, store_target(), descriptor_word(code, plan, slot(target.receiver), offset), slot(input));
+            emit(code, plan, store_target(), descriptor_word(code, plan, slot(target.receiver), offset + 1:UInt64), controller);
+            return
+        }
+    };
     if (!rebind && selector_value(facts[place].kind)) {
         lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, place);
         if (!state.live || plan.diagnostic != 0:UInt8) return;
@@ -10622,6 +10639,11 @@ func lower_view_field(facts:const OperandFacts in F, code:NativeCommands in C, p
     state:LoweringState in R, at:UInt64, receiver:UInt64) -> void where {const owner F, owner C, owner P, owner R} {
     val word <- facts[facts[at].selection].word_offset;
     val array <- facts[at].kind == source_array_loan();
+    if (facts[at].kind == source_product_loan()) {
+        emit(code, plan, load_target(), slot(at), descriptor_word(code, plan, slot(receiver), word));
+        resolve_storage_address(facts, code, plan, state, facts[at].owner, slot(at), 1:UInt64);
+        return
+    };
     if (!immutable_text_kind(facts[at].kind) && !array) {
         command(code, plan, offset_address(), slot(at), slot(receiver), word, 0:UInt64);
         return
@@ -10778,7 +10800,8 @@ func lower_view_return(nodes:const ExprNodes in N, names:const NameBindings in B
         };
         input <- named.operand;
         word <- facts[names[item].declaration].word_offset;
-        if (immutable_text_kind(facts[input].kind) || facts[input].kind == source_array_loan()) {
+        if (immutable_text_kind(facts[input].kind) || facts[input].kind == source_array_loan() ||
+            facts[input].kind == source_product_loan()) {
             lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
             if (!state.live || plan.diagnostic != 0:UInt8) return;
             controller <- retain_view_loan(facts, code, plan, state, input);
@@ -11080,6 +11103,10 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
     where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
     if (facts[at].kind == lexical_view_place() && names[at].kind != implicit_receiver_binding() && names[at].declaration < at) {
         val view_site <- names[at].declaration;
+        if (state.descriptor != no_node() && case state.here[at].operation of { HereCaptureUse -> true; _ -> false }) {
+            emit(code, plan, copy_word(), slot(at), here_formal_word(code, plan, state, at, view_site));
+            return
+        };
         val scope <- names[view_site].scope;
         if (scope != state.active_function && enclosing_callable(nodes, names, scope) != state.active_function) {
             plan.diagnostic <- native_unsupported();
@@ -12208,6 +12235,18 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
         case state.references[at].operation of {
             ReadSymbolWord -> {
                 emit(code, plan, load_target(), slot(at), reference_cell(code, plan, state, at));
+                if (facts[at].kind == lexical_view_place()) {{
+                    ref symbol_sites = make DeclarationSites {
+                        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+                        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+                    };
+                    if (inspect_declaration(nodes, state.syntax_revision, state.syntax_used,
+                        names[at].declaration, symbol_sites) != ViewSymbolDeclaration) {
+                        plan.diagnostic <- invalid_native_module();
+                        return
+                    };
+                    receive_borrowed_view_owners(nodes, facts, code, plan, state, symbol_sites.entries, at)
+                }};
                 return
             };
             ReadReferenceSymbol -> {
@@ -12223,6 +12262,13 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                 supplied_descriptor(code, plan, state, outline, state.return_identity);
                 if (plan.diagnostic == 0:UInt8) {
                     write_symbol_word(code, plan, state, group, slot(outline), no_node())
+                };
+                return
+            };
+            InstallViewSymbol { val input <-, val group <-, } -> {
+                lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
+                if (state.live && group != no_node()) {
+                    write_symbol_word(code, plan, state, group, slot(input), no_node())
                 };
                 return
             };
@@ -12631,6 +12677,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                 HereSymbol -> { return };
                 PositionalHereSymbol -> { return };
                 ValueSymbol -> { return };
+                ViewSymbol -> { return };
                 ReferenceSymbol -> { return };
                 (CProviderDeclaration) -> { return; };
                 OwningHandleBinding { val initializer <-, } -> {
@@ -13120,7 +13167,7 @@ func receive_formals(nodes:const ExprNodes in N, links:const NameWork in L, fact
             if (result_destination != no_node()) {
                 emit(code, plan, receive_parameter(), result_destination, index)
             };
-            if (has_view) { receive_borrowed_view_owners(nodes, facts, code, plan, state, signature) };
+            if (has_view) { receive_borrowed_view_owners(nodes, facts, code, plan, state, signature, no_node()) };
             return
         };
         form <- inspect_formal(nodes, state.syntax_revision, state.syntax_used, formal, sites);
@@ -13172,7 +13219,7 @@ func receive_formals(nodes:const ExprNodes in N, links:const NameWork in L, fact
 # A view formal already supplies the selected backing controller. Reuse the
 # ordinary readonly owner descriptor without adding an incoming ABI argument.
 func receive_borrowed_view_owners(nodes:const ExprNodes in N, facts:const OperandFacts in F,
-    code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R, signature:UInt64) -> void
+    code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R, signature:UInt64, view_site:UInt64) -> void
     where {const owner N, const owner F, owner C, owner P, const owner R} {
     ref clause = make SignatureSites {
         previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
@@ -13185,7 +13232,8 @@ func receive_borrowed_view_owners(nodes:const ExprNodes in N, facts:const Operan
         if (inspect_signature(nodes, state.syntax_revision, state.syntax_used, current, clause) == OwnerSignatureClause &&
             facts[current].borrowed_view_owner && facts[current].passes_owner == 0:UInt8 &&
             facts[current].owner_chain != no_node()) {
-            controller <- descriptor_load(code, plan, slot(facts[current].selection), facts[current].word_offset);
+            controller <- descriptor_load(code, plan,
+                slot(if (view_site == no_node()) { (facts[current].selection) } else { view_site }), facts[current].word_offset);
             no_allocator <- new_slot(plan);
             emit(code, plan, word_constant(), no_allocator, 0:UInt64);
             write_storage_owner_view(code, plan, slot(facts[current].owner_chain), controller, no_allocator, no_node())
@@ -15301,7 +15349,7 @@ func stage_reference_sites(names:const NameBindings in B, views:const SuppliedVi
                 ScalarSymbolRead { val contract <-, } -> {
                     references[at].module <- if (contract.module == 0:UInt64) { module } else { contract.module };
                     references[at].identity <- contract.identity;
-                    if (contract.mode == ValueFormal) {
+                    if (contract.mode == ValueFormal || contract.mode == ViewFormal) {
                         (references[at].operation <- make ReadSymbolWord {}):void
                     } else {
                         (references[at].operation <- make ReadReferenceSymbol {}):void
@@ -15323,13 +15371,16 @@ func stage_reference_sites(names:const NameBindings in B, views:const SuppliedVi
                     references[at].module <- if (contract.module == 0:UInt64) { module } else { contract.module };
                     references[at].identity <- contract.identity;
                     group <- if (can_continue(sites, operand)) {
-                        symbol_installation_group(references, plan, scope, at, used, contract.mode != ValueFormal)
+                        symbol_installation_group(references, plan, scope, at, used,
+                            contract.mode != ValueFormal && contract.mode != ViewFormal)
                     } else { no_node() };
-                    if (contract.mode == ValueFormal) {
+                    if (contract.mode == ViewFormal) {
+                        (references[at].operation <- make InstallViewSymbol { input <- operand; group <- group }):void
+                    } else { if (contract.mode == ValueFormal) {
                         (references[at].operation <- make InstallScalarSymbol { input <- operand; group <- group }):void
                     } else {
                         (references[at].operation <- make InstallReferenceSymbol { input <- operand; group <- group }):void
-                    }
+                    } }
                 };
                 BoundHandleSymbolRead { val origin <- symbol_module, val identity <- symbol_identity, } -> {
                     references[at].module <- if (origin == 0:UInt64) { module } else { origin };

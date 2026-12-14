@@ -74,7 +74,7 @@ using "./../syntax/ParserStorage.cod" { ReadinessAssertionSites, inspect_ref_rea
 using "./../syntax/ParserStorage.cod" DeclarationSyntax {
     OtherDeclaration, InvalidDeclaration, ConformanceDeclaration, NominalRecord, NativeRecord, HandleTypeDeclaration, ArrayTypeDeclaration,
     EnumTypeDeclaration, AbstractTypeDeclaration, TypeSynonymDeclaration, NumericBrandDeclaration,
-    OpaqueBrandDeclaration, NativeSymbolDeclaration, ReferenceSymbolDeclaration, ValueSymbolDeclaration,
+    OpaqueBrandDeclaration, NativeSymbolDeclaration, ReferenceSymbolDeclaration, ViewSymbolDeclaration, ValueSymbolDeclaration,
     LocalPublication, NominalSum, GenericProductDeclaration, GenericArrayDeclaration, GenericAbstractTypeDeclaration, GenericSumDeclaration,
     ProcedureSymbolDeclaration, ProcedureFamilySymbolDeclaration, HereSymbolDeclaration, PositionalHereSymbolDeclaration, NamedRegion, LexicalRecordDeclaration,
 };
@@ -6795,6 +6795,7 @@ func declaration_binding_kind(shape:DeclarationSyntax) -> UInt8 {
         (NativeSymbolDeclaration) -> { native_symbol_binding() };
         ValueSymbolDeclaration -> value_symbol_binding();
         (ReferenceSymbolDeclaration) -> { reference_symbol_binding() };
+        ViewSymbolDeclaration -> reference_symbol_binding();
         ProcedureSymbolDeclaration -> procedure_symbol_binding();
         ProcedureFamilySymbolDeclaration -> procedure_symbol_binding();
         HereSymbolDeclaration -> here_symbol_binding();
@@ -8403,6 +8404,37 @@ func view_selects_owner(nodes:const ExprNodes in N, bindings:const NameBindings 
     return false
 }
 
+# An allocation-capable role needs a writable target through this
+# actual view. Whether the component name is fixed is independent.
+func view_writable_input(nodes:const ExprNodes in N, bindings:const NameBindings in B,
+    annotation:UInt64, clause:UInt64, revision:UInt64, used:UInt64) -> bool where {const owner N, const owner B} {
+    if (bindings[annotation].kind != lexical_record_type()) return false;
+    ref type = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    if (inspect_declaration(nodes, revision, used, bindings[annotation].declaration, type) != LexicalRecordDeclaration)
+        return false;
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal };
+    ref field = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    val role <- no_node();
+    val at <- type.entries;
+    for (unused in 0:UInt64 .. used) {
+        if (at == no_node() || inspect_sequence_entry(nodes, revision, used, at, entry) != FormalSequence ||
+            inspect_formal(nodes, revision, used, at, formal) != OrdinaryFormal ||
+            inspect_binding(nodes, revision, used, formal.binding, field) != TypedBinding) return false;
+        if ((formal.mode == ReferenceFormal || formal.mode == PointerFormal) && !field.readonly && field.owner_name < used) {
+            role <- lexical_record_type_argument(nodes, annotation, bindings[field.owner_name].declaration, used, revision);
+            if (role < used && bindings[role].declaration == clause) return true
+        };
+        at <- entry.previous
+    };
+    return false
+}
+
 func has_owner_input(nodes:const ExprNodes in N, bindings:const NameBindings in B, work:const NameWork in W,
                      first:UInt64, clause:UInt64, needs_writable_target:bool, revision:UInt64, used:UInt64) -> bool
     where {const owner N, const owner B, const owner W} {
@@ -8420,8 +8452,9 @@ func has_owner_input(nodes:const ExprNodes in N, bindings:const NameBindings in 
             # An action input can identify its receiver owner.
             if (!needs_writable_target && bindings[binding.annotation].kind == action_signature_type() &&
                 bindings[binding.annotation].declaration == clause) return true;
-            if (!needs_writable_target && formal.mode == ViewFormal &&
-                view_selects_owner(nodes, bindings, binding.target_type, clause, revision, used)) return true;
+            if (formal.mode == ViewFormal && view_selects_owner(nodes, bindings, binding.target_type, clause, revision, used) &&
+                (!needs_writable_target || (!binding.readonly &&
+                    view_writable_input(nodes, bindings, binding.target_type, clause, revision, used)))) return true;
             if (formal.mode != ExplicitValueFormal && binding.owner_name != no_node() &&
                 bindings[binding.owner_name].declaration == clause &&
                 (!needs_writable_target || !binding.readonly)) return true
@@ -8644,6 +8677,7 @@ func check_owner_inputs(nodes:const ExprNodes in N, bindings:const NameBindings 
     val result_owner <- declared_result_owner(nodes, bindings, work, head, state.syntax_revision, state.syntax_used);
     val receiver_owner <- no_node();
     val receiver_view <- no_node();
+    val writable_view <- false;
     val writable_receiver_owner <- no_node();
     if (bindings[state.scope_node].kind == named_member_binding()) {
         ref receiver = make BindingSites {
@@ -8655,7 +8689,10 @@ func check_owner_inputs(nodes:const ExprNodes in N, bindings:const NameBindings 
             reject_name(state, head, invalid_module_tree());
             return
         };
-        if (receiver.owner_name == no_node()) { (receiver_view <- receiver.target_type):void }
+        if (receiver.owner_name == no_node()) {
+            receiver_view <- receiver.target_type;
+            (writable_view <- !signature.readonly):void
+        }
         else {
             receiver_owner <- bindings[receiver.owner_name].declaration;
             if (!signature.readonly) { (writable_receiver_owner <- receiver_owner):void }
@@ -8668,6 +8705,10 @@ func check_owner_inputs(nodes:const ExprNodes in N, bindings:const NameBindings 
         if (inspect_signature(nodes, state.syntax_revision, state.syntax_used, clause, signature) == OwnerSignatureClause &&
             clause != contextual_owner) {
             needs_writable_target <- !signature.readonly && clause != result_owner && clause != writable_receiver_owner;
+            if (needs_writable_target && writable_view && receiver_view < state.syntax_used &&
+                view_writable_input(nodes, bindings, receiver_view, clause, state.syntax_revision, state.syntax_used)) {
+                (needs_writable_target <- false):void
+            };
             if ((needs_writable_target || (clause != receiver_owner && (receiver_view == no_node() ||
                 !view_selects_owner(nodes, bindings, receiver_view, clause, state.syntax_revision, state.syntax_used)))) &&
                 !has_owner_input(nodes, bindings, work, first, clause, needs_writable_target,
@@ -10739,6 +10780,51 @@ func resolve_knowhow_operations(source:const SourceBytes in S, nodes:const ExprN
     return
 }
 
+func resolve_view_symbol(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
+    work:NameWork in W, state:NameState in R, form:UInt64, declaration:const DeclarationSites in D) -> void
+    where {const owner S, const owner N, owner B, owner W, owner R, const owner D} {
+    val revision <- state.syntax_revision;
+    val used <- state.syntax_used;
+    val first <- state.first;
+    val saved <- state.used;
+    val scope <- state.scope_node;
+    state.first <- saved;
+    state.scope_node <- form;
+    ref signature = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    };
+    val clause <- declaration.entries;
+    while (clause != no_node() && state.diagnostic == 0:UInt8) {
+        if (inspect_signature(nodes, revision, used, clause, signature) != OwnerSignatureClause) {
+            reject_name(state, clause, expected_owner_binding());
+        } else {
+            declare_name(source, nodes, bindings, work, state, signature.annotation, clause, owner_binding(), duplicate_binding())
+        };
+        clause <- signature.previous
+    };
+    val target <- declaration.value_type;
+    if (state.diagnostic == 0:UInt8) {
+        resolve_type_reference(source, nodes, bindings, work, state, target, LexicalRecordTypeName:TypeNamePurpose);
+        if (state.diagnostic == 0:UInt8 && bindings[target].kind != lexical_record_type()) {
+            reject_name(state, target, lexical_record_type_required())
+        }
+    };
+    clause <- declaration.entries;
+    while (clause != no_node() && state.diagnostic == 0:UInt8) {
+        if (inspect_signature(nodes, revision, used, clause, signature) != OwnerSignatureClause ||
+            !view_selects_owner(nodes, bindings, target, clause, revision, used)) {
+            reject_name(state, clause, owner_without_input());
+        } else { if (!signature.readonly && (declaration.readonly ||
+            !view_writable_input(nodes, bindings, target, clause, revision, used))) {
+            reject_name(state, clause, owner_without_allocation_contract())
+        } };
+        clause <- signature.previous
+    };
+    state.scope_node <- scope;
+    state.first <- first;
+    (state.used <- saved):void
+}
+
 func resolve_module_form(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
                          work:NameWork in W, state:NameState in R, form:UInt64, definitions:bool, published:bool) -> void
     where {const owner S, const owner N, owner B, owner W, owner R} {
@@ -10807,6 +10893,10 @@ func resolve_module_form(source:const SourceBytes in S, nodes:const ExprNodes in
             resolve_type_name(source, nodes, bindings, work, state, declaration.value_type);
         };
         return;
+    };
+    if (shape == ViewSymbolDeclaration) {
+        resolve_view_symbol(source, nodes, bindings, work, state, form, declaration);
+        return
     };
     if (shape == NativeSymbolDeclaration || shape == ReferenceSymbolDeclaration || shape == ValueSymbolDeclaration) {
         resolve_type_name(source, nodes, bindings, work, state, declaration.value_type);
