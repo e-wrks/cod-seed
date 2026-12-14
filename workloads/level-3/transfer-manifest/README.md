@@ -131,3 +131,9 @@ The fixture checks the renderer's text separately from the structured Megaparsec
   unexpected "unkno"
   expected "frame" or "route"
 ```
+
+## Counted payload cost
+
+After building the source-driver archive above, run `./check-count.sh "$stage/source-driver.a"` on Linux. It makes an isolated copy of the manifest caller and replaces only the bounded payload primitive with [one-byte repetition](RepeatedBytes.cod). The caller still looks up the indexed limit just once. The independent primitive checks include an immediate miss, a short read after progress, an empty span and preservation of the preceding span on failure. The full manifest checks include commitment after the header, the original error, recovery and later publication.
+
+[CheckByteCount](CheckByteCount.cod) compares both implementations in one executable. Each batch takes 16 pairs of 65535 bytes requested from a full window and a window one byte short. Both modes include session creation and check the cursor, success or failure, retained span and first missing byte. Each batch must give 2097104. The observer times direct, repeated, repeated, direct in nanoseconds. This isolates the cost of consuming a known count. It excludes loading, indexing, parsing the head and later use of the payload.
