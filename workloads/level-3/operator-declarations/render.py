@@ -1,0 +1,69 @@
+"""Format the CoD reader's numeric trace in the paper's ASCII notation."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+
+def render(source, number):
+    def site(first, past):
+        assert 0 <= first < past <= len(source)
+        return f"{source[first:past]}@{first}..{past}"
+
+    def tree(kind):
+        first, past = number(), number()
+        if kind == 3:
+            return f"group@{first}..{past}({tree(number())})"
+        token = site(first, past)
+        if kind == 1:
+            return token
+        if kind == 2:
+            stop = number()
+            arguments = []
+            while child := number():
+                arguments.append(tree(child))
+            return f"{token}({','.join(arguments)})@{stop}"
+        assert kind == 4
+        declaration = number()
+        return f"({tree(number())} {token}#{declaration} {tree(number())})"
+
+    def failure():
+        offset, items = number(), []
+        while kind := number():
+            text = bytes(number() for _ in range(number())).decode("ascii")
+            # Normalize the public loop's close label to the literal in the paper.
+            if text == "closing parenthesis":
+                text, kind = ")", 1
+            items.append((kind, json.dumps(text) if kind == 1 else text))
+        return offset, ", ".join(text for _, text in sorted(items))
+
+    diagnostics = iter([failure() for _ in range(number())])
+    successes = number()
+    while (kind := number()) != 9:
+        first, past, old, end, rank, direction = (number() for _ in range(6))
+        if kind < 3:
+            successes -= 1
+        else:
+            at, expected = next(diagnostics)
+            assert first == at
+        if kind == 0:
+            print("tree", tree(number()))
+        elif kind == 1:
+            print("define", site(first, past), ("Lft", "Rgt", "Non")[direction], rank)
+        elif kind in (2, 4):
+            print("reuse" if kind == 2 else "error conflict", site(first, past), "original", site(old, end))
+        elif kind == 3:
+            print("error unknown", site(first, past))
+        elif kind == 5:
+            print("error ambiguous", site(first, past), "after", site(old, end))
+        else:
+            assert kind == 6
+            print("error at", at, "expected", expected)
+    assert successes == 0 and next(diagnostics, None) is None
+
+
+executable, *files = sys.argv[1:]
+trace = iter(map(int, subprocess.check_output([executable, *files]).split()))
+for path in files:
+    render(Path(path).read_bytes().decode("ascii"), trace.__next__)
+assert next(trace, None) is None

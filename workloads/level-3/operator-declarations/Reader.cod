@@ -1,0 +1,464 @@
+using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
+using "./../../../booter/cod/NativeSource.cod" {
+    Path, PathOwner, SourceRevision, PathNotReadyException, PathStorageException,
+    SourceOpenException, prepare_written_path,
+};
+using "./../../../booter/cod/NativeSourceUse.cod" { prepare_source_revision, with_source };
+using "os" argv;
+using symbol "std:io" @print;
+using "pcl" { ParseRun, fresh_run, Fixity, Fixities, ExpectedItem };
+using "pcl" {
+    build_terms, build_arguments, ExpressionDrafts, ExpressionStep, expression_line,
+    classify_operator, line_trivia_end, OptionalMatch, optional,
+    Associativity, ByteSpan, Diagnostic, Expectation, infix_table, InfixTable, OperatorSpan, ParseSession, ParseOutcome,
+    SourceBytes, SourceLines, ResultSlot, continue_with, ordered_choice, match_keyword, take_byte_run,
+    read_bounded_decimal, expect_chunk, reject_token, try_line_past, with_line_recovery, repeat_to_end,
+};
+
+data Expr =
+    Name { first:UInt64, past:UInt64 } |
+    Call { first:UInt64, past:UInt64, name_past:UInt64, const ref arguments:const Arguments } |
+    Group { first:UInt64, past:UInt64, const ref child:const Expr } |
+    Binary { first:UInt64, past:UInt64, definition:UInt64, const ref left:const Expr, const ref right:const Expr };
+
+data Argument { const ref expression:const Expr, ptr next:Argument }
+data Arguments { ptr first:const Argument }
+data ArgumentDraft { ptr first:const Argument, ptr last:Argument }
+
+enum Kind:UInt8 { Parsed, Define, Reuse, Unknown, Conflict, Ambiguous, Syntax }
+data Row {
+    kind:Kind, first:UInt64, past:UInt64, original:UInt64, end:UInt64,
+    rank:UInt64, direction:Associativity,
+    ptr expression:const Expr, ptr next:Row,
+}
+
+proc name_node(ref destination:ResultSlot[Expr] in N, first:UInt64, past:UInt64)
+    -> void where {owner N} {
+    const ref node = make Name in N { first <- first; past <- past };
+    (destination.node = node):void
+}
+
+proc append_argument(ref list:ArgumentDraft in N, ref expression:const Expr in N) -> void where {owner N} {
+    ref entry = make Argument in N { expression = expression; next = null };
+    case list.last of {
+        null -> { (list.first = entry):void };
+        ref last:Argument in N -> { (last.next = entry):void }
+    };
+    (list.last = entry):void
+}
+
+proc write_call(ref output:ResultSlot[Expr] in N, ref draft:const ArgumentDraft in N,
+    first:UInt64, past:UInt64, name_past:UInt64) -> void where {owner N} {
+    const ref arguments = make Arguments in N { first = draft.first };
+    const ref node = make Call in N { first <- first; past <- past; name_past <- name_past; arguments = arguments };
+    (output.node = node):void
+}
+
+proc group_node(ref destination:ResultSlot[Expr] in N, first:UInt64, past:UInt64, ref child:const Expr in N)
+    -> void where {owner N} {
+    const ref node = make Group in N { first <- first; past <- past; child = child };
+    (destination.node = node):void
+}
+
+proc binary_node(ref destination:ResultSlot[Expr] in N, first:UInt64, past:UInt64, definition:UInt64,
+    ref left:const Expr in N, ref right:const Expr in N) -> void where {owner N} {
+    const ref node = make Binary in N {
+        first <- first; past <- past; definition <- definition; left = left; right = right
+    };
+    (destination.node = node):void
+}
+
+proc open_arguments(ref slots:ExpressionDrafts[Expr,ArgumentDraft] in N) -> void where {owner N} {
+    # Published calls own their chain. Only the two construction cursors
+    # are reused when the next call opens at the same depth.
+    case slots.draft of {
+        null -> {{
+            const ref list = make ArgumentDraft in N { first = null; last = null };
+            (slots.draft = list):void
+        }};
+        ref list:ArgumentDraft in N -> {
+            list.first = null in N;
+            (list.last = null in N):void
+        }
+    }
+}
+data File {
+    const ref bytes:SourceBytes, const ref rows:Fixities, count:UInt64,
+    ptr first:const Row, ptr last:Row,
+}
+
+func new_row(ref file:File in N) -> ref Row in N where {owner N} {
+    const ref row = make Row in N {
+        kind <- Parsed:Kind; first <- 0; past <- 0; original <- 0; end <- 0;
+        rank <- 0; direction <- Leftward:Associativity; expression = null; next = null
+    };
+    return row
+}
+
+proc append_row(ref file:File in N, ref row:Row in N) -> void where {owner N} {
+    case file.last of {
+        null -> { (file.first = row):void };
+        ref last:Row in N -> { (last.next = row):void }
+    };
+    (file.last = row):void
+}
+
+func lower(byte:UInt8) -> bool { return byte >= 97:UInt8 && byte <= 122:UInt8 }
+func symbol(byte:UInt8) -> bool {
+    return byte == 60:UInt8 || byte == 62:UInt8 || byte == 43:UInt8 || byte == 42:UInt8 ||
+        byte == 37:UInt8 || byte == 61:UInt8 || byte == 63:UInt8
+}
+func horizontal(byte:UInt8) -> bool { return byte == 32:UInt8 || byte == 9:UInt8 }
+
+func spaces(ref input:const SourceBytes in S, ref run:ParseSession in P)
+    -> void where {const owner S, const owner P} {
+    run.move_cursor(line_trivia_end(horizontal, input, run.state.offset, input.size, ""))
+}
+
+proc named(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    ref step:ExpressionStep in P, ref output:ResultSlot[Expr] in N) -> void where {const owner S, owner P, owner N} {
+    ref name = make ByteSpan { first <- 0; past <- 0 };
+    if (!take_byte_run(lower, lower, run, input, issue, name, "term")) return;
+    spaces(input, run);
+    val opener <- Failed:OptionalMatch;
+    if (!continue_with(() => {{
+        (opener <- optional(() => {{ expect_chunk(run, input, issue, "("):void }}, run, issue)):void
+    }}, run, issue)) return;
+    if (opener == (Absent:OptionalMatch)) { name_node(output, name.first, name.past) };
+    if (opener == (Present:OptionalMatch)) {
+        step.name_past <- name.past;
+        (step.call <- true):void
+    }
+}
+
+proc scan(ref input:const SourceBytes in S, ref token:OperatorSpan in P, ref table:const InfixTable in G)
+    -> void where {const owner S, owner P, const owner G} {
+    val past <- token.first;
+    while (past < token.limit && symbol(input[past])) { past <- past + 1:UInt64 };
+    token.past <- past;
+    classify_operator(input, table, token);
+    if (token.available) { (token.next <- line_trivia_end(horizontal, input, past, token.limit, "")):void }
+}
+
+proc expression(ref table:const InfixTable in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
+    ref output:ResultSlot[Expr] in N, past:UInt64) -> bool where {const owner G, const owner S, owner P, owner N} {
+    const ref slots = make ExpressionDrafts[Expr,ArgumentDraft] in N { first = null; active = null; draft = null };
+    return expression_line(
+        (step) => {{
+            build_terms(
+                (head, draft) => {{ named(input, run, issue, head, draft) }},
+                (child, span, draft) => {{ group_node(draft, span.first, span.past, child) }},
+                (left, right, token, draft) => {{
+                    binary_node(draft, token.first, token.past, table.rows[token.row].first, left, right)
+                }},
+                slots, output, step, operator);
+            build_arguments(
+                (drafts) => {{ open_arguments(drafts) }},
+                (list, item) => {{ append_argument(list, item) }},
+                (list, draft, span) => {{ write_call(draft, list, span.first, span.past, span.name_past) }},
+                slots, output, step)
+        }},
+        () => {{ spaces(input, run) }},
+        (token, operators) => {{ scan(input, token, operators) }},
+        run, issue, operator, table, input, past, "end of statement")
+}
+
+proc spelling(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    ref row:Row in N) -> bool where {const owner S, owner P, owner N} {
+    spaces(input, run);
+    if (!continue_with(() => {{ expect_chunk(run, input, issue, "("):void }}, run, issue)) return false;
+    spaces(input, run);
+    row.first <- run.state.offset;
+    if (!continue_with(() => {{ take_byte_run(symbol, symbol, run, input, issue, "operator"):void }}, run, issue)) return false;
+    row.past <- run.state.offset;
+    spaces(input, run);
+    if (!continue_with(() => {{ expect_chunk(run, input, issue, ")"):void }}, run, issue)) return false;
+    spaces(input, run);
+    return true
+}
+
+proc reject(ref row:Row in N, kind:Kind, ref run:ParseSession in P, ref issue:Diagnostic in P)
+    -> void where {owner N, owner P} {
+    row.kind <- kind;
+    issue.custom_failure(row.first, "operator declaration");
+    run.error.offset <- row.first;
+    run.outcome <- ConsumedFailure:ParseOutcome
+}
+
+proc declaration(ref table:const InfixTable in N, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref row:Row in N) -> void
+    where {owner N, const owner S, owner P} {
+    if (match_keyword(lower, run, input, issue, "infixl")) { (row.direction <- Leftward:Associativity):void }
+    else if (match_keyword(lower, run, input, issue, "infixr")) { (row.direction <- Rightward:Associativity):void }
+    else if (match_keyword(lower, run, input, issue, "infix")) { (row.direction <- Nonassociative:Associativity):void }
+    else { return };
+    spaces(input, run);
+    val rank <- 0:UInt64;
+    if (!continue_with(() => {{
+        read_bounded_decimal(run, input, issue, rank, 18446744073709551615:UInt64, "rank", "rank overflow"):void
+    }}, run, issue)) return;
+    row.rank <- rank;
+    if (!spelling(input, run, issue, row)) return;
+    val index <- table.infix_at(input, row.first, row.past);
+    if (index == table.count) { row.kind <- Define:Kind; return };
+    row.original <- table.rows[index].first;
+    row.end <- table.rows[index].past;
+    if (table.rows[index].rank == row.rank && table.rows[index].associativity == row.direction) {
+        row.kind <- Reuse:Kind;
+        return
+    };
+    reject(row, Conflict:Kind, run, issue)
+}
+
+# The loop reports only the second occurrence. Locate the other use
+# at this depth on failure, skipping grouped arguments and tighter operators.
+proc conflict(ref table:const InfixTable in N, ref input:const SourceBytes in S, ref row:Row in N, rank:UInt64)
+    -> void where {owner N, const owner S} {
+    val depth <- 0:UInt64;
+    val cursor <- row.first;
+    val past <- cursor;
+    val found <- table.count;
+    while (cursor > 0:UInt64) {
+        cursor <- cursor - 1:UInt64;
+        if (input[cursor] == 41:UInt8) { (depth <- depth + 1:UInt64):void }
+        else if (input[cursor] == 40:UInt8) { (depth <- depth - 1:UInt64):void }
+        else if (depth == 0:UInt64 && symbol(input[cursor])) {
+            past <- cursor + 1:UInt64;
+            while (cursor > 0:UInt64 && symbol(input[cursor - 1:UInt64])) { cursor <- cursor - 1:UInt64 };
+            found <- table.infix_at(input, cursor, past);
+            if (found < table.count && table.rows[found].rank == rank) {
+                row.kind <- Ambiguous:Kind;
+                row.original <- cursor;
+                row.end <- past;
+                return
+            }
+        }
+    };
+    assert row.kind == (Ambiguous:Kind)
+}
+
+proc parsed(ref table:const InfixTable in N, ref input:const SourceBytes in S, ref run:ParseSession in P,
+    ref issue:Diagnostic in P, ref row:Row in N, past:UInt64) -> void where {owner N, const owner S, owner P} {
+    const ref token = make OperatorSpan in P {
+        first <- 0; past <- 0; next <- 0; row <- 0; available <- false; rank <- 0;
+        associativity <- Leftward:Associativity; limit <- input.size
+    };
+    const ref output = make ResultSlot[Expr] in N { node = null };
+    if (expression(table, input, run, issue, token, output, past)) {
+        row.expression = output.node;
+        return
+    };
+    if (token.first != issue.offset || token.first == token.past) return;
+    row.first <- token.first;
+    row.past <- token.past;
+    if (!token.available) { row.kind <- Unknown:Kind; return };
+    conflict(table, input, row, token.rank)
+}
+
+proc statement(ref file:File in N, ref input:const SourceBytes in S, ref lines:const SourceLines in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref row:Row in N) -> void
+    where {owner N, const owner S, owner P} {
+    spaces(input, run);
+    val past <- 0:UInt64;
+    const val indexed <- try_line_past(input, lines, run.state.offset, past);
+    assert indexed;
+    const ref table = infix_table(file.bytes, file.rows, file.count);
+    ordered_choice(
+        () => {{ declaration(table, input, run, issue, row) }},
+        () => {{ parsed(table, input, run, issue, row, past) }},
+        run, issue);
+    if (run.outcome != (ConsumedSuccess:ParseOutcome)) return;
+    if (row.kind != (Parsed:Kind)) {
+        if (run.state.offset != past) {
+            reject_token(run, input, issue, 1:UInt64, Label:Expectation, "end of statement");
+            run.outcome <- ConsumedFailure:ParseOutcome;
+            return
+        };
+        if (past < input.size) { run.move_cursor(past + 1:UInt64) }
+    };
+    if (row.kind == (Define:Kind)) {
+        const ref rows = file.rows;
+        val index <- file.count;
+        rows[index].first <- row.first;
+        rows[index].past <- row.past;
+        rows[index].rank <- row.rank;
+        rows[index].associativity <- row.direction;
+        (file.count <- file.count + 1:UInt64):void
+    };
+    run.state.published <- run.state.published + 1:UInt64
+}
+
+proc line(ref file:File in N, ref input:const SourceBytes in S, ref lines:const SourceLines in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P) -> void where {owner N, const owner S, owner P} {
+    const ref row = new_row(file);
+    val before <- run.state.registered;
+    with_line_recovery(() => {{ statement(file, input, lines, run, issue, row) }}, input, lines, run, issue);
+    if (run.state.registered != before &&
+        row.kind != (Unknown:Kind) && row.kind != (Conflict:Kind) && row.kind != (Ambiguous:Kind)) {
+        row.kind <- Syntax:Kind;
+        (row.first <- issue.offset):void
+    };
+    append_row(file, row)
+}
+
+proc read_file(ref file:File in N, ref input:const SourceBytes in S, ref lines:const SourceLines in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P) -> void where {owner N, const owner S, owner P} {
+    repeat_to_end(() => {{ line(file, input, lines, run, issue) }}, input, run, issue)
+}
+
+region Result { ref bytes:SourceBytes, ref rows:Fixities }
+
+# Shallow trace for comparing the two grammars. All tree reads happen after P closes.
+proc children(ref args:const Arguments in N) -> void where {const owner N} {
+    ptr current:const Argument in N = args.first;
+    while (true) {
+        case current of {
+            null -> { behave @print(0:UInt64); return };
+            ref item:const Argument in N -> {
+                tree(item.expression);
+                (current = item.next):void
+            }
+        }
+    }
+}
+
+proc tree(ref node:const Expr in N) -> void where {const owner N} {
+    case node of {
+        Name { val first <-, val past <- } -> {
+            behave @print(1:UInt64);
+            behave @print(first);
+            behave @print(past)
+        };
+        Call { val first <-, val past <-, val name_past <-, const ref arguments = } -> {
+            behave @print(2:UInt64);
+            behave @print(first);
+            behave @print(name_past);
+            behave @print(past);
+            children(arguments)
+        };
+        Group { val first <-, val past <-, const ref child = } -> {
+            behave @print(3:UInt64);
+            behave @print(first);
+            behave @print(past);
+            tree(child)
+        };
+        Binary { val first <-, val past <-, val definition <-, const ref left =, const ref right = } -> {
+            behave @print(4:UInt64);
+            behave @print(first);
+            behave @print(past);
+            behave @print(definition);
+            tree(left);
+            tree(right)
+        }
+    }
+}
+
+func row_code(value:Kind) -> UInt64 {
+    if (value == (Parsed:Kind)) return 0:UInt64;
+    if (value == (Define:Kind)) return 1:UInt64;
+    if (value == (Reuse:Kind)) return 2:UInt64;
+    if (value == (Unknown:Kind)) return 3:UInt64;
+    if (value == (Conflict:Kind)) return 4:UInt64;
+    if (value == (Ambiguous:Kind)) return 5:UInt64;
+    return 6:UInt64
+}
+
+func direction_code(value:Associativity) -> UInt64 {
+    if (value == (Leftward:Associativity)) return 0:UInt64;
+    if (value == (Rightward:Associativity)) return 1:UInt64;
+    return 2:UInt64
+}
+
+func expected_code(value:Expectation) -> UInt64 {
+    if (value == (Token:Expectation)) return 0:UInt64;
+    if (value == (Label:Expectation)) return 1:UInt64;
+    return 2:UInt64
+}
+
+proc report(ref file:const File in N) -> void where {const owner N} {
+    ptr current:const Row in N = file.first;
+    while (true) {
+        case current of {
+            null -> { behave @print(9:UInt64); return };
+            ref row:const Row in N -> {
+                behave @print(row_code(row.kind));
+                behave @print(row.first);
+                behave @print(row.past);
+                behave @print(row.original);
+                behave @print(row.end);
+                behave @print(row.rank);
+                behave @print(direction_code(row.direction));
+                case row.expression of {
+                    null -> {};
+                    ref value:const Expr in N -> { tree(value) }
+                };
+                (current = row.next):void
+            }
+        }
+    }
+}
+
+proc expected(ref issue:const Diagnostic in P) -> void where {const owner P} {
+    behave @print(issue.offset);
+    ptr current:const ExpectedItem in P = issue.expected;
+    while (true) {
+        case current of {
+            null -> { behave @print(0:UInt64); return };
+            ref item:const ExpectedItem in P -> {
+                behave @print(1:UInt64 + expected_code(item.kind));
+                behave @print(item.bytes.size);
+                for (i in 0:UInt64 .. item.bytes.size) { behave @print(item.bytes[i]:UInt64) };
+                (current = item.next):void
+            }
+        }
+    }
+}
+
+proc inspect(ref source:const SourceBytes in S, ref lines:const SourceLines in S) -> void where {const owner S} {
+    own region result:Result <- make region() {
+        bytes = make SourceBytes(source.size, 0:UInt8)
+        rows = make Fixities(lines.size, make Fixity {
+            first <- 0; past <- 0; rank <- 0; associativity <- Leftward:Associativity
+        })
+    };
+    for (i in 0:UInt64 .. source.size) {
+        assert source[i] < 128:UInt8;
+        result.bytes[i] <- source[i]
+    };
+    const ref file = make File in result {
+        bytes = result.bytes; rows = result.rows; count <- 0; first = null; last = null
+    };
+    {
+        own region run:ParseRun <- fresh_run(64:UInt64);
+        read_file(file, source, lines, run.session, run.issue);
+        assert run.session.state.offset == source.size;
+        const ref bundle = run.session.finish_diagnostics(run.issue);
+        behave @print(bundle.size);
+        bundle.visit() (saved) => {{ expected(saved) }};
+        behave @print(run.session.state.published)
+    };
+    report(file)
+}
+
+proc check(path:const CString in I) -> void where {const owner I} {
+    try {
+        own handle paths:PathOwner <- make own handle PathOwner();
+        assert prepare_written_path(paths, path);
+        handle input:Path = make handle Path() in paths;
+        own handle revision:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(revision, input);
+        val status <- with_source(revision) (source, lines) => {
+            inspect(source, lines);
+            continue Complete
+        };
+        assert status == Complete
+    } catch (failure:const SourceOpenException) { behave @print(9999999:UInt64) }
+      catch (failure:const PathStorageException) { behave @print(9999999:UInt64) }
+      catch (failure:const PathNotReadyException) { behave @print(9999999:UInt64) }
+}
+
+proc main() -> void {
+    for (i in 1:UInt64 .. argv.size) { check(argv[i]) }
+}
+main();
