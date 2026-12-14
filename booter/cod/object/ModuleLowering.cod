@@ -1,3 +1,5 @@
+using "./../semantics/NameResolution.cod" { requested_input, SendOrder { SentOperand, ProjectedSend } };
+using "./../semantics/ArgumentSending.cod" { ArgumentSends, SentInput, PreparedInput { ExplicitInput, ConstantInput } };
 using "./../syntax/ParserStorage.cod" ReturningMode { BareReturnMode };
 using "./../graph/ModuleExportStorage.cod" { SymbolNeedKind { ScalarNeed, HereNeed } };
 using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, SymbolRequirementId };
@@ -10,7 +12,7 @@ using "./../semantics/NameResolution.cod" { enclosing_callable, implicit_receive
 using "./../semantics/OperandChecking.cod" scalar_rune;
 using "./../semantics/NameResolution.cod" fresh_policy_binding;
 using "./../semantics/NameResolution.cod" {
-    prepared_parameter_default, DefaultArgumentBinding { DefaultLiteral, DefaultCallTarget }
+    prepared_parameter_default, SendOrder { DefaultLiteral, DefaultCallTarget }
 };
 using "./../semantics/GenericBodyChecking.cod" GenericCallArgument;
 using "./../semantics/OperandChecking.cod" placed_word_loan;
@@ -431,6 +433,7 @@ data LoweringState {
     const ref captures:const ScopedCaptures,
     const ref inherited_claims:const GenericBodyOperations,
     const ref call_targets:const CallTargets,
+    const ref sends:const ArgumentSends,
     inherited_claims_base:UInt64,
     module:UInt64,
     module_entry:bool,
@@ -1216,8 +1219,13 @@ func prepare_arguments(nodes:const ExprNodes in N, names:const NameBindings in B
             plan.diagnostic <- invalid_native_module();
             return;
         };
-        actual <- entry.item;
-        prepare_argument(nodes, names, links, interfaces, facts, sites, code, plan, state, argument, actual);
+        actual <- case links[argument].sending of {
+            SentOperand { val operand <-, } -> operand;
+            _ -> (entry.item)
+        };
+        if (!requested_input(links, argument)) {
+            prepare_argument(nodes, names, links, interfaces, facts, sites, code, plan, state, argument, actual)
+        };
         if (order == MembershipArgumentOrder && state.live && plan.diagnostic == 0:UInt8) {
             # A raw text input can move while preparing the collection.
             # A method with a locator ABI already received its locator.
@@ -2099,6 +2107,37 @@ func invoke(nodes:const ExprNodes in N, links:const NameWork in L, facts:const O
         pass_prepared_operand(code, plan, slot(receiver), facts[receiver].owner_chain)
     };
     val argument <- first;
+    val base <- no_node();
+    val word <- no_node();
+    val actual <- no_node();
+    case links[call].sending of {
+        ProjectedSend { val start <- first, val past <-, } -> {
+            for (i in start .. past) {
+                case state.sends[i].prepared of {
+                    ConstantInput { val value <- word, } -> {
+                        word <- new_slot(plan);
+                        if (base == no_node()) { (base <- word):void };
+                        emit(code, plan, word_constant(), word, value)
+                    };
+                    _ -> {}
+                }
+            };
+            for (i in start .. past) {
+                case state.sends[i].prepared of {
+                    ExplicitInput -> {
+                        actual <- state.sends[i].argument;
+                        pass_prepared_operand(code, plan, slot(actual), facts[actual].owner_chain)
+                    };
+                    ConstantInput -> {
+                        emit(code, plan, pass_argument(), base, 0:UInt64);
+                        (base <- base + 1:UInt64):void
+                    }
+                }
+            };
+            (argument <- no_node()):void
+        };
+        _ -> {}
+    };
     val target <- no_node();
     for (unused in 0:UInt64 .. syntax_len(nodes)) {
         if (argument == no_node()) {
@@ -2865,7 +2904,7 @@ func lower_default_call(links:const NameWork in L, facts:const OperandFacts in F
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64, source_at:UInt64) -> void
     where {const owner L, const owner F, owner C, owner P, owner R} {
     val step <- new_slot(plan);
-    case links[at].default_argument of {
+    case links[at].sending of {
         DefaultLiteral { val magnitude <-, } -> emit(code, plan, word_constant(), step, magnitude);
         DefaultCallTarget { val callee <-, val input <-, } -> {
             emit(code, plan, source_site(), call_site(), source_at);
@@ -15312,7 +15351,7 @@ func reserve_rune_elements(names:const NameBindings in B, facts:const OperandFac
 
 export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResult in T, names:const NameBindings in B,
                                 selected:const SelectedExports in SE,
-                                links:const NameWork in L, interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, call_targets:const CallTargets in F, sites:const CompletionSites in S,
+                                links:const NameWork in L, interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, call_targets:const CallTargets in F, sends:const ArgumentSends in F, sites:const CompletionSites in S,
                                 views:const SuppliedViews in V, contexts:QualifiedContexts in V, context_count:UInt64,
                                 needs:const SymbolRequirementRows in V, need_count:UInt64, cases:const ConstructorCaseFacts in V,
                                 layouts:const AggregateFacts in V, members:const ConcreteMembers in V, c_layouts:const ABIStorageRows in Q,
@@ -15675,12 +15714,16 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
     ref default_specs = make EntryProcedureDefaults(procedure_defaults_used,
         make EntryProcedureDefault { module <- 0:UInt64; identity <- no_node(); method <- no_node() });
     for (at in 0:UInt64 .. procedure_defaults_used) { (default_specs[at] <- procedure_defaults[at]):void };
+    ref inputs = make ArgumentSends(sends.size, make SentInput {
+        parameter <- no_node(); argument <- no_node(); operand <- no_node(); prepared <- make ExplicitInput {}
+    });
+    for (i in 0:UInt64 .. sends.size) { (inputs[i] <- sends[i]):void };
     ref targets = make CallTargets(call_targets.size, make CallTarget {
         site <- no_node(); method <- no_node(); imported <- (no_node()):InterfaceRow; formals <- no_node(); specificity <- 0:UInt64
     });
     for (at in 0:UInt64 .. call_targets.size) { (targets[at] <- call_targets[at]):void };
     const ref state = make LoweringState {
-        call_targets = targets;
+        call_targets = targets; sends = inputs;
         lexical_spans = lexical_spans;
         adapters = adapters;
         here = here;
