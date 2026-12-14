@@ -1,3 +1,4 @@
+using "./../graph/ModuleExports.cod" u64_symbol_shape;
 using "./../syntax/ParserStorage.cod" procedure_activation_name;
 using "./../syntax/ParserStorage.cod" { owner_constraint_syntax, OwnerConstraintSyntax { ReadonlyOwnerConstraint, WritableOwnerConstraint } };
 using "./../syntax/ParserStorage.cod" { inspect_knowhow, KnowhowSites, is_here_formal, labelled_yield_formal };
@@ -252,7 +253,7 @@ export data SendOrder =
     PositionalSend {} |
     LabelledSend {} |
     PendingImportedSend {} |
-    ProjectedSend { first:UInt64, past:UInt64, } |
+    ProjectedSend { first:UInt64, past:UInt64, reads_local:bool, } |
     SentOperand { parameter:UInt64, operand:UInt64, } |
     RequestedInput {} |
     DefaultLiteral { magnitude:UInt64, } |
@@ -292,6 +293,7 @@ export enum IntegerContext:UInt8 {
 # Its type, access and owner are completed on this same declaration.
 export data ParameterReception =
     RequiredInput {} |
+    DefinitionSymbol { module:UInt64, identity:UInt64, } |
     OptionalInput { site:UInt64, caller:bool, };
 
 export func optional_input(work:const NameWork in W, formal:UInt64) -> bool where {const owner W} {
@@ -354,6 +356,9 @@ export data NameWorkSlot {
     value_kind:UInt8,
     expects_here:UInt8,
     active:UInt64,
+    # At a call, the last active lexical declaration. At a declared
+    # name, its predecessor. Retained after active[] is reused.
+    input_scope:UInt64,
     module_selection:UInt64,
     local_symbol_conflict:UInt64,
     declaring_sum:UInt64,
@@ -1394,6 +1399,7 @@ func append_declared_name(bindings:NameBindings in B, work:NameWork in W, state:
                           name:UInt64, declaration:UInt64, kind:UInt8)
     -> void where {owner B, owner W, owner R} {
     remember(bindings, name, declaration, kind);
+    if (state.used > state.module_names) { (work[name].input_scope <- work[state.used - 1:UInt64].active):void };
     work[state.used].active <- name;
     (state.used <- state.used + 1:UInt64):void
 }
@@ -6154,6 +6160,9 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in 
                     if (bind_action_field_constructor(source, nodes, bindings, work, state, at, callee.index, arguments.index))
                         return;
                     if (bind_parent_constructor(source, nodes, bindings, work, state, at, callee.index, arguments.index)) return;
+                    if (state.used > state.module_names) {
+                        (work[at].input_scope <- work[state.used - 1:UInt64].active):void
+                    };
                     resolve_call_head(source, nodes, bindings, work, state, callee.index, false);
                     reject_noncallable_shadow(nodes, bindings, work, state, callee.index);
                     if (state.diagnostic != 0:UInt8) return;
@@ -6198,6 +6207,9 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in 
                         return;
                     };
                     if (bind_parent_constructor(source, nodes, bindings, work, state, at, callee.index, no_node())) return;
+                    if (state.used > state.module_names) {
+                        (work[at].input_scope <- work[state.used - 1:UInt64].active):void
+                    };
                     resolve_call_head(source, nodes, bindings, work, state, callee.index, true);
                     reject_noncallable_shadow(nodes, bindings, work, state, callee.index);
                     if (state.diagnostic != 0:UInt8) return;
@@ -6315,8 +6327,8 @@ func register_selection(source:const SourceBytes in S, nodes:const ExprNodes in 
     where {const owner S, const owner N, owner B, const owner E, owner W, owner R, const owner Q} {
     if (selection.mode == ReexportResource) return;
     work[form].module_kind <- selected[form:AstRow].kind;
-    if (work[form].module_kind == generic_product_export()) {
-        # A qualified call retains this exact explicit selection.
+    if (work[form].module_kind == generic_product_export() || work[form].module_kind == symbol_export()) {
+        # A qualified call or a symbolic initializer retains its original selection.
         (work[form].module_selection <- selected[form:AstRow].checked_resource):void
     };
     work[form].module_shape <- selected[form:AstRow].shape;
@@ -10910,11 +10922,52 @@ func shared_default_family(nodes:const ExprNodes in N, bindings:const NameBindin
     return false
 }
 
+# A dormant symbolic use retains its defining identity through aliases.
+# A missing or unsupported reference stays unresolved until demand.
+func remember_input_symbols(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    bindings:const NameBindings in B, work:NameWork in W, state:const NameState in R,
+    selections:const CheckedSelections in F, selected_used:UInt64, candidate:SelectedExport in E, origin:UInt64)
+    -> void where {const owner S, const owner N, const owner B, owner W, const owner R, const owner F, owner E} {
+    val first <- parameter_default_first(nodes, origin);
+    if (first >= origin) return;
+    val found <- no_node();
+    val selection <- no_node();
+    ref declaration = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    for (node in first .. origin) {
+        if (name_syntax(nodes, origin, node) == SymbolicName) {
+            found <- lookup(source, nodes, work, node, 0:UInt64, state.used);
+            if (found == no_node() || bindings[found].kind == symbolic_selection()) {
+                selection <- if (found == no_node()) { node } else { (bindings[found].declaration) };
+                if (selection < state.syntax_used && work[selection].module_kind == symbol_export() &&
+                    project_checked_resource(selections, selected_used, work[selection].module_selection,
+                        state.syntax_revision, state.syntax_used, true, candidate) &&
+                    candidate.kind == symbol_export() && candidate.shape == u64_symbol_shape() &&
+                    candidate.checked == 0:UInt8) {
+                    (work[node].receiving <- make DefinitionSymbol {
+                        module <- candidate.origin_module; identity <- candidate.identity
+                    }):void
+                }
+            } else { if (bindings[found].kind == value_symbol_binding() &&
+                inspect_declaration(nodes, state.syntax_revision, state.syntax_used, bindings[found].declaration,
+                    declaration) == ValueSymbolDeclaration && declaration.value_type < state.syntax_used &&
+                builtin_type_name(source, nodes, declaration.value_type) == builtin_u64()) {
+                (work[node].receiving <- make DefinitionSymbol {
+                    module <- 0:UInt64; identity <- bindings[found].declaration
+                }):void
+            } }
+        }
+    }
+}
+
 # Only fixed ordinary methods use per-position reception here. The
 # mirrored Slice group has its own shared signature and selector proof.
-func declare_optional_inputs(nodes:const ExprNodes in N, bindings:const NameBindings in B, work:NameWork in W,
+func declare_optional_inputs(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:const NameBindings in B, work:NameWork in W,
+    state:const NameState in R, selections:const CheckedSelections in F, selected_used:UInt64, candidate:SelectedExport in E,
     method:UInt64, family:UInt64, signature:UInt64, used:UInt64, revision:UInt64) -> bool
-    where {const owner N, const owner B, owner W} {
+    where {const owner S, const owner N, const owner B, owner W, const owner R, const owner F, owner E} {
     if (family >= used || bindings[family].kind != callable_binding() ||
         work[family].imported_interface != (no_node()):InterfaceRow ||
         work[family].first_promise != no_node() || work[method].arithmetic_method != 0:UInt8 ||
@@ -10933,6 +10986,8 @@ func declare_optional_inputs(nodes:const ExprNodes in N, bindings:const NameBind
         if (origin != no_node()) {
             if (sites.mode != ValueFormal && sites.mode != ExplicitValueFormal && sites.mode != PointerFormal)
                 return false;
+            remember_input_symbols(source, nodes, bindings, work, state, selections, selected_used, candidate, origin);
+            work[state.scope_node].family_defaults <- true;
             (work[formal].receiving <- make OptionalInput { site <- origin; caller <- caller_initializer(nodes, origin) }):void
         };
         formal <- work[formal].next
@@ -10940,9 +10995,9 @@ func declare_optional_inputs(nodes:const ExprNodes in N, bindings:const NameBind
     return false
 }
 
-func check_callable_profile(nodes:const ExprNodes in N, bindings:const NameBindings in B, work:NameWork in W,
-    state:NameState in R, allow_structural:bool)
-    -> void where {const owner N, const owner B, owner W, owner R} {
+func check_callable_profile(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:const NameBindings in B, work:NameWork in W,
+    selections:const CheckedSelections in F, selected_used:UInt64, candidate:SelectedExport in E, state:NameState in R, allow_structural:bool)
+    -> void where {const owner S, const owner N, const owner B, owner W, owner R, const owner F, owner E} {
     ref declaration = make CallableSites { signature <- no_node(); body <- no_node(); function_form
         <- false; };
     val unsupported <- no_node();
@@ -10961,7 +11016,7 @@ func check_callable_profile(nodes:const ExprNodes in N, bindings:const NameBindi
                     default_site <- first_parameter_default(nodes, state.syntax_revision, state.syntax_used,
                         if (group == no_node()) { (declaration.signature) } else { group });
                     if (default_site != no_node() && !(if (group == no_node()) {
-                        form == ModuleCallable && declare_optional_inputs(nodes, bindings, work, at, family,
+                        form == ModuleCallable && declare_optional_inputs(source, nodes, bindings, work, state, selections, selected_used, candidate, at, family,
                             declaration.signature, state.syntax_used, state.syntax_revision)
                     } else {
                         shared_default_family(nodes, bindings, work, family, group, state.syntax_used, state.syntax_revision)
@@ -11087,6 +11142,7 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
             selected[at:AstRow].shape == arithmetic_family_shape();
         work[at].selected_value_pack <- false;
         work[at].receiving <- make RequiredInput {};
+        work[at].input_scope <- no_node();
         work[at].family_defaults <- false;
         work[at].sending <- make PositionalSend {};
         work[at].selected_sum_argument_call <- no_node();
@@ -11139,7 +11195,7 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
         register_callable_promises(source, nodes, bindings, work, state)
     };
     if (state.diagnostic == 0:UInt8) {
-        check_callable_profile(nodes, bindings, work, state, allow_structural)
+        check_callable_profile(source, nodes, bindings, work, selections, selected_used, candidate, state, allow_structural)
     };
     if (state.diagnostic == 0:UInt8) { register_native_callables(source, nodes, bindings, work, state,
         first); } else {};

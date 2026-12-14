@@ -21,3 +21,19 @@ governs these checks. Use `--check-declarations` and `--run` on each driver.
   and a third argument to a two-parameter function, respectively.
 * `Null.cod` passes an explicitly owned null to a nullable UInt64 input.
   It prints 41 without consulting the missing caller name.
+* `CheckMode.cod` prints 22, 21, 22, 11. The first pair prepares
+  the snapshot under the inner installation. The second pair reads it
+  on entry. Only the transferred calls see the outer 1 in the body.
+  `NoSurvivor.cod` must reject the entry read without a surviving supply.
+* `Deferred.cod` prints 22 then 12. The immediate call uses 2 twice.
+  The deferred call saves 1 at registration and reads 2 on entry.
+* `Shadow.cod` prints 44. Both defaults through the façade use the
+  original symbol, renamed separately by provider and caller. The
+  caller's distinct mode is 9. `ShadowMissing.cod` must reject for
+  missing supply. `ShadowExplicit.cod` prints 21 without that supply.
+* `LocalPrice.cod` prints 4444, 7777, 33. The imported and local
+  prices read each caller's live base. In each case the second
+  parameter takes its value from the first receiving slot.
+* `Trace.cod` prints 2112. The two written calls append 1 then 2 to
+  the log. Their labels send 2 to the left and 1 to the right. The
+  caller default sees 12 and the definition default copies that slot.

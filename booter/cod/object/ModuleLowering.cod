@@ -1,5 +1,5 @@
 using "./../semantics/NameResolution.cod" { requested_input, SendOrder { SentOperand, ProjectedSend } };
-using "./../semantics/ArgumentSending.cod" { ArgumentSends, SentInput, PreparedInput { ExplicitInput, ConstantInput } };
+using "./../semantics/ArgumentSending.cod" { ArgumentSends, SentInput, PreparedInput { ExplicitInput, ConstantInput, SymbolInput, CallerSlot, ReceivedSlot } };
 using "./../syntax/ParserStorage.cod" ReturningMode { BareReturnMode };
 using "./../graph/ModuleExportStorage.cod" { SymbolNeedKind { ScalarNeed, HereNeed } };
 using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, SymbolRequirementId };
@@ -414,6 +414,7 @@ array ReferenceSites[UInt64]:ReferenceSite;
 # Each stored action initializer retains its own qualification.
 # Zero uses the entry tag, one uses a local ordinal, and higher values
 # name a relative export to qualify before object emission.
+array PreparedInputSlots[UInt64]:UInt64;
 array ActionTagRoutes[UInt64]:UInt64;
 array QualifiedEntries[UInt64]:UInt64;
 
@@ -434,6 +435,7 @@ data LoweringState {
     const ref inherited_claims:const GenericBodyOperations,
     const ref call_targets:const CallTargets,
     const ref sends:const ArgumentSends,
+    const ref input_slots:PreparedInputSlots,
     inherited_claims_base:UInt64,
     module:UInt64,
     module_entry:bool,
@@ -2079,6 +2081,44 @@ func ordinary_call_entry(links:const NameWork in L, facts:const OperandFacts in 
     return if (imported == no_node()) { function_base + facts[call].call_definition } else { imported }
 }
 
+# Destination words are private to the invocation. Their contents
+# survive cleanup when preparing a transfer or registering a defer.
+func initialize_input(code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R,
+    index:UInt64, preparing:bool) -> void where {owner C, owner P, const owner R} {
+    val target <- state.input_slots[index];
+    case state.sends[index].prepared of {
+        ConstantInput { val caller <-, val word <-, } | caller == preparing ->
+            emit(code, plan, word_constant(), target, word);
+        CallerSlot { val declaration <-, } | preparing ->
+            emit(code, plan, copy_word(), target, slot(declaration));
+        ReceivedSlot { val prior <- index, } | !preparing ->
+            emit(code, plan, copy_word(), target, if (state.sends[prior].operand == no_node()) {
+                (state.input_slots[prior])
+            } else { slot(state.sends[prior].argument) });
+        SymbolInput { val caller <-, val module <-, val identity <-, } | caller == preparing -> {
+            emit(code, plan, load_target(), target, symbol_cell(code, plan,
+                if (module == 0:UInt64) { (state.module) } else { module }, identity))
+        };
+        _ -> {}
+    }
+}
+
+func prepare_defaults(links:const NameWork in L, code:NativeCommands in C, plan:NativePlan in P,
+    state:LoweringState in R, call:UInt64) -> void where {const owner L, owner C, owner P, owner R} {
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    case links[call].sending of {
+        ProjectedSend { val first <-, val past <-, } -> {
+            for (i in first .. past) {
+                if (state.sends[i].operand == no_node()) {
+                    state.input_slots[i] <- new_slot(plan);
+                    initialize_input(code, plan, state, i, true)
+                }
+            }
+        };
+        _ -> {}
+    }
+}
+
 func invoke(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
     code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R, call:UInt64, callee:UInt64, first:UInt64,
     symbolic:bool, allocator:UInt64, result_words:UInt64, receiver:UInt64) -> UInt64
@@ -2099,6 +2139,12 @@ func invoke(nodes:const ExprNodes in N, links:const NameWork in L, facts:const O
     };
     val consumed <- region_consumption_link(facts, call);
     if (consumed != no_node()) { emit(code, plan, write_flow_flag(), slot(consumed), 0:UInt64) };
+    case links[call].sending of {
+        ProjectedSend { val start <- first, val past <-, } -> {
+            for (input in start .. past) { initialize_input(code, plan, state, input, false) }
+        };
+        _ -> {}
+    };
     val definition <- facts[call].call_definition;
     if (planned_lexical_procedure(state, definition)) {
         pass_lexical_handles(code, plan, state, definition)
@@ -2107,31 +2153,15 @@ func invoke(nodes:const ExprNodes in N, links:const NameWork in L, facts:const O
         pass_prepared_operand(code, plan, slot(receiver), facts[receiver].owner_chain)
     };
     val argument <- first;
-    val base <- no_node();
-    val word <- no_node();
     val actual <- no_node();
     case links[call].sending of {
         ProjectedSend { val start <- first, val past <-, } -> {
             for (i in start .. past) {
-                case state.sends[i].prepared of {
-                    ConstantInput { val value <- word, } -> {
-                        word <- new_slot(plan);
-                        if (base == no_node()) { (base <- word):void };
-                        emit(code, plan, word_constant(), word, value)
-                    };
-                    _ -> {}
-                }
-            };
-            for (i in start .. past) {
-                case state.sends[i].prepared of {
-                    ExplicitInput -> {
-                        actual <- state.sends[i].argument;
-                        pass_prepared_operand(code, plan, slot(actual), facts[actual].owner_chain)
-                    };
-                    ConstantInput -> {
-                        emit(code, plan, pass_argument(), base, 0:UInt64);
-                        (base <- base + 1:UInt64):void
-                    }
+                if (state.sends[i].operand != no_node()) {
+                    actual <- state.sends[i].argument;
+                    pass_prepared_operand(code, plan, slot(actual), facts[actual].owner_chain)
+                } else {
+                    emit(code, plan, pass_argument(), state.input_slots[i], 0:UInt64)
                 }
             };
             (argument <- no_node()):void
@@ -3109,6 +3139,7 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
     };
     val order <- invocation_argument_order(nodes, links, state.syntax_used, at);
     prepare_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, first_argument, order);
+    prepare_defaults(links, code, plan, state, at);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     # A binary text query retains the first spelling across the second
     # evaluation. Pass the resolved header through the usual text ABI.
@@ -10710,7 +10741,8 @@ func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings 
             prepare_named_receiver(nodes, names, links, interfaces, facts, sites, code, plan, state, receiver)
         };
         if (state.live && plan.diagnostic == 0:UInt8) {
-            prepare_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, first, FormalArgumentOrder:ArgumentOrder)
+            prepare_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, first, FormalArgumentOrder:ArgumentOrder);
+            prepare_defaults(links, code, plan, state, call)
         }
     } else {
         if (call >= state.here.size || !(case state.here[call].operation of {
@@ -12801,6 +12833,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
             }
         };
         prepare_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, argument, FormalArgumentOrder:ArgumentOrder);
+        prepare_defaults(links, code, plan, state, action.invocation);
         if (state.live && plan.diagnostic == 0:UInt8) {
             if (names[at].repeated_defer) {
                 register_repeated_action(links, code, plan, state, at, argument,
@@ -15714,6 +15747,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
     ref default_specs = make EntryProcedureDefaults(procedure_defaults_used,
         make EntryProcedureDefault { module <- 0:UInt64; identity <- no_node(); method <- no_node() });
     for (at in 0:UInt64 .. procedure_defaults_used) { (default_specs[at] <- procedure_defaults[at]):void };
+    ref input_slots = make PreparedInputSlots(sends.size, no_node());
     ref inputs = make ArgumentSends(sends.size, make SentInput {
         parameter <- no_node(); argument <- no_node(); operand <- no_node(); prepared <- make ExplicitInput {}
     });
@@ -15723,7 +15757,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
     });
     for (at in 0:UInt64 .. call_targets.size) { (targets[at] <- call_targets[at]):void };
     const ref state = make LoweringState {
-        call_targets = targets; sends = inputs;
+        call_targets = targets; sends = inputs; input_slots = input_slots;
         lexical_spans = lexical_spans;
         adapters = adapters;
         here = here;

@@ -1,10 +1,10 @@
-using "./../syntax/ParserStorage.cod" {
-    caller_default_return, definition_default_operand, integer_type_first, integer_type_past, inspect_typed_integer, TypedIntegerSites
-};
+using "./../graph/ModuleExportStorage.cod" InputOperation;
+using "./ArgumentReceiving.cod" { input_expression, published_input };
+using "./../graph/ModuleExportStorage.cod" InputOperation { UnavailableInput, InputNumber, InputSymbol, InputName };
 using "./NameResolution.cod" { labelled_send, projected_send, sent_parameter, requested_input,
     SendOrder { PendingImportedSend, ProjectedSend, SentOperand, RequestedInput } };
 using "./NativeDeclarations.cod" { missing_call_argument, extra_call_argument, unknown_argument_label };
-using "./ArgumentSending.cod" { ArgumentSends, reserve_inputs, PreparedInput { ExplicitInput, ConstantInput } };
+using "./ArgumentSending.cod" { ArgumentSends, reserve_inputs, PreparedInput { ExplicitInput, ConstantInput, SymbolInput, CallerSlot, ReceivedSlot } };
 using "./../graph/ModuleExportStorage.cod" OrderLinks;
 using "./../graph/ModuleExportStorage.cod" { builder_result_interface, InterfacePayload { BuilderPair, DisplayPair } };
 using "./NativeDeclarations.cod" linked_argument_count;
@@ -1098,7 +1098,7 @@ export data OperandCheckResult {
     first_slice_field_call:UInt64,
     call_targets_used:UInt64, sends_used:UInt64,
     selector_products:bool,
-    member_symbol_needs:bool,
+    invocation_symbol_needs:bool,
 }
 
 # A pending signature depends on this exact entered child and its sole
@@ -10109,11 +10109,11 @@ func better_projection(ranks:const ConversionRanks in P, left:const ProjectedMet
     return better || left.defaults < right.defaults
 }
 
-func select_projection(source:const SourceBytes in S, nodes:const ExprNodes in N, links:NameWork in L,
+func select_projection(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, links:NameWork in L,
     facts:const OperandFacts in F, rows:const ModuleInterfaces in I, spellings:const SourceBytes in I,
     ref var sends:ArgumentSends in F, report:OperandCheckResult in R, call:UInt64, family:UInt64, end:UInt64,
     arguments:UInt64, used:UInt64, revision:UInt64, selected:UInt64 in M) -> UInt8
-    where {const owner S, const owner N, owner L, owner F, const owner I, owner R, owner M} {
+    where {const owner B, const owner S, const owner N, owner L, owner F, const owner I, owner R, owner M} {
     val imported <- end != no_node();
     val method <- family;
     val count <- 0:UInt64;
@@ -10191,25 +10191,110 @@ func select_projection(source:const SourceBytes in S, nodes:const ExprNodes in N
             return ambiguous_value_call()
     };
     selected <- choices[best].method;
-    return retain_projection(source, nodes, links, facts, rows, sends, report, call, inputs, choices[best],
+    return retain_projection(source, nodes, names, links, facts, rows, spellings, sends, report, call, inputs, choices[best],
         imported, used, revision)
 }
 
-func retain_projection(source:const SourceBytes in S, nodes:const ExprNodes in N, links:NameWork in L,
-    facts:const OperandFacts in F, rows:const ModuleInterfaces in I, ref var sends:ArgumentSends in F,
+# Ordinary free names use the live caller's lexical prefix. Definition
+# names can read an already initialized input of this very signature.
+func select_input_name(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, facts:const OperandFacts in F, call:UInt64, used:UInt64, revision:UInt64,
+    labels:const SourceBytes in H, first:UInt64, past:UInt64, inputs:const InputPositions in P,
+    start:UInt64, position:UInt64, sends:ArgumentSends in F, target:UInt64) -> bool
+    where {const owner S, const owner N, const owner B, const owner L, owner F, const owner H, const owner P} {
+    val origin <- inputs[position].origin;
+    if (!inputs[position].caller) {
+        for (prior in start .. position) {
+            if (same_bytes(labels, first, past, labels, inputs[prior].label_first, inputs[prior].label_past)) {
+                if (inputs[prior].kind != inputs[position].kind || inputs[prior].reception != local_place()) return false;
+                sends[target].prepared <- make ReceivedSlot { origin <- origin; index <- target - (position - prior) };
+                return true
+            }
+        };
+        return false
+    };
+    val active <- links[call].input_scope;
+    val declaration <- no_node();
+    ref local = make LocalBindingSites {
+        binding <- no_node(); initializer <- no_node(); mode <- ValueLocal; declaration_const <- false
+    };
+    for (unused in 0:UInt64 .. used) {
+        if (active >= used) return false;
+        if (same_bytes(labels, first, past, source, syntax_first(nodes, used, active), syntax_past(nodes, used, active))) {
+            declaration <- names[active].declaration;
+            if (declaration >= call || facts[declaration].kind != inputs[position].kind ||
+                facts[declaration].reception != local_place() ||
+                enclosing_callable(nodes, names, names[declaration].scope) != enclosing_callable(nodes, names, names[call].scope) ||
+                !(names[active].kind == formal_binding() || (names[active].kind == local_binding() &&
+                    inspect_local_binding(nodes, revision, used, declaration, local) && local.mode == ValueLocal))) return false;
+            sends[target].prepared <- make CallerSlot { origin <- origin; declaration <- declaration };
+            return true
+        };
+        (active <- links[active].input_scope):void
+    };
+    return false
+}
+
+func prepare_input(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, facts:const OperandFacts in F, rows:const ModuleInterfaces in I,
+    spellings:const SourceBytes in I, sends:ArgumentSends in F, report:OperandCheckResult in R,
+    call:UInt64, inputs:const InputPositions in P, start:UInt64, method:UInt64, imported:bool,
+    used:UInt64, revision:UInt64, i:UInt64, next:UInt64, operand:UInt64, step:const InputOperation in E)
+    -> UInt8 where {const owner S, const owner N, const owner B, const owner L, owner F, const owner I,
+                    owner R, const owner P, const owner E} {
+    val origin <- inputs[i].origin;
+    val matched <- false;
+    val caller_function <- is_function(nodes, enclosing_callable(nodes, names, names[call].scope));
+    case step of {
+        InputNumber { val magnitude <-, val typed <-, } -> {
+            if ((typed && inputs[i].kind != scalar_u64()) ||
+                !positive_integer_fits(magnitude, interface_scalar(inputs[i].kind))) return wrong_operand_type();
+            (sends[next].prepared <- make ConstantInput {
+                origin <- origin; caller <- inputs[i].caller; word <- magnitude
+            }):void
+        };
+        InputName -> {
+            matched <- if (imported) {
+                select_input_name(source, nodes, names, links, facts, call, used, revision,
+                    spellings, rows[operand:InterfaceRow].name_first, rows[operand:InterfaceRow].name_past,
+                    inputs, start, i, sends, next)
+            } else {
+                select_input_name(source, nodes, names, links, facts, call, used, revision,
+                    source, syntax_first(nodes, used, operand), syntax_past(nodes, used, operand),
+                    inputs, start, i, sends, next)
+            };
+            if (!matched) return unsupported_parameter_default()
+        };
+        InputSymbol { val module <-, val identity <-, } -> {
+            if (inputs[i].kind != scalar_u64()) return wrong_operand_type();
+            if (if (inputs[i].caller) { caller_function } else {
+                if (imported) { rows[method:InterfaceRow].callable_kind == CheckedFunction }
+                else { is_function(nodes, method) }
+            }) return procedure_call_in_function();
+            report.invocation_symbol_needs <- true;
+            (sends[next].prepared <- make SymbolInput {
+                origin <- origin; caller <- inputs[i].caller; module <- module; identity <- identity
+            }):void
+        };
+        _ -> { return unsupported_parameter_default() }
+    };
+    return 0:UInt8
+}
+
+func retain_projection(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, links:NameWork in L,
+    facts:const OperandFacts in F, rows:const ModuleInterfaces in I, spellings:const SourceBytes in I, ref var sends:ArgumentSends in F,
     report:OperandCheckResult in R, call:UInt64, inputs:const InputPositions in P, choice:const ProjectedMethod in P,
     imported:bool, used:UInt64, revision:UInt64) -> UInt8
-    where {const owner S, const owner N, owner L, owner F, const owner I, owner R, const owner P} {
+    where {const owner B, const owner S, const owner N, owner L, owner F, const owner I, owner R, const owner P} {
     val first <- report.sends_used;
     if (!reserve_inputs(sends, first, choice.past - choice.first)) return operand_storage_exhausted();
     val next <- first;
     val argument <- no_node();
     val origin <- no_node();
     val operand <- no_node();
-    val literal <- no_node();
-    val magnitude <- 0:UInt64;
-    val plain <- false;
-    ref typed = make TypedIntegerSites { magnitude <- 0:UInt64; annotation <- no_node() };
+    val problem <- 0:UInt8;
+    val reads_local <- false;
+    ref step = make UnavailableInput {};
     for (i in choice.first .. choice.past) {
         argument <- inputs[i].argument;
         sends[next].parameter <- inputs[i].parameter;
@@ -10217,33 +10302,17 @@ func retain_projection(source:const SourceBytes in S, nodes:const ExprNodes in N
         sends[next].operand <- inputs[i].operand;
         if (inputs[i].operand == no_node()) {
             if (argument != no_node()) { (links[argument].sending <- make RequestedInput {}):void };
-            if (imported || inputs[i].reception != local_place() || !fixed_integer_kind(inputs[i].kind))
+            if (inputs[i].reception != local_place() || !fixed_integer_kind(inputs[i].kind))
                 return unsupported_parameter_default();
             origin <- inputs[i].origin;
-            operand <- if (inputs[i].caller) { caller_default_return(nodes, revision, origin) }
-                else { definition_default_operand(nodes, revision, origin) };
-            if (operand >= origin) return unsupported_parameter_default();
-            literal <- ungrouped(nodes, revision, used, operand);
-            if (literal >= origin) return unsupported_parameter_default();
-            magnitude <- 0:UInt64;
-            plain <- case nodes[literal:AstRow] of {
-                Occupied { val syntax <- node, } -> case syntax.payload of {
-                    IntegerLiteral { val value <- magnitude, } -> { magnitude <- value; true };
-                    _ -> false
-                };
-                Vacant -> false
-            };
-            if (!plain) {
-                if (!inspect_typed_integer(nodes, revision, used, literal, typed) ||
-                    inputs[i].kind != scalar_u64() ||
-                    !source_spelling_is(source, integer_type_first(nodes, literal), integer_type_past(nodes, literal), "UInt64"))
-                    return unsupported_parameter_default();
-                (magnitude <- typed.magnitude):void
-            };
-            if (!positive_integer_fits(magnitude, interface_scalar(inputs[i].kind))) return wrong_operand_type();
-            (sends[next].prepared <- make ConstantInput {
-                origin <- origin; caller <- inputs[i].caller; word <- magnitude
-            }):void
+            operand <- if (imported) { published_input(rows, inputs[i].parameter, step) }
+                else { input_expression(source, nodes, links, used, revision, origin, inputs[i].caller, 0:UInt64, step) };
+            if (operand == no_node()) return unsupported_parameter_default();
+            problem <- prepare_input(source, nodes, names, links, facts, rows, spellings, sends, report,
+                call, inputs, choice.first, choice.method, imported, used, revision, i, next, operand, step);
+            if (problem != 0:UInt8) return problem;
+            if (inputs[i].caller && (case sends[next].prepared of { CallerSlot -> true; _ -> false }))
+                { (reads_local <- true):void }
         } else {
             links[argument].sending <- make SentOperand {
                 parameter <- inputs[i].parameter; operand <- inputs[i].operand
@@ -10252,7 +10321,7 @@ func retain_projection(source:const SourceBytes in S, nodes:const ExprNodes in N
         };
         next <- next + 1:UInt64
     };
-    links[call].sending <- make ProjectedSend { first <- first; past <- next };
+    links[call].sending <- make ProjectedSend { first <- first; past <- next; reads_local <- reads_local };
     report.sends_used <- next;
     return 0:UInt8
 }
@@ -10399,7 +10468,7 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
         };
         # The actual receiver can first become known after policy discovery.
         if (member_problem == 0:UInt8 && interfaces[record_method].symbol_needs_count != 0:UInt64) {
-            (report.member_symbol_needs <- true):void
+            (report.invocation_symbol_needs <- true):void
         };
         if (member_problem == 0:UInt8 && member_uses_writer(interfaces[record_method])) {
             facts[at].text_method <- checked_member_writer(interfaces, published, record_method);
@@ -10472,7 +10541,7 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
         if (fixed_signature >= published:InterfaceRow || !interfaces[fixed_signature].independent_signature) return unsupported_parameter_default();
         val fixed_arg <- first_argument_site(nodes, arguments, used, revision);
         val fixed_selected <- no_node();
-        val fixed_issue <- select_projection(source, nodes, links, facts, interfaces, spellings, sends, report,
+        val fixed_issue <- select_projection(source, nodes, names, links, facts, interfaces, spellings, sends, report,
             at, fixed_signature:UInt64, fixed_signature:UInt64 + 1:UInt64 + interfaces[fixed_signature].entry_count, fixed_arg, used, revision, fixed_selected);
         if (fixed_issue != 0:UInt8) return fixed_issue;
         if (!record_imported_call(nodes, links, interfaces, published, members.products, members.arrays,
@@ -10725,7 +10794,7 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
             invocation_argument_order(nodes, links, used, at) != FormalArgumentOrder ||
             (multiple_methods && !has_fixed_value_signature(facts, definition))) return unsupported_parameter_default();
         val projected_family <- definition;
-        val projection_issue <- select_projection(source, nodes, links, facts, interfaces, spellings, sends, report,
+        val projection_issue <- select_projection(source, nodes, names, links, facts, interfaces, spellings, sends, report,
             at, projected_family, no_node(), argument, used, revision, definition);
         if (projection_issue != 0:UInt8) return projection_issue;
         if (!callable_formals(nodes, revision, used, definition, formal)) return invalid_operand_tree()
@@ -16452,7 +16521,7 @@ func publish_callable_parameter(nodes:const ExprNodes in N, links:const NameWork
     write_callable_parameter(nodes, links, facts, first, formal, arity, module_id, used, revision, interfaces[index]);
     case links[formal].receiving of {
         OptionalInput { val site <-, val caller <-, } -> {
-            (interfaces[index].payload <- make ParameterInitializer { site <- site; caller <- caller }):void
+            (interfaces[index].payload <- make ParameterInitializer { site <- site; caller <- caller; distance <- 0:UInt64 }):void
         };
         _ -> {}
     };
@@ -32226,7 +32295,7 @@ func check_imported_value_call(source:const SourceBytes in S, spellings:const So
     val problem <- 0:UInt8;
     if (projected) {
         if (pack_method != no_node() || links[at].expects_here != 0:UInt8) return unsupported_parameter_default();
-        (problem <- select_projection(source, nodes, links, facts, rows, spellings, sends, report,
+        (problem <- select_projection(source, nodes, names, links, facts, rows, spellings, sends, report,
             at, first, past, argument, used, revision, method)):void
     } else { if (distinct_arities) {
         method <- imported_method_for_arity(rows, first, past, linked_argument_count(links, argument, at));
@@ -35745,7 +35814,7 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     val declaration_shape <- OtherDeclaration;
     val source_only <- demand.size != 0:UInt64;
     report.selector_products <- false;
-    report.member_symbol_needs <- false;
+    report.invocation_symbol_needs <- false;
     for (at in 0:UInt64 .. tree.used) {
         if (selector_abstraction(names[at].kind) || selector_abstraction(links[at].imported_kind)) {
             (report.selector_products <- true):void
