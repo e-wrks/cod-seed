@@ -19,7 +19,7 @@ ln -s "$repo/.deps/llvm/bin/clang" "$stage/bin/clang"
 cp build/checked/bin/cod-booter "$stage/bin/"
 git archive 119ffe1 booter/library | tar -xC "$stage/lib" --strip-components=1
 if [[ -n $controls ]]; then bash "$controls/check.sh" "$repo"; fi
-for mode in candidate dependent baseline; do
+for mode in candidate dependent entry baseline; do
     src=$stage/workloads/level-3/$mode
     mkdir "$src"
     git archive 16e6c8e workloads/level-3/transfer-manifest | tar -xC "$src" --strip-components=3
@@ -33,6 +33,21 @@ for mode in candidate dependent baseline; do
     fi
     if [[ $mode == dependent ]]; then
         cp "$here/.."/{InlineFrame,ManifestTokens}.cod "$src/"
+    fi
+    if [[ $mode == entry ]]; then
+        cp "$here/../ManifestTokens.cod" "$here/entry"/{Number,InlineFrame,CheckEntry}.cod "$src/"
+        # Expose the same limits grammar to the Haskell policy observer.
+        mkdir "$stage/policy"
+        sed 's/^module Main (main) where$/module Reference where/' "$src/Reference.hs" > "$stage/policy/Reference.hs"
+        ghc -v0 -O0 -Wall -Werror -package megaparsec-9.8.3 -i"$stage/policy" -outputdir "$stage/policy" \
+            "$here/entry/Entry.hs" -o "$stage/policy/check"
+        "$stage/policy/check" > "$stage/policy/cursors"
+        # CoD also repeats the alternative inside a live number callback.
+        echo 1 >> "$stage/policy/cursors"
+        "$stage/bin/cod-booter" --check-declarations "$src/CheckEntry.cod"
+        "$stage/bin/cod-booter" --run "$src/CheckEntry.cod" > "$stage/policy/actual"
+        diff -u "$stage/policy/cursors" "$stage/policy/actual"
+        echo "entry matched 10 policy cursors and the nested retry"
     fi
     if [[ -n $controls ]]; then
         cp "$here/Observe.cod" "$src/"

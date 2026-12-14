@@ -1,0 +1,134 @@
+using "./Number.cod" number;
+using "pcl" {
+    CustomMessage, Diagnostic, ExpectedItem, Expectation, ParseOutcome, ParseRun, ParseSession, SourceBytes, attempt, end_of_input,
+    expect_chunk, fresh_run, ordered_choice, read_bounded_decimal, sequence_with_diagnostics,
+};
+using "std:text-storage" { utf8_byte, utf8_size };
+using symbol "std:io" @print;
+
+region Input { ref bytes:SourceBytes }
+enum Position:UInt8 { Alone, Alternative, Prefixed, RequiredOpen }
+
+proc smaller(ref run:ParseSession in P, issue:Diagnostic in P, source:const SourceBytes in S)
+    -> void where {owner P, const owner S} {
+    val size <- 0:UInt64;
+    read_bounded_decimal(run, source, issue, size, 3:UInt64, "count", "small"):void
+}
+
+proc larger(ref run:ParseSession in P, issue:Diagnostic in P, source:const SourceBytes in S)
+    -> UInt64 where {owner P, const owner S} {
+    val seen <- 99:UInt64;
+    number(run, source, issue, 4:UInt64, "count", "large", "") (n) => {
+        assert seen == 99:UInt64;
+        seen <- n;
+        end_of_input(run, issue, source)
+    };
+    return seen
+}
+
+func spells(bytes:const SourceBytes in P, text:const String in T)
+    -> bool where {const owner P, const owner T} {
+    if (bytes.size != utf8_size(text)) return false;
+    for (i in 0:UInt64 .. bytes.size) {
+        if (bytes[i] != utf8_byte(text, i)) return false
+    };
+    return true
+}
+
+func small_failure(issue:const Diagnostic in P) -> bool where {const owner P} {
+    return case issue.custom of {
+        null -> false;
+        ref item:const CustomMessage in P -> spells(item.bytes, "small") &&
+            (case item.next of { null -> true; _ -> false })
+    }
+}
+
+func nested_hints(issue:const Diagnostic in P) -> bool where {const owner P} {
+    return case issue.expected of {
+        null -> false;
+        ref hint:const ExpectedItem in P -> hint.kind == (Label:Expectation) && spells(hint.bytes, "count") &&
+            (case hint.next of {
+                null -> false;
+                ref colon:const ExpectedItem in P -> colon.kind == (Token:Expectation) && spells(colon.bytes, ":") &&
+                    (case colon.next of { null -> true; _ -> false })
+            })
+    }
+}
+
+proc check(position:Position, text:const String in T, wanted:ParseOutcome, past:UInt64, offered:UInt64)
+    -> void where {const owner T} {
+    val size <- utf8_size(text);
+    own region input:Input <- make region() { bytes = make SourceBytes(size, 0:UInt8) };
+    for (i in 0:UInt64 .. size) { (input.bytes[i] <- utf8_byte(text, i)):void };
+    own region parsing:ParseRun <- fresh_run(64:UInt64);
+    const ref run = parsing.session;
+    const ref issue = parsing.issue;
+    const ref source = input.bytes;
+    val seen <- 99:UInt64;
+    case position of {
+        Alone -> { (seen <- larger(run, issue, source)):void };
+        Alternative -> {
+            ordered_choice(
+                () => {{ attempt(() => {{ smaller(run, issue, source) }}, run) }},
+                () => {{ (seen <- larger(run, issue, source)):void }},
+                run, issue)
+        };
+        RequiredOpen -> {
+            sequence_with_diagnostics(
+                () => {{
+                    sequence_with_diagnostics(
+                        () => {{ expect_chunk(run, source, issue, "@"):void }},
+                        () => {{ expect_chunk(run, source, issue, "["):void }},
+                        run, issue)
+                }},
+                () => {{ (seen <- larger(run, issue, source)):void }},
+                run, issue)
+        };
+        Prefixed -> {
+            sequence_with_diagnostics(
+                () => {{ expect_chunk(run, source, issue, "["):void }},
+                () => {{ (seen <- larger(run, issue, source)):void }},
+                run, issue)
+        }
+    };
+    assert run.outcome == wanted && run.state.offset == past && seen == offered;
+    if (wanted == (EmptyFailure:ParseOutcome) || wanted == (ConsumedFailure:ParseOutcome)) {
+        assert issue.offset == past;
+        if (position == (RequiredOpen:Position) || (past == 0:UInt64 && position == (Prefixed:Position))) {
+            assert issue.expects_only(Token:Expectation, "[")
+        } else {
+            if (seen == 99:UInt64) { assert issue.expects_only(Label:Expectation, "count") }
+            else {
+                if (position == (Alternative:Position)) { assert small_failure(issue) }
+                else { assert issue.expects_only(EndOfInput:Expectation, "") }
+            }
+        }
+    };
+    behave @print(run.state.offset)
+}
+
+proc nested() -> void {
+    own region parsing:ParseRun <- fresh_run(64:UInt64);
+    const ref run = parsing.session;
+    const ref issue = parsing.issue;
+    own region outer:Input <- make region() { bytes = make SourceBytes(1:UInt64, 50:UInt8) };
+    const ref source = outer.bytes;
+    number(run, source, issue, 4:UInt64, "count", "large", "count") (n) => {
+        check(Alternative:Position, "4", ConsumedSuccess:ParseOutcome, 1:UInt64, 4:UInt64);
+        assert n == 2:UInt64 && run.state.offset == 1:UInt64;
+        expect_chunk(run, source, issue, ":"):void
+    };
+    assert run.outcome == (ConsumedFailure:ParseOutcome) && issue.offset == 1:UInt64 && nested_hints(issue)
+}
+
+check(Alone:Position, "4", ConsumedSuccess:ParseOutcome, 1, 4);
+check(Alternative:Position, "4", ConsumedSuccess:ParseOutcome, 1, 4);
+check(Alternative:Position, "3", ConsumedSuccess:ParseOutcome, 1, 99);
+check(Prefixed:Position, "[4", ConsumedSuccess:ParseOutcome, 2, 4);
+check(Prefixed:Position, "4", EmptyFailure:ParseOutcome, 0, 99);
+check(RequiredOpen:Position, "@4", ConsumedFailure:ParseOutcome, 1, 99);
+check(Prefixed:Position, "[x", ConsumedFailure:ParseOutcome, 1, 99);
+check(Alternative:Position, "x", EmptyFailure:ParseOutcome, 0, 99);
+check(Alternative:Position, "4x", ConsumedFailure:ParseOutcome, 1, 4);
+check(Alone:Position, "4x", ConsumedFailure:ParseOutcome, 1, 4);
+nested();
