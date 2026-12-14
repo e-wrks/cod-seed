@@ -2358,8 +2358,9 @@ class Parser {
     using K = Expression::Kind;
     const ParseEntry entry(recursion_, opening_if.at, "a return-state conditional");
     auto condition = make(K::return_test, expect("returning"));
-    expect("(");
-    if (!is(")")) {
+    const bool bare = is("{");
+    if (!bare) expect("(");
+    if (!bare && !is(")")) {
       if (take("in")) condition->owner_name = ordinary_name().text;
       else {
         condition->fixed_binding = take("const");
@@ -2372,7 +2373,7 @@ class Parser {
         if (take("in")) condition->owner_name = ordinary_name().text;
       }
     }
-    expect(")");
+    if (!bare) expect(")");
     auto expr = make(K::conditional, opening_if);
     expr->children.push_back(std::move(condition));
     expr->children.push_back(block());
@@ -3651,6 +3652,10 @@ class Parser {
         continue;
       if (!initializer &&
           (result->children.back()->kind == Expression::Kind::while_loop ||
+           result->children.back()->kind == Expression::Kind::effect ||
+           result->children.back()->kind == Expression::Kind::effect_group ||
+           (result->children.back()->kind == Expression::Kind::deferred &&
+            result->children.back()->children.front()->kind == Expression::Kind::block) ||
            result->children.back()->ordinary_braced_if() || result->children.back()->braced_ref_group()) &&
           starts_block_item()) continue;
       if (reports_.size() == reports_before_item || reports_.back().at.span.first != peek().at.span.first)
