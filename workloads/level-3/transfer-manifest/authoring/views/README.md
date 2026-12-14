@@ -126,6 +126,22 @@ check with `run_rule(() => {{ larger() }}, nested.session)` works with
 the additional outer installation. This is a compiler limitation.
 The full frame still uses the imported rewind and description suppliers.
 
+## Named operations
+
+[Methods](Methods.cod) calls a procedure directly and through a view
+symbol. A free operation of the same spelling returns 97. The selected
+methods advance the original slot from 38 to 39 and then to 41. The
+script checks a readonly query, reordered arguments and a deferred
+update visible as 42 after return. It also turns number into a procedure
+on Input, first with no argument and then with an explicit bound, and
+checks the required rejection handler and allocation authority.
+
+The [shared reader comparison](../../../reader-adapters) repeats the
+inner and outer observations with the implementation used by the
+operator reader. It also compares the actual manifest edits using free
+helpers and methods. These receiver declarations are local to the
+module that defines the lexical record.
+
 ## Repeat
 
 Use the [manifest prerequisites](../README.md) and a built checkout.

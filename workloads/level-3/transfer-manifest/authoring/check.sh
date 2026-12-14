@@ -16,7 +16,7 @@ ln -s "$repo/booter" "$stage/booter"
 ln -s "$repo/booter/library" "$stage/lib/cod"
 ln -s "$repo/build/lib/libcod-runtime.a" "$stage/lib/libcod-runtime.a"
 ln -s "$repo/.deps/llvm/bin/clang" "$stage/bin/clang"
-cp build/checked/bin/cod-booter "$stage/bin/"
+cp "${3:-build/checked/bin/cod-booter}" "$stage/bin/cod-booter"
 git archive 119ffe1 booter/library | tar -xC "$stage/lib" --strip-components=1
 if [[ -n $controls ]]; then bash "$controls/check.sh" "$repo"; fi
 link_driver() {
@@ -30,7 +30,12 @@ link_driver() {
 
 modes=(candidate dependent entry)
 if [[ -n $controls && -f $controls/factored.diff ]]; then modes+=(factored); fi
-for mode in "${modes[@]}" reject explicit dynamic baseline; do
+modes+=(reject explicit dynamic baseline)
+if [[ ${2:-} == --shared ]]; then
+    adapters=$here/../../reader-adapters
+    modes=(candidate dynamic shared methods)
+fi
+for mode in "${modes[@]}"; do
     src=$stage/workloads/level-3/$mode
     mkdir "$src"
     git archive 16e6c8e workloads/level-3/transfer-manifest | tar -xC "$src" --strip-components=3
@@ -66,6 +71,16 @@ for mode in "${modes[@]}" reject explicit dynamic baseline; do
     fi
     if [[ $mode == explicit || $mode == dynamic ]]; then
         cp "$here/../ManifestTokens.cod" "$here/reject/Reject.cod" "$here/views/$mode/InlineFrame.cod" "$src/"
+    fi
+    if [[ $mode == shared || $mode == methods ]]; then
+        cp "$here/../ManifestTokens.cod" "$here/reject/Reject.cod" "$here/views/dynamic/InlineFrame.cod" \
+            "$adapters/Tokens.cod" "$src/"
+        for edit in scope manifest; do
+            patch -s -d "$src" -p1 --fuzz=0 < "$adapters/$edit.diff"
+        done
+        if [[ $mode == methods ]]; then
+            patch -s -d "$src" -p1 --fuzz=0 < "$adapters/methods.diff"
+        fi
     fi
     if [[ $mode == reject ]]; then
         cp "$here/../ManifestTokens.cod" "$here/reject"/{Reject,Rules,InlineFrame,Policies,Boundaries}.cod "$src/"
@@ -113,7 +128,7 @@ for mode in "${modes[@]}" reject explicit dynamic baseline; do
         diff -u "$here/trivia.expected" "$stage/cod.rows"
         echo "$mode $edit matched $(wc -l < "$stage/expected") statements and 8 trivia cases"
     done
-    if [[ $mode == explicit || $mode == dynamic ]]; then
+    if [[ $mode == explicit || $mode == dynamic || $mode == shared || $mode == methods ]]; then
         # Keep the new rule. Restore the original three alternatives
         # and their independent diagnostics, recovery and span checks.
         cp "$here/../Manifest.cod" "$src/"

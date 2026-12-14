@@ -12,7 +12,7 @@ mkdir -p "$stage/workloads/level-3/input" "$stage/bin" "$stage/lib"
 ln -s "$PWD/booter" "$stage/booter"
 ln -s "$PWD/booter/library" "$stage/lib/cod"
 ln -s "$PWD/.deps/llvm/bin/clang" "$stage/bin/clang"
-cp build/checked/bin/cod-booter "$stage/bin/"
+cp "${3:-build/checked/bin/cod-booter}" "$stage/bin/cod-booter"
 src=$stage/workloads/level-3/input
 cp "$here/Reader.cod" "$src/"
 build() {
@@ -26,11 +26,28 @@ build() {
     printf '#!/usr/bin/env bash\nexec python3 %q %q "$@"\n' "$here/render.py" "$stage/$version.bin" > "$stage/$version"
     chmod +x "$stage/$version"
 }
+edits=$here
+if [[ ${2:-} == --shared ]]; then
+    edits=$here/../reader-adapters
+    build original
+    "$stage/original" "$edits/recovery.input" > "$stage/cod"
+    diff -u "$edits/recovery.expected" "$stage/cod"
+    ghc -v0 -Wall -Werror -O0 -package megaparsec-9.8.3 -outputdir "$stage" \
+        "$controls/Operators.hs" -o "$stage/reference"
+    "$stage/reference" "$edits/recovery.input" > "$stage/hs"
+    diff -u "$edits/recovery.hs.expected" "$stage/hs"
+    cp "$edits/Tokens.cod" "$src/"
+    patch -s -d "$src" -p1 --fuzz=0 < "$edits/operators.diff"
+fi
 build before
-patch -s -d "$src" -p1 --fuzz=0 < "$here/inherit.diff"
+patch -s -d "$src" -p1 --fuzz=0 < "$edits/inherit.diff"
 build after
 bash "$controls/compare.sh" "$stage/before" "$stage/after"
 for version in before after; do
+    if [[ ${2:-} == --shared ]]; then
+        "$stage/$version" "$edits/recovery.input" > "$stage/cod"
+        diff -u "$edits/recovery.expected" "$stage/cod"
+    fi
     "$stage/$version" "$here/ties.input" > "$stage/ties"
     diff -u "$here/ties.expected" "$stage/ties"
 done

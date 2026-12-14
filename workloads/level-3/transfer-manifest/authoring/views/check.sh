@@ -105,6 +105,8 @@ accept Number "$moves"
 sed -e 's/\.number() ->/.number(limit:UInt64) ->/' -e 's/@parser.number()/@parser.number(4:UInt64)/' \
     -e 's/original.number()/original.number(2:UInt64)/' -e '/return decimal/s/4:UInt64, "count"/limit, "count"/' Number.cod > Limited.cod
 accept Limited "$moves"
+sed '/^proc grow/i proc limited(view ctx:Input[S,P]) -> UInt64 where {const owner S, const owner P} { return ctx.number(4:UInt64) }' Limited.cod > DeniedMember.cod
+refuse DeniedMember 'const owner cannot supply'
 sed '/effect @reject = () => { return 0:UInt64 }/d' Limited.cod > Absent.cod
 refuse Absent 'no installed here symbol'
 echo 'Direct and installed method calls, access, selection and the required rejection handler matched'
@@ -119,3 +121,19 @@ sed -e 's/advance(1:UInt64)/advance(1)/;s/advance(2:UInt64)/advance(2)/' \
     -e '/^proc run/i const proc Count.status() -> UInt64 { return self.n }\nproc Count.later(n:UInt64) -> UInt64 { defer { self.n <- self.n + n }; return self.n }' \
     -e 's/return peek(it)/assert it.later(1) == 41:UInt64; return @count.status()/' Methods.cod > Cleanup.cod
 accept Cleanup 42
+
+adapters=$here/../../../reader-adapters
+cp "$adapters/Tokens.cod" .
+for edit in scope reentry; do
+    patch -s -p1 --fuzz=0 < "$adapters/$edit.diff"
+done
+accept Reentry "$moves"
+echo 'Shared adapter restored the outer session and hints after reentry'
+
+# A repeated generic view borrows the same group directly and through
+# the installed symbol. No caller owner becomes an extra parameter.
+cp "$here/../../../../level-2/knowhow/views/Plain.cod" .
+sed -e '1i using "./Plain.cod" {relay, two}' \
+    -e '/    effect @parser = original;/a\    assert relay(@parser) == 41:UInt64;\n    assert two(original, @parser) == 41:UInt64;' \
+    Reentry.cod > Carry.cod
+accept Carry "$moves"

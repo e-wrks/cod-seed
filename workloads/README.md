@@ -30,7 +30,11 @@ The [lexical-record reader workload](level-2/booter-cli/CheckViewSyntax.cod) che
 
 Run `bash workloads/level-2/booter-cli/check-view-declarations.sh build/bin/cod-booter` to check nominal view declarations, labelled results, cursor field access and the named String iterator declaration.
 
+[Operations on lexical records](level-2/knowhow/views) exercise free implementations selected by a constrained caller and forwarded through a second module.
+
 ## Writing a grammar with `pcl`
+
+[Sharing a decimal reader and exact tokens](level-3/reader-adapters) compares two independent grammars, including procedure methods on a dynamically supplied view, recovery differences and the marginal cost of a second reader.
 
 Compare [the same grammar edits in CoD and Megaparsec](level-3/operator-declarations/Authoring.md), including an input file that declares operators for later expressions.
 
