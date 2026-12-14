@@ -19,7 +19,9 @@ ln -s "$repo/.deps/llvm/bin/clang" "$stage/bin/clang"
 cp build/checked/bin/cod-booter "$stage/bin/"
 git archive 119ffe1 booter/library | tar -xC "$stage/lib" --strip-components=1
 if [[ -n $controls ]]; then bash "$controls/check.sh" "$repo"; fi
-for mode in candidate dependent entry baseline; do
+modes=(candidate dependent entry)
+if [[ -n $controls && -f $controls/factored.diff ]]; then modes+=(factored); fi
+for mode in "${modes[@]}" reject baseline; do
     src=$stage/workloads/level-3/$mode
     mkdir "$src"
     git archive 16e6c8e workloads/level-3/transfer-manifest | tar -xC "$src" --strip-components=3
@@ -48,6 +50,20 @@ for mode in candidate dependent entry baseline; do
         "$stage/bin/cod-booter" --run "$src/CheckEntry.cod" > "$stage/policy/actual"
         diff -u "$stage/policy/cursors" "$stage/policy/actual"
         echo "entry matched 10 policy cursors and the nested retry"
+    fi
+    if [[ $mode == factored ]]; then
+        cp "$here/../ManifestTokens.cod" "$here/entry/InlineFrame.cod" "$src/"
+        patch -s --fuzz=0 -d "$src" -p1 < "$controls/factored.diff"
+    fi
+    if [[ $mode == reject ]]; then
+        cp "$here/../ManifestTokens.cod" "$here/reject"/{Reject,Rules,InlineFrame,Policies,Boundaries}.cod "$src/"
+        for test in Policies Boundaries; do
+            "$stage/bin/cod-booter" --check-declarations "$src/$test.cod"
+            "$stage/bin/cod-booter" --run "$src/$test.cod" > "$stage/$test"
+        done
+        diff -u "$stage/policy/cursors" "$stage/Policies"
+        diff -u <(printf '%s\n' 31 32 31 33 17 41) "$stage/Boundaries"
+        echo "reject matched policy cursors, commitment, recovery and cleanup"
     fi
     if [[ -n $controls ]]; then
         cp "$here/Observe.cod" "$src/"

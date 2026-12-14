@@ -1,5 +1,9 @@
 # Changing a manifest grammar
 
+[Scoped rejection](reject/README.md) tests a straight-line number binding,
+nested rollback and recovery with one bottom-returning here symbol. It
+keeps the installed library and manifest API intact.
+
 [One number parser in three positions](entry/README.md) tests a fresh
 alternative, a prefix and a shared manifest production. It compares
 the complete edit and supporting work against the earlier readers.
@@ -34,7 +38,11 @@ With the optional archived `papers/examples/dependent-rules` directory as
 argument it checks [15 observations](Observe.cod) on every path against
 [the reference](https://github.com/e-wrks/cod-effects/tree/1874d95/papers/examples/dependent-rules).
 
-The four paths produce identical Haskell manifest sources at each step. All run
+The rejection path runs [two more drivers](reject/README.md) and the
+same three edits. A [#20 archive](https://github.com/e-wrks/cod-effects/tree/6719bea/papers/examples/dependent-rules)
+also supplies the factored control by patching the entry grammar.
+
+All five paths (six with the factored control) produce identical Haskell manifest sources at each step. All run
 against [fixed expectations](changes.expected), first 15 rows, then all 21
 in either order. Success rows report the declaration, name and value spans,
 each as first and past offsets. Failures report the byte offset and sorted

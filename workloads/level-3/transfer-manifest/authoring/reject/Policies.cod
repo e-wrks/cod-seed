@@ -1,0 +1,133 @@
+using "./Reject.cod" { decimal, either, expect, finish, rewind, run_rule };
+using symbol "./Reject.cod" @reject;
+using "pcl" {
+    CustomMessage, Diagnostic, ExpectedItem, Expectation, ParseOutcome, ParseRun, ParseSession, SourceBytes, UnexpectedKind, fresh_run,
+};
+using "std:text-storage" { utf8_byte, utf8_size };
+using symbol "std:io" @print;
+
+region Input { ref bytes:SourceBytes }
+enum Position:UInt8 { Alone, Alternative, Prefixed, RequiredOpen }
+
+proc larger(ref run:ParseSession in P, issue:Diagnostic in P, source:const SourceBytes in S)
+    -> UInt64 where {owner P, const owner S} {
+    val n <- decimal(run, source, issue, 4:UInt64, "count", "large");
+    finish(run, source, issue);
+    return n
+}
+
+proc policy(position:Position, ref run:ParseSession in P, issue:Diagnostic in P, source:const SourceBytes in S)
+    -> UInt64 where {owner P, const owner S} {
+    val n <- 99:UInt64;
+    case position of {
+        Alternative -> {
+            either(
+                () => {{
+                    rewind(() => {{
+                        (n <- decimal(run, source, issue, 3:UInt64, "count", "small")):void
+                    }}, run)
+                }},
+                () => {{ (n <- larger(run, issue, source)):void }},
+                run, issue)
+        };
+        _ -> {
+            if (position == (RequiredOpen:Position)) { expect(run, source, issue, "@") };
+            if (position != (Alone:Position)) { expect(run, source, issue, "[") };
+            (n <- larger(run, issue, source)):void
+        }
+    };
+    return n
+}
+
+func spells(bytes:const SourceBytes in P, text:const String in T)
+    -> bool where {const owner P, const owner T} {
+    if (bytes.size != utf8_size(text)) return false;
+    for (i in 0:UInt64 .. bytes.size) {
+        if (bytes[i] != utf8_byte(text, i)) return false
+    };
+    return true
+}
+
+func small_failure(issue:const Diagnostic in P) -> bool where {const owner P} {
+    return case issue.custom of {
+        null -> false;
+        ref item:const CustomMessage in P -> spells(item.bytes, "small") &&
+            (case item.next of { null -> true; _ -> false })
+    }
+}
+
+func count_and(issue:const Diagnostic in P, kind:Expectation, spelling:const String in T)
+    -> bool where {const owner P, const owner T} {
+    if (case issue.custom of { null -> false; _ -> true }) return false;
+    return case issue.expected of {
+        null -> false;
+        ref hint:const ExpectedItem in P -> hint.kind == (Label:Expectation) && spells(hint.bytes, "count") &&
+            (case hint.next of {
+                null -> false;
+                ref other:const ExpectedItem in P -> other.kind == kind && spells(other.bytes, spelling) &&
+                    (case other.next of { null -> true; _ -> false })
+            })
+    }
+}
+
+proc check(position:Position, text:const String in T, wanted:ParseOutcome, past:UInt64, offered:UInt64)
+    -> void where {const owner T} {
+    val size <- utf8_size(text);
+    own region input:Input <- make region() { bytes = make SourceBytes(size, 0:UInt8) };
+    for (i in 0:UInt64 .. size) { (input.bytes[i] <- utf8_byte(text, i)):void };
+    own region parsing:ParseRun <- fresh_run(64:UInt64);
+    const ref run = parsing.session;
+    const ref issue = parsing.issue;
+    const ref source = input.bytes;
+    val seen <- 99:UInt64;
+    val ok <- run_rule(() => {{ (seen <- policy(position, run, issue, source)):void }}, run);
+    assert ok == (wanted == (ConsumedSuccess:ParseOutcome));
+    assert run.outcome == wanted && run.state.offset == past && seen == offered;
+    if (wanted == (EmptyFailure:ParseOutcome) || wanted == (ConsumedFailure:ParseOutcome)) {
+        assert issue.offset == past;
+        if (position == (Alternative:Position) && past == 1:UInt64) {
+            assert small_failure(issue)
+        } else {
+            assert issue.unexpected == (UnexpectedBytes:UnexpectedKind) && issue.unexpected_past == past + 1:UInt64;
+            if (position == (RequiredOpen:Position) || (past == 0:UInt64 && position == (Prefixed:Position))) {
+                assert issue.expects_only(Token:Expectation, "[")
+            } else {
+                if (position != (Alone:Position)) { assert issue.expects_only(Label:Expectation, "count") }
+                else { assert count_and(issue, EndOfInput:Expectation, "") }
+            }
+        }
+    };
+    behave @print(run.state.offset)
+}
+
+proc nested() -> void {
+    own region parsing:ParseRun <- fresh_run(64:UInt64);
+    const ref run = parsing.session;
+    const ref issue = parsing.issue;
+    own region outer:Input <- make region() { bytes = make SourceBytes(1:UInt64, 50:UInt8) };
+    const ref source = outer.bytes;
+    val ok <- run_rule(() => {{
+        val n <- decimal(run, source, issue, 4:UInt64, "count", "large");
+        check(Alternative:Position, "4", ConsumedSuccess:ParseOutcome, 1:UInt64, 4:UInt64);
+        assert n == 2:UInt64 && run.state.offset == 1:UInt64;
+        expect(run, source, issue, ":")
+    }}, run);
+    assert !ok && run.outcome == (ConsumedFailure:ParseOutcome) && issue.offset == 1:UInt64 && count_and(issue, Token:Expectation, ":")
+}
+
+proc driver() -> bool {
+    effect @reject = () => { return false };
+    check(Alone:Position, "4", ConsumedSuccess:ParseOutcome, 1, 4);
+    check(Alternative:Position, "4", ConsumedSuccess:ParseOutcome, 1, 4);
+    check(Alternative:Position, "3", ConsumedSuccess:ParseOutcome, 1, 3);
+    check(Prefixed:Position, "[4", ConsumedSuccess:ParseOutcome, 2, 4);
+    check(Prefixed:Position, "4", EmptyFailure:ParseOutcome, 0, 99);
+    check(RequiredOpen:Position, "@4", ConsumedFailure:ParseOutcome, 1, 99);
+    check(Prefixed:Position, "[x", ConsumedFailure:ParseOutcome, 1, 99);
+    check(Alternative:Position, "x", EmptyFailure:ParseOutcome, 0, 99);
+    check(Alternative:Position, "4x", ConsumedFailure:ParseOutcome, 1, 99);
+    check(Alone:Position, "4x", ConsumedFailure:ParseOutcome, 1, 99);
+    nested();
+    return true
+}
+assert driver();
