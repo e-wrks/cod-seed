@@ -28,7 +28,7 @@ using "ASCII" ASCII {
     DIGIT_2, DIGIT_3, DIGIT_4, DIGIT_6, DIGIT_8
 };
 using "./../syntax/ParserStorage.cod" AstSlot { Vacant, Occupied };
-using "./../syntax/ParserStorage.cod" { parameter_default_first, callable_group_header, first_parameter_default, named_receiver_header, method_qualifier };
+using "./../syntax/ParserStorage.cod" { parameter_default_first, formal_initializer, caller_initializer, callable_group_header, first_parameter_default, named_receiver_header, method_qualifier };
 using "./../syntax/ParserStorage.cod" lexical_owner_role_name;
 using "./../syntax/ParserStorage.cod" { NamedArgumentSites, inspect_named_argument };
 using "./../syntax/ParserStorage.cod" {
@@ -267,7 +267,22 @@ export enum IntegerContext:UInt8 {
     NumericChoiceContext, DestinationIntegerContext,
 }
 
+# A formal owns its reception contract independently of any invocation.
+# Its type, access and owner are completed on this same declaration.
+export data ParameterReception =
+    RequiredInput {} |
+    OptionalInput { site:UInt64, caller:bool, };
+
+export func optional_input(work:const NameWork in W, formal:UInt64) -> bool where {const owner W} {
+    return case work[formal].receiving of {
+        OptionalInput -> true;
+        _ -> false
+    }
+}
+
 export data NameWorkSlot {
+    receiving:ParameterReception,
+    family_defaults:bool,
     default_argument:DefaultArgumentBinding,
     receiver_import:ReceiverImportCheck,
     # Resolved parent on a contributing header. Zero element denotes
@@ -10874,9 +10889,39 @@ func shared_default_family(nodes:const ExprNodes in N, bindings:const NameBindin
     return false
 }
 
-func check_callable_profile(nodes:const ExprNodes in N, bindings:const NameBindings in B, work:const NameWork in W,
+# Only fixed ordinary methods use per-position reception here. The
+# mirrored Slice group has its own shared signature and selector proof.
+func declare_optional_inputs(nodes:const ExprNodes in N, bindings:const NameBindings in B, work:NameWork in W,
+    method:UInt64, family:UInt64, signature:UInt64, used:UInt64, revision:UInt64) -> bool
+    where {const owner N, const owner B, owner W} {
+    if (family >= used || bindings[family].kind != callable_binding() ||
+        work[family].imported_interface != (no_node()):InterfaceRow ||
+        work[family].first_promise != no_node() || work[method].arithmetic_method != 0:UInt8 ||
+        family_variadic_formal(nodes, work, family, revision, used) != no_node()) return false;
+    val formal <- no_node();
+    if (!signature_formals(nodes, revision, used, signature, formal)) return false;
+    ref sites = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal };
+    val origin <- no_node();
+    for (unused in 0:UInt64 .. used) {
+        if (formal == no_node()) {
+            work[family].family_defaults <- true;
+            return true
+        };
+        if (inspect_formal(nodes, revision, used, formal, sites) != OrdinaryFormal) return false;
+        origin <- formal_initializer(nodes, revision, formal);
+        if (origin != no_node()) {
+            if (sites.mode != ValueFormal && sites.mode != ExplicitValueFormal && sites.mode != PointerFormal)
+                return false;
+            (work[formal].receiving <- make OptionalInput { site <- origin; caller <- caller_initializer(nodes, origin) }):void
+        };
+        formal <- work[formal].next
+    };
+    return false
+}
+
+func check_callable_profile(nodes:const ExprNodes in N, bindings:const NameBindings in B, work:NameWork in W,
     state:NameState in R, allow_structural:bool)
-    -> void where {const owner N, const owner B, const owner W, owner R} {
+    -> void where {const owner N, const owner B, owner W, owner R} {
     ref declaration = make CallableSites { signature <- no_node(); body <- no_node(); function_form
         <- false; };
     val unsupported <- no_node();
@@ -10894,8 +10939,12 @@ func check_callable_profile(nodes:const ExprNodes in N, bindings:const NameBindi
                     group != callable_group_header(nodes, state.syntax_revision, family)) {
                     default_site <- first_parameter_default(nodes, state.syntax_revision, state.syntax_used,
                         if (group == no_node()) { (declaration.signature) } else { group });
-                    if (default_site != no_node() && (group == no_node() ||
-                        !shared_default_family(nodes, bindings, work, family, group, state.syntax_used, state.syntax_revision))) {
+                    if (default_site != no_node() && !(if (group == no_node()) {
+                        form == ModuleCallable && declare_optional_inputs(nodes, bindings, work, at, family,
+                            declaration.signature, state.syntax_used, state.syntax_revision)
+                    } else {
+                        shared_default_family(nodes, bindings, work, family, group, state.syntax_used, state.syntax_revision)
+                    })) {
                         reject_name(state, default_site, unsupported_parameter_default());
                         return
                     }
@@ -11016,6 +11065,8 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
         work[at].selected_arithmetic <- selected[at:AstRow].kind == callable_export() &&
             selected[at:AstRow].shape == arithmetic_family_shape();
         work[at].selected_value_pack <- false;
+        work[at].receiving <- make RequiredInput {};
+        work[at].family_defaults <- false;
         work[at].default_argument <- make NoDefaultArgument {};
         work[at].selected_sum_argument_call <- no_node();
         if (selected[at:AstRow].kind == callable_export() || selected[at:AstRow].kind == generic_callable_export()) {
