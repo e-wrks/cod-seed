@@ -22,7 +22,12 @@ ln -s "$repo/booter" booter
 cp "$here"/*.cod "$here"/*.manifest workloads/level-3/count/
 (
     cd workloads/level-3/count
+    # The grammar now reaches the primitive through the public line rule.
+    # Copy that rule verbatim before substituting the read in both callers.
+    sed -i 's/label, line_bytes_after,/label, ParseOutcome, try_line_past,/' InlineFrame.cod
+    sed -n '/^export proc line_bytes_after(/,/^}/p' "$repo/booter/library/pcl/ByteStream.cod" >> InlineFrame.cod
     for src in CheckCountedBytes InlineFrame; do
+        grep -q 'take_bounded_bytes(' "$src.cod"
         sed -i -e '1i using "./RepeatedBytes.cod" repeated_bytes;' \
             -e 's/take_bounded_bytes, //;s/take_bounded_bytes,$//;s/take_bounded_bytes(/repeated_bytes(/g' "$src.cod"
     done
