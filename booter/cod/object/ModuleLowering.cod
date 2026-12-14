@@ -460,7 +460,10 @@ data LoweringState {
     return_slot:UInt64,
     return_ready:UInt64,
     # Zero means ordinary delivery. Each prepared site owns its argument slots.
+    # A guard can have a private pending choice. Only the activation's
+    # final choice reaches the dispatch blocks.
     tail_slot:UInt64,
+    tail_dispatch_slot:UInt64,
     tail_dispatch:UInt64,
     fitted_result_destination:UInt64,
     view_result_destination:UInt64,
@@ -617,9 +620,10 @@ func divert_new_actor_completion(code:NativeCommands in C, plan:NativePlan in P,
 }
 
 func forward_return(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-                    returned:UInt64, continuation:UInt64, prepared:UInt64, ready:UInt64) -> void where {owner C, owner P, owner R} {
+                    returned:UInt64, continuation:UInt64, prepared:UInt64, transfer:UInt64, ready:UInt64) -> void where {owner C, owner P, owner R} {
     if (returned == continuation) return;
     position(code, plan, state, returned);
+    if (transfer != no_node()) { emit(code, plan, copy_word(), state.tail_slot, transfer) };
     if (prepared != no_node()) { emit(code, plan, copy_word(), state.return_slot, prepared); } else {};
     if (ready != no_node()) { emit(code, plan, word_constant(), ready, 1:UInt64); } else {};
     finish_block(code, plan, state, continuation);
@@ -715,6 +719,13 @@ func observe_delayed_completion(code:NativeCommands in C, plan:NativePlan in P,
     };
     command(code, plan, branch_equal(), saved, 0:UInt64, succeeds, ready);
     position(code, plan, state, succeeds);
+    if (state.tail_slot != no_node() && state.active_scope == state.active_function) {
+        # Keep the distinction in the observation shared with suppliers.
+        val ordinary <- new_block(plan);
+        emit(code, plan, word_constant(), normal, 2:UInt64);
+        command(code, plan, branch_equal(), state.tail_slot, 0:UInt64, ordinary, ready);
+        position(code, plan, state, ordinary)
+    };
     emit(code, plan, word_constant(), normal, 1:UInt64);
     finish_block(code, plan, state, ready);
     position(code, plan, state, ready);
@@ -734,13 +745,8 @@ func observe_delayed_value(code:NativeCommands in C, plan:NativePlan in P, state
     val joined <- new_block(plan);
     emit(code, plan, word_constant(), ready, 0:UInt64);
     emit(code, plan, word_constant(), value, 0:UInt64);
-    command(code, plan, branch_equal(), state.observed_normal, 0:UInt64, joined, test_payload);
+    command(code, plan, branch_equal(), state.observed_normal, 1:UInt64, test_payload, joined);
     position(code, plan, state, test_payload);
-    if (state.tail_slot != no_node() && state.active_scope == state.active_function) {
-        val ordinary <- new_block(plan);
-        command(code, plan, branch_equal(), state.tail_slot, 0:UInt64, ordinary, joined);
-        position(code, plan, state, ordinary)
-    };
     command(code, plan, branch_equal(), state.return_ready, 0:UInt64, joined, read);
     position(code, plan, state, read);
     emit(code, plan, word_constant(), ready, 1:UInt64);
@@ -752,7 +758,7 @@ func observe_delayed_value(code:NativeCommands in C, plan:NativePlan in P, state
 }
 
 func observe_finalizer_return(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    reason:UInt64, prepared:UInt64) -> void where {owner C, owner P, owner R} {
+    reason:UInt64, prepared:UInt64, transfer:UInt64) -> void where {owner C, owner P, owner R} {
     val normal <- new_slot(plan);
     val returned <- new_block(plan);
     val joined <- new_block(plan);
@@ -767,6 +773,13 @@ func observe_finalizer_return(code:NativeCommands in C, plan:NativePlan in P, st
     };
     command(code, plan, branch_on_flow_flag(), reason, 2:UInt64, returned, joined);
     position(code, plan, state, returned);
+    if (transfer != no_node()) {
+        val ordinary <- new_block(plan);
+        emit(code, plan, word_constant(), normal, 2:UInt64);
+        if (ready != no_node()) { emit(code, plan, word_constant(), ready, 0:UInt64) };
+        command(code, plan, branch_equal(), transfer, 0:UInt64, ordinary, joined);
+        position(code, plan, state, ordinary)
+    };
     emit(code, plan, word_constant(), normal, 1:UInt64);
     if (ready != no_node()) {
         emit(code, plan, word_constant(), ready, 1:UInt64);
@@ -5010,6 +5023,8 @@ func lower_try(nodes:const ExprNodes in N, names:const NameBindings in B, links:
     val in_cleanup <- state.in_actor_cleanup;
     val outer_return <- state.return_target;
     val outer_slot <- state.return_slot;
+    val outer_tail <- state.tail_slot;
+    val prepared_tail <- no_node();
     val returned_earlier <- state.local_return;
     val outer_finalizer <- state.finalizer;
     val outer_break <- state.break_landing;
@@ -5052,6 +5067,13 @@ func lower_try(nodes:const ExprNodes in N, names:const NameBindings in B, links:
         state.pending_scan <- false;
         state.return_target <- on_return;
         # The guard keeps prepared payloads private until finally preserves them.
+        # Even a void return can carry a transfer. A failed finalizer must
+        # leave the enclosing choice intact if an outer handler recovers.
+        if (outer_tail != no_node() && state.active_scope == state.active_function) {
+            prepared_tail <- new_slot(plan);
+            state.tail_slot <- prepared_tail;
+            emit(code, plan, word_constant(), prepared_tail, 0:UInt64)
+        };
         if (outer_slot != no_node()) {
             prepared <- new_slot(plan);
             (state.return_slot <- prepared):void;
@@ -5081,6 +5103,7 @@ func lower_try(nodes:const ExprNodes in N, names:const NameBindings in B, links:
     state.actor_target <- outer_actor;
     state.return_target <- outer_return;
     state.return_slot <- outer_slot;
+    state.tail_slot <- outer_tail;
     val normal <- body || handled;
     val continues <- normal;
     if (has_finally) {
@@ -5126,7 +5149,7 @@ func lower_try(nodes:const ExprNodes in N, names:const NameBindings in B, links:
         val prior_ready <- state.observed_ready;
         val prior_value <- state.observed_value;
         if (prior_observation != no_node() && pending_return) {
-            observe_finalizer_return(code, plan, state, reason, prepared);
+            observe_finalizer_return(code, plan, state, reason, prepared, prepared_tail);
             (departures.local_view <- observe_scope_return(code, plan, state)):void
         };
         state.in_actor_cleanup <- true;
@@ -5170,7 +5193,7 @@ func lower_try(nodes:const ExprNodes in N, names:const NameBindings in B, links:
         };
         resume_cleanup(code, plan, saved);
 
-        val forward_to <- if (prepared != no_node()) { new_block(plan) } else { outer_return };
+        val forward_to <- if (prepared != no_node() || prepared_tail != no_node()) { new_block(plan) } else { outer_return };
         val resume_break <- if (pending_break) { new_block(plan) } else { no_node() };
         val resume_scan <- if (pending_scan) { new_block(plan) } else { no_node() };
         match_finalizer_exit(code, plan, state, reason, 1:UInt64, outer_exception);
@@ -5179,7 +5202,7 @@ func lower_try(nodes:const ExprNodes in N, names:const NameBindings in B, links:
         if (pending_break) { match_finalizer_exit(code, plan, state, reason, 3:UInt64, resume_break); } else {};
         if (pending_scan) { match_finalizer_exit(code, plan, state, reason, 4:UInt64, resume_scan); } else {};
         finish_block(code, plan, state, if (continues) { join } else { outer_exception });
-        forward_return(code, plan, state, forward_to, outer_return, prepared, no_node());
+        forward_return(code, plan, state, forward_to, outer_return, prepared, prepared_tail, no_node());
         state.local_return <- state.local_return || pending_return;
         if (pending_break) {
             position(code, plan, state, resume_break);
@@ -5582,15 +5605,12 @@ func lower_returning_condition(nodes:const ExprNodes in N, names:const NameBindi
         position(code, plan, state, ready);
         return
     };
-    if (!bare && !value_pattern && state.tail_slot != no_node() && state.active_scope == state.active_function) {
-        val ordinary <- new_block(plan);
-        val done <- new_block(plan);
-        emit(code, plan, word_constant(), slot(at), 0:UInt64);
-        command(code, plan, branch_equal(), state.tail_slot, 0:UInt64, ordinary, done);
-        position(code, plan, state, ordinary);
-        emit(code, plan, copy_word(), slot(at), observed);
-        finish_block(code, plan, state, done);
-        position(code, plan, state, done);
+    if (!value_pattern && (from_supplier || state.tail_slot != no_node())) {
+        # Zero means exceptional, one means ordinary and two is a transfer.
+        val match <- new_slot(plan);
+        emit(code, plan, word_constant(), match, if (bare) { 0:UInt64 } else { 1:UInt64 });
+        command(code, plan, compare_words(), slot(at), observed, match,
+            if (bare) { unequal_words() } else { equal_words() });
         return
     };
     emit(code, plan, copy_word(), slot(at), observed)
@@ -10675,7 +10695,7 @@ func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings 
     val enter <- new_block(plan);
     state.tail_dispatch <- new_block(plan);
     position(code, plan, state, state.tail_dispatch);
-    command(code, plan, branch_equal(), state.tail_slot, call + 1:UInt64, enter, next);
+    command(code, plan, branch_equal(), state.tail_dispatch_slot, call + 1:UInt64, enter, next);
     position(code, plan, state, enter);
     if (direct) {
         invoke(nodes, links, facts, code, plan, state, call, no_node(), first, false, no_node(), 0:UInt64, receiver):void;
@@ -13365,7 +13385,7 @@ func complete_delayed_action(code:NativeCommands in C, plan:NativePlan in P, sta
         position(code, plan, state, completes_return);
         emit(code, plan, write_flow_flag(), scan_flag, 0:UInt64);
         finish_block(code, plan, state, next)
-    } else { forward_return(code, plan, state, completes_return, next, no_node(), ready) }
+    } else { forward_return(code, plan, state, completes_return, next, no_node(), no_node(), ready) }
 }
 
 func lower_delayed_block(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -13812,7 +13832,7 @@ func lower_full_scope(nodes:const ExprNodes in N, names:const NameBindings in B,
         };
         finish_block(code, plan, state, cleanup)
     };
-    forward_return(code, plan, state, returned, cleanup, no_node(), return_ready);
+    forward_return(code, plan, state, returned, cleanup, no_node(), no_node(), return_ready);
     position(code, plan, state, cleanup);
     drain_scope(nodes, names, links, interfaces, facts, sites, code, plan, state, scope);
     restore_effects(code, plan, state, scope);
@@ -13886,6 +13906,7 @@ func reset_activation(state:LoweringState in R, scope:UInt64, cleanup:UInt64,
     state.return_slot <- return_slot;
     state.return_ready <- return_ready;
     state.tail_slot <- no_node();
+    state.tail_dispatch_slot <- no_node();
     state.tail_dispatch <- no_node();
     state.fitted_result_destination <- no_node();
     state.view_result_destination <- no_node();
@@ -14694,6 +14715,7 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
         ordinary <- new_block(plan);
         state.tail_dispatch <- ordinary;
         state.tail_slot <- new_slot(plan);
+        state.tail_dispatch_slot <- state.tail_slot;
         emit(code, plan, word_constant(), state.tail_slot, 0:UInt64)
     };
     if (result_kind == owned_region_value()) {
@@ -14769,7 +14791,7 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
         if (retains) { enter_startup_successor(code, plan, successor, foreign, fatal) };
         finish_block(code, plan, state, cleanup);
     } else {};
-    forward_return(code, plan, state, returned, cleanup, no_node(), return_ready);
+    forward_return(code, plan, state, returned, cleanup, no_node(), no_node(), return_ready);
     position(code, plan, state, cleanup);
     drain_scope(nodes, names, links, interfaces, facts, sites, code, plan, state, scope);
     restore_effects(code, plan, state, scope);
@@ -15688,7 +15710,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         active_function <- no_node(); active_scope <- no_node(); defer_head <- no_node(); exception_target <- no_node();
         actor_target <- no_node(); in_actor_cleanup <- false;
         return_target <- no_node(); return_slot <- no_node(); return_ready <- no_node();
-        tail_slot <- no_node(); tail_dispatch <- no_node();
+        tail_slot <- no_node(); tail_dispatch_slot <- no_node(); tail_dispatch <- no_node();
         fitted_result_destination <- no_node(); view_result_destination <- no_node(); pending_region_return <- no_node();
         observes_return <- false; observes_value <- false;
         observed_normal <- no_node(); observed_ready <- no_node(); observed_value <- no_node();

@@ -88,3 +88,31 @@ do
     "$stage/move"
 done
 ```
+
+## Delivery and cancellation
+
+| Client | Observation |
+| --- | --- |
+| [Prepared](Prepared.cod) | 1, 2, 3, 4, 5, 11 then 1, 2, 4, 91. A failing second operand skips the last argument and entry. |
+| [Checked](Checked.cod) | The preparation fault returns 91 from the relay's catch. A fault at entry leaves 41 in the caller. [Uncovered](Uncovered.cod) omits the required throws clause and must reject. |
+| [Values](Values.cod) | A normal result binds 31 in three patterns. During transfer only marker 2 precedes the final 31. |
+| [Target](Target.cod) | The ordinary return prints 1, 41, 3, 4, 5, 47. The transfer prints 5, 47. In each case growth moves the second loan's target before delivery. The caller writes 47 through the result. |
+| [Patterns](Patterns.cod) | A null result prints 1, 2, 4, 5 during cleanup. Pending calls show only 5 before entry marker 6. Replacement by null restores all four markers and suppresses entry. The caller prints 9 for absence and 17 for presence. |
+| [Absent](Absent.cod), [WrongOwner](WrongOwner.cod) | Reject a nullable result in a required position and a different role even with coincident actual owners. |
+| [Preserve](Preserve.cod) | A fault caught inside finally preserves the transfer for 3, 4, 1, 7, 17. A replacement return yields 4, 2, 42. |
+| [Escaped](Escaped.cod) | A fault escaping finally cancels entry. The outer catch, continuation and ordinary void completion print 3, 4, 5. |
+| [ReplaceFault](ReplaceFault.cod) | An attempted replacement in defer fails during its own cleanup. Recovery prints 3 and the original call still delivers 17. |
+
+[Release](Release.cod) reads a scalar before the scratch owner leaves.
+Link the [release observer](release.c) to see cleanup on delivery,
+replacement, a residual deferred failure and replacement with the
+failure still pending. Expect `release 5 17 release 42 release 41 release 41`.
+The first 5 marks the sole entry.
+
+```sh
+d=workloads/level-2/tail-transfer
+build/checked/bin/cod-booter "$d/Release.cod" "$stage/release.o"
+.deps/llvm/bin/clang -O1 "$stage/release.o" "$d/release.c" \
+    -Wl,--wrap=cod_lang_region_release build/lib/libcod-runtime.a -o "$stage/release"
+"$stage/release"
+```
