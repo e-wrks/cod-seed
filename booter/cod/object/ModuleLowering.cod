@@ -475,6 +475,7 @@ data LoweringState {
     tail_dispatch_slot:UInt64,
     tail_dispatch:UInt64,
     tail_failure:UInt64,
+    tail_controller:UInt64,
     fitted_result_destination:UInt64,
     view_result_destination:UInt64,
     pending_region_return:UInt64,
@@ -2160,7 +2161,9 @@ func invoke(nodes:const ExprNodes in N, links:const NameWork in L, facts:const O
         prepare_storage_owner_view(nodes, facts, code, plan, state, facts[call].owner, caller_owner)
     };
     val consumed <- region_consumption_link(facts, call);
-    if (consumed != no_node()) { emit(code, plan, write_flow_flag(), slot(consumed), 0:UInt64) };
+    if (consumed != no_node() && !links[call].tail_invocation) {
+        emit(code, plan, write_flow_flag(), slot(consumed), 0:UInt64)
+    };
     case links[call].receiving of {
         EnterInputs { val start <- first, val past <-, } | start < past -> {
             lower_input_steps(code, plan, state, start, past,
@@ -10744,6 +10747,22 @@ func lower_view_return(nodes:const ExprNodes in N, names:const NameBindings in B
     (plan.diagnostic <- invalid_native_module()):void
 }
 
+# Only a settled replacement or residual failure abandons the
+# controller. A deferred arrival can still be cleared during the drain.
+func abandon_tail_region(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R)
+    -> void where {owner C, owner P, owner R} {
+    val controller <- state.tail_controller;
+    if (controller == no_node()) return;
+    val release <- new_block(plan);
+    val done <- new_block(plan);
+    command(code, plan, branch_equal(), controller, 0:UInt64, done, release);
+    position(code, plan, state, release);
+    emit(code, plan, region_release(), controller, 0:UInt64);
+    emit(code, plan, word_constant(), controller, 0:UInt64);
+    finish_block(code, plan, state, done);
+    position(code, plan, state, done)
+}
+
 # Preparation runs under the current handlers. Only a successful
 # preparation replaces the pending result. Emit the terminal block now,
 # linked from the delivery point after the activation has drained.
@@ -10786,6 +10805,16 @@ func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings 
         prepare_here_call(nodes, names, links, interfaces, facts, sites, code, plan, state, call):void
     };
     if (!state.live || plan.diagnostic != 0:UInt8) return;
+    val holder <- region_consumption_link(facts, call);
+    if (holder != no_node()) {
+        val controller <- region_controller(state, holder);
+        if (!direct || controller == no_node() || state.tail_controller == no_node()) {
+            plan.diagnostic <- invalid_native_module();
+            return
+        };
+        emit(code, plan, copy_word(), state.tail_controller, controller);
+        emit(code, plan, write_flow_flag(), slot(holder), 0:UInt64)
+    };
     emit(code, plan, word_constant(), state.tail_slot, call + 1:UInt64);
     state.local_return <- true;
     emit(code, plan, word_constant(), pending_category(), 0:UInt64);
@@ -10798,6 +10827,10 @@ func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings 
     position(code, plan, state, state.tail_dispatch);
     command(code, plan, branch_equal(), state.tail_dispatch_slot, call + 1:UInt64, enter, next);
     position(code, plan, state, enter);
+    if (holder != no_node()) {
+        # Entry owns every transferred input before the first default.
+        emit(code, plan, word_constant(), state.tail_controller, 0:UInt64)
+    } else { abandon_tail_region(code, plan, state) };
     if (direct) {
         invoke(nodes, links, facts, code, plan, state, call, no_node(), first, false, no_node(), 0:UInt64, receiver):void;
         (state.live <- false):void;
@@ -14011,6 +14044,7 @@ func reset_activation(state:LoweringState in R, scope:UInt64, cleanup:UInt64,
     state.tail_dispatch_slot <- no_node();
     state.tail_dispatch <- no_node();
     state.tail_failure <- no_node();
+    state.tail_controller <- no_node();
     state.fitted_result_destination <- no_node();
     state.view_result_destination <- no_node();
     state.pending_region_return <- no_node();
@@ -14818,6 +14852,10 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
         ordinary <- new_block(plan);
         state.tail_dispatch <- ordinary;
         state.tail_failure <- ordinary;
+        if (links[scope].transfers_region) {
+            state.tail_controller <- new_slot(plan);
+            emit(code, plan, word_constant(), state.tail_controller, 0:UInt64)
+        };
         state.tail_slot <- new_slot(plan);
         state.tail_dispatch_slot <- state.tail_slot;
         emit(code, plan, word_constant(), state.tail_slot, 0:UInt64)
@@ -14915,7 +14953,8 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
         if (plan.here_outcomes) {
             command(code, plan, branch_equal(), pending_target(), 0:UInt64, state.tail_dispatch, ordinary)
         } else { finish_block(code, plan, state, state.tail_dispatch) };
-        position(code, plan, state, ordinary)
+        position(code, plan, state, ordinary);
+        abandon_tail_region(code, plan, state)
     };
     if (check_return) {
         val normal <- new_block(plan);
@@ -15822,7 +15861,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         active_function <- no_node(); active_scope <- no_node(); defer_head <- no_node(); exception_target <- no_node();
         actor_target <- no_node(); in_actor_cleanup <- false;
         return_target <- no_node(); return_slot <- no_node(); return_ready <- no_node();
-        tail_slot <- no_node(); tail_dispatch_slot <- no_node(); tail_dispatch <- no_node(); tail_failure <- no_node();
+        tail_slot <- no_node(); tail_dispatch_slot <- no_node(); tail_dispatch <- no_node(); tail_failure <- no_node(); tail_controller <- no_node();
         fitted_result_destination <- no_node(); view_result_destination <- no_node(); pending_region_return <- no_node();
         observes_return <- false; observes_value <- false;
         observed_normal <- no_node(); observed_ready <- no_node(); observed_value <- no_node();
