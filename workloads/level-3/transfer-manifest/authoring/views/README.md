@@ -115,6 +115,17 @@ view-symbol interfaces or general support for every lexical component.
 The [earlier scalar-reference factory](../reject/Lexical.cod) remains
 outside hosted layout support.
 
+There is a further conservative incoming requirement on an inline
+supplier. In Reentry import `run_rule` from Reject and replace only
+`complete(parsing.session, 0:UInt64, read_end(false))` with
+`run_rule(() => {{ colon() }}, parsing.session)`. Both commands report
+an unproved symbol supply at the first top-level check. The outer
+procedure already installed the parser. The ordinary read_end guard
+keeps that use in the supported path. Replacing only the inner end
+check with `run_rule(() => {{ larger() }}, nested.session)` works with
+the additional outer installation. This is a compiler limitation.
+The full frame still uses the imported rewind and description suppliers.
+
 ## Repeat
 
 Use the [manifest prerequisites](../README.md) and a built checkout.
