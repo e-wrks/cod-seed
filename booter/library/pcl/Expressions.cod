@@ -493,3 +493,237 @@ export proc infix_phrase(
         climb(term, scan, binary, output, session, issue, token, exit, table, mode, eager)
     }
 }
+
+# Each operator or unmatched parenthesis suspends one expression. A level
+# can be used again after its child returns, including for the next argument.
+enum Boundary:UInt8 { Outer, Operand, Grouped, Arguments }
+data Level {
+    ptr parent:Level, ptr child:Level,
+    boundary:Boundary,
+    first:UInt64, past:UInt64, next:UInt64, row:UInt64,
+    rank:UInt64, mode:UInt64,
+    last_rank:UInt64, last_mode:UInt64,
+    initial:bool,
+}
+
+func root_level(ref session:ParseSession in P) -> ref Level in P where {owner P} {
+    const ref root = make Level in P {
+        parent = null; child = null; boundary <- Outer:Boundary;
+        first <- session.state.offset; past <- 0:UInt64; next <- 0:UInt64; row <- 0:UInt64;
+        rank <- 0:UInt64; mode <- 0:UInt64; last_rank <- 0:UInt64; last_mode <- 0:UInt64;
+        initial <- true
+    };
+    return root
+}
+
+func descend(ref outer:Level in P, boundary:Boundary, first:UInt64, past:UInt64)
+    -> ref Level in P where {owner P} {
+    case outer.child of {
+        null -> {{
+            const ref fresh = make Level in P {
+                parent = outer; child = null; boundary <- boundary;
+                first <- first; past <- past; next <- 0:UInt64; row <- 0:UInt64;
+                rank <- 0:UInt64; mode <- 0:UInt64; last_rank <- 0:UInt64; last_mode <- 0:UInt64;
+                initial <- true
+            };
+            (outer.child = fresh):void
+        }};
+        ref reused:Level in P -> {
+            reused.boundary <- boundary;
+            reused.first <- first;
+            reused.past <- past;
+            reused.rank <- 0:UInt64;
+            reused.mode <- 0:UInt64;
+            reused.last_mode <- 0:UInt64;
+            (reused.initial <- true):void
+        }
+    };
+    case outer.child of {
+        null -> { return outer };
+        ref saved:Level in P -> { return saved }
+    }
+}
+
+export enum ExpressionAction:UInt8 {
+    ReadAtom, SaveLeft, BuildBinary, BuildGroup, BeginCall, AddArgument, BuildCall,
+}
+
+export data ExpressionStep {
+    action:ExpressionAction,
+    first:UInt64, past:UInt64, name_past:UInt64,
+    call:bool, ready:bool,
+}
+
+# Delimiters start a new exit. An operator shares its enclosing exit.
+# When a conflict propagates, add the legal continuations at each threshold.
+proc failed_expression(ref level:Level in P, ref source:const SourceBytes in S,
+    ref session:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
+    ref exit:Diagnostic in P, ref table:const InfixTable in G) -> void
+    where {owner P, const owner G, const owner S} {
+    if (level.boundary == (Outer:Boundary)) return;
+    commit(session);
+    ptr active:Level in P = level;
+    while (true) {
+        case active of {
+            null -> { return };
+            ref cursor:Level in P -> {
+                if (cursor.boundary == (Arguments:Boundary)) {
+                    finish_arguments(source, session, issue, exit, "closing parenthesis"):void;
+                    return
+                };
+                if (cursor.boundary == (Grouped:Boundary)) {
+                    close_parenthesis(source, session, issue, exit, "closing parenthesis"):void;
+                    return
+                };
+                if (cursor.boundary == (Outer:Boundary)) return;
+                active = cursor.parent;
+                case cursor.parent of {
+                    null -> { return };
+                    ref parent:Level in P -> {
+                        if (stopped_at_conflict(exit)) {
+                            finish_exit(session, token, exit, table, parent.rank, parent.mode, parent.last_rank, parent.last_mode)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export proc expression_loop(
+    here build(ref step:ExpressionStep in P) -> void,
+    here trivia() -> void,
+    here scan(ref token:OperatorSpan in P, ref table:const InfixTable in G) -> void,
+    ref session:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
+    ref table:const InfixTable in G, ref source:const SourceBytes in S,
+    ref exit:Diagnostic in P, line_stop:UInt64)
+    -> void where {owner P, const owner G, const owner S} {
+    const ref root = root_level(session);
+    ptr current:Level in P = root;
+    const ref step = make ExpressionStep in P {
+        action <- ReadAtom:ExpressionAction; first <- 0:UInt64; past <- 0:UInt64;
+        name_past <- 0:UInt64; call <- false; ready <- false
+    };
+    val want_term <- true;
+    val empty_call <- false;
+    val delimiters <- 0:UInt64;
+    while (true) {
+      case current of {
+       null -> { return };
+       ref level:Level in P -> {
+        if (want_term) {
+            start_operand(session, exit);
+            step.first <- session.state.offset;
+            if (step.first < source.size && source[step.first] == 40:UInt8) {
+                open_parenthesis(source, session):void;
+                delimiters <- delimiters + 1:UInt64;
+                current = descend(level, Grouped:Boundary, step.first, step.first);
+                trivia()
+            } else {
+                step.action <- ReadAtom:ExpressionAction;
+                step.call <- false;
+                step.ready <- false;
+                build(step);
+                if (expression_rejected(session) || (!step.call && !step.ready)) {
+                    if (!expression_rejected(session)) { missing_result(session, issue) };
+                    if (level.boundary == (Arguments:Boundary) && level.initial && empty_failure(session)) {
+                        if (!close_empty_arguments(source, session, issue, exit, "closing parenthesis", step.first)) {
+                            reset_exit(exit, step.first);
+                            return
+                        };
+                        empty_call <- true;
+                        (want_term <- false):void
+                    } else {
+                        failed_expression(level, source, session, issue, token, exit, table);
+                        return
+                    }
+                } else {
+                    if (step.call) {
+                        delimiters <- delimiters + 1:UInt64;
+                current = descend(level, Arguments:Boundary, step.first, step.name_past);
+                        step.action <- BeginCall:ExpressionAction;
+                        build(step);
+                        trivia();
+                        case current of { null -> {}; ref args:Level in P -> { (args.next <- session.state.offset):void } }
+                    } else { (want_term <- false):void }
+                }
+            }
+        } else {
+            if (!empty_call) {
+                start_scan(session, token);
+                scan(token, table);
+                if (admits(token, level.rank, level.mode)) {
+                    if (conflicts(token, level.rank, level.mode, level.last_rank, level.last_mode)) {
+                        finish_exit(session, token, exit, table, level.rank, level.mode, level.last_rank, level.last_mode);
+                        report_conflict(session, issue, token, exit);
+                        failed_expression(level, source, session, issue, token, exit, table);
+                        return
+                    };
+                    level.last_rank <- token.rank;
+                    level.last_mode <- operator_mode(token);
+                    current = descend(level, Operand:Boundary, token.first, token.past);
+                    case current of {
+                        null -> {};
+                        ref rhs:Level in P -> {
+                            rhs.next <- token.next;
+                            rhs.row <- token.row;
+                            rhs.rank <- token.rank;
+                            (rhs.mode <- operator_mode(token)):void
+                        }
+                    };
+                    step.action <- SaveLeft:ExpressionAction;
+                    build(step);
+                    consume_operator(session, token);
+                    (want_term <- true):void
+                } else {
+                    finish_stop(session, token, exit, table, level.rank, level.mode, level.last_rank, level.last_mode, if (delimiters == 0:UInt64) { line_stop } else { 0:UInt64 })
+                }
+            };
+            if (!want_term) {
+                if (level.boundary == (Outer:Boundary)) return;
+                if (level.boundary == (Operand:Boundary)) {
+                    restore_operator(token, level.first, level.past, level.next, level.row, level.rank, level.mode);
+                    (step.action <- BuildBinary:ExpressionAction):void
+                } else {
+                    if (level.boundary == (Grouped:Boundary)) {
+                        if (!close_parenthesis(source, session, issue, exit, "closing parenthesis")) { commit(session); return };
+                        (step.action <- BuildGroup:ExpressionAction):void
+                    } else {
+                        if (!empty_call) {
+                            if (!require_argument_progress(session, issue, level.next, source.size)) return;
+                            step.action <- AddArgument:ExpressionAction;
+                            build(step);
+                            if (consume_comma(source, session)) {
+                                trivia();
+                                level.initial <- false;
+                                level.next <- session.state.offset;
+                                level.last_mode <- 0:UInt64;
+                                (want_term <- true):void
+                            } else {
+                                if (!finish_arguments(source, session, issue, exit, "closing parenthesis")) return
+                            }
+                        };
+                        empty_call <- false;
+                        (step.action <- BuildCall:ExpressionAction):void
+                    };
+                    if (!want_term) {
+                        delimiters <- delimiters - 1:UInt64;
+                        step.first <- level.first;
+                        step.name_past <- level.past;
+                        step.past <- session.state.offset;
+                        trivia()
+                    }
+                };
+                if (!want_term) {
+                    step.ready <- false;
+                    build(step);
+                    if (expression_rejected(session)) { commit(session); return };
+                    if (!step.ready) { missing_result(session, issue); commit(session); return };
+                    (current = level.parent):void
+                }
+            }
+        }
+       }
+      }
+    }
+}

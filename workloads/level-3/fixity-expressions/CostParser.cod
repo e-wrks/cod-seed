@@ -1,38 +1,46 @@
 using "pcl" {
+    ByteSpan, ExpressionStep, ExpressionAction, OptionalMatch, ParseOutcome, expression_loop,
     Diagnostic, InfixTable, OperatorSpan, ParseSession, ResultSlot, SourceBytes, SourceLines,
     classify_operator, expression_end, expression_exit, infix_phrase, line_trivia_end,
     parenthesized_expression, try_line_past,
 };
-using "./Expressions.cod" { Expr, binary_node, group_node };
+using "./Expressions.cod" { Expr, Suspended, Drafts, construct, name_node };
 using "./CostGrammar.cod" CostRule;
 using "./CostTokens.cod" { horizontal, skip_cost_trivia };
-using "./NamedTerm.cod" named_term;
+using "./NamedTerm.cod" named_head;
 using "./QuotedText.cod" quoted_term;
 
-proc term(ref rule:const CostRule in G, ref input:const SourceBytes in S,
-    ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
+proc atom(ref rule:const CostRule in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref step:ExpressionStep in P,
     ref output:ResultSlot[Expr] in N) -> void where {const owner G, const owner S, owner P, owner N} {
-    val first <- run.state.offset;
-    if (first < input.size) {
-        val opener <- input[first];
-        if (opener == 40:UInt8) {
-            parenthesized_expression(
-                () => {{ skip_cost_trivia(input, run) }},
-                (draft, exit) => {{ parse_expression(rule, input, run, issue, operator, draft, exit) }},
-                (child, first, past, draft) => {{ group_node(draft, first, past, child) }},
-                input, run, issue, output, "closing parenthesis"):void;
-            return
-        };
-        if (opener == 34:UInt8) {
-            const ref quotes = rule.quotes;
-            quoted_term(quotes, input, run, issue, output);
-            return
-        }
+    output.node = null in N;
+    if (step.first < input.size && input[step.first] == 34:UInt8) {
+        const ref quotes = rule.quotes;
+        quoted_term(quotes, input, run, issue, output);
+        return
     };
-    const ref identifiers = rule.identifiers;
-    named_term(
-        (item, exit) => {{ parse_expression(rule, input, run, issue, operator, item, exit) }},
-        identifiers, input, run, issue, output)
+    ref head = make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 };
+    const ref names = rule.identifiers;
+    val opener <- named_head(names, input, run, issue, head);
+    if (opener == (Absent:OptionalMatch)) { name_node(output, head.first, head.past) };
+    if (opener == (Present:OptionalMatch)) {
+        step.name_past <- head.past;
+        (step.call <- true):void
+    }
+}
+
+proc action(ref rule:const CostRule in G, ref input:const SourceBytes in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
+    ref step:ExpressionStep in P, ref slots:Drafts[Suspended] in N, ref output:ResultSlot[Expr] in N)
+    -> void where {const owner G, const owner S, owner P, owner N} {
+    if (step.action == (ReadAtom:ExpressionAction)) {
+        atom(rule, input, run, issue, step, output)
+    } else {
+        val op <- 0:UInt8;
+        if (step.action == (BuildBinary:ExpressionAction)) { (op <- input[token.first]):void };
+        construct(slots, step, output, op)
+    };
+    (step.ready <- case output.node of { null -> false; ref node:const Expr in N -> true }):void
 }
 
 proc scan_cost_operator(ref input:const SourceBytes in S, ref token:OperatorSpan in P, ref table:const InfixTable in G)
@@ -51,11 +59,17 @@ proc read_expression(ref rule:const CostRule in G, ref input:const SourceBytes i
     ref output:ResultSlot[Expr] in N, ref exit:Diagnostic in P, complete_line:bool, line_past:UInt64)
     -> void where {const owner G, const owner S, owner P, owner N} {
     const ref table = rule.operators;
-    infix_phrase(
-        (draft) => {{ term(rule, input, run, issue, operator, draft) }},
+    const ref slots = make Drafts[Suspended] in N { active = null };
+    val confirmed <- if (complete_line) { line_past + 1:UInt64 } else { 0:UInt64 };
+    expression_loop(
+        (step) => {{ action(rule, input, run, issue, operator, step, slots, output) }},
+        () => {{ skip_cost_trivia(input, run) }},
         (token, operators) => {{ scan_cost_operator(input, token, operators) }},
-        (left, right, token, draft) => {{ binary_node(draft, input[token.first], left, right) }},
-        output, run, issue, operator, table, input, exit, complete_line, line_past, "end of declaration")
+        run, issue, operator, table, input, exit, confirmed);
+    if (complete_line) { finish_formula(input, run, issue, exit, output):void };
+    if (run.outcome == (ConsumedFailure:ParseOutcome) || run.outcome == (EmptyFailure:ParseOutcome)) {
+        (output.node = null in N):void
+    }
 }
 
 export proc parse_expression(ref rule:const CostRule in G, ref input:const SourceBytes in S,
@@ -81,5 +95,6 @@ export proc formula(ref rule:const CostRule in G, ref input:const SourceBytes in
         finish_formula(input, run, issue, exit, output):void;
         return
     };
-    read_expression(rule, input, run, issue, operator, output, issue, true, past)
+    const ref final_exit = expression_exit(issue);
+    read_expression(rule, input, run, issue, operator, output, final_exit, true, past)
 }
