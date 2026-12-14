@@ -1,5 +1,9 @@
 # Changing a manifest grammar
 
+[One number parser in three positions](entry/README.md) tests a fresh
+alternative, a prefix and a shared manifest production. It compares
+the complete edit and supporting work against the earlier readers.
+
 [Feeding a parsed value to the next rule](Dependent.md) compares the
 current productions with the earlier edits below. It includes the operator
 rank caller, fresh alternatives and the unsuccessful designs.
@@ -23,17 +27,21 @@ stay fixed.
 The script archives the original sources at 16e6c8e for the two historical
 edits. The dependent path also runs the [current productions](../InlineFrame.cod)
 and [tokens](../ManifestTokens.cod) in place of the corresponding modules.
+The entry trial uses those tokens with its own [productions](entry/InlineFrame.cod)
+and [number parser](entry/Number.cod). Its policy test runs even without
+the optional paper archive.
 With the optional archived `papers/examples/dependent-rules` directory as
 argument it checks [15 observations](Observe.cod) on every path against
-[the reference](https://github.com/e-wrks/cod-effects/tree/30faf9b25b9efaac6a04a83b9b598708a0956e6f/papers/examples/dependent-rules).
+[the reference](https://github.com/e-wrks/cod-effects/tree/1874d95/papers/examples/dependent-rules).
 
-The three paths produce identical Haskell sources at each step. All run
+The four paths produce identical Haskell manifest sources at each step. All run
 against [fixed expectations](changes.expected), first 15 rows, then all 21
 in either order. Success rows report the declaration, name and value spans,
 each as first and past offsets. Failures report the byte offset and sorted
 expected items or a custom message. The comparison omits unexpected text.
 [Edits](Edits.cod) checks publication and registration counts, consumed
-failure past the head and the previous payload and target ends on failure.
+failure past the head, the previous frame name and the previous payload
+and target ends on failure.
 
 The `note` and `frame` branches produce the same typed result. Their
 separators differ. In the historical candidate both pass the limit, length
