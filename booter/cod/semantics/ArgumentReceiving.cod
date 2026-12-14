@@ -3,50 +3,49 @@ using "./../syntax/Lexer.cod" source_spelling_is;
 using "./../syntax/ParserStorage.cod" {
     ExprNodes, AstRow, AstSlot { Occupied, Vacant }, ExprPayload { IntegerLiteral },
     NameSyntax { OrdinaryName, SymbolicName }, name_syntax, no_node, ungrouped, syntax_first, syntax_past,
-    caller_default_return, definition_default_operand, inspect_typed_integer, TypedIntegerSites,
+    parameter_default_first, ArithmeticOperation, inspect_typed_integer, TypedIntegerSites,
     integer_type_first, integer_type_past,
 };
-using "./NameResolution.cod" { NameWork, ParameterReception { DefinitionSymbol } };
+using "./NameResolution.cod" { NameWork, input_instruction, ParameterReception { DefinitionSymbol, InitializerBinary } };
 using "./../graph/ModuleExportStorage.cod" {
     ModuleInterfaces, InterfaceRow, InterfacePayload { ParameterInitializer, InitializerStep },
-    InputOperation, InputOperation { UnavailableInput, InputName, InputNumber, InputSymbol },
+    InputOperation, InputOperation { UnavailableInput, InputName, InputNumber, InputSymbol, InputArithmetic },
     initializer_interface, write_interface_header,
 };
 
 # Only syntax is retained at publication. Unknown instructions have no
 # effect on the availability of the method or of its other inputs.
 export func input_expression(source:const SourceBytes in S, nodes:const ExprNodes in N, links:const NameWork in W,
-    used:UInt64, revision:UInt64, origin:UInt64, caller:bool, module:UInt64, step:InputOperation in R)
+    used:UInt64, revision:UInt64, at:UInt64, module:UInt64, step:InputOperation in R)
     -> UInt64 where {const owner S, const owner N, const owner W, owner R} {
-    if (origin >= used) return no_node();
-    val expression <- if (caller) { caller_default_return(nodes, revision, origin) }
-        else { definition_default_operand(nodes, revision, origin) };
-    if (expression >= origin) return no_node();
-    val at <- ungrouped(nodes, revision, used, expression);
-    if (at >= origin) return no_node();
+    val byte <- syntax_first(nodes, used, at);
     case links[at].receiving of {
+        InitializerBinary { val operation <-, val site <- byte, } -> {
+            step <- make InputArithmetic { operation <- operation };
+            return site
+        };
         DefinitionSymbol { val home <- module, val identity <-, } -> {
             step <- make InputSymbol { module <- if (home == 0:UInt64) { module } else { home }; identity <- identity };
-            return at
+            return byte
         };
         _ -> {}
     };
     if (name_syntax(nodes, used, at) == OrdinaryName) {
         step <- make InputName {};
-        return at
+        return byte
     };
     ref typed = make TypedIntegerSites { magnitude <- 0:UInt64; annotation <- no_node() };
     if (inspect_typed_integer(nodes, revision, used, at, typed)) {
         if (!source_spelling_is(source, integer_type_first(nodes, at), integer_type_past(nodes, at), "UInt64"))
             return no_node();
         step <- make InputNumber { magnitude <- typed.magnitude; typed <- true };
-        return at
+        return byte
     };
     return case nodes[at:AstRow] of {
         Occupied { val syntax <- node, } -> case syntax.payload of {
             IntegerLiteral { val magnitude <-, } -> {
                 step <- make InputNumber { magnitude <- magnitude; typed <- false };
-                at
+                byte
             };
             _ -> no_node()
         };
@@ -54,11 +53,18 @@ export func input_expression(source:const SourceBytes in S, nodes:const ExprNode
     }
 }
 
-export func initializer_extent(rows:const ModuleInterfaces in I, past:UInt64) -> UInt64 where {const owner I} {
+export func initializer_extent(nodes:const ExprNodes in N, rows:const ModuleInterfaces in I, past:UInt64)
+    -> UInt64 where {const owner N, const owner I} {
     val count <- 0:UInt64;
+    val first <- no_node();
     for (at in 0:UInt64 .. past) {
-        if (case rows[at:InterfaceRow].payload of { ParameterInitializer -> true; _ -> false }) {
-            (count <- count + 1:UInt64):void
+        case rows[at:InterfaceRow].payload of {
+            ParameterInitializer { val site <-, } -> {
+                first <- parameter_default_first(nodes, site);
+                if (first > site || site - first >= no_node() - count) return no_node();
+                (count <- count + (site - first)):void
+            };
+            _ -> {}
         }
     };
     return count
@@ -68,32 +74,28 @@ export func append_initializers(source:const SourceBytes in S, nodes:const ExprN
     links:const NameWork in W, rows:ModuleInterfaces in I, past:UInt64, module:UInt64, used:UInt64, revision:UInt64)
     -> UInt64 where {const owner S, const owner N, const owner W, owner I} {
     val next <- past;
-    val at <- no_node();
-    val first <- 0:UInt64;
-    val end <- 0:UInt64;
+    val start <- past;
+    val byte <- no_node();
     ref step = make UnavailableInput {};
     for (i in 0:UInt64 .. past) {
         case rows[i:InterfaceRow].payload of {
             ParameterInitializer { val site <-, val caller <-, } -> {
-                at <- input_expression(source, nodes, links, used, revision, site, caller, module, step);
-                if (at < site) {
-                    first <- 0:UInt64;
-                    end <- 0:UInt64;
-                    if (name_syntax(nodes, used, at) == OrdinaryName) {
-                        first <- syntax_first(nodes, used, at);
-                        (end <- syntax_past(nodes, used, at)):void
-                    };
-                    write_interface_header(rows[next:InterfaceRow], module, site, initializer_interface(), 0:UInt8, 0:UInt64);
-                    rows[next:InterfaceRow].name_first <- first;
-                    rows[next:InterfaceRow].name_past <- end;
-                    rows[next:InterfaceRow].payload <- make InitializerStep {
-                        byte <- syntax_first(nodes, used, at); operation <- step
-                    };
-                    rows[i:InterfaceRow].payload <- make ParameterInitializer {
-                        site <- site; caller <- caller; distance <- next - i
-                    };
-                    (next <- next + 1:UInt64):void
-                }
+                start <- next;
+                for (at in parameter_default_first(nodes, site) .. site) {
+                    if (input_instruction(links, at)) {
+                        byte <- input_expression(source, nodes, links, used, revision, at, module, step);
+                        write_interface_header(rows[next:InterfaceRow], module, site, initializer_interface(), 0:UInt8, 0:UInt64);
+                        if (name_syntax(nodes, used, at) == OrdinaryName) {
+                            rows[next:InterfaceRow].name_first <- syntax_first(nodes, used, at);
+                            (rows[next:InterfaceRow].name_past <- syntax_past(nodes, used, at)):void
+                        };
+                        rows[next:InterfaceRow].payload <- make InitializerStep { byte <- byte; operation <- step };
+                        (next <- next + 1:UInt64):void
+                    }
+                };
+                (rows[i:InterfaceRow].payload <- make ParameterInitializer {
+                    site <- site; caller <- caller; distance <- start - i; count <- next - start; source_unit <- 0:UInt64
+                }):void
             };
             _ -> {}
         }
@@ -101,19 +103,18 @@ export func append_initializers(source:const SourceBytes in S, nodes:const ExprN
     return next
 }
 
-export func published_input(rows:const ModuleInterfaces in I, parameter:UInt64, step:InputOperation in R)
+export func published_input(rows:const ModuleInterfaces in I, parameter:UInt64, index:UInt64, step:InputOperation in R)
     -> UInt64 where {const owner I, owner R} {
     val formal <- parameter:InterfaceRow;
-    val index <- no_node();
     case rows[formal].payload of {
-        ParameterInitializer { val distance <-, val site <-, } -> {
-            if (distance == 0:UInt64 || distance >= rows.size - parameter) return no_node();
-            index <- parameter + distance;
+        ParameterInitializer { val distance <-, val site <-, val count <-, } -> {
+            if (distance == 0:UInt64 || distance >= rows.size - parameter || index < parameter + distance ||
+                index - (parameter + distance) >= count || index >= rows.size) return no_node();
             if (rows[index:InterfaceRow].interface_kind != initializer_interface() ||
                 rows[index:InterfaceRow].defining_module != rows[formal].defining_module ||
                 rows[index:InterfaceRow].declaration != site) return no_node();
             case rows[index:InterfaceRow].payload of {
-                InitializerStep { val expression <- operation, } -> {
+                InitializerStep { val expression <- operation, val byte <-, } -> {
                     case expression of {
                         InputNumber { val magnitude <-, val typed <-, } -> {
                             (step <- make InputNumber { magnitude <- magnitude; typed <- typed }):void
@@ -121,10 +122,11 @@ export func published_input(rows:const ModuleInterfaces in I, parameter:UInt64, 
                         InputSymbol { val module <-, val identity <-, } -> {
                             (step <- make InputSymbol { module <- module; identity <- identity }):void
                         };
+                        InputArithmetic { val operation <-, } -> (step <- make InputArithmetic { operation <- operation }):void;
                         InputName -> { (step <- make InputName {}):void };
                         _ -> { return no_node() }
                     };
-                    return index
+                    return byte
                 };
                 _ -> {}
             }
@@ -132,4 +134,31 @@ export func published_input(rows:const ModuleInterfaces in I, parameter:UInt64, 
         _ -> {}
     };
     return no_node()
+}
+
+# Selected evaluation steps share the scalar instruction set. Each
+# caller owns its local reads. Each entry owns a distinct program over
+# the received prefix. A result names its parameter in the selected
+# signature, never a spelling or an unevaluated syntax node.
+export data CheckedInput =
+    NoInputStep {} |
+    ConstantInput { word:UInt64, } |
+    CallerSlot { declaration:UInt64, } |
+    ReceivedSlot { index:UInt64, } |
+    SymbolInput { module:UInt64, identity:UInt64, } |
+    ComputeInput { operation:ArithmeticOperation, byte:UInt64, source_unit:UInt64, } |
+    SaveInput { index:UInt64, };
+export array InputSteps[UInt64]:CheckedInput;
+
+export func reserve_steps(ref var steps:InputSteps in S, used:UInt64, additional:UInt64)
+    -> bool where {owner S} {
+    if (additional >= no_node() - used) return false;
+    val required <- used + additional;
+    if (required <= steps.size) return true;
+    val doubled <- if (steps.size <= no_node() / 2:UInt64) { steps.size * 2:UInt64 } else { required };
+    val capacity <- if (doubled > required) { doubled } else { required };
+    ref replacement = make InputSteps(capacity, make NoInputStep {}) in S;
+    for (index in 0:UInt64 .. used) { (replacement[index] <- steps[index]):void };
+    steps = replacement;
+    return true
 }

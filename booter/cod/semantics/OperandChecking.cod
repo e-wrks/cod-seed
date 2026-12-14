@@ -1,10 +1,13 @@
+using "./ArgumentReceiving.cod" { InputSteps, CheckedInput { ConstantInput, SymbolInput, CallerSlot, ReceivedSlot, ComputeInput, SaveInput } };
 using "./../graph/ModuleExportStorage.cod" InputOperation;
-using "./ArgumentReceiving.cod" { input_expression, published_input };
-using "./../graph/ModuleExportStorage.cod" InputOperation { UnavailableInput, InputNumber, InputSymbol, InputName };
+using "./ArgumentReceiving.cod" { input_expression, published_input, reserve_steps };
+using "./../syntax/ParserStorage.cod" parameter_default_first;
+using "./NameResolution.cod" { input_instruction, ParameterReception { EnterInputs } };
+using "./../graph/ModuleExportStorage.cod" InputOperation { UnavailableInput, InputNumber, InputSymbol, InputName, InputArithmetic };
 using "./NameResolution.cod" { labelled_send, projected_send, sent_parameter, requested_input,
     SendOrder { PendingImportedSend, ProjectedSend, SentOperand, RequestedInput } };
 using "./NativeDeclarations.cod" { missing_call_argument, extra_call_argument, unknown_argument_label };
-using "./ArgumentSending.cod" { ArgumentSends, reserve_inputs, PreparedInput { ExplicitInput, ConstantInput, SymbolInput, CallerSlot, ReceivedSlot } };
+using "./ArgumentSending.cod" { ArgumentSends, reserve_inputs };
 using "./../graph/ModuleExportStorage.cod" OrderLinks;
 using "./../graph/ModuleExportStorage.cod" { builder_result_interface, InterfacePayload { BuilderPair, DisplayPair } };
 using "./NativeDeclarations.cod" linked_argument_count;
@@ -1096,7 +1099,7 @@ export data OperandCheckResult {
     diagnostic:UInt8,
     node:UInt64,
     first_slice_field_call:UInt64,
-    call_targets_used:UInt64, sends_used:UInt64,
+    call_targets_used:UInt64, sends_used:UInt64, steps_used:UInt64,
     selector_products:bool,
     invocation_symbol_needs:bool,
 }
@@ -10111,7 +10114,7 @@ func better_projection(ranks:const ConversionRanks in P, left:const ProjectedMet
 
 func select_projection(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, links:NameWork in L,
     facts:const OperandFacts in F, rows:const ModuleInterfaces in I, spellings:const SourceBytes in I,
-    ref var sends:ArgumentSends in F, report:OperandCheckResult in R, call:UInt64, family:UInt64, end:UInt64,
+    ref var sends:ArgumentSends in F, ref var input_steps:InputSteps in F, report:OperandCheckResult in R, call:UInt64, family:UInt64, end:UInt64,
     arguments:UInt64, used:UInt64, revision:UInt64, selected:UInt64 in M) -> UInt8
     where {const owner B, const owner S, const owner N, owner L, owner F, const owner I, owner R, owner M} {
     val imported <- end != no_node();
@@ -10191,7 +10194,7 @@ func select_projection(source:const SourceBytes in S, nodes:const ExprNodes in N
             return ambiguous_value_call()
     };
     selected <- choices[best].method;
-    return retain_projection(source, nodes, names, links, facts, rows, spellings, sends, report, call, inputs, choices[best],
+    return retain_projection(source, nodes, names, links, facts, rows, spellings, sends, input_steps, report, call, inputs, choices[best],
         imported, used, revision)
 }
 
@@ -10200,14 +10203,13 @@ func select_projection(source:const SourceBytes in S, nodes:const ExprNodes in N
 func select_input_name(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
     links:const NameWork in L, facts:const OperandFacts in F, call:UInt64, used:UInt64, revision:UInt64,
     labels:const SourceBytes in H, first:UInt64, past:UInt64, inputs:const InputPositions in P,
-    start:UInt64, position:UInt64, sends:ArgumentSends in F, target:UInt64) -> bool
+    start:UInt64, position:UInt64, steps:InputSteps in F, target:UInt64, out:UInt64) -> bool
     where {const owner S, const owner N, const owner B, const owner L, owner F, const owner H, const owner P} {
-    val origin <- inputs[position].origin;
     if (!inputs[position].caller) {
         for (prior in start .. position) {
             if (same_bytes(labels, first, past, labels, inputs[prior].label_first, inputs[prior].label_past)) {
                 if (inputs[prior].kind != inputs[position].kind || inputs[prior].reception != local_place()) return false;
-                sends[target].prepared <- make ReceivedSlot { origin <- origin; index <- target - (position - prior) };
+                steps[out] <- make ReceivedSlot { index <- target - (position - prior) };
                 return true
             }
         };
@@ -10227,7 +10229,7 @@ func select_input_name(source:const SourceBytes in S, nodes:const ExprNodes in N
                 enclosing_callable(nodes, names, names[declaration].scope) != enclosing_callable(nodes, names, names[call].scope) ||
                 !(names[active].kind == formal_binding() || (names[active].kind == local_binding() &&
                     inspect_local_binding(nodes, revision, used, declaration, local) && local.mode == ValueLocal))) return false;
-            sends[target].prepared <- make CallerSlot { origin <- origin; declaration <- declaration };
+            steps[out] <- make CallerSlot { declaration <- declaration };
             return true
         };
         (active <- links[active].input_scope):void
@@ -10237,31 +10239,34 @@ func select_input_name(source:const SourceBytes in S, nodes:const ExprNodes in N
 
 func prepare_input(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
     links:const NameWork in L, facts:const OperandFacts in F, rows:const ModuleInterfaces in I,
-    spellings:const SourceBytes in I, sends:ArgumentSends in F, report:OperandCheckResult in R,
+    spellings:const SourceBytes in I, steps:InputSteps in F, report:OperandCheckResult in R,
     call:UInt64, inputs:const InputPositions in P, start:UInt64, method:UInt64, imported:bool,
-    used:UInt64, revision:UInt64, i:UInt64, next:UInt64, operand:UInt64, step:const InputOperation in E)
+    used:UInt64, revision:UInt64, i:UInt64, next:UInt64, out:UInt64, byte:UInt64, source_unit:UInt64, operand:UInt64, step:const InputOperation in E)
     -> UInt8 where {const owner S, const owner N, const owner B, const owner L, owner F, const owner I,
                     owner R, const owner P, const owner E} {
-    val origin <- inputs[i].origin;
     val matched <- false;
     val caller_function <- is_function(nodes, enclosing_callable(nodes, names, names[call].scope));
     case step of {
+        InputArithmetic { val operation <-, } -> {
+            if (inputs[i].kind != scalar_u64()) return unsupported_parameter_default();
+            (steps[out] <- make ComputeInput { operation <- operation; byte <- byte; source_unit <- source_unit }):void
+        };
         InputNumber { val magnitude <-, val typed <-, } -> {
             if ((typed && inputs[i].kind != scalar_u64()) ||
                 !positive_integer_fits(magnitude, interface_scalar(inputs[i].kind))) return wrong_operand_type();
-            (sends[next].prepared <- make ConstantInput {
-                origin <- origin; caller <- inputs[i].caller; word <- magnitude
+            (steps[out] <- make ConstantInput {
+                word <- magnitude
             }):void
         };
         InputName -> {
             matched <- if (imported) {
                 select_input_name(source, nodes, names, links, facts, call, used, revision,
                     spellings, rows[operand:InterfaceRow].name_first, rows[operand:InterfaceRow].name_past,
-                    inputs, start, i, sends, next)
+                    inputs, start, i, steps, next, out)
             } else {
                 select_input_name(source, nodes, names, links, facts, call, used, revision,
                     source, syntax_first(nodes, used, operand), syntax_past(nodes, used, operand),
-                    inputs, start, i, sends, next)
+                    inputs, start, i, steps, next, out)
             };
             if (!matched) return unsupported_parameter_default()
         };
@@ -10272,8 +10277,8 @@ func prepare_input(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                 else { is_function(nodes, method) }
             }) return procedure_call_in_function();
             report.invocation_symbol_needs <- true;
-            (sends[next].prepared <- make SymbolInput {
-                origin <- origin; caller <- inputs[i].caller; module <- module; identity <- identity
+            (steps[out] <- make SymbolInput {
+                module <- module; identity <- identity
             }):void
         };
         _ -> { return unsupported_parameter_default() }
@@ -10281,8 +10286,76 @@ func prepare_input(source:const SourceBytes in S, nodes:const ExprNodes in N, na
     return 0:UInt8
 }
 
+# Read a syntax range only after its method has won. The local and
+# published forms produce the same postfix program. Refuse the whole
+# use if a step is unsupported or its operands cannot be established.
+func check_input_expression(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, facts:const OperandFacts in F, rows:const ModuleInterfaces in I,
+    spellings:const SourceBytes in I, ref var steps:InputSteps in F, report:OperandCheckResult in R,
+    call:UInt64, inputs:const InputPositions in P, choice:const ProjectedMethod in P, imported:bool,
+    used:UInt64, revision:UInt64, i:UInt64, target:UInt64, numeric:bool in T, reads_local:bool in T)
+    -> UInt8 where {const owner S, const owner N, const owner B, const owner L, owner F, const owner I,
+                    owner R, const owner P, owner T} {
+    if (inputs[i].reception != local_place() || !fixed_integer_kind(inputs[i].kind))
+        return unsupported_parameter_default();
+    val site <- inputs[i].origin;
+    val first <- no_node();
+    val past <- no_node();
+    val source_unit <- 0:UInt64;
+    val parameter <- inputs[i].parameter;
+    if (imported) {
+        case rows[parameter:InterfaceRow].payload of {
+            ParameterInitializer { val distance <-, val count <-, val producer <- source_unit, } -> {
+                if (distance >= rows.size - parameter || count > rows.size - parameter - distance)
+                    return invalid_operand_tree();
+                first <- parameter + distance;
+                past <- first + count;
+                (source_unit <- producer):void
+            };
+            _ -> { return invalid_operand_tree() }
+        }
+    } else {
+        first <- parameter_default_first(nodes, site);
+        (past <- site):void
+    };
+    if (first >= past) return unsupported_parameter_default();
+    val out <- report.steps_used;
+    if (!reserve_steps(steps, out, past - first + 1:UInt64)) return operand_storage_exhausted();
+    val depth <- 0:UInt64;
+    val byte <- no_node();
+    val problem <- 0:UInt8;
+    ref step = make UnavailableInput {};
+    for (operand in first .. past) {
+        if (imported || input_instruction(links, operand)) {
+            byte <- if (imported) { published_input(rows, parameter, operand, step) }
+                else { input_expression(source, nodes, links, used, revision, operand, 0:UInt64, step) };
+            if (byte == no_node()) return unsupported_parameter_default();
+            problem <- prepare_input(source, nodes, names, links, facts, rows, spellings, steps, report,
+                call, inputs, choice.first, choice.method, imported, used, revision, i, target, out, byte, source_unit, operand, step);
+            if (problem != 0:UInt8) return problem;
+            case steps[out] of {
+                ComputeInput -> {
+                    if (depth < 2:UInt64) return invalid_operand_tree();
+                    depth <- depth - 1:UInt64;
+                    (numeric <- true):void
+                };
+                CallerSlot -> {
+                    reads_local <- true;
+                    (depth <- depth + 1:UInt64):void
+                };
+                _ -> (depth <- depth + 1:UInt64):void
+            };
+            out <- out + 1:UInt64
+        }
+    };
+    if (depth != 1:UInt64) return invalid_operand_tree();
+    steps[out] <- make SaveInput { index <- target };
+    report.steps_used <- out + 1:UInt64;
+    return 0:UInt8
+}
+
 func retain_projection(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, links:NameWork in L,
-    facts:const OperandFacts in F, rows:const ModuleInterfaces in I, spellings:const SourceBytes in I, ref var sends:ArgumentSends in F,
+    facts:const OperandFacts in F, rows:const ModuleInterfaces in I, spellings:const SourceBytes in I, ref var sends:ArgumentSends in F, ref var input_steps:InputSteps in F,
     report:OperandCheckResult in R, call:UInt64, inputs:const InputPositions in P, choice:const ProjectedMethod in P,
     imported:bool, used:UInt64, revision:UInt64) -> UInt8
     where {const owner B, const owner S, const owner N, owner L, owner F, const owner I, owner R, const owner P} {
@@ -10290,11 +10363,10 @@ func retain_projection(source:const SourceBytes in S, nodes:const ExprNodes in N
     if (!reserve_inputs(sends, first, choice.past - choice.first)) return operand_storage_exhausted();
     val next <- first;
     val argument <- no_node();
-    val origin <- no_node();
-    val operand <- no_node();
+    val begin <- report.steps_used;
     val problem <- 0:UInt8;
-    val reads_local <- false;
-    ref step = make UnavailableInput {};
+    ref reads_local = make bool { false };
+    ref preparing = make bool { false };
     for (i in choice.first .. choice.past) {
         argument <- inputs[i].argument;
         sends[next].parameter <- inputs[i].parameter;
@@ -10302,34 +10374,55 @@ func retain_projection(source:const SourceBytes in S, nodes:const ExprNodes in N
         sends[next].operand <- inputs[i].operand;
         if (inputs[i].operand == no_node()) {
             if (argument != no_node()) { (links[argument].sending <- make RequestedInput {}):void };
-            if (inputs[i].reception != local_place() || !fixed_integer_kind(inputs[i].kind))
-                return unsupported_parameter_default();
-            origin <- inputs[i].origin;
-            operand <- if (imported) { published_input(rows, inputs[i].parameter, step) }
-                else { input_expression(source, nodes, links, used, revision, origin, inputs[i].caller, 0:UInt64, step) };
-            if (operand == no_node()) return unsupported_parameter_default();
-            problem <- prepare_input(source, nodes, names, links, facts, rows, spellings, sends, report,
-                call, inputs, choice.first, choice.method, imported, used, revision, i, next, operand, step);
-            if (problem != 0:UInt8) return problem;
-            if (inputs[i].caller && (case sends[next].prepared of { CallerSlot -> true; _ -> false }))
-                { (reads_local <- true):void }
+            if (inputs[i].caller) {
+                problem <- check_input_expression(source, nodes, names, links, facts, rows, spellings, input_steps,
+                    report, call, inputs, choice, imported, used, revision, i, next, preparing, reads_local);
+                if (problem != 0:UInt8) return problem
+            }
         } else {
-            links[argument].sending <- make SentOperand {
+            (links[argument].sending <- make SentOperand {
                 parameter <- inputs[i].parameter; operand <- inputs[i].operand
-            };
-            (sends[next].prepared <- make ExplicitInput {}):void
+            }):void
         };
         next <- next + 1:UInt64
     };
-    links[call].sending <- make ProjectedSend { first <- first; past <- next; reads_local <- reads_local };
+    links[call].sending <- make ProjectedSend {
+        first <- first; past <- next; begin <- begin; reads_local <- reads_local; numeric <- preparing
+    };
     report.sends_used <- next;
+    return check_entry_inputs(source, nodes, names, links, facts, rows, spellings, input_steps, report,
+        call, inputs, choice, imported, used, revision, first)
+}
+
+# Only the entry can initialize an omitted definition parameter.
+# Earlier declaration slots are available independently of send order.
+func check_entry_inputs(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:NameWork in L, facts:const OperandFacts in F, rows:const ModuleInterfaces in I,
+    spellings:const SourceBytes in I, ref var steps:InputSteps in F, report:OperandCheckResult in R,
+    call:UInt64, inputs:const InputPositions in P, choice:const ProjectedMethod in P,
+    imported:bool, used:UInt64, revision:UInt64, first:UInt64)
+    -> UInt8 where {const owner S, const owner N, const owner B, owner L, owner F, const owner I,
+                    owner R, const owner P} {
+    val begin <- report.steps_used;
+    val problem <- 0:UInt8;
+    ref reads_local = make bool { false };
+    ref numeric = make bool { false };
+    for (i in choice.first .. choice.past) {
+        if (inputs[i].operand == no_node() && !inputs[i].caller) {
+            problem <- check_input_expression(source, nodes, names, links, facts, rows, spellings, steps, report,
+                call, inputs, choice, imported, used, revision, i, first + (i - choice.first), numeric, reads_local);
+            if (problem != 0:UInt8) return problem
+        }
+    };
+    if (reads_local) return invalid_operand_tree();
+    links[call].receiving <- make EnterInputs { first <- begin; past <- report.steps_used; numeric <- numeric };
     return 0:UInt8
 }
 
 func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, links:NameWork in L,
                        selected:const SelectedExports in E, facts:OperandFacts in F, members:ConcreteMembers in M,
                        owners:CallOwners in O, views:const SuppliedViews in H, cases:const ConstructorCaseFacts in C,
-                       interfaces:const ModuleInterfaces in I, spellings:const SourceBytes in I, published:UInt64, ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, report:OperandCheckResult in R,
+                       interfaces:const ModuleInterfaces in I, spellings:const SourceBytes in I, published:UInt64, ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, ref var input_steps:InputSteps in F, report:OperandCheckResult in R,
                        generic:GenericCallWork in Q, schemas:const AggregateFacts in A, at:UInt64, callee:UInt64, arguments:UInt64, used:UInt64,
                        revision:UInt64, source_only:bool, mixed_aggregate_loan:bool) -> UInt8
     where {const owner S, const owner N, const owner B, owner L, const owner E, owner F, owner M, owner O,
@@ -10541,7 +10634,7 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
         if (fixed_signature >= published:InterfaceRow || !interfaces[fixed_signature].independent_signature) return unsupported_parameter_default();
         val fixed_arg <- first_argument_site(nodes, arguments, used, revision);
         val fixed_selected <- no_node();
-        val fixed_issue <- select_projection(source, nodes, names, links, facts, interfaces, spellings, sends, report,
+        val fixed_issue <- select_projection(source, nodes, names, links, facts, interfaces, spellings, sends, input_steps, report,
             at, fixed_signature:UInt64, fixed_signature:UInt64 + 1:UInt64 + interfaces[fixed_signature].entry_count, fixed_arg, used, revision, fixed_selected);
         if (fixed_issue != 0:UInt8) return fixed_issue;
         if (!record_imported_call(nodes, links, interfaces, published, members.products, members.arrays,
@@ -10794,7 +10887,7 @@ func check_direct_call(source:const SourceBytes in S, nodes:const ExprNodes in N
             invocation_argument_order(nodes, links, used, at) != FormalArgumentOrder ||
             (multiple_methods && !has_fixed_value_signature(facts, definition))) return unsupported_parameter_default();
         val projected_family <- definition;
-        val projection_issue <- select_projection(source, nodes, names, links, facts, interfaces, spellings, sends, report,
+        val projection_issue <- select_projection(source, nodes, names, links, facts, interfaces, spellings, sends, input_steps, report,
             at, projected_family, no_node(), argument, used, revision, definition);
         if (projection_issue != 0:UInt8) return projection_issue;
         if (!callable_formals(nodes, revision, used, definition, formal)) return invalid_operand_tree()
@@ -16521,7 +16614,7 @@ func publish_callable_parameter(nodes:const ExprNodes in N, links:const NameWork
     write_callable_parameter(nodes, links, facts, first, formal, arity, module_id, used, revision, interfaces[index]);
     case links[formal].receiving of {
         OptionalInput { val site <-, val caller <-, } -> {
-            (interfaces[index].payload <- make ParameterInitializer { site <- site; caller <- caller; distance <- 0:UInt64 }):void
+            (interfaces[index].payload <- make ParameterInitializer { site <- site; caller <- caller; distance <- 0:UInt64; count <- 0:UInt64; source_unit <- 0:UInt64 }):void
         };
         _ -> {}
     };
@@ -17961,7 +18054,7 @@ proc check_case(source:const SourceBytes in S, nodes:const ExprNodes in N, names
                     views:const SuppliedViews in H, members:ConcreteMembers in M, schemas:const AggregateFacts in A,
                 cases:const ConstructorCaseFacts in C,
                 demand:const DeclarationDemands in D, generic:GenericCallWork in Q,
-                ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, report:OperandCheckResult in R, recovery:ReturnRecovery in R,
+                ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, ref var input_steps:InputSteps in F, report:OperandCheckResult in R, recovery:ReturnRecovery in R,
                 ref var alternatives:ConstructorAlternatives in R,
                 at:UInt64, used:UInt64, revision:UInt64, outer:UInt64) -> bool
     where {const owner S, const owner N, const owner B, owner L, const owner E, owner F, const owner I, const owner J,
@@ -18103,7 +18196,7 @@ proc check_case(source:const SourceBytes in S, nodes:const ExprNodes in N, names
             if (reached) { match_case_arm(facts, coverage, subject, expression, member, mode); } else {};
             context <- enter_case_context(facts, outer, expression);
             if (!check_operand_range(source, nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local_interfaces, local_count, owners, fields,
-                views, members, schemas, cases, demand, generic, call_targets, sends, report, recovery, alternatives,
+                views, members, schemas, cases, demand, generic, call_targets, sends, input_steps, report, recovery, alternatives,
                                      cursor, item, used, revision, context, no_node(), no_node())) return false;
             diagnostic <- finish_case_arm(nodes, names, links, facts, coverage, at, expression, member, borrowed, used, revision, arm, mode);
             if (diagnostic != 0:UInt8) return operand_problem(report, at, diagnostic);
@@ -18119,7 +18212,7 @@ proc check_case(source:const SourceBytes in S, nodes:const ExprNodes in N, names
             } else {};
             context <- enter_case_context(facts, outer, item);
             if (!check_operand_range(source, nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local_interfaces, local_count, owners, fields,
-                views, members, schemas, cases, demand, generic, call_targets, sends, report, recovery, alternatives,
+                views, members, schemas, cases, demand, generic, call_targets, sends, input_steps, report, recovery, alternatives,
                                      cursor, item, used, revision, context, no_node(), no_node())) return false;
             diagnostic <- merge_case_breaks(nodes, names, facts, last_exit, at, expression, reached, used, revision);
             if (reached) {
@@ -32266,7 +32359,7 @@ func imported_method_for_arity(rows:const ModuleInterfaces in I, first:UInt64, p
 func check_imported_value_call(source:const SourceBytes in S, spellings:const SourceBytes in I, nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, links:NameWork in L, facts:OperandFacts in F,
     cases:const ConstructorCaseFacts in C, views:const SuppliedViews in H,
-    rows:const ModuleInterfaces in I, published:UInt64, members:ConcreteMembers in M, ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F,
+    rows:const ModuleInterfaces in I, published:UInt64, members:ConcreteMembers in M, ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, ref var input_steps:InputSteps in F,
     report:OperandCheckResult in R, module:UInt64, at:UInt64, family:UInt64, first:UInt64, past:UInt64, pack_method:UInt64,
     method_count:UInt64, arguments:UInt64, used:UInt64, revision:UInt64, source_only:bool) -> UInt8
     where {const owner S, const owner N, const owner B, const owner E, owner L, owner F, const owner C, const owner H,
@@ -32295,7 +32388,7 @@ func check_imported_value_call(source:const SourceBytes in S, spellings:const So
     val problem <- 0:UInt8;
     if (projected) {
         if (pack_method != no_node() || links[at].expects_here != 0:UInt8) return unsupported_parameter_default();
-        (problem <- select_projection(source, nodes, names, links, facts, rows, spellings, sends, report,
+        (problem <- select_projection(source, nodes, names, links, facts, rows, spellings, sends, input_steps, report,
             at, first, past, argument, used, revision, method)):void
     } else { if (distinct_arities) {
         method <- imported_method_for_arity(rows, first, past, linked_argument_count(links, argument, at));
@@ -32336,7 +32429,7 @@ func check_imported_value_call(source:const SourceBytes in S, spellings:const So
 func check_composed_generic_call(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
     links:NameWork in L, selected:const SelectedExports in E, facts:OperandFacts in F, owners:CallOwners in O,
     views:const SuppliedViews in H, cases:const ConstructorCaseFacts in C, interfaces:const ModuleInterfaces in I, spellings:const SourceBytes in I,
-    published:UInt64, members:ConcreteMembers in M, schemas:const AggregateFacts in A, generic:GenericCallWork in W, ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, report:OperandCheckResult in R,
+    published:UInt64, members:ConcreteMembers in M, schemas:const AggregateFacts in A, generic:GenericCallWork in W, ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, ref var input_steps:InputSteps in F, report:OperandCheckResult in R,
     at:UInt64, used:UInt64, revision:UInt64, header:UInt64, local_definition:UInt64, tail:UInt64,
     supplier:UInt64, source_only:bool, mixed_aggregate_loan:bool) -> UInt8
     where {const owner S, const owner N, const owner B, owner L, const owner E, owner F, owner O,
@@ -32350,7 +32443,7 @@ func check_composed_generic_call(source:const SourceBytes in S, nodes:const Expr
         if (inspect_invocation(nodes, revision, used, at, call) != OrdinaryInvocation)
             return invalid_operand_tree();
         return check_direct_call(source, nodes, names, links, selected, facts, members, owners, views, cases,
-            interfaces, spellings, published, call_targets, sends, report, generic, schemas, at, call.callee, call.arguments, used, revision,
+            interfaces, spellings, published, call_targets, sends, input_steps, report, generic, schemas, at, call.callee, call.arguments, used, revision,
             source_only, mixed_aggregate_loan)
     };
     if (!(case interfaces[imported_method:InterfaceRow].object_view of {
@@ -32404,7 +32497,7 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                    fields:const CaughtFieldUses in X, views:const SuppliedViews in H, members:ConcreteMembers in M, schemas:const AggregateFacts in A,
                    cases:const ConstructorCaseFacts in C, interfaces:const ModuleInterfaces in I, published:UInt64, spellings:const SourceBytes in I, spelling_used:UInt64, local_interfaces:const ModuleInterfaces in J, local_count:UInt64,
                    generic:GenericCallWork in Q,
-                       ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, report:OperandCheckResult in R,
+                       ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, ref var input_steps:InputSteps in F, report:OperandCheckResult in R,
                        ref var alternatives:ConstructorAlternatives in R, source_only:bool, mixed_aggregate_loan:bool, symbolic_handler:UInt64,
                    at:UInt64, used:UInt64, revision:UInt64, sealed_scope:UInt64) -> UInt8
     where {const owner S, const owner N, const owner B, owner L, const owner E, owner F,
@@ -32599,7 +32692,7 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
             };
             ImportedOrdinaryValueCall { val family <-, val first <-, val past <-, val pack_method <-, val method_count <-, val written <- arguments, } -> {
                 return check_imported_value_call(source, spellings, nodes, names, selected, links, facts, cases, views, interfaces,
-                    published, members, call_targets, sends, report, generic.module, at, family, first, past, pack_method, method_count,
+                    published, members, call_targets, sends, input_steps, report, generic.module, at, family, first, past, pack_method, method_count,
                     written, used, revision, source_only)
             };
             ImportedTextWriterCall { val family <-, val past <-, } -> {
@@ -32815,7 +32908,7 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                 };
                 if (recipe_header < published && local_definition < used)
                     return check_composed_generic_call(source, nodes, names, links, selected, facts, owners, views, cases,
-                        interfaces, spellings, published, members, schemas, generic, call_targets, sends, report, at, used, revision,
+                        interfaces, spellings, published, members, schemas, generic, call_targets, sends, input_steps, report, at, used, revision,
                         recipe_header, local_definition, tail, supplier, source_only, mixed_aggregate_loan);
                 if (defer_forwarding_operand(nodes, names, links, selected, interfaces, views, at, recipe_header, published,
                     local_definition, tail, supplier, used, revision)) {
@@ -33272,7 +33365,7 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
     if (selected_indexed_call(links, at)) {
         ref indexed_call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
         if (!checked_direct_invocation(nodes, links, revision, used, at, indexed_call)) return invalid_operand_tree();
-        return check_direct_call(source, nodes, names, links, selected, facts, members, owners, views, cases, interfaces, spellings, published, call_targets, sends, report,
+        return check_direct_call(source, nodes, names, links, selected, facts, members, owners, views, cases, interfaces, spellings, published, call_targets, sends, input_steps, report,
             generic, schemas, at, indexed_call.callee, indexed_call.arguments, used, revision, source_only, mixed_aggregate_loan)
     };
     if (at < views.size) {
@@ -33418,7 +33511,7 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                     mark_receiving_dependency(nodes, names, links, facts, at, used);
                     return invocation_result_problem(
                         check_direct_call(source, nodes, names, links, selected, facts, members, owners, views, cases, interfaces, spellings,
-                            published, call_targets, sends, report, generic, schemas, at, callee.index, arguments.index, used, revision, source_only, mixed_aggregate_loan),
+                            published, call_targets, sends, input_steps, report, generic, schemas, at, callee.index, arguments.index, used, revision, source_only, mixed_aggregate_loan),
                         facts, at, invocation_argument_order(nodes, links, used, at))
                 };
                 (EmptyCall { val callee <- callee, }) -> {
@@ -33432,7 +33525,7 @@ func check_operand(source:const SourceBytes in S, nodes:const ExprNodes in N, na
                             at, callee.index, no_node(), used, revision, generic.module);
                     if (bound_arithmetic(source, nodes, names, links, selected, callee.index, used)) return wrong_argument_count();
                     mark_receiving_dependency(nodes, names, links, facts, at, used);
-                    return check_direct_call(source, nodes, names, links, selected, facts, members, owners, views, cases, interfaces, spellings, published, call_targets, sends, report,
+                    return check_direct_call(source, nodes, names, links, selected, facts, members, owners, views, cases, interfaces, spellings, published, call_targets, sends, input_steps, report,
                         generic, schemas, at, callee.index, no_node(), used, revision, source_only, false);
                 };
                 (HereInvocation { val call <- call, }) -> {
@@ -34413,7 +34506,7 @@ proc finish_inferred_return_patterns(source:const SourceBytes in S, nodes:const 
     interfaces:const ModuleInterfaces in I, published:UInt64, spellings:const SourceBytes in I, spelling_used:UInt64,
     local_interfaces:const ModuleInterfaces in J, local_count:UInt64, owners:CallOwners in O, fields:const CaughtFieldUses in X,
     views:const SuppliedViews in H, members:ConcreteMembers in M, schemas:const AggregateFacts in A, cases:const ConstructorCaseFacts in C,
-    demand:const DeclarationDemands in D, generic:GenericCallWork in Q, ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, report:OperandCheckResult in R,
+    demand:const DeclarationDemands in D, generic:GenericCallWork in Q, ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, ref var input_steps:InputSteps in F, report:OperandCheckResult in R,
     recovery:ReturnRecovery in R, ref var alternatives:ConstructorAlternatives in R, scope:UInt64, used:UInt64, revision:UInt64) -> bool
     where {const owner S, const owner N, const owner B, owner L, const owner E, owner F, const owner I, const owner J,
         owner O, const owner X, const owner H, owner M, const owner A, const owner C, const owner D, owner Q, owner R} {
@@ -34439,7 +34532,7 @@ proc finish_inferred_return_patterns(source:const SourceBytes in S, nodes:const 
                 tail.previous
             } else { branch.consequent };
             if (!check_operand_range(source, nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local_interfaces, local_count, owners, fields,
-                views, members, schemas, cases, demand, generic, call_targets, sends, report, recovery, alternatives, test + 1:UInt64,
+                views, members, schemas, cases, demand, generic, call_targets, sends, input_steps, report, recovery, alternatives, test + 1:UInt64,
                 last + 1:UInt64, used, revision, facts[test].case_context, scope, no_node())) return false;
             if (!finish_pending_block(nodes, links, facts, branch.consequent, used, revision))
                 return operand_problem(report, test, invalid_operand_tree());
@@ -34654,7 +34747,7 @@ proc check_operand_range(source:const SourceBytes in S, nodes:const ExprNodes in
                              views:const SuppliedViews in H, members:ConcreteMembers in M, schemas:const AggregateFacts in A,
                          cases:const ConstructorCaseFacts in C,
                 demand:const DeclarationDemands in D, generic:GenericCallWork in Q,
-                         ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, report:OperandCheckResult in R, recovery:ReturnRecovery in R,
+                         ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, ref var input_steps:InputSteps in F, report:OperandCheckResult in R, recovery:ReturnRecovery in R,
                 ref var alternatives:ConstructorAlternatives in R,
                          first:UInt64, past:UInt64, used:UInt64,
                              revision:UInt64, context:UInt64, sealed_scope:UInt64, entered_supplier:UInt64) -> bool
@@ -34712,11 +34805,11 @@ proc check_operand_range(source:const SourceBytes in S, nodes:const ExprNodes in
                 if (at < demand.size) { set_text_call(facts, at, demand[at].text_call) };
                 if (at == enclosing_case) {
                     if (!check_case(source, nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local_interfaces, local_count, owners, fields, views,
-                        members, schemas, cases, demand, generic, call_targets, sends, report, recovery, alternatives, at, used, revision, context)) return false
+                        members, schemas, cases, demand, generic, call_targets, sends, input_steps, report, recovery, alternatives, at, used, revision, context)) return false
                 } else {
                     diagnostic <- check_operand(source, nodes, names, links, selected, facts, owners,
                         fields, views, members, schemas, cases, interfaces, published, spellings, spelling_used, local_interfaces, local_count,
-                        generic, call_targets, sends, report, alternatives, demand.size != 0:UInt64,
+                        generic, call_targets, sends, input_steps, report, alternatives, demand.size != 0:UInt64,
                         at < demand.size && demand[at].mixed_aggregate_loan,
                         if (at < demand.size) { demand[at].callee } else { no_node() }, at, used, revision, sealed_scope);
                     if (diagnostic == 0:UInt8 && !facts[at].pending_forwarding && (facts[at].call_definition < used ||
@@ -34744,7 +34837,7 @@ proc check_operand_range(source:const SourceBytes in S, nodes:const ExprNodes in
                                     return operand_problem(report, supplier, invalid_operand_tree());
                                 if (!check_operand_range(source, nodes, names, links, selected, facts, interfaces,
                                     published, spellings, spelling_used, local_interfaces, local_count, owners, fields,
-                                    views, members, schemas, cases, demand, generic, call_targets, sends, report, recovery,
+                                    views, members, schemas, cases, demand, generic, call_targets, sends, input_steps, report, recovery,
                                     alternatives, supplier_start, supplier + 1:UInt64, used, revision, context, sealed_scope, supplier))
                                     return false;
                                 if (recovery.budget_stopped) return true;
@@ -34803,7 +34896,7 @@ proc check_operand_range(source:const SourceBytes in S, nodes:const ExprNodes in
                         };
                         if (names[at].runtime_state == ObservesReturnValue && is_scope_block(nodes, at)) {
                             if (!finish_inferred_return_patterns(source, nodes, names, links, selected, facts, interfaces,
-                                published, spellings, spelling_used, local_interfaces, local_count, owners, fields, views, members, schemas, cases, demand, generic, call_targets, sends, report,
+                                published, spellings, spelling_used, local_interfaces, local_count, owners, fields, views, members, schemas, cases, demand, generic, call_targets, sends, input_steps, report,
                                 recovery, alternatives, at, used, revision)) return false
                         };
                     }
@@ -35656,7 +35749,7 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
                                   ref var staged_arguments:TypeKeys in P,
                                   counts:GenericObjectCounts in P, method_base:UInt64,
                                   ref var omitted_void:OmittedVoidNeeds in U,
-                                  ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, report:OperandCheckResult in R, recovery:ReturnRecovery in R,
+                                  ref var call_targets:CallTargets in F, ref var sends:ArgumentSends in F, ref var input_steps:InputSteps in F, report:OperandCheckResult in R, recovery:ReturnRecovery in R,
                                   ref var alternatives:ConstructorAlternatives in R) -> bool
     where {const owner S, const owner N, const owner T, const owner B, owner L, const owner E,
         owner F, const owner I, owner J,
@@ -35668,6 +35761,7 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     report.node <- no_node();
     report.call_targets_used <- 0:UInt64;
     report.sends_used <- 0:UInt64;
+    report.steps_used <- 0:UInt64;
     report.diagnostic <- invalid_operand_tree();
     ref tail = make UInt64 { no_node() };
     if (tree.diagnostic != 0:UInt8 || tree.used == 0:UInt64 || tree.used > syntax_len(nodes) ||
@@ -36028,7 +36122,7 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
         field_capacity <- 0:UInt64; lexical_fields <- imported_field_requirements; regional_roles <- false
     };
     val ready <- check_operand_range(source, nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local, local_count, owners, fields, views,
-        members, schemas, cases, demand, generic, call_targets, sends, report, recovery, alternatives,
+        members, schemas, cases, demand, generic, call_targets, sends, input_steps, report, recovery, alternatives,
         0:UInt64, tree.used, tree.used, tree.revision, no_node(), no_node(), no_node());
     if (recovery.rejected != 0:UInt64) {
         if (!ready) {

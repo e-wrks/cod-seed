@@ -1,5 +1,7 @@
+using "./../semantics/NameResolution.cod" ParameterReception { EnterInputs };
+using "./../semantics/ArgumentReceiving.cod" { InputSteps, CheckedInput { NoInputStep, ConstantInput, SymbolInput, CallerSlot, ReceivedSlot, ComputeInput, SaveInput } };
 using "./../semantics/NameResolution.cod" { requested_input, SendOrder { SentOperand, ProjectedSend } };
-using "./../semantics/ArgumentSending.cod" { ArgumentSends, SentInput, PreparedInput { ExplicitInput, ConstantInput, SymbolInput, CallerSlot, ReceivedSlot } };
+using "./../semantics/ArgumentSending.cod" { ArgumentSends, SentInput };
 using "./../syntax/ParserStorage.cod" ReturningMode { BareReturnMode };
 using "./../graph/ModuleExportStorage.cod" { SymbolNeedKind { ScalarNeed, HereNeed } };
 using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, SymbolRequirementId };
@@ -435,6 +437,8 @@ data LoweringState {
     const ref inherited_claims:const GenericBodyOperations,
     const ref call_targets:const CallTargets,
     const ref sends:const ArgumentSends,
+    const ref input_steps:const InputSteps,
+    const ref input_stack:PreparedInputSlots,
     const ref input_slots:PreparedInputSlots,
     inherited_claims_base:UInt64,
     module:UInt64,
@@ -470,6 +474,7 @@ data LoweringState {
     tail_slot:UInt64,
     tail_dispatch_slot:UInt64,
     tail_dispatch:UInt64,
+    tail_failure:UInt64,
     fitted_result_destination:UInt64,
     view_result_destination:UInt64,
     pending_region_return:UInt64,
@@ -2081,48 +2086,65 @@ func ordinary_call_entry(links:const NameWork in L, facts:const OperandFacts in 
     return if (imported == no_node()) { function_base + facts[call].call_definition } else { imported }
 }
 
-# Destination words are private to the invocation. Their contents
-# survive cleanup when preparing a transfer or registering a defer.
-func initialize_input(code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R,
-    index:UInt64, preparing:bool) -> void where {owner C, owner P, const owner R} {
-    val target <- state.input_slots[index];
-    case state.sends[index].prepared of {
-        ConstantInput { val caller <-, val word <-, } | caller == preparing ->
-            emit(code, plan, word_constant(), target, word);
-        CallerSlot { val declaration <-, } | preparing ->
-            emit(code, plan, copy_word(), target, slot(declaration));
-        ReceivedSlot { val prior <- index, } | !preparing ->
-            emit(code, plan, copy_word(), target, if (state.sends[prior].operand == no_node()) {
-                (state.input_slots[prior])
-            } else { slot(state.sends[prior].argument) });
-        SymbolInput { val caller <-, val module <-, val identity <-, } | caller == preparing -> {
-            emit(code, plan, load_target(), target, symbol_cell(code, plan,
-                if (module == 0:UInt64) { (state.module) } else { module }, identity))
-        };
-        _ -> {}
-    }
+# The stack holds native slot numbers during lowering only. Every leaf
+# captures a fresh word. A saved parameter survives the sender's cleanup.
+func lower_input_steps(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    first:UInt64, past:UInt64, failure:UInt64, release:UInt64) -> void where {owner C, owner P, owner R} {
+    val depth <- 0:UInt64;
+    val target <- no_node();
+    for (at in first .. past) {
+        case state.input_steps[at] of {
+            SaveInput { val index <-, } -> {
+                if (depth != 1:UInt64) { plan.diagnostic <- invalid_native_module(); return };
+                state.input_slots[index] <- state.input_stack[0:UInt64];
+                (depth <- 0:UInt64):void
+            };
+            ComputeInput { val operation <-, val byte <-, val source_unit <-, } -> {
+                if (depth < 2:UInt64) { plan.diagnostic <- invalid_native_module(); return };
+                depth <- depth - 1:UInt64;
+                target <- state.input_stack[depth - 1:UInt64];
+                command(code, plan, native_arithmetic(operation, scalar_u64()), target,
+                    target, state.input_stack[depth], arithmetic_fault());
+                route_input_fault(code, plan, state, byte, source_unit, failure, release)
+            };
+            _ -> {
+                target <- new_slot(plan);
+                case state.input_steps[at] of {
+                    ConstantInput { val word <-, } -> emit(code, plan, word_constant(), target, word);
+                    CallerSlot { val declaration <-, } -> emit(code, plan, copy_word(), target, slot(declaration));
+                    ReceivedSlot { val prior <- index, } ->
+                        emit(code, plan, copy_word(), target, if (state.sends[prior].operand == no_node()) {
+                            (state.input_slots[prior])
+                        } else { slot(state.sends[prior].argument) });
+                    SymbolInput { val module <-, val identity <-, } ->
+                        emit(code, plan, load_target(), target, symbol_cell(code, plan,
+                            if (module == 0:UInt64) { (state.module) } else { module }, identity));
+                    _ -> { plan.diagnostic <- invalid_native_module(); return }
+                };
+                state.input_stack[depth] <- target;
+                (depth <- depth + 1:UInt64):void
+            }
+        }
+    };
+    if (depth != 0:UInt64) { (plan.diagnostic <- invalid_native_module()):void }
 }
 
 func prepare_defaults(links:const NameWork in L, code:NativeCommands in C, plan:NativePlan in P,
     state:LoweringState in R, call:UInt64) -> void where {const owner L, owner C, owner P, owner R} {
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     case links[call].sending of {
-        ProjectedSend { val first <-, val past <-, } -> {
-            for (i in first .. past) {
-                if (state.sends[i].operand == no_node()) {
-                    state.input_slots[i] <- new_slot(plan);
-                    initialize_input(code, plan, state, i, true)
-                }
-            }
+        ProjectedSend { val begin <-, } -> case links[call].receiving of {
+            EnterInputs { val first <-, } -> lower_input_steps(code, plan, state, begin, first, state.exception_target, no_node());
+            _ -> (plan.diagnostic <- invalid_native_module()):void
         };
         _ -> {}
     }
 }
 
 func invoke(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
-    code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R, call:UInt64, callee:UInt64, first:UInt64,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, call:UInt64, callee:UInt64, first:UInt64,
     symbolic:bool, allocator:UInt64, result_words:UInt64, receiver:UInt64) -> UInt64
-    where {const owner N, const owner L, const owner F, owner C, owner P, const owner R} {
+    where {const owner N, const owner L, const owner F, owner C, owner P, owner R} {
     if (symbolic) {
         emit(code, plan, print_word(), slot(first), 0:UInt64);
         return no_node()
@@ -2139,9 +2161,11 @@ func invoke(nodes:const ExprNodes in N, links:const NameWork in L, facts:const O
     };
     val consumed <- region_consumption_link(facts, call);
     if (consumed != no_node()) { emit(code, plan, write_flow_flag(), slot(consumed), 0:UInt64) };
-    case links[call].sending of {
-        ProjectedSend { val start <- first, val past <-, } -> {
-            for (input in start .. past) { initialize_input(code, plan, state, input, false) }
+    case links[call].receiving of {
+        EnterInputs { val start <- first, val past <-, } | start < past -> {
+            lower_input_steps(code, plan, state, start, past,
+                if (links[call].tail_invocation) { (state.tail_failure) } else { (state.exception_target) },
+                region_controller(state, consumed))
         };
         _ -> {}
     };
@@ -3691,13 +3715,19 @@ func lower_arithmetic(code:NativeCommands in C, plan:NativePlan in P, state:Lowe
 
 func route_arithmetic_fault(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
     operator_at:UInt64) -> void where {owner C, owner P, owner R} {
+    route_input_fault(code, plan, state, operator_at, 0:UInt64, state.exception_target, no_node())
+}
+
+func route_input_fault(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    operator_at:UInt64, source_unit:UInt64, failure:UInt64, release:UInt64) -> void where {owner C, owner P, owner R} {
     val ready <- new_block(plan);
     val failed <- new_block(plan);
     command(code, plan, branch_equal(), arithmetic_fault(), 0:UInt64, ready, failed);
     position(code, plan, state, failed);
     command(code, plan, copy_completion(), pending_category(), arithmetic_fault(), 1:UInt64, 0:UInt64);
-    emit(code, plan, source_site(), pending_site(), operator_at);
-    finish_block(code, plan, state, state.exception_target);
+    command(code, plan, source_site(), pending_site(), operator_at, source_unit, 0:UInt64);
+    if (release != no_node()) { emit(code, plan, region_release(), release, 0:UInt64) };
+    finish_block(code, plan, state, failure);
     position(code, plan, state, ready);
     return
 }
@@ -13980,6 +14010,7 @@ func reset_activation(state:LoweringState in R, scope:UInt64, cleanup:UInt64,
     state.tail_slot <- no_node();
     state.tail_dispatch_slot <- no_node();
     state.tail_dispatch <- no_node();
+    state.tail_failure <- no_node();
     state.fitted_result_destination <- no_node();
     state.view_result_destination <- no_node();
     state.pending_region_return <- no_node();
@@ -14786,6 +14817,7 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
     if (links[scope].has_tail_transfer) {
         ordinary <- new_block(plan);
         state.tail_dispatch <- ordinary;
+        state.tail_failure <- ordinary;
         state.tail_slot <- new_slot(plan);
         state.tail_dispatch_slot <- state.tail_slot;
         emit(code, plan, word_constant(), state.tail_slot, 0:UInt64)
@@ -15384,7 +15416,7 @@ func reserve_rune_elements(names:const NameBindings in B, facts:const OperandFac
 
 export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResult in T, names:const NameBindings in B,
                                 selected:const SelectedExports in SE,
-                                links:const NameWork in L, interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, call_targets:const CallTargets in F, sends:const ArgumentSends in F, sites:const CompletionSites in S,
+                                links:const NameWork in L, interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, call_targets:const CallTargets in F, sends:const ArgumentSends in F, input_steps:const InputSteps in F, sites:const CompletionSites in S,
                                 views:const SuppliedViews in V, contexts:QualifiedContexts in V, context_count:UInt64,
                                 needs:const SymbolRequirementRows in V, need_count:UInt64, cases:const ConstructorCaseFacts in V,
                                 layouts:const AggregateFacts in V, members:const ConcreteMembers in V, c_layouts:const ABIStorageRows in Q,
@@ -15747,9 +15779,12 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
     ref default_specs = make EntryProcedureDefaults(procedure_defaults_used,
         make EntryProcedureDefault { module <- 0:UInt64; identity <- no_node(); method <- no_node() });
     for (at in 0:UInt64 .. procedure_defaults_used) { (default_specs[at] <- procedure_defaults[at]):void };
+    ref instructions = make InputSteps(input_steps.size, make NoInputStep {});
+    for (i in 0:UInt64 .. input_steps.size) { (instructions[i] <- input_steps[i]):void };
+    ref input_stack = make PreparedInputSlots(input_steps.size, no_node());
     ref input_slots = make PreparedInputSlots(sends.size, no_node());
     ref inputs = make ArgumentSends(sends.size, make SentInput {
-        parameter <- no_node(); argument <- no_node(); operand <- no_node(); prepared <- make ExplicitInput {}
+        parameter <- no_node(); argument <- no_node(); operand <- no_node()
     });
     for (i in 0:UInt64 .. sends.size) { (inputs[i] <- sends[i]):void };
     ref targets = make CallTargets(call_targets.size, make CallTarget {
@@ -15757,7 +15792,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
     });
     for (at in 0:UInt64 .. call_targets.size) { (targets[at] <- call_targets[at]):void };
     const ref state = make LoweringState {
-        call_targets = targets; sends = inputs; input_slots = input_slots;
+        call_targets = targets; sends = inputs; input_slots = input_slots; input_steps = instructions; input_stack = input_stack;
         lexical_spans = lexical_spans;
         adapters = adapters;
         here = here;
@@ -15787,7 +15822,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         active_function <- no_node(); active_scope <- no_node(); defer_head <- no_node(); exception_target <- no_node();
         actor_target <- no_node(); in_actor_cleanup <- false;
         return_target <- no_node(); return_slot <- no_node(); return_ready <- no_node();
-        tail_slot <- no_node(); tail_dispatch_slot <- no_node(); tail_dispatch <- no_node();
+        tail_slot <- no_node(); tail_dispatch_slot <- no_node(); tail_dispatch <- no_node(); tail_failure <- no_node();
         fitted_result_destination <- no_node(); view_result_destination <- no_node(); pending_region_return <- no_node();
         observes_return <- false; observes_value <- false;
         observed_normal <- no_node(); observed_ready <- no_node(); observed_value <- no_node();

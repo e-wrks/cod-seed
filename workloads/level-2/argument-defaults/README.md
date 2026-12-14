@@ -37,3 +37,8 @@ governs these checks. Use `--check-declarations` and `--run` on each driver.
 * `Trace.cod` prints 2112. The two written calls append 1 then 2 to
   the log. Their labels send 2 to the left and 1 to the right. The
   caller default sees 12 and the definition default copies that slot.
+* `Bill.cod` prints 41, 41, 40, 17. The same arithmetic defaults use a
+  live local and an earlier parameter locally and across two renames.
+  Supplying the charge skips a division by zero. `Fail.cod` checks,
+  then fails during initialization with status 70 at the division in
+  `Royalty.cod`. Its byte offset exceeds the length of the caller.

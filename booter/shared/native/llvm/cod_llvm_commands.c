@@ -1884,10 +1884,18 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
       if (a >= slots) return false;
       cod_llvm_write_word(state, a, cod_llvm_word(state, b));
       return true;
-    case COD_LLVM_SOURCE_SITE:
-      if (a >= slots || b > unit->source_size) return false;
-      cod_llvm_write_word(state, a, cod_llvm_word(state, state->site_base + b));
+    case COD_LLVM_SOURCE_SITE: {
+      /* An imported initializer carries the one-based ordinary unit of
+         its definition. Published dependencies precede their callers. */
+      if (a >= slots || c > state->unit_index) return false;
+      uint64_t base = state->site_base;
+      size_t producer = c ? (size_t)c - 1 : state->unit_index;
+      if (b > state->units[producer].source_size) return false;
+      for (size_t i = state->unit_index; i > producer; --i)
+        base -= state->units[i - 1].source_size + UINT64_C(1);
+      cod_llvm_write_word(state, a, cod_llvm_word(state, base + b));
       return true;
+    }
     case COD_LLVM_HOST_ARGUMENTS: {
       if (!state->host_argv) return false;
       LLVMValueRef owner = LLVMBuildLoad2(builder, state->pointer, state->host_arguments, "");

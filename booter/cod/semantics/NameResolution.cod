@@ -1,3 +1,5 @@
+using "./../syntax/ParserStorage.cod" { ArithmeticOperation, BinarySyntax { ArithmeticBinary },
+    definition_default_operand, caller_default_return };
 using "./../graph/ModuleExports.cod" u64_symbol_shape;
 using "./../syntax/ParserStorage.cod" procedure_activation_name;
 using "./../syntax/ParserStorage.cod" { owner_constraint_syntax, OwnerConstraintSyntax { ReadonlyOwnerConstraint, WritableOwnerConstraint } };
@@ -253,7 +255,7 @@ export data SendOrder =
     PositionalSend {} |
     LabelledSend {} |
     PendingImportedSend {} |
-    ProjectedSend { first:UInt64, past:UInt64, reads_local:bool, } |
+    ProjectedSend { first:UInt64, past:UInt64, begin:UInt64, reads_local:bool, numeric:bool, } |
     SentOperand { parameter:UInt64, operand:UInt64, } |
     RequestedInput {} |
     DefaultLiteral { magnitude:UInt64, } |
@@ -293,8 +295,27 @@ export enum IntegerContext:UInt8 {
 # Its type, access and owner are completed on this same declaration.
 export data ParameterReception =
     RequiredInput {} |
+    # Syntax marks belong to the definition. Entry work belongs to
+    # the checked invocation and can only read the selected signature.
+    InitializerOperand {} |
+    InitializerBinary { operation:ArithmeticOperation, byte:UInt64, } |
+    EnterInputs { first:UInt64, past:UInt64, numeric:bool, } |
     DefinitionSymbol { module:UInt64, identity:UInt64, } |
     OptionalInput { site:UInt64, caller:bool, };
+
+export func input_instruction(links:const NameWork in W, at:UInt64) -> bool where {const owner W} {
+    return case links[at].receiving of {
+        InitializerOperand -> true;
+        InitializerBinary -> true;
+        DefinitionSymbol -> true;
+        _ -> false
+    }
+}
+
+export func input_numeric_exit(links:const NameWork in W, at:UInt64) -> bool where {const owner W} {
+    return (case links[at].sending of { ProjectedSend { val numeric <-, } -> numeric; _ -> false }) ||
+        (case links[at].receiving of { EnterInputs { val numeric <-, } -> numeric; _ -> false })
+}
 
 export func optional_input(work:const NameWork in W, formal:UInt64) -> bool where {const owner W} {
     return case work[formal].receiving of {
@@ -10924,7 +10945,7 @@ func shared_default_family(nodes:const ExprNodes in N, bindings:const NameBindin
 
 # A dormant symbolic use retains its defining identity through aliases.
 # A missing or unsupported reference stays unresolved until demand.
-func remember_input_symbols(source:const SourceBytes in S, nodes:const ExprNodes in N,
+func mark_input_expression(source:const SourceBytes in S, nodes:const ExprNodes in N,
     bindings:const NameBindings in B, work:NameWork in W, state:const NameState in R,
     selections:const CheckedSelections in F, selected_used:UInt64, candidate:SelectedExport in E, origin:UInt64)
     -> void where {const owner S, const owner N, const owner B, owner W, const owner R, const owner F, owner E} {
@@ -10936,27 +10957,53 @@ func remember_input_symbols(source:const SourceBytes in S, nodes:const ExprNodes
         name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
         index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
     };
-    for (node in first .. origin) {
-        if (name_syntax(nodes, origin, node) == SymbolicName) {
-            found <- lookup(source, nodes, work, node, 0:UInt64, state.used);
-            if (found == no_node() || bindings[found].kind == symbolic_selection()) {
-                selection <- if (found == no_node()) { node } else { (bindings[found].declaration) };
-                if (selection < state.syntax_used && work[selection].module_kind == symbol_export() &&
-                    project_checked_resource(selections, selected_used, work[selection].module_selection,
-                        state.syntax_revision, state.syntax_used, true, candidate) &&
-                    candidate.kind == symbol_export() && candidate.shape == u64_symbol_shape() &&
-                    candidate.checked == 0:UInt8) {
-                    (work[node].receiving <- make DefinitionSymbol {
-                        module <- candidate.origin_module; identity <- candidate.identity
-                    }):void
-                }
-            } else { if (bindings[found].kind == value_symbol_binding() &&
-                inspect_declaration(nodes, state.syntax_revision, state.syntax_used, bindings[found].declaration,
-                    declaration) == ValueSymbolDeclaration && declaration.value_type < state.syntax_used &&
-                builtin_type_name(source, nodes, declaration.value_type) == builtin_u64()) {
-                (work[node].receiving <- make DefinitionSymbol {
-                    module <- 0:UInt64; identity <- bindings[found].declaration
+    # The syntax rows are already in evaluation order. Mark reachable
+    # operands backwards from the result so annotations, groups and
+    # block scaffolding never become executable steps.
+    val root <- if (caller_initializer(nodes, origin)) { caller_default_return(nodes, state.syntax_revision, origin) }
+        else { definition_default_operand(nodes, state.syntax_revision, origin) };
+    root <- ungrouped(nodes, state.syntax_revision, origin, root);
+    if (root < first || root >= origin) return;
+    work[root].receiving <- make InitializerOperand {};
+    ref binary = make BinarySites {
+        left_operand <- no_node(); right_operand <- no_node(); operator_at <- 0:UInt64; arithmetic <- Addition; relation <- Equal
+    };
+    val left <- no_node();
+    val right <- no_node();
+    val node <- origin;
+    for (unused in first .. origin) {
+        node <- node - 1:UInt64;
+        if (case work[node].receiving of { InitializerOperand -> true; _ -> false }) {
+            if (inspect_binary(nodes, state.syntax_revision, origin, node, binary) == ArithmeticBinary) {
+                left <- ungrouped(nodes, state.syntax_revision, node, binary.left_operand);
+                right <- ungrouped(nodes, state.syntax_revision, node, binary.right_operand);
+                if (left < first || left >= right || right >= node) return;
+                work[left].receiving <- make InitializerOperand {};
+                work[right].receiving <- make InitializerOperand {};
+                (work[node].receiving <- make InitializerBinary {
+                    operation <- binary.arithmetic; byte <- binary.operator_at
                 }):void
+            } else { if (name_syntax(nodes, origin, node) == SymbolicName) {
+                    found <- lookup(source, nodes, work, node, 0:UInt64, state.used);
+                    if (found == no_node() || bindings[found].kind == symbolic_selection()) {
+                        selection <- if (found == no_node()) { node } else { (bindings[found].declaration) };
+                        if (selection < state.syntax_used && work[selection].module_kind == symbol_export() &&
+                            project_checked_resource(selections, selected_used, work[selection].module_selection,
+                                state.syntax_revision, state.syntax_used, true, candidate) &&
+                            candidate.kind == symbol_export() && candidate.shape == u64_symbol_shape() &&
+                            candidate.checked == 0:UInt8) {
+                            (work[node].receiving <- make DefinitionSymbol {
+                                module <- candidate.origin_module; identity <- candidate.identity
+                            }):void
+                        }
+                    } else { if (bindings[found].kind == value_symbol_binding() &&
+                        inspect_declaration(nodes, state.syntax_revision, state.syntax_used, bindings[found].declaration,
+                            declaration) == ValueSymbolDeclaration && declaration.value_type < state.syntax_used &&
+                        builtin_type_name(source, nodes, declaration.value_type) == builtin_u64()) {
+                        (work[node].receiving <- make DefinitionSymbol {
+                            module <- 0:UInt64; identity <- bindings[found].declaration
+                        }):void
+                    } }
             } }
         }
     }
@@ -10986,7 +11033,7 @@ func declare_optional_inputs(source:const SourceBytes in S, nodes:const ExprNode
         if (origin != no_node()) {
             if (sites.mode != ValueFormal && sites.mode != ExplicitValueFormal && sites.mode != PointerFormal)
                 return false;
-            remember_input_symbols(source, nodes, bindings, work, state, selections, selected_used, candidate, origin);
+            mark_input_expression(source, nodes, bindings, work, state, selections, selected_used, candidate, origin);
             work[state.scope_node].family_defaults <- true;
             (work[formal].receiving <- make OptionalInput { site <- origin; caller <- caller_initializer(nodes, origin) }):void
         };
