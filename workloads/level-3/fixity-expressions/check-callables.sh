@@ -42,6 +42,28 @@ check "$here/CheckByteRunSpan.cod" $'1\n1'
 cp "$here/PredicatePair.cod" "$work/"
 cd "$work"
 
+# One declaration, two local spellings. A completed first use must not
+# supply a successful argument check for the next occurrence.
+cat >Facade.cod <<'COD'
+using "./PredicatePair.cod" { pair as both, lowercase as letter }
+export both
+export letter
+COD
+cat >Reused.cod <<'COD'
+using "./Facade.cod" { both, letter }
+using "./PredicatePair.cod" { pair, identifier_byte }
+using symbol "std:io" @print
+func check() -> UInt64 {
+    if (!both(letter, identifier_byte, 97:UInt8, 57:UInt8)) return 7:UInt64;
+    if (pair(identifier_byte, letter, 97:UInt8, 57:UInt8)) return 8:UInt64;
+    return 41:UInt64
+}
+behave @print(check());
+COD
+check Reused.cod 41
+sed -i '6s/57:UInt8/true/' Reused.cod
+check Reused.cod 'reject:Reused.cod:6:49: error:'
+
 for arity in 1 2; do
     parameters=a:UInt8
     inputs=2:UInt8
