@@ -1,11 +1,49 @@
 using "pcl" {
-    ByteSpan, Expectation, ParseOutcome, ParseRun, SourceBytes, SourceLine, SourceLines,
-    decimal_then, expect_chunk, fresh_run, line_bytes_after,
+    ByteSpan, Diagnostic, Expectation, ParseOutcome, ParseRun, ParseSession, SourceBytes, SourceLine, SourceLines,
+    attempt, decimal_then, end_of_input, expect_chunk, fresh_run, line_bytes_after,
+    match_chunk, ordered_choice, read_bounded_decimal, succeed,
 };
 using "std:exceptions" AssertionFailedError;
 using symbol "std:io" @print;
 
 region Input { ref bytes:SourceBytes, ref lines:SourceLines }
+
+enum PolicyEntry:UInt8 { Previous, MatchEmpty, BeginFresh }
+
+proc smaller(ref run:ParseSession in P, issue:Diagnostic in P, source:const SourceBytes in S)
+    -> void where {owner P, const owner S} {
+    val n <- 0:UInt64;
+    read_bounded_decimal(run, source, issue, n, 3:UInt64, "count", "small"):void
+}
+
+proc larger(ref run:ParseSession in P, issue:Diagnostic in P, source:const SourceBytes in S, start:PolicyEntry)
+    -> void where {owner P, const owner S} {
+    case start of {
+        Previous -> {};
+        MatchEmpty -> { match_chunk(run, source, ""):void };
+        BeginFresh -> { succeed(run) }
+    };
+    decimal_then(run, source, issue, 4:UInt64, "count", "large", false -> hint) (n) => {
+        assert n == 4:UInt64;
+        end_of_input(run, issue, source)
+    }:void
+}
+
+proc retry(start:PolicyEntry) -> void {
+    own region parsing:ParseRun <- fresh_run(64:UInt64);
+    const ref run = parsing.session;
+    const ref issue = parsing.issue;
+    const ref source = make SourceBytes(1:UInt64, 52:UInt8);
+    ordered_choice(
+        () => {{ attempt(() => {{ smaller(run, issue, source) }}, run) }},
+        () => {{ larger(run, issue, source, start) }},
+        run, issue);
+    if (start == (Previous:PolicyEntry)) {
+        assert run.outcome == (EmptyFailure:ParseOutcome) && run.state.offset == 0:UInt64
+    } else {
+        assert run.outcome == (ConsumedSuccess:ParseOutcome) && run.state.offset == 1:UInt64
+    }
+}
 
 proc check() -> UInt64 {
     own region parsing:ParseRun <- fresh_run(64:UInt64);
@@ -29,7 +67,7 @@ proc check() -> UInt64 {
         old.first != 11:UInt64 || old.past != 17:UInt64) return 4:UInt64;
 
     # A callback can fail at EOF. With no decimal hint only its label survives.
-    run.outcome <- EmptySuccess:ParseOutcome;
+    succeed(run);
     if (decimal_then(run, source, issue, 4:UInt64, "count", "overflow", false -> hint) (n) => {
         calls <- calls + 1:UInt64;
         assert n == 4:UInt64;
@@ -40,7 +78,7 @@ proc check() -> UInt64 {
 
     # A departing action must skip the pending store and run the enclosing cleanup.
     run.restore_choice_entry(0:UInt64);
-    run.outcome <- EmptySuccess:ParseOutcome;
+    succeed(run);
     val cleanups <- 0:UInt64;
     val pending <- false;
     try {{
@@ -54,4 +92,7 @@ proc check() -> UInt64 {
     };
     return 7:UInt64
 }
+retry(Previous:PolicyEntry);
+retry(MatchEmpty:PolicyEntry);
+retry(BeginFresh:PolicyEntry);
 behave @print(check());

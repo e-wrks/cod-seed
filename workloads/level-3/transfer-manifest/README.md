@@ -133,7 +133,11 @@ The fixture checks the renderer's text separately from the structured Megaparsec
 ```
 
 [CheckDependent.cod](CheckDependent.cod) expects 41. A failed prefix skips
-the number and the byte read, even without an index row. A failed action
+the number and the byte read, even without an index row. To start an
+independent branch with a continuation, first call `succeed(run)`. On
+input `4` the attempted smaller policy rewinds. The larger policy reaches
+EOF at 1 with either `succeed(run)` or the older `match_chunk(run, source, "")`.
+With neither, the continuation sees the failed prefix and stops at 0. A failed action
 under a successful number commits the parse. A thrown assertion skips the
 pending assignment and drains the enclosing full scope once. The
 [paired productions](authoring/README.md) include the separate note syntax
