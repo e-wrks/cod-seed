@@ -59,7 +59,10 @@ typedef enum cod_llvm_command_kind {
   COD_LLVM_EXCEPTION_STORAGE, COD_LLVM_LEXICAL_SPAN_WIDTH, COD_LLVM_ACTION_TAG,
   COD_LLVM_INVOKE_ACTION, COD_LLVM_DBMR_ACTION_PROFILE, COD_LLVM_DBMR_ACTION_CHOICE,
   COD_LLVM_DBMR_ACTION_CONTRACT, COD_LLVM_BUILDER_APPEND_UTF8_SPAN,
-  COD_LLVM_REGION_BUILDER_FINISH, COD_LLVM_READ_TEXT_SCALAR, COD_LLVM_DECODE_UTF8_SPAN
+  COD_LLVM_REGION_BUILDER_FINISH, COD_LLVM_READ_TEXT_SCALAR, COD_LLVM_DECODE_UTF8_SPAN,
+  /* Terminal invocation. a is the direct entry or here descriptor slot.
+     b, c and d must be zero. Pass on the current caller's result address. */
+  COD_LLVM_TRANSFER, COD_LLVM_TRANSFER_HERE
 } cod_llvm_command_kind;
 
 /* DBMR_SCHEMA defines both immutable width descriptors under module-wide ID a.
@@ -289,7 +292,7 @@ typedef struct cod_llvm_literal_spelling {
 
 /* A checked command unit borrows its records and one indexed source revision
    for construction. Block labels and slots are unit-local. Callable IDs
-   are artifact-wide. Only direct INVOKE may reference another unit's definition.
+   are artifact-wide. Direct INVOKE and TRANSFER may reference another unit's definition.
    Multi-unit artifacts supply each source's display name for runtime sites. */
 typedef struct cod_llvm_command_unit {
   const void *records;

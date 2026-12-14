@@ -874,6 +874,32 @@ The provider can prepare temporary unit and spelling descriptors. It borrows uni
 
 Link a real root and child twice with different child results. Check a child runtime failure against its canonical name and original byte offset, and a rejected import against the requesting parent’s span with the prior output preserved. Exercise retained quoted UTF-8 bytes with a nonzero table offset, an empty literal list, invalid ranges and a wrong graph owner. Verify source and frame release before construction, cleanup after projection or construction failure, and parity of the generated provider interfaces. The full graph workloads below remain separate acceptance.
 
+### Explicit tail transfer
+
+[Results and cleanup, Explicit tail transfer](https://github.com/e-wrks/cod-lang/blob/c4f6aaf536adbeb35b9870224290439e82a8a620/spec/ResultsAndCleanup.md#explicit-tail-transfer)
+gives the transferred call its caller's destination. The booter marks
+only the outer invocation. Its arguments run once under the current
+handlers and symbol bindings. A surviving scalar or forwarded `here`
+descriptor stays in its prepared slot. A successful transfer selects
+a delivery block. Cleanup can still supersede that selection or leave
+a failure. Delivery runs after restoration and release.
+
+During construction the LLVM service chooses one internal calling
+convention for all CoD entries in the closed graph. If a transfer
+occurs, each such entry receives the caller's outcome address and uses
+LLVM `tailcc`. An ordinary invocation writes to a separate temporary in
+its caller. The caller consumes that result before another call reuses
+the temporary. A transfer passes the incoming address on with
+`musttail` and returns void. This also forwards exception ownership,
+source sites, bounds payloads and addressed control directly to the
+surviving caller. Native adapters keep their C signatures. Graphs
+without transfer commands keep the ordinary aggregate return.
+
+[Relay and depth checks](../../workloads/level-2/tail-transfer/README.md)
+cover scalar and void feedback, replacement and cancellation, and
+different arities. The trusted seed reads the statement and reports
+a translation limit on a reached transfer.
+
 ### Emitting deque methods
 
 Select `deque` from `containers/deque` or `containers`. The defining product supplies `.push_front(item)`, `.push_back(item)`, `.pop_front()`, `.pop_back()` and `.len()`. Each call prepares the receiver once. The four end operations borrow a writable target. Push also requires allocation in the deque owner and reads the item under its own role. Pop works with a readonly owner and returns a nullable loan in that owner. The length query borrows a readonly target.

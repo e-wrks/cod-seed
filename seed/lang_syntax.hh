@@ -459,7 +459,7 @@ struct OwnerRootView {
 struct Expression {
   enum class Kind { integer, real, boolean, name, symbol, unary, binary, call, value_call, perform, behave, effect,
                     block, grouped, conditional, return_test, field, range_value, slice_value, range_for, while_loop, index, null_ref,
-                    try_scope, handler, raise, return_value, deferred, make_region, touch, effect_group, transfer,
+                    try_scope, handler, raise, return_value, tail_transfer, deferred, make_region, touch, effect_group, transfer,
                     augmented_transfer, procedure_effect, predicate_assertion,
                     pointer_group, pointer, bare_ref_slot, init_reserved, rebind, region_binding, view_binding, labelled_result,
                     callable, alias, capture_owner,
@@ -3128,6 +3128,18 @@ class Parser {
       fail(token.at, "use ref/ptr for reference bindings or val for independent bits storage");
 
     if (take("effect")) {
+      if (take("return")) {
+        auto expr = make(Expression::Kind::tail_transfer, token);
+        auto operand = expression();
+        const Expression *call = operand.get();
+        while (call->kind == Expression::Kind::grouped) call = call->children.front().get();
+        using K = Expression::Kind;
+        if (call->kind != K::call && call->kind != K::value_call &&
+            call->kind != K::perform && call->kind != K::behave)
+          fail(operand->at, "expected a call after 'effect return'");
+        expr->children.push_back(std::move(operand));
+        return expr;
+      }
       if (is("proc") && tokens_[cursor_ + 1].kind == TokenKind::symbol && !is("(", 2)) {
         expect("proc");
         auto activation = make(Expression::Kind::procedure_effect, token);

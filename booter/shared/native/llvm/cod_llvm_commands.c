@@ -46,6 +46,11 @@ typedef struct cod_llvm_dbmr_descriptors {
 typedef struct cod_llvm_construction {
   cod_llvm_session *session;
   LLVMTypeRef word, result, pointer;
+  /* In a graph with explicit transfers the first internal argument is
+     the surviving caller's outcome address. Ordinary calls in this
+     activation share a separate temporary after copying each result. */
+  bool transfers;
+  LLVMValueRef call_outcome;
   LLVMTypeRef *word_parameters, *native_parameters;
   cod_llvm_function *functions;
   LLVMValueRef *slots, *arguments;
@@ -936,16 +941,52 @@ static void cod_llvm_write_call_result(cod_llvm_construction *state, LLVMValueRe
   }
 }
 
+/* llvm::CallingConv::Tail in the pinned LLVM SDK. The C enum omits it.
+   tailcc permits different arities on the two sides of a musttail call. */
+enum { cod_llvm_tail_cc = 18 };
+
+static LLVMTypeRef cod_llvm_internal_type(const cod_llvm_construction *state, unsigned words) {
+  LLVMTypeRef result = state->transfers ? LLVMVoidTypeInContext(state->session->context) : state->result;
+  return LLVMFunctionType(result, state->word_parameters, words + state->transfers, false);
+}
+
+static bool cod_llvm_internal_entry(const cod_llvm_construction *state, LLVMValueRef function, uint64_t words) {
+  return words <= state->argument_capacity &&
+      LLVMGlobalGetValueType(function) == cod_llvm_internal_type(state, (unsigned)words);
+}
+
+/* The argument buffer has one extra position in a transfer graph.
+   Native bridges keep their external signatures and supply a destination
+   only on the internal edge. */
+static LLVMValueRef cod_llvm_call_internal(cod_llvm_construction *state, LLVMValueRef function,
+    LLVMValueRef *arguments, unsigned count, LLVMValueRef destination, bool transfer) {
+  LLVMBuilderRef builder = state->session->builder;
+  LLVMTypeRef type = cod_llvm_internal_type(state, count);
+  if (!state->transfers) return LLVMBuildCall2(builder, type, function, arguments, count, "");
+  memmove(arguments + 1, arguments, count * sizeof(*arguments));
+  arguments[0] = destination;
+  LLVMValueRef call = LLVMBuildCall2(builder, type, function, arguments, count + 1, "");
+  LLVMSetInstructionCallConv(call, cod_llvm_tail_cc);
+  if (transfer) {
+    LLVMSetTailCallKind(call, LLVMTailCallKindMustTail);
+    return LLVMBuildRetVoid(builder);
+  }
+  return LLVMBuildLoad2(builder, state->result, destination, "");
+}
+
 static bool cod_llvm_invoke_words(cod_llvm_construction *state, cod_llvm_command command) {
   const size_t slots = state->units[state->unit_index].slots;
-  if (command.b >= slots || command.c >= slots || slots - command.c < 3 ||
-      command.d != command.c + 1 || (command.b >= command.c && command.b - command.c < 3))
+  const bool transfer = command.opcode == COD_LLVM_TRANSFER || command.opcode == COD_LLVM_TRANSFER_HERE;
+  if (transfer) {
+    if (!state->transfers || state->current == state->program || command.b || command.c || command.d)
+      return false;
+  } else if (command.b >= slots || command.c >= slots || slots - command.c < 3 ||
+             command.d != command.c + 1 || (command.b >= command.c && command.b - command.c < 3))
     return false;
   LLVMBuilderRef builder = state->session->builder;
   LLVMValueRef function;
-  LLVMTypeRef type;
   unsigned count = state->argument_count;
-  if (command.opcode == COD_LLVM_INVOKE_HERE) {
+  if (command.opcode == COD_LLVM_INVOKE_HERE || command.opcode == COD_LLVM_TRANSFER_HERE) {
     if (command.a >= slots || count == state->argument_capacity) return false;
     LLVMValueRef descriptor = cod_llvm_read_word(state, command.a);
     LLVMValueRef address = LLVMBuildIntToPtr(builder, descriptor, state->pointer, "");
@@ -954,11 +995,9 @@ static bool cod_llvm_invoke_words(cod_llvm_construction *state, cod_llvm_command
     memmove(state->arguments + 1, state->arguments, count * sizeof(*state->arguments));
     state->arguments[0] = descriptor;
     ++count;
-    type = LLVMFunctionType(state->result, state->word_parameters, count, false);
   } else if (command.opcode == COD_LLVM_INVOKE_FUNCTION_VALUE) {
     if (command.a >= slots || count > 1) return false;
     function = cod_llvm_read_address(state, command.a);
-    type = LLVMFunctionType(state->result, state->word_parameters, count, false);
   } else if (command.opcode == COD_LLVM_INVOKE_ACTION) {
     if (command.a >= slots || !state->action_table || count < 2) return false;
     LLVMValueRef tag = cod_llvm_read_word(state, command.a);
@@ -970,17 +1009,25 @@ static bool cod_llvm_invoke_words(cod_llvm_construction *state, cod_llvm_command
       LLVMValueRef cell = LLVMBuildGEP2(builder, state->action_table_type, state->action_table, indices, 2, "");
       function = LLVMBuildLoad2(builder, state->pointer, cell, "action.entry");
     }
-    type = LLVMFunctionType(state->result, state->word_parameters, count, false);
   } else {
     if (command.a >= state->function_count) return false;
     const cod_llvm_function *selected = &state->functions[command.a];
     if (!selected->value || selected->here_entry) return false;
     function = selected->value;
-    type = LLVMGlobalGetValueType(function);
-    if (LLVMGetReturnType(type) != state->result || count != LLVMCountParams(function)) return false;
+    if (!cod_llvm_internal_entry(state, function, count)) return false;
   }
-  LLVMValueRef result = LLVMBuildCall2(builder, type, function, state->arguments, count, "");
+  if (state->transfers && !transfer && !state->call_outcome) {
+    LLVMBasicBlockRef current = LLVMGetInsertBlock(builder);
+    LLVMValueRef first = LLVMGetFirstInstruction(state->entry);
+    if (first) LLVMPositionBuilderBefore(builder, first);
+    else LLVMPositionBuilderAtEnd(builder, state->entry);
+    state->call_outcome = LLVMBuildAlloca(builder, state->result, "call.outcome");
+    LLVMPositionBuilderAtEnd(builder, current);
+  }
+  LLVMValueRef destination = transfer ? LLVMGetParam(state->current, 0) : state->call_outcome;
+  LLVMValueRef result = cod_llvm_call_internal(state, function, state->arguments, count, destination, transfer);
   state->argument_count = 0;
+  if (transfer) return true;
   cod_llvm_write_call_result(state, result, command.b, command.c);
   return true;
 }
@@ -1072,8 +1119,7 @@ static bool cod_llvm_build_entry(cod_llvm_construction *state, size_t start, cod
   if (entry.b >= state->function_count) return false;
   const cod_llvm_function *body = &state->functions[entry.b];
   if (!body->value || body->unit != state->unit_index || body->here_entry ||
-      LLVMGetReturnType(LLVMGlobalGetValueType(body->value)) != state->result ||
-      LLVMCountParams(body->value) != shape.inputs) return false;
+      !cod_llvm_internal_entry(state, body->value, shape.inputs)) return false;
   for (unsigned i = 0; i < shape.inputs; ++i) {
     const cod_llvm_command input = cod_llvm_word_record(unit->records, start + 1 + i);
     if (input.opcode != COD_LLVM_NATIVE_ENTRY_PARAMETER || input.b || input.c || input.d) return false;
@@ -1113,8 +1159,8 @@ static bool cod_llvm_build_entry(cod_llvm_construction *state, size_t start, cod
       state->arguments[i] = type == state->pointer ? LLVMBuildPtrToInt(builder, input, state->word, "")
           : type == state->word ? input : LLVMBuildZExt(builder, input, state->word, "");
   }
-  LLVMValueRef outcome = LLVMBuildCall2(builder, LLVMGlobalGetValueType(body->value), body->value,
-      state->arguments, shape.inputs, "");
+  LLVMValueRef destination = state->transfers ? LLVMBuildAlloca(builder, state->result, "entry.outcome") : NULL;
+  LLVMValueRef outcome = cod_llvm_call_internal(state, body->value, state->arguments, shape.inputs, destination, false);
   if (state->actor_outcomes) {
     LLVMBasicBlockRef without_actor_completion = LLVMAppendBasicBlockInContext(context, bridge, "bridge.outcome");
     LLVMBasicBlockRef actor_escape = LLVMAppendBasicBlockInContext(context, bridge, "bridge.actor.escape");
@@ -1229,7 +1275,7 @@ static LLVMValueRef cod_llvm_native_here_bridge(cod_llvm_construction *state,
   snprintf(name, sizeof(name), "cod.native.here.%u.%u%s", offers, width, managed ? ".regional" : "");
   LLVMValueRef shim = LLVMGetNamedFunction(module, name);
   if (shim) return shim;
-  LLVMValueRef *arguments = calloc((size_t)offers + 1, sizeof(*arguments));
+  LLVMValueRef *arguments = calloc((size_t)offers + 1 + state->transfers, sizeof(*arguments));
   if (!arguments) return NULL;
   LLVMTypeRef parameters[] = {pointer, pointer, pointer};
   shim = LLVMAddFunction(module, name, LLVMFunctionType(status_type, parameters, 3, false));
@@ -1272,9 +1318,9 @@ static LLVMValueRef cod_llvm_native_here_bridge(cod_llvm_construction *state,
       arguments[i + 1] = LLVMBuildPtrToInt(builder, loan, state->word, "");
     }
   }
-  LLVMTypeRef signature = LLVMFunctionType(state->result, state->word_parameters, offers + 1, false);
-  LLVMValueRef result = LLVMBuildCall2(builder, signature, LLVMBuildIntToPtr(builder, entry, pointer, ""),
-      arguments, offers + 1, "");
+  LLVMValueRef destination = state->transfers ? LLVMBuildAlloca(builder, state->result, "here.outcome") : NULL;
+  LLVMValueRef result = cod_llvm_call_internal(state, LLVMBuildIntToPtr(builder, entry, pointer, ""),
+      arguments, offers + 1, destination, false);
   free(arguments);
   LLVMValueRef category = LLVMBuildExtractValue(builder, result, 1, "");
   LLVMValueRef target = LLVMBuildExtractValue(builder, result, 3, "");
@@ -1672,7 +1718,7 @@ static bool cod_llvm_dbmr_shape_records(const cod_llvm_construction *state, cons
       if (value.opcode != COD_LLVM_DBMR_ACTION_CHOICE || value.a >= state->function_count ||
           value.b >= count || value.c || value.d) return false;
       const cod_llvm_function *entry = &state->functions[value.a];
-      if (entry->action_tag < cod_llvm_stable_action_bit || LLVMCountParams(entry->value) != action_arity)
+      if (entry->action_tag < cod_llvm_stable_action_bit || !cod_llvm_internal_entry(state, entry->value, action_arity))
         return false;
       choices[i] = (cod_llvm_dbmr_action_choice){.tag = entry->action_tag, .receiver = (size_t)value.b};
     } else {
@@ -1758,6 +1804,7 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
       if (command.opcode != COD_LLVM_NATIVE_ARGUMENT && command.opcode != COD_LLVM_NATIVE_CALL &&
           command.opcode != COD_LLVM_NATIVE_CONSTRUCT && command.opcode != COD_LLVM_NATIVE_HERE_CALL) return false;
     } else if (command.opcode != COD_LLVM_ARGUMENT &&
+               command.opcode != COD_LLVM_TRANSFER && command.opcode != COD_LLVM_TRANSFER_HERE &&
                command.opcode != COD_LLVM_INVOKE && command.opcode != COD_LLVM_INVOKE_HERE &&
                command.opcode != COD_LLVM_INVOKE_ACTION && command.opcode != COD_LLVM_INVOKE_FUNCTION_VALUE) return false;
   }
@@ -1768,6 +1815,7 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
     cod_llvm_function *function = &state->functions[a];
     if (!function->value || function->unit != state->unit_index || function->begun) return false;
     state->current = function->value;
+    state->call_outcome = NULL;
     if (!cod_llvm_local_block(state, b) || LLVMGetEntryBasicBlock(state->current) != state->blocks[b]) return false;
     function->begun = true;
     --state->functions_to_begin;
@@ -2334,8 +2382,9 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
     case COD_LLVM_WIDEN_FLOAT:
       return cod_llvm_widen_float(state, command);
     case COD_LLVM_PARAMETER:
-      if (a >= slots || b >= LLVMCountParams(state->current)) return false;
-      cod_llvm_write_word(state, a, LLVMGetParam(state->current, (unsigned)b));
+      if (a >= slots || state->current == state->program ||
+          b >= LLVMCountParams(state->current) - state->transfers) return false;
+      cod_llvm_write_word(state, a, LLVMGetParam(state->current, (unsigned)b + state->transfers));
       return true;
     case COD_LLVM_ARGUMENT:
       if (a >= slots || state->argument_count == state->argument_capacity) return false;
@@ -2352,8 +2401,7 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
       if (a >= slots || b >= state->function_count || c > 1 || d) return false;
       const cod_llvm_function *function = &state->functions[b];
       if (!function->value || function->here_entry || (c == 0 && function->unit != state->unit_index) ||
-          LLVMCountParams(function->value) != c ||
-          LLVMGetReturnType(LLVMGlobalGetValueType(function->value)) != state->result)
+          !cod_llvm_internal_entry(state, function->value, c))
         return false;
       cod_llvm_write_word(state, a, LLVMBuildPtrToInt(builder, function->value, state->word, ""));
       return true;
@@ -2364,6 +2412,8 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
       cod_llvm_write_word(state, a, cod_llvm_word(state, c ? selection->action_ordinal : selection->action_tag));
       return true;
     }
+    case COD_LLVM_TRANSFER:
+    case COD_LLVM_TRANSFER_HERE:
     case COD_LLVM_INVOKE:
     case COD_LLVM_INVOKE_HERE:
     case COD_LLVM_INVOKE_FUNCTION_VALUE:
@@ -2405,8 +2455,8 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
     case COD_LLVM_BOUNDS_LOAD:
       return cod_llvm_bounds_command(state, command);
     case COD_LLVM_RETURN: {
-      if (a >= slots || b >= slots || c >= slots || d >= slots ||
-          LLVMGetReturnType(LLVMGlobalGetValueType(state->current)) != state->result) return false;
+      if (a >= slots || b >= slots || c >= slots || d >= slots || state->current == state->program)
+        return false;
       LLVMValueRef value = LLVMGetUndef(state->result);
       value = LLVMBuildInsertValue(builder, value, cod_llvm_read_word(state, a), 0, "");
       value = LLVMBuildInsertValue(builder, value, cod_llvm_read_word(state, b), 1, "");
@@ -2429,7 +2479,12 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
           value = LLVMBuildInsertValue(builder, value, payload, cod_llvm_bounds_field(state) + word, "");
         }
       }
-      LLVMBuildRet(builder, value);
+      if (state->transfers) {
+        LLVMBuildStore(builder, value, LLVMGetParam(state->current, 0));
+        LLVMBuildRetVoid(builder);
+      } else {
+        LLVMBuildRet(builder, value);
+      }
       return true;
     }
     case COD_LLVM_FINISH:
@@ -2447,7 +2502,7 @@ typedef struct cod_llvm_limits {
   size_t labels, slots, exception_names, dbmr_schemas, action_selections;
   unsigned arity;
   uint64_t site_limit;
-  bool owned_outcomes, native_calls, native_entries, host_arguments, actor_outcomes, action_calls;
+  bool owned_outcomes, native_calls, native_entries, host_arguments, actor_outcomes, action_calls, transfers;
   unsigned host_paths, bounds_words;
 } cod_llvm_limits;
 
@@ -2519,8 +2574,11 @@ static bool cod_llvm_measure_units(const cod_llvm_command_unit *units, size_t co
           if (arguments + native_here_tail > limits->arity) limits->arity = arguments + native_here_tail;
           if (offers + 1 > limits->arity) limits->arity = (unsigned)offers + 1;
         } else if (command.opcode == COD_LLVM_INVOKE_ACTION || command.opcode == COD_LLVM_INVOKE ||
+                   command.opcode == COD_LLVM_TRANSFER || command.opcode == COD_LLVM_TRANSFER_HERE ||
                    command.opcode == COD_LLVM_INVOKE_HERE || command.opcode == COD_LLVM_INVOKE_FUNCTION_VALUE) {
-          if (command.opcode == COD_LLVM_INVOKE_HERE) {
+          if (command.opcode == COD_LLVM_TRANSFER || command.opcode == COD_LLVM_TRANSFER_HERE)
+            limits->transfers = true;
+          if (command.opcode == COD_LLVM_INVOKE_HERE || command.opcode == COD_LLVM_TRANSFER_HERE) {
             if (arguments == UINT_MAX) return false;
             ++arguments;
           }
@@ -2694,14 +2752,15 @@ static bool cod_llvm_declare_functions(cod_llvm_construction *state, const cod_l
       if (here_entry && command.b == 0) return false;
       if (action_entry && (command.b < 2 || actions == UINT32_MAX)) return false;
       if (command.d > 2 && !cod_llvm_collect_action_selection(state, unit, command)) return false;
-      LLVMTypeRef result = entry ? LLVMInt32TypeInContext(session->context) : state->result;
-      LLVMTypeRef signature = LLVMFunctionType(result, state->word_parameters, (unsigned)command.b, 0);
+      LLVMTypeRef signature = entry ? LLVMFunctionType(LLVMInt32TypeInContext(session->context), NULL, 0, false)
+          : cod_llvm_internal_type(state, (unsigned)command.b);
       char name[32];
       snprintf(name, sizeof(name), "cod.proc.%" PRIu64, command.a);
       LLVMValueRef function = LLVMAddFunction(session->module,
           entry ? (cod_llvm_needs_host_main(limits) ? "cod.program" : "main") : name, signature);
       if (!entry || cod_llvm_needs_host_main(limits)) LLVMSetLinkage(function, LLVMInternalLinkage);
       if (entry) state->program = function;
+      else if (state->transfers) LLVMSetFunctionCallConv(function, cod_llvm_tail_cc);
       const uint32_t action_ordinal = action_entry ? ++actions : 0;
       state->functions[command.a] = (cod_llvm_function){
           .value = function, .unit = u, .here_entry = here_entry,
@@ -2913,7 +2972,8 @@ bool cod_llvm_construct_units(cod_llvm_session *session, const cod_llvm_command_
       unit_count > PTRDIFF_MAX / sizeof(*units) || !function_count ||
       function_count > PTRDIFF_MAX / sizeof(cod_llvm_function)) return false;
   cod_llvm_limits limits;
-  if (!cod_llvm_measure_units(units, unit_count, &limits)) return false;
+  if (!cod_llvm_measure_units(units, unit_count, &limits) ||
+      (limits.transfers && limits.arity == UINT_MAX)) return false;
   if (limits.owned_outcomes)
     for (size_t u = 0; u < unit_count; ++u)
       if (units[u].slots <= COD_LLVM_CALL_EXCEPTION_OWNER) return false;
@@ -2927,7 +2987,7 @@ bool cod_llvm_construct_units(cod_llvm_session *session, const cod_llvm_command_
     .site_base = unit_count > 1 ? 1 : 0, .site_limit = limits.site_limit, .owned_outcomes = limits.owned_outcomes,
     .exception_name_capacity = limits.exception_names, .dbmr_schema_capacity = limits.dbmr_schemas,
     .action_selection_capacity = limits.action_selections,
-    .actor_outcomes = limits.actor_outcomes, .bounds_words = limits.bounds_words
+    .actor_outcomes = limits.actor_outcomes, .bounds_words = limits.bounds_words, .transfers = limits.transfers
   };
   LLVMTypeRef outcome_fields[6 + COD_LLVM_MAX_BOUNDS_WORDS] =
       {state.word, state.word, state.word, state.word, state.pointer};
@@ -2938,8 +2998,8 @@ bool cod_llvm_construct_units(cod_llvm_session *session, const cod_llvm_command_
   state.functions = calloc(function_count, sizeof(*state.functions));
   state.blocks = calloc(limits.labels, sizeof(*state.blocks));
   state.slots = calloc(limits.slots, sizeof(*state.slots));
-  state.arguments = calloc(limits.arity, sizeof(*state.arguments));
-  state.word_parameters = calloc(limits.arity, sizeof(*state.word_parameters));
+  state.arguments = calloc(limits.arity + state.transfers, sizeof(*state.arguments));
+  state.word_parameters = calloc(limits.arity + state.transfers, sizeof(*state.word_parameters));
   bool success = false;
   if (!state.functions || !state.blocks || !state.slots || !state.arguments || !state.word_parameters) goto done;
   if (limits.native_calls || limits.native_entries) {
@@ -2958,7 +3018,8 @@ bool cod_llvm_construct_units(cod_llvm_session *session, const cod_llvm_command_
     state.dbmr_schemas = malloc(limits.dbmr_schemas * sizeof(*state.dbmr_schemas));
     if (!state.dbmr_schemas) goto done;
   }
-  for (unsigned i = 0; i < limits.arity; ++i) state.word_parameters[i] = state.word;
+  if (state.transfers) state.word_parameters[0] = state.pointer;
+  for (unsigned i = 0; i < limits.arity; ++i) state.word_parameters[i + state.transfers] = state.word;
   if (!cod_llvm_declare_functions(&state, &limits)) goto done;
   if (limits.actor_outcomes && !state.program) goto done;
   if (cod_llvm_needs_host_main(&limits)) {

@@ -1,3 +1,4 @@
+using "./../syntax/ParserStorage.cod" ReturningMode { BareReturnMode };
 using "./../graph/ModuleExportStorage.cod" { SymbolNeedKind { ScalarNeed, HereNeed } };
 using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, SymbolRequirementId };
 using "./../graph/ModuleExportStorage.cod" { BackedLayout, InterfacePayload { DisplayPair } };
@@ -255,7 +256,7 @@ using "./NativeCommands.cod" {
     function_value_entry, invoke_function_value, stored_action_tag, invoke_stored_action,
     checked_byte_add, checked_byte_subtract, checked_byte_multiply, checked_byte_divide, checked_byte_remainder,
     checked_u32_add, checked_u32_subtract, checked_u32_multiply, checked_u32_divide, checked_u32_remainder,
-    return_outcome, finish_program, returned_word, pending_category, pending_site, call_category,
+    return_outcome, transfer_here, transfer_function, finish_program, returned_word, pending_category, pending_site, call_category,
     call_site, arithmetic_fault, slot, reservation_tag, allocate_words, offset_address, initialization_access,
     text_literal, text_size, text_byte, text_slice, text_contains_nul, text_allocate, text_release, region_text_create,
     append_builder_utf8_span, decode_utf8_span, region_builder_finish, read_text_scalar,
@@ -458,6 +459,9 @@ data LoweringState {
     return_target:UInt64,
     return_slot:UInt64,
     return_ready:UInt64,
+    # Zero means ordinary delivery. Each prepared site owns its argument slots.
+    tail_slot:UInt64,
+    tail_dispatch:UInt64,
     fitted_result_destination:UInt64,
     view_result_destination:UInt64,
     pending_region_return:UInt64,
@@ -732,6 +736,11 @@ func observe_delayed_value(code:NativeCommands in C, plan:NativePlan in P, state
     emit(code, plan, word_constant(), value, 0:UInt64);
     command(code, plan, branch_equal(), state.observed_normal, 0:UInt64, joined, test_payload);
     position(code, plan, state, test_payload);
+    if (state.tail_slot != no_node() && state.active_scope == state.active_function) {
+        val ordinary <- new_block(plan);
+        command(code, plan, branch_equal(), state.tail_slot, 0:UInt64, ordinary, joined);
+        position(code, plan, state, ordinary)
+    };
     command(code, plan, branch_equal(), state.return_ready, 0:UInt64, joined, read);
     position(code, plan, state, read);
     emit(code, plan, word_constant(), ready, 1:UInt64);
@@ -1848,7 +1857,8 @@ func prepare_here_launch_arguments(nodes:const ExprNodes in N, names:const NameB
 }
 
 func emit_here_launch(names:const NameBindings in B, facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
-    state:const LoweringState in R, at:UInt64, target:UInt64, receiver:UInt64, order:UInt64, trailing:UInt64) -> void
+    state:const LoweringState in R, at:UInt64, target:UInt64, receiver:UInt64, order:UInt64, trailing:UInt64,
+    terminal:bool) -> void
     where {const owner B, const owner F, owner C, owner P, const owner R} {
     val argument <- order;
     if (receiver != no_node() && names[receiver].kind == named_member_call_head()) {
@@ -1862,7 +1872,11 @@ func emit_here_launch(names:const NameBindings in B, facts:const OperandFacts in
     if (trailing != no_node()) { emit(code, plan, pass_argument(), slot(trailing), 0:UInt64); };
     for (unused in 0:UInt64 .. state.syntax_used) {
         if (argument == no_node()) {
-            command(code, plan, invoke_function(), target, slot(at), call_category(), call_site());
+            if (terminal) {
+                command(code, plan, transfer_function(), target, 0:UInt64, 0:UInt64, 0:UInt64)
+            } else {
+                command(code, plan, invoke_function(), target, slot(at), call_category(), call_site())
+            };
             return
         };
         pass_prepared_operand(code, plan, slot(argument), facts[argument].owner_chain);
@@ -1914,12 +1928,16 @@ func prepare_here_offers(nodes:const ExprNodes in N, names:const NameBindings in
 }
 
 func emit_here_entry(links:const NameWork in L, code:NativeCommands in C, plan:NativePlan in P,
-    state:const LoweringState in R, at:UInt64, offers:UInt64, ordered:UInt64) -> void
+    state:const LoweringState in R, at:UInt64, offers:UInt64, ordered:UInt64, terminal:bool) -> void
     where {const owner L, owner C, owner P, const owner R} {
     val argument <- if (ordered == no_node()) { offers } else { ordered };
     for (unused in 0:UInt64 .. state.syntax_used) {
         if (argument == no_node()) {
-            command(code, plan, invoke_here(), slot(at), slot(at), call_category(), call_site());
+            if (terminal) {
+                command(code, plan, transfer_here(), slot(at), 0:UInt64, 0:UInt64, 0:UInt64)
+            } else {
+                command(code, plan, invoke_here(), slot(at), slot(at), call_category(), call_site())
+            };
             return
         };
         emit(code, plan, pass_argument(), slot(argument), 0:UInt64);
@@ -1964,7 +1982,7 @@ func prepare_here_call(nodes:const ExprNodes in N, names:const NameBindings in B
                 emit(code, plan, store_target(), slot(receiver), locator);
                 emit(code, plan, store_target(), descriptor_word(code, plan, slot(receiver), 1:UInt64), controller)
             } };
-            word <- new_destination(code, plan);
+            if (!links[at].tail_invocation) { (word <- new_destination(code, plan)):void };
             prepare_here_launch_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, written, word);
             if (state.live && plan.diagnostic == 0:UInt8 && trailing != no_node()) {
                 supplied_descriptor(code, plan, state, trailing, word)
@@ -1993,10 +2011,10 @@ func emit_here_call(names:const NameBindings in B, links:const NameWork in L, fa
     where {const owner B, const owner L, const owner F, owner C, owner P, const owner R} {
     case state.here[at].operation of {
         HereLaunch { val target <-, val receiver <-, val order <- formal_order, val trailing <-, } -> {
-            emit_here_launch(names, facts, code, plan, state, at, target, receiver, order, trailing)
+            emit_here_launch(names, facts, code, plan, state, at, target, receiver, order, trailing, false)
         };
-        EnterInstalledHere { val offers <-, } -> { emit_here_entry(links, code, plan, state, at, offers, no_node()) };
-        HereEnter { val offers <- offers, val ordered <-, } -> { emit_here_entry(links, code, plan, state, at, offers, ordered) };
+        EnterInstalledHere { val offers <-, } -> { emit_here_entry(links, code, plan, state, at, offers, no_node(), false) };
+        HereEnter { val offers <- offers, val ordered <-, } -> { emit_here_entry(links, code, plan, state, at, offers, ordered, false) };
         _ -> { (plan.diagnostic <- invalid_native_module()):void }
     };
 }
@@ -5534,7 +5552,7 @@ func lower_owner_identity(nodes:const ExprNodes in N, facts:const OperandFacts i
 
 func lower_returning_condition(nodes:const ExprNodes in N, names:const NameBindings in B,
     facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
-    state:LoweringState in R, at:UInt64) -> void
+    state:LoweringState in R, at:UInt64, bare:bool) -> void
     where {const owner N, const owner B, const owner F, owner C, owner P, owner R} {
     val from_supplier <- reads_supplier_return(state);
     if ((!from_supplier && state.observed_normal == no_node()) || names[at].scope != state.active_scope) {
@@ -5558,6 +5576,17 @@ func lower_returning_condition(nodes:const ExprNodes in N, names:const NameBindi
         command(code, plan, compare_words(), slot(at), returned, matched, equal_words());
         finish_block(code, plan, state, ready);
         position(code, plan, state, ready);
+        return
+    };
+    if (!bare && !value_pattern && state.tail_slot != no_node() && state.active_scope == state.active_function) {
+        val ordinary <- new_block(plan);
+        val done <- new_block(plan);
+        emit(code, plan, word_constant(), slot(at), 0:UInt64);
+        command(code, plan, branch_equal(), state.tail_slot, 0:UInt64, ordinary, done);
+        position(code, plan, state, ordinary);
+        emit(code, plan, copy_word(), slot(at), observed);
+        finish_block(code, plan, state, done);
+        position(code, plan, state, done);
         return
     };
     emit(code, plan, copy_word(), slot(at), observed)
@@ -10591,6 +10620,47 @@ func lower_view_return(nodes:const ExprNodes in N, names:const NameBindings in B
     (plan.diagnostic <- invalid_native_module()):void
 }
 
+# Preparation runs under the current handlers. Only a successful
+# preparation replaces the pending result. Emit the terminal block now,
+# linked from the delivery point after the activation has drained.
+func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, operand:UInt64) -> void
+    where {const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R} {
+    val call <- ungrouped(nodes, state.syntax_revision, state.syntax_used, operand);
+    if (state.tail_slot == no_node() || call >= state.here.size || !links[call].tail_invocation ||
+        !(case state.here[call].operation of {
+            HereEnter -> true;
+            HereLaunch { val receiver <-, val trailing <-, } -> receiver == no_node() && trailing == no_node();
+            _ -> false
+        })) {
+        plan.diagnostic <- native_unsupported();
+        return
+    };
+    prepare_here_call(nodes, names, links, interfaces, facts, sites, code, plan, state, call):void;
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    emit(code, plan, word_constant(), state.tail_slot, call + 1:UInt64);
+    state.local_return <- true;
+    emit(code, plan, word_constant(), pending_category(), 0:UInt64);
+    clear_pending_target(code, plan);
+    finish_block(code, plan, state, state.return_target);
+
+    val next <- state.tail_dispatch;
+    val enter <- new_block(plan);
+    state.tail_dispatch <- new_block(plan);
+    position(code, plan, state, state.tail_dispatch);
+    command(code, plan, branch_equal(), state.tail_slot, call + 1:UInt64, enter, next);
+    position(code, plan, state, enter);
+    case state.here[call].operation of {
+        HereEnter { val offers <-, val ordered <-, } ->
+            emit_here_entry(links, code, plan, state, call, offers, ordered, true);
+        HereLaunch { val target <-, val order <- formal_order, } ->
+            emit_here_launch(names, facts, code, plan, state, call, target, no_node(), order, no_node(), true);
+        _ -> { (plan.diagnostic <- invalid_native_module()):void }
+    };
+    (state.live <- false):void
+}
+
 func lower_return(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
                   facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
                   plan:NativePlan in P, state:LoweringState in R, at:UInt64, value:UInt64) -> void
@@ -10683,6 +10753,9 @@ func lower_return(nodes:const ExprNodes in N, names:const NameBindings in B, lin
             save_return_word(facts, code, plan, state, names[at].scope, at, value, state.return_slot, prepared)
         }
     } } };
+    if (state.tail_slot != no_node() && names[at].scope == state.active_function) {
+        emit(code, plan, word_constant(), state.tail_slot, 0:UInt64)
+    };
     state.local_return <- true;
     emit(code, plan, word_constant(), pending_category(), 0:UInt64);
     if (state.supplier_return != no_node() && names[at].scope == state.active_scope) {
@@ -12519,19 +12592,23 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                     };
                     return
                 };
-                (ReturnValue { val value <- value, }) -> {
+                (ReturnValue { val value <- value, val terminal <-, }) -> {
                     if (!published_syntax_id(nodes, state.syntax_revision, state.syntax_used, value)) {
                         plan.diagnostic <- invalid_native_module(); return;
                     };
-                    lower_return(nodes, names, links, interfaces, facts, sites, code, plan, state, at, value.index);
+                    if (terminal) {
+                        prepare_tail_transfer(nodes, names, links, interfaces, facts, sites, code, plan, state, value.index)
+                    } else {
+                        lower_return(nodes, names, links, interfaces, facts, sites, code, plan, state, at, value.index)
+                    };
                     return;
                 };
                 (ReturnVoid) -> {
                     lower_return(nodes, names, links, interfaces, facts, sites, code, plan, state, at, no_node());
                     return;
                 };
-                ReturningCondition -> {
-                    lower_returning_condition(nodes, names, facts, code, plan, state, at);
+                ReturningCondition { val mode <-, } -> {
+                    lower_returning_condition(nodes, names, facts, code, plan, state, at, mode == BareReturnMode);
                     return
                 };
                 () -> {};
@@ -13777,6 +13854,8 @@ func reset_activation(state:LoweringState in R, scope:UInt64, cleanup:UInt64,
     state.return_target <- returned;
     state.return_slot <- return_slot;
     state.return_ready <- return_ready;
+    state.tail_slot <- no_node();
+    state.tail_dispatch <- no_node();
     state.fitted_result_destination <- no_node();
     state.view_result_destination <- no_node();
     state.pending_region_return <- no_node();
@@ -14579,6 +14658,13 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
     state.observes_return <- observes_value || names[scope].runtime_state == ObservesReturn;
     state.observes_value <- observes_value;
     start_activation(code, plan, state, entry);
+    val ordinary <- no_node();
+    if (links[scope].has_tail_transfer) {
+        ordinary <- new_block(plan);
+        state.tail_dispatch <- ordinary;
+        state.tail_slot <- new_slot(plan);
+        emit(code, plan, word_constant(), state.tail_slot, 0:UInt64)
+    };
     if (result_kind == owned_region_value()) {
         state.pending_region_return <- new_slot(plan);
         emit(code, plan, word_constant(), state.pending_region_return, 0:UInt64)
@@ -14663,6 +14749,16 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
     if (retains) { finish_retained_startup(code, plan, state, foreign, fatal) };
     if (module_scope && state.module_entry && !program) {
         emit(code, plan, word_constant(), returned_word(), 0:UInt64)
+    };
+    if (state.tail_slot != no_node()) {
+        val settled <- new_block(plan);
+        command(code, plan, branch_equal(), pending_category(), 0:UInt64, settled, ordinary);
+        position(code, plan, state, settled);
+        divert_actor_completion(code, plan, state, pending_actor_completion(), ordinary);
+        if (plan.here_outcomes) {
+            command(code, plan, branch_equal(), pending_target(), 0:UInt64, state.tail_dispatch, ordinary)
+        } else { finish_block(code, plan, state, state.tail_dispatch) };
+        position(code, plan, state, ordinary)
     };
     if (check_return) {
         val normal <- new_block(plan);
@@ -15561,6 +15657,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         active_function <- no_node(); active_scope <- no_node(); defer_head <- no_node(); exception_target <- no_node();
         actor_target <- no_node(); in_actor_cleanup <- false;
         return_target <- no_node(); return_slot <- no_node(); return_ready <- no_node();
+        tail_slot <- no_node(); tail_dispatch <- no_node();
         fitted_result_destination <- no_node(); view_result_destination <- no_node(); pending_region_return <- no_node();
         observes_return <- false; observes_value <- false;
         observed_normal <- no_node(); observed_ready <- no_node(); observed_value <- no_node();

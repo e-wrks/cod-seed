@@ -13187,6 +13187,7 @@ class BodyExtraction {
                                bool discard_statement_guard, OperandUse use, const Type *result_context) {
       CheckedOperation op;
       switch (expr.kind) {
+      case Kind::tail_transfer: implementation_gap(expr.at, "explicit tail transfer");
       case Kind::integer: case Kind::real: return default_literal(names().numeric_defaults, expr);
       case Kind::string_literal:
         op.type = Type::string;

@@ -468,6 +468,12 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: type membership is outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 146)
         fputs(": error: type synonym cycle has no defining type\n", stderr);
+    else if (diagnostic->stage == 1 && diagnostic->code == 149)
+        fputs(": error: expected a call after 'effect return'\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 251)
+        fputs(": error: this return destination is outside the supported tail transfer profile\n", stderr);
+    else if (diagnostic->stage == 4 && diagnostic->code == 237)
+        fputs(": error: cannot prove this call can enter after cleanup of the transferring invocation\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 148)
         fputs(": error: grouped fixed references are outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 148)
