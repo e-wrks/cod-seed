@@ -41,6 +41,8 @@ for mode in candidate baseline; do
             ghc -v0 -O0 -Wall -Werror -package megaparsec-9.8.3 -outputdir "$stage/$edit" "$src/Reference.hs" -o "$stage/reference"
             "$stage/reference" "$src/changes.manifest" | python3 "$here/rows.py" hs > "$stage/hs.rows"
             diff -u "$stage/expected" "$stage/hs.rows"
+            "$stage/reference" "$here/trivia.manifest" | python3 "$here/rows.py" hs > "$stage/hs.rows"
+            diff -u "$here/trivia.expected" "$stage/hs.rows"
         else
             cmp "$stage/$edit.hs" "$src/Reference.hs"
         fi
@@ -53,6 +55,9 @@ for mode in candidate baseline; do
             build/lib/libcod-runtime.a -o "$stage/edits"
         (cd "$src" && "$stage/edits") | python3 "$here/rows.py" cod > "$stage/cod.rows"
         diff -u "$stage/expected" "$stage/cod.rows"
-        echo "$mode $edit matched $(wc -l < "$stage/expected") statements"
+        cp "$here/trivia.manifest" "$src/changes.manifest"
+        (cd "$src" && "$stage/edits") | python3 "$here/rows.py" cod > "$stage/cod.rows"
+        diff -u "$here/trivia.expected" "$stage/cod.rows"
+        echo "$mode $edit matched $(wc -l < "$stage/expected") statements and 8 trivia cases"
     done
 done

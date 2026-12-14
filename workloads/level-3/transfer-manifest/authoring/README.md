@@ -34,6 +34,13 @@ have already committed. Compare `[12x]` with `[12 x]` at 201 and 218.
 The first still expects a length continuation. Zero consumes no payload.
 The three bytes of 界 fit both policies.
 
+The [additional eight rows](trivia.manifest) run after every edit. Both
+lengths consume spaces and tabs before the delimiter. Adjacent junk at 32
+keeps both the decimal hint and the colon. After whitespace at 42 only
+the colon remains, reported at 43. The colon itself consumes no trailing
+trivia. The final two-byte payload starts with a space at 111 and ends
+after `x` at 113. See the [expected offsets and labels](trivia.expected).
+
 The new alias shares the existing reference draft and publication branch.
 Only the inline head through the opening bracket is speculative. The alias
 at 223 still succeeds, the malformed inline length fails at 258, and the
