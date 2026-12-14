@@ -154,3 +154,9 @@ The span check offers a writable occurrence in the parse region to an imported s
 build/bin/cod-booter --check-declarations workloads/level-3/authored-operators/CheckExpressionDraft.cod
 build/bin/cod-booter --run workloads/level-3/authored-operators/CheckExpressionDraft.cod
 ```
+
+## Prepared lookup experiment
+
+This revision compares lookup by complete spelling with a first-byte index. Keep the accepted vocabulary frozen for both views. Rebuild the index for each vocabulary. Run `dispatch.sh` after building the matching library and compiler. Each timed batch makes 200000 lookups of already delimited spans, four per iteration. The check weights the rows of `<+>`, `<+>>`, the unknown `<+>>>` and `*` by 1, 10, 100 and 1000. The miss returns the row count. The second and third vocabularies reverse the original rows and add 29 before them. All these extra spellings share the first byte with the two probes only in the last vocabulary. The input and executable are unchanged.
+
+Preparation is measured after shared loading and validation. Relative to the empty route array the index adds 8 × (256 + count) bytes. Compare the median of each pair of times in linear, indexed, indexed, linear order across the five processes. For end-to-end observations the same IndexedFormulas executable checks both views, including unknown tokens, expected sets and changed ranks. IndexedCosts uses the prepared table with its original single-byte scanner. This is a separate trial. It does not select an automatic size threshold.
