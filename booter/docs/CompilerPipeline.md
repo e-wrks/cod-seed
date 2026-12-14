@@ -138,9 +138,7 @@ This is a review rule for producers and consumers. The graph can use ordinary mu
 
 ### Argument sending and receiving
 
-**Agreed design, pending implementation.** [Issue #4](https://github.com/e-wrks/cod-seed/issues/4) tracks general parameter defaults. The current [sheet report](../../workloads/level-3/sheet-method-parameters/__main__.cod) can omit one Slice selector. The scalar cases below describe required behavior beyond that profile.
-
-In [Mode](../../workloads/level-2/tail-transfer/Mode.cod), `check` installs 1 for `@mode`. The relay installs 2 and calls `receive`, which returns `snapshot * 10 + @mode`. Omit `snapshot` and vary its declaration.
+[Issue #4](https://github.com/e-wrks/cod-seed/issues/4) tracks the booter implementation. [CheckMode](../../workloads/level-2/argument-defaults/CheckMode.cod) exercises the two places a default can run. In each case `check` installs 1 for `@mode`. The relay installs 2 and calls the method computing `snapshot * 10 + @mode`. The [original Mode](../../workloads/level-2/tail-transfer/Mode.cod) supplies its input explicitly.
 
 | Formal in `receive` | `return receive()` | `effect return receive()` |
 | --- | --- | --- |
@@ -165,6 +163,14 @@ Publish the receiving contract independently of any particular call. The checker
 Apply ordinary specificity first. An exact `UInt32` match with a default beats widening to `UInt64` with no default. For otherwise tied matches, prefer the candidate using fewer defaults. Incomparable candidates remain ambiguous. Inspect a default expression only for a selected use. An explicit operand skips its default. A diagnostic in a selected default cannot reopen selection. Preserve these decisions through a renamed re-export.
 
 **Separating preparation from entry.** For a [plain deferred call](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/ResultsAndCleanup.md#deferred-registration-and-execution), finish sending at registration and receive at invocation. For a pending transfer, retain the prepared values and loans through cleanup. Preserve each selected target through rebinding or relocation. Cancellation releases abandoned resources once and skips receiving. The callee never needs a retired caller frame to initialize a parameter.
+
+#### Fixed calls in the booter
+
+* [ArgumentSending](../cod/semantics/ArgumentSending.cod) preserves the written argument and operand identities for each selected parameter. [OperandChecking](../cod/semantics/OperandChecking.cod) compares candidate-specific projections, then retains the winner. The syntax links still give the evaluation order. Simple positional calls use those links directly. Only projected calls need the extra range. An explicit request has a written site without an operand. An omission has neither.
+* [ArgumentReceiving](../cod/semantics/ArgumentReceiving.cod) publishes private initializer instructions outside the parameter sequence. The parameter identifies their origin even through a renamed re-export. A selected use checks each instruction in its own environment. Caller preparation ends where entry initialization begins. The two programs share an instruction vocabulary. The receiving program reads initialized inputs by selected position.
+* [SymbolicBindingChecking](../cod/semantics/SymbolicBindingChecking.cod) and [CompletionChecking](../cod/semantics/CompletionChecking.cod) distinguish live preparation from entry under restored bindings. [ModuleLowering](../cod/object/ModuleLowering.cod) prepares the caller program after written operands and executes the receiving program on the entry edge. This uses the ordinary callee ABI. For a transfer the entry edge follows cleanup and sends failures to the surviving destination. Only the pending call owns a successfully transferred controller. Cancellation and entry failure each have one disposal path.
+
+[The drivers and observers](../../workloads/level-2/argument-defaults/README.md) cover fixed scalar inputs, including UInt64 arithmetic, symbolic reads, caller slots and earlier parameters. The catchable indexed read uses a local UInt64 array formal with a UInt64 axis. The owned transfer case admits one controller and one consuming transfer site. More general expression bodies, unproved captures, competing transfers and repeated registration can still encounter a compiler profile diagnostic. The [sheet report](../../workloads/level-3/sheet-method-parameters/__main__.cod) keeps its specialized Slice preparation. Direct C-entry transfers and translating transfers in the trusted seed remain separate work.
 
 ### Where demand stops
 
