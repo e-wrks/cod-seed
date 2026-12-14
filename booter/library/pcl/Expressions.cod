@@ -493,3 +493,468 @@ export proc infix_phrase(
         climb(term, scan, binary, output, session, issue, token, exit, table, mode, eager)
     }
 }
+
+# Each operator or unmatched parenthesis suspends one expression. A level
+# can be used again after its child returns, including for the next argument.
+enum Boundary:UInt8 { Outer, Operand, Grouped, Arguments }
+data Level {
+    ptr parent:Level, ptr child:Level,
+    boundary:Boundary,
+    first:UInt64, past:UInt64, next:UInt64, row:UInt64,
+    rank:UInt64, mode:UInt64,
+    last_rank:UInt64, last_mode:UInt64,
+    initial:bool,
+}
+
+func root_level(ref session:ParseSession in P) -> ref Level in P where {owner P} {
+    const ref root = make Level in P {
+        parent = null; child = null; boundary <- Outer:Boundary;
+        first <- session.state.offset; past <- 0:UInt64; next <- 0:UInt64; row <- 0:UInt64;
+        rank <- 0:UInt64; mode <- 0:UInt64; last_rank <- 0:UInt64; last_mode <- 0:UInt64;
+        initial <- true
+    };
+    return root
+}
+
+func new_level(ref outer:Level in P, boundary:Boundary, first:UInt64, past:UInt64)
+    -> ref Level in P where {owner P} {
+    const ref fresh = make Level in P {
+        parent = outer; child = null; boundary <- boundary;
+        first <- first; past <- past; next <- 0:UInt64; row <- 0:UInt64;
+        rank <- 0:UInt64; mode <- 0:UInt64; last_rank <- 0:UInt64; last_mode <- 0:UInt64;
+        initial <- true
+    };
+    outer.child = fresh;
+    return fresh
+}
+
+func descend(ref outer:Level in P, boundary:Boundary, first:UInt64, past:UInt64)
+    -> ref Level in P where {owner P} {
+    case outer.child of {
+        null -> { return new_level(outer, boundary, first, past) };
+        ref reused:Level in P -> {
+            reused.boundary <- boundary;
+            reused.first <- first;
+            reused.past <- past;
+            reused.rank <- 0:UInt64;
+            reused.mode <- 0:UInt64;
+            reused.last_mode <- 0:UInt64;
+            reused.initial <- true;
+            return reused
+        }
+    }
+}
+
+enum ExpressionAction:UInt8 {
+    ReadAtom, SaveLeft, BuildBinary, BuildGroup, BeginCall, AddArgument, BuildCall,
+}
+
+# An atom publishes a node or consumes a named opener and sets call
+# and name_past. The group and call spans exclude trailing trivia.
+export data ExpressionStep {
+    action:ExpressionAction,
+    first:UInt64, past:UInt64, name_past:UInt64,
+    call:bool, ready:bool,
+}
+
+# Delimiters start a new exit. An operator shares its enclosing exit.
+# When a conflict propagates, add the legal continuations at each threshold.
+proc failed_expression(ref level:Level in P, ref source:const SourceBytes in S,
+    ref session:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
+    ref exit:Diagnostic in P, ref table:const InfixTable in G) -> void
+    where {owner P, const owner G, const owner S} {
+    if (level.boundary == (Outer:Boundary)) return;
+    commit(session);
+    ptr active:Level in P = level;
+    while (true) {
+        case active of {
+            null -> { return };
+            ref cursor:Level in P -> {
+                if (cursor.boundary == (Arguments:Boundary)) {
+                    finish_arguments(source, session, issue, exit, "closing parenthesis"):void;
+                    return
+                };
+                if (cursor.boundary == (Grouped:Boundary)) {
+                    close_parenthesis(source, session, issue, exit, "closing parenthesis"):void;
+                    return
+                };
+                if (cursor.boundary == (Outer:Boundary)) return;
+                active = cursor.parent;
+                case cursor.parent of {
+                    null -> { return };
+                    ref parent:Level in P -> {
+                        if (stopped_at_conflict(exit)) {
+                            finish_exit(session, token, exit, table, parent.rank, parent.mode, parent.last_rank, parent.last_mode)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+# Open phrases leave their terminator and expectations with the caller.
+# Complete lines have private exit storage and never use the supplied exit.
+export proc expression_phrase(
+    here build(ref step:ExpressionStep in P) -> void,
+    here trivia() -> void,
+    here scan(ref token:OperatorSpan in P, ref table:const InfixTable in G) -> void,
+    ref session:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
+    ref table:const InfixTable in G, ref source:const SourceBytes in S,
+    ref exit:Diagnostic in P, complete_line:bool, line_past:UInt64, label:const String in L)
+    -> bool where {owner P, const owner G, const owner S, const owner L} {
+    if (complete_line) {
+        return expression_line(build, trivia, scan, session, issue, token, table, source, line_past, label)
+    };
+    expression_loop(build, trivia, scan, session, issue, token, table, source, exit, 0:UInt64, false);
+    return !expression_rejected(session)
+}
+
+export proc expression_line(
+    here build(ref step:ExpressionStep in P) -> void,
+    here trivia() -> void,
+    here scan(ref token:OperatorSpan in P, ref table:const InfixTable in G) -> void,
+    ref session:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
+    ref table:const InfixTable in G, ref source:const SourceBytes in S,
+    line_past:UInt64, label:const String in L)
+    -> bool where {owner P, const owner G, const owner S, const owner L} {
+    const ref exit = expression_exit(issue);
+    val confirmed <- indexed_line_stop(source, session, line_past);
+    expression_loop(build, trivia, scan, session, issue, token, table, source, exit, confirmed, true);
+    return close_line(source, session, issue, exit, label)
+}
+
+proc expression_loop(
+    here build(ref step:ExpressionStep in P) -> void,
+    here trivia() -> void,
+    here scan(ref token:OperatorSpan in P, ref table:const InfixTable in G) -> void,
+    ref session:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
+    ref table:const InfixTable in G, ref source:const SourceBytes in S,
+    ref exit:Diagnostic in P, line_stop:UInt64, private_exit:bool)
+    -> void where {owner P, const owner G, const owner S} {
+    const ref root = root_level(session);
+    ptr current:Level in P = root;
+    const ref step = make ExpressionStep in P {
+        action <- ReadAtom:ExpressionAction; first <- 0:UInt64; past <- 0:UInt64;
+        name_past <- 0:UInt64; call <- false; ready <- false
+    };
+    val want_term <- true;
+    val empty_call <- false;
+    val delimiters <- 0:UInt64;
+    while (true) {
+        case current of {
+            null -> { return };
+            ref level:Level in P -> {
+                if (want_term) {
+                    start_operand(session, exit);
+                    step.first <- session.state.offset;
+                    if (step.first < source.size && source[step.first] == 40:UInt8) {
+                        open_parenthesis(source, session):void;
+                        delimiters <- delimiters + 1:UInt64;
+                        current = descend(level, Grouped:Boundary, step.first, step.first);
+                        trivia()
+                    } else {
+                        step.action <- ReadAtom:ExpressionAction;
+                        step.name_past <- 0:UInt64;
+                        step.call <- false;
+                        step.ready <- false;
+                        build(step);
+                        if (expression_rejected(session) || (!step.call && !step.ready)) {
+                            if (!expression_rejected(session)) { missing_result(session, issue) };
+                            if (level.boundary == (Arguments:Boundary) && level.initial && empty_failure(session)) {
+                                if (!close_empty_arguments(source, session, issue, exit, "closing parenthesis", step.first)) {
+                                    reset_exit(exit, step.first);
+                                    return
+                                };
+                                empty_call <- true;
+                                (want_term <- false):void
+                            } else {
+                                failed_expression(level, source, session, issue, token, exit, table);
+                                return
+                            }
+                        } else {
+                            if (step.call) {
+                                if (session.state.offset <= step.first || session.state.offset > source.size ||
+                                    step.name_past < step.first || step.name_past >= session.state.offset) {
+                                    issue.custom_failure(step.first, "a call head must consume its opener");
+                                    session.error.offset <- step.first;
+                                    commit(session);
+                                    return
+                                };
+                                delimiters <- delimiters + 1:UInt64;
+                                current = descend(level, Arguments:Boundary, step.first, step.name_past);
+                                step.action <- BeginCall:ExpressionAction;
+                                step.ready <- false;
+                                build(step);
+                                if (!step.ready) { missing_result(session, issue); commit(session); return };
+                                trivia();
+                                case current of { null -> {}; ref args:Level in P -> { (args.next <- session.state.offset):void } }
+                            } else { (want_term <- false):void }
+                        }
+                    }
+                } else {
+                    if (!empty_call) {
+                        start_scan(session, token);
+                        scan(token, table);
+                        if (admits(token, level.rank, level.mode)) {
+                            if (conflicts(token, level.rank, level.mode, level.last_rank, level.last_mode)) {
+                                finish_exit(session, token, exit, table, level.rank, level.mode, level.last_rank, level.last_mode);
+                                report_conflict(session, issue, token, exit);
+                                failed_expression(level, source, session, issue, token, exit, table);
+                                return
+                            };
+                            level.last_rank <- token.rank;
+                            level.last_mode <- operator_mode(token);
+                            current = descend(level, Operand:Boundary, token.first, token.past);
+                            case current of {
+                                null -> {};
+                                ref rhs:Level in P -> {
+                                    rhs.next <- token.next;
+                                    rhs.row <- token.row;
+                                    rhs.rank <- token.rank;
+                                    (rhs.mode <- operator_mode(token)):void
+                                }
+                            };
+                            step.action <- SaveLeft:ExpressionAction;
+                            build(step);
+                            consume_operator(session, token);
+                            (want_term <- true):void
+                        } else {
+                            # Only this group closes immediately, with no callback
+                            # between the check and consumption. The argument builder
+                            # and the reduction of an RHS can still observe a stop.
+                            if (private_exit && level.boundary == (Grouped:Boundary) && !token.available &&
+                                token.first == session.state.offset && token.first < source.size &&
+                                source[token.first] == 41:UInt8 && !stopped_at_conflict(exit)) {
+                                reset_exit(exit, token.first)
+                            } else {
+                                finish_stop(session, token, exit, table, level.rank, level.mode,
+                                    level.last_rank, level.last_mode, if (delimiters == 0:UInt64) { line_stop } else { 0:UInt64 })
+                            }
+                        }
+                    };
+                    if (!want_term) {
+                        if (level.boundary == (Outer:Boundary)) return;
+                        if (level.boundary == (Operand:Boundary)) {
+                            restore_operator(token, level.first, level.past, level.next, level.row, level.rank, level.mode);
+                            (step.action <- BuildBinary:ExpressionAction):void
+                        } else {
+                            if (level.boundary == (Grouped:Boundary)) {
+                                if (!close_parenthesis(source, session, issue, exit, "closing parenthesis")) { commit(session); return };
+                                (step.action <- BuildGroup:ExpressionAction):void
+                            } else {
+                                if (!empty_call) {
+                                    if (!require_argument_progress(session, issue, level.next, source.size)) return;
+                                    step.action <- AddArgument:ExpressionAction;
+                                    step.ready <- false;
+                                    build(step);
+                                    if (!step.ready) { missing_result(session, issue); commit(session); return };
+                                    if (consume_comma(source, session)) {
+                                        trivia();
+                                        level.initial <- false;
+                                        level.next <- session.state.offset;
+                                        level.last_mode <- 0:UInt64;
+                                        (want_term <- true):void
+                                    } else {
+                                        if (!finish_arguments(source, session, issue, exit, "closing parenthesis")) return
+                                    }
+                                };
+                                empty_call <- false;
+                                (step.action <- BuildCall:ExpressionAction):void
+                            };
+                            if (!want_term) {
+                                delimiters <- delimiters - 1:UInt64;
+                                step.first <- level.first;
+                                step.name_past <- level.past;
+                                step.past <- session.state.offset;
+                                trivia()
+                            }
+                        };
+                        if (!want_term) {
+                            step.ready <- false;
+                            build(step);
+                            if (expression_rejected(session)) { commit(session); return };
+                            if (!step.ready) { missing_result(session, issue); commit(session); return };
+                            (current = level.parent):void
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+# Keep typed loans in the result owner. Reuse the first cell even after
+# the last pop. A completed tree never points back into this stack.
+data Pending[T,D] {
+    ptr outer:Pending[T,D], ptr spare:Pending[T,D],
+    ptr left:const T, ptr draft:D,
+}
+
+# Make one empty workspace per live phrase. D is the grammar's mutable
+# argument draft when it supports calls. Only the opening action writes
+# draft. The two stack links are maintained by the builders.
+export data ExpressionDrafts[T,D = T] { ptr first:Pending[T,D], ptr active:Pending[T,D], ptr draft:D }
+
+proc create_frame(ref slots:ExpressionDrafts[T,D] in N)
+    -> void where {T,D, owner N} {
+    const ref added = make Pending[T,D] in N {
+        outer = slots.active; spare = null; left = null; draft = null
+    };
+    case slots.active of {
+        null -> { (slots.first = added):void };
+        ref parent:Pending[T,D] in N -> { (parent.spare = added):void }
+    };
+    (slots.active = added):void
+}
+
+proc push_child(ref slots:ExpressionDrafts[T,D] in N, ref top:Pending[T,D] in N)
+    -> void where {T,D, owner N} {
+    case top.spare of {
+        null -> { create_frame(slots) };
+        ref existing:Pending[T,D] in N -> { (slots.active = existing):void }
+    }
+}
+
+proc push(ref slots:ExpressionDrafts[T,D] in N)
+    -> void where {T,D, owner N} {
+    case slots.active of {
+        null -> {
+            case slots.first of {
+                null -> { create_frame(slots) };
+                ref first:Pending[T,D] in N -> { (slots.active = first):void }
+            }
+        };
+        ref top:Pending[T,D] in N -> { push_child(slots, top) }
+    }
+}
+
+proc save(ref slots:ExpressionDrafts[T,D] in N, ref output:ResultSlot[T] in N)
+    -> void where {T,D, owner N} {
+    push(slots);
+    case slots.active of {
+        null -> {};
+        ref frame:Pending[T,D] in N -> { (frame.left = output.node):void }
+    };
+    (output.node = null in N):void
+}
+
+# Named tests keep the action discriminator out of the generic recipes.
+func is_read_atom(ref step:const ExpressionStep in P) -> bool where {const owner P} { return step.action == (ReadAtom:ExpressionAction) }
+func is_save_left(ref step:const ExpressionStep in P) -> bool where {const owner P} { return step.action == (SaveLeft:ExpressionAction) }
+func is_build_group(ref step:const ExpressionStep in P) -> bool where {const owner P} { return step.action == (BuildGroup:ExpressionAction) }
+func is_build_binary(ref step:const ExpressionStep in P) -> bool where {const owner P} { return step.action == (BuildBinary:ExpressionAction) }
+func is_begin_call(ref step:const ExpressionStep in P) -> bool where {const owner P} { return step.action == (BeginCall:ExpressionAction) }
+func is_build_call(ref step:const ExpressionStep in P) -> bool where {const owner P} { return step.action == (BuildCall:ExpressionAction) }
+func is_add_argument(ref step:const ExpressionStep in P) -> bool where {const owner P} { return step.action == (AddArgument:ExpressionAction) }
+proc signal_empty(ref step:ExpressionStep in P) -> void where {owner P} {
+    (step.ready <- false):void
+}
+proc signal_ready(ref step:ExpressionStep in P) -> void where {owner P} {
+    (step.ready <- true):void
+}
+
+# Supply an atom, a grouped child and a binary reduction. A constructor
+# must publish its node before returning. Both children are still live
+# when the binary supplier receives the saved operator occurrence.
+export proc build_terms(
+    here atom(ref step:ExpressionStep in P, ref draft:ResultSlot[T] in N) -> void,
+    here group(ref child:const T in N, ref span:const ExpressionStep in P, ref draft:ResultSlot[T] in N) -> void,
+    here binary(ref left:const T in N, ref right:const T in N, ref operator:const OperatorSpan in P,
+        ref output:ResultSlot[T] in N) -> void,
+    ref slots:ExpressionDrafts[T,D] in N, ref output:ResultSlot[T] in N, ref step:ExpressionStep in P,
+    ref token:OperatorSpan in P) -> void where {T,D, owner N, owner P} {
+    ptr saved:const T in N = null in N;
+    if (is_read_atom(step)) {
+        (output.node = null in N):void;
+        atom(step, output)
+    };
+    if (is_save_left(step)) {
+        save(slots, output)
+    };
+    if (is_build_binary(step)) {
+        case slots.active of {
+            null -> { return };
+            ref frame:Pending[T,D] in N -> {
+                saved = frame.left;
+                (slots.active = frame.outer):void
+            }
+        };
+        case saved of {
+            null -> {};
+            ref left:const T in N -> {
+                case output.node of {
+                    null -> {};
+                    ref right:const T in N -> {
+                        (output.node = null in N):void;
+                        binary(left, right, token, output)
+                    }
+                }
+            }
+        }
+    };
+    if (is_build_group(step)) {
+        case output.node of {
+            null -> {};
+            ref child:const T in N -> {
+                (output.node = null in N):void;
+                group(child, step, output)
+            }
+        }
+    };
+    case output.node of {
+        null -> { signal_empty(step) };
+        ref value:const T in N -> { signal_ready(step) }
+    }
+}
+
+# Invoke after build_terms for a grammar with named calls. Start receives
+# a fresh or reusable draft. Finish must publish an independent list before
+# a sibling can open another call. Append runs before testing the separator.
+export proc build_arguments(
+    here start(ref next:ExpressionDrafts[T,D] in N) -> void,
+    here append(ref list:D in N, ref item:const T in N) -> void,
+    here finish(ref list:D in N, ref draft:ResultSlot[T] in N, ref span:const ExpressionStep in P) -> void,
+    ref slots:ExpressionDrafts[T,D] in N, ref output:ResultSlot[T] in N, ref step:ExpressionStep in P) -> void where {T,D, owner N, owner P} {
+    ptr draft:D in N = null in N;
+    if (is_begin_call(step)) { push(slots) };
+    if (is_begin_call(step) || is_add_argument(step) || is_build_call(step)) {
+        case slots.active of {
+            null -> { return };
+            ref frame:Pending[T,D] in N -> {
+                if (is_begin_call(step)) {
+                    (slots.draft = frame.draft):void;
+                    start(slots);
+                    (frame.draft = slots.draft):void;
+                    case slots.draft of {
+                        null -> { signal_empty(step) };
+                        ref opened:D in N -> { signal_ready(step) }
+                    };
+                    return
+                };
+                draft = frame.draft;
+                if (is_build_call(step)) { (slots.active = frame.outer):void }
+            }
+        };
+        case draft of {
+            null -> {};
+            ref list:D in N -> {
+                if (is_add_argument(step)) {
+                    case output.node of {
+                        null -> {};
+                        ref item:const T in N -> {
+                            (output.node = null in N):void;
+                            append(list, item);
+                            signal_ready(step);
+                            return
+                        }
+                    }
+                } else { finish(list, output, step) }
+            }
+        }
+    } else { return };
+    case output.node of {
+        null -> { signal_empty(step) };
+        ref value:const T in N -> { signal_ready(step) }
+    }
+}

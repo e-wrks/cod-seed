@@ -69,20 +69,20 @@ The reference sequences the `cost` keyword, the labelled name and the `=` byte. 
 
 The [Megaparsec production](Reference.hs#L123-L164) supplies a term and a fixity table to `makeExprParser`. Groups and arguments recurse into `expr`. Only a declaration asks for `lineEnd`.
 
-The [CoD production](CostParser.cod#L48) supplies its term, scanner and binary constructor once to `pcl.infix_phrase`. The grammar chooses where to finish.
+The [CoD production](CostParser.cod) supplies its trivia and scanner once to `pcl.expression_phrase`. Its construction step calls `build_terms` with the atom, group and binary actions, then `build_arguments` with actions to open, append and finish a list. The grammar chooses where to finish.
 
 - `parse_expression` leaves the delimiter in the input. Groups and call arguments use the operator expectations on their own exit when checking a close or comma. The tooling initializer can recover a missing expression before checking the line.
 - `formula` uses a private exit for a complete declaration or tooling return. The scanner leaves LF unconsumed. The parser checks LF or EOF, clears a rejected draft and skips building unused expectations at a confirmed stop. If the index lacks a covering row, the grammar uses `parse_expression` and checks the line separately. A past of zero is valid for a blank first line.
 
 [Numeric grammar comparison](../authored-operators/README.md#indexed-cod-formulas)
 
-The [Haskell rule](Reference.hs#L150-L160) labels the entire optional call and uses `sepBy` for arguments. The [CoD rule](NamedTerm.cod) scans the identifier once, saves its span before trivia and uses `pcl.continue_with` to sequence a labelled optional `(`. That finishes the optional step before recursion. `Absent` builds a Name and keeps the `call arguments` hint. `Failed` ends the rule. Only `Present` allocates the argument list. The author passes `argument` directly to `pcl.expression_arguments` alongside the two inline steps for appending and skipping trivia. Each [recursive expression](CostParser.cod#L11) receives the slot and diagnostic offered for that argument. The rule records the end of the Call just after `)`, including for `rate()`.
+The [Haskell rule](Reference.hs#L150-L160) labels the entire optional call and uses `sepBy` for arguments. The [CoD rule](NamedTerm.cod) scans the identifier once, saves its span before trivia and uses `pcl.continue_with` to sequence a labelled optional `(`. The optional step completes before the first argument. `Absent` builds a Name and keeps the `call arguments` hint. `Failed` ends the rule. Only `Present` sets `step.call` and `step.name_past`. The library then opens a draft, checks each full expression for progress and gives the builder each argument before testing the separator. The rule records the end of the Call just after `)`, including for `rate()`.
 
 In [optional-call.cost](optional-call.cost), both parsers include `call arguments` at bytes 21 and 55 after a bare name and omit it at 86 after `rate()`. A comma requires another argument. At byte 124 and at the inner `)` of `max(min(rate(), ), tax)` at 153, the only expectation is `term`. Recovery preserves `cost later = subtotal+rate()` at `[161,189)`.
 
 The quoted production supplies a closer and a text contribution to `pcl.repeat_until`. The shared operation tries the closer first, checks that a successful contribution advances, and combines the two empty failures at a bad boundary. The grammar owns its escape table and UTF-8 validity. Like the reference's `lookAhead (takeWhile1P …)`, `look_ahead` around `take_byte_run` captures a private span and keeps the cursor at its start until the builder accepts the bytes. The item supplier appends validated raw runs and decoded escapes to the enclosing rule's private builder. Only if bulk validation fails does the rule use `pcl.read_rune` to locate the bad scalar. This scan leaves the builder untouched. The rule snapshots an immutable `String` into the result owner after the closing quote. The span includes both delimiters and ends before following trivia. [CoD text production](QuotedText.cod) · [CoD result constructor](Expressions.cod) · [Megaparsec reference](Reference.hs)
 
-The returned cost rule holds separate readonly references to the identifier and quoted-text rules in its grammar region. The identifier configures which bytes can continue a name. The quote configures how many unexpected bytes to show on a bad escape. The two productions write to the same typed expression slot using the current parse and result owners. The hosted cost grammar dispatches using the opening byte. A separate choice client takes both children from the returned rule, saves them in a typed pair, and uses `pcl.ordered_choice` through the pair's generic procedure. Its name branch passes the offered identifier child directly to `named_term`. The child keeps its grammar owner, and the argument supplier receives loans in the current result and parse owners. [Choice client](CheckTermChoice.cod) · [Generic procedure](reusable-rule/PairChoice.cod)
+The returned cost rule holds separate readonly references to the identifier and quoted-text rules in its grammar region. The identifier configures which bytes can continue a name. The quote configures how many unexpected bytes to show on a bad escape. The two productions write to the same typed expression slot using the current parse and result owners. The hosted cost grammar dispatches using the opening byte. A separate choice client takes both children from the returned rule, saves them in a typed pair, and uses `pcl.ordered_choice` through the pair's generic procedure. Its name branch passes the offered identifier child to `named_head`. The control uses the ordinary `expression_arguments` entry to exercise departure from its argument supplier. The child keeps its grammar owner, and the argument supplier receives loans in the current result and parse owners. [Choice client](CheckTermChoice.cod) · [Generic procedure](reusable-rule/PairChoice.cod)
 
 The reference uses Megaparsec's `Lexer.space` for horizontal space and line comments. The CoD grammar supplies a space/tab predicate and `#` to the shared `pcl` trivia scan. The call span is `[13,22)` before its comment. A comment after a comma leaves LF at byte 90 with only `term` expected. Recovery reaches the declaration at `[91,111)`, whose comment reaches EOF. A comment-only line still requires `cost` at LF 14 and recovery reaches `[15,33)`. [Trivia input](trivia.cost) · [Comment-only input](comment-only.cost)
 
@@ -213,6 +213,14 @@ Run the reference in tooling mode to see both its registered errors and the root
     "$workload/tooling-started.cost" "$workload/tooling-eof.cost"
 ```
 
+## Ownership and depth
+
+Make an empty `ExpressionDrafts[Expr,ArgumentDraft]` for each live phrase in the result region. The builder owns the stack links. The grammar opens or resets the mutable list through `draft`. A completed Call retains its own list and children. Its argument draft can immediately serve a sibling. Keep token, exit, parse state and scratch separate for each active invocation. Publish only on success. On failure clear the tentative result and discard that workspace. The next declaration starts with empty drafts. The grammar and scanner retain no callback.
+
+The [library loop](../../../booter/library/pcl/Expressions.cod) reuses a level per unfinished group, argument expression or right operand in the parse region. The result region retains typed partial operands and list drafts up to the deepest simultaneous use. Repetition across declarations can accumulate storage until region release. A private group close can omit unused expectations immediately before consuming the delimiter. At a callback, a conflict or an open exit the parser still builds the expected set. The ordinary recursive combinators remain available. The depth result applies to this loop and its nonrecursive suppliers. Recursive tree evaluation has a separate cost.
+
+Run `--check-declarations CheckPending.cod` and `--run CheckPending.cod`. Expect 41 twice. A restricted result region refuses a nested call while the input is still valid. No choice fallback, root or diagnostic may be published. The same grammar then parses `f(g(a),h(b))` and both argument chains must survive the end of the run. See [CoD v0.4.0 Parser](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/libraries/Parser.md).
+
 ## Depth and repeated parsing
 
 [Depth.cod](Depth.cod) and [Depth.hs](Depth.hs) observe the same declarations. The name identifies the generated shape. The parser receives no shape argument. Check every node, span, operator, argument and the end of the argument list. For recovery omit the outermost call closer, check the single error at LF and require only the following declaration to survive. Check the CoD tree after the parse region closes. The dedicated tree walk follows one spine, so it adds no recursive traversal of its own.
@@ -224,6 +232,7 @@ cd workloads/level-3/fixity-expressions
 for variant in recursive ordinary transfer current megaparsec; do
     REPEATS=3 ./depth.sh "$variant" 8 32 64
 done
+STACK_KIB=512 REPEATS=3 ./depth.sh current 1000 100000
 REPEATS=3 ./depth.sh megaparsec 1000 100000
 ```
 
