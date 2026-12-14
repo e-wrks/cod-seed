@@ -93,6 +93,9 @@ The CoD rule now has a comparably direct dependency on the number.
 Its complete integration still repeats the context more than any
 previous variant, especially the factored control.
 
+See [borrowing the parser context](context/README.md) for the separate
+loan tests, compiler limits and a proposed alternative for review.
+
 ## Repeat the comparison
 
 From the built checkout with the [manifest prerequisites](../README.md),
