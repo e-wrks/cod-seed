@@ -90,3 +90,21 @@ accept Same "$moves"
 sed 's/proc grow(view p:Input\[S,P\])/func Input[S,P].grow()/;s/grow(@parser)/@parser.grow()/' Reentry.cod > Member.cod
 accept Member "$moves"
 echo 'View slots, replay, role checks, reentry and forced movement matched'
+
+accept Methods 41
+sed 's/func Count.advance/proc Count.advance/' Counter.cod > Advance.cod
+accept Advance 41
+sed 's/func peek/proc peek/;s/it.read/it.advance/' Methods.cod > Frozen.cod
+refuse Frozen 'operand checking failed (code 7)'
+sed 's/func peek(view it:const/func peek(view it:/;s/it.read/it.advance/' Methods.cod > WrongKind.cod
+refuse WrongKind 'a function cannot invoke a procedure'
+sed -e 's/proc number() -> UInt64 {/proc Input[S,P].number() -> UInt64 where {const owner S, owner P} {/' \
+    -e '/return decimal/s/@parser\./self./g' -e 's/assert number()/assert @parser.number()/' \
+    -e 's/val n <- number()/val n <- original.number()/' Reentry.cod > Number.cod
+accept Number "$moves"
+sed -e 's/\.number() ->/.number(limit:UInt64) ->/' -e 's/@parser.number()/@parser.number(4:UInt64)/' \
+    -e 's/original.number()/original.number(2:UInt64)/' -e '/return decimal/s/4:UInt64, "count"/limit, "count"/' Number.cod > Limited.cod
+accept Limited "$moves"
+sed '/effect @reject = () => { return 0:UInt64 }/d' Limited.cod > Absent.cod
+refuse Absent 'no installed here symbol'
+echo 'Direct and installed method calls, access, selection and the required rejection handler matched'
