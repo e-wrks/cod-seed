@@ -33,6 +33,4 @@ main = do
     check prefixed "[x" (miss 1 'x' [count])
     check alternative "x" (miss 0 'x' [count])
     check alternative "4x" (Left (FancyError 1 (Set.singleton (ErrorFail "small"))))
-    -- The original Megaparsec lexeme retains a digit hint. The CoD policy
-    -- from the alternative experiment explicitly disables it.
     check larger "4x" (miss 1 'x' [count, EndOfInput])
