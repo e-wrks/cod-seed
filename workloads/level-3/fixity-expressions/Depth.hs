@@ -24,6 +24,8 @@ siblings i hi [] = i == hi
 siblings i hi (x : xs) = leaf i x && siblings (i + 2) hi xs
 
 spine :: Char -> Int -> Int -> Expr -> Bool
+spine 'm' 9 24 (Binary (Span 9 24) '+' (Binary (Span 9 18) '+' calls a) powers) =
+    spine 'c' 9 16 calls && leaf 17 a && spine 'p' 19 24 powers
 spine _ lo hi x | hi == lo + 1 = leaf lo x
 spine 'g' lo hi (Group (Span a b) child) =
     a == lo && b == hi && spine 'g' (lo + 1) (hi - 1) child

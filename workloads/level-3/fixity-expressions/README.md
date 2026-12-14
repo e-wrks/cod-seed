@@ -229,7 +229,7 @@ Use Linux with a built checkout and set `TMPDIR` to a scratch directory. For the
 
 ```sh
 cd workloads/level-3/fixity-expressions
-for variant in recursive ordinary transfer current megaparsec; do
+for variant in recursive ordinary transfer current handwritten megaparsec; do
     REPEATS=3 ./depth.sh "$variant" 8 32 64
 done
 STACK_KIB=512 REPEATS=3 ./depth.sh current 1000 100000
@@ -237,6 +237,10 @@ REPEATS=3 ./depth.sh megaparsec 1000 100000
 ```
 
 `recursive` builds the tagged e4e5134 grammar and pcl with the current checked compiler. `ordinary` and `transfer` add the same forwarding procedure around the recursive open-expression call. Both reach an independent transfer before the test, selecting the same graph-wide calling convention. Only the latter forwards the supplier with `effect return`. See [CoD v0.4.0, Explicit tail transfer](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/ResultsAndCleanup.md#explicit-tail-transfer). A direct transfer of the full call with a generic result slot reaches a compiler limit on 58076d8. The forwarding procedure measures a narrower change. Pending calls, grouping and reductions still use the recursive grammar.
+
+Every executable first checks `f(g(x))+a+b^c^d` in a separate process. The calls are nested, the additions group to the left, and powers group to the right. The check follows both subtrees and all spans. A wrong precedence or grouping stops the measurement.
+
+[`handwritten`](FixedFormula.cod) fixes the four cost ranks in source. It uses the same outer declaration grammar, identifier rule, trivia, result constructors, line recovery and driver. The expression reader accepts names, groups, named calls and the baseline `<`, `+`, `*`, `^` operators. It omits quoted text, live changes of precedence and the full expectation union. It checks commitment, the reported failure offset and the single surviving declaration on the missing closer. It shares setup of the cost rule, though it ignores the operator table. Only siblings and left chains iterate at fixed control depth. Calls, groups and right operands recurse. Use a sufficient stack for those cases.
 
 `current` uses the checkout. For a staged trial set `PCL_CLIENT` to the absolute directory of its cost sources and `PCL_COMPILER` to the absolute path of the booter paired with its library. `STACK_KIB` sets the native stack limit for execution only. Avoid deep runs on recursive variants unless testing exhaustion. `GHC_STACK` separately controls the GHC runtime stack limit.
 

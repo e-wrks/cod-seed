@@ -1,0 +1,134 @@
+# Handwritten comparison on the common cost subset. The outer declaration
+# parser, identifier rule, trivia, tree constructors and recovery are shared.
+using "pcl" {
+    ByteSpan, Diagnostic, Expectation, ExpressionDrafts, OperatorSpan, ParseOutcome,
+    ParseSession, ResultSlot, SourceBytes, SourceLines,
+};
+using "./CostTokens.cod" { read_identifier, skip_cost_trivia };
+using "./CostGrammar.cod" CostRule;
+using "./Expressions.cod" {
+    ArgumentDraft, Expr, append_argument, binary_node, group_node, name_node, open_arguments, write_call,
+};
+
+func rank(op:UInt8) -> UInt64 {
+    if (op == 60:UInt8) return 1:UInt64;
+    if (op == 43:UInt8) return 2:UInt64;
+    if (op == 42:UInt8) return 3:UInt64;
+    if (op == 94:UInt8) return 4:UInt64;
+    return 0:UInt64
+}
+
+func at(ref source:const SourceBytes in S, ref run:const ParseSession in P, byte:UInt8)
+    -> bool where {const owner S, const owner P} {
+    val pos <- run.state.offset;
+    return pos < source.size && source[pos] == byte
+}
+
+proc fail(ref source:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
+    label:const String in L) -> bool where {const owner S, owner P, const owner L} {
+    issue.expected_failure(source, run.state.offset, 1:UInt64, Label:Expectation, label);
+    run.error.offset <- run.state.offset;
+    run.outcome <- ConsumedFailure:ParseOutcome;
+    return false
+}
+
+proc advance(ref source:const SourceBytes in S, ref run:ParseSession in P)
+    -> void where {const owner S, owner P} {
+    run.move_cursor(run.state.offset + 1:UInt64);
+    skip_cost_trivia(source, run)
+}
+
+proc arguments(ref rule:const CostRule in G, ref source:const SourceBytes in S, ref run:ParseSession in P,
+    ref issue:Diagnostic in P, ref output:ResultSlot[Expr] in N, ref list:ArgumentDraft in N)
+    -> bool where {const owner G, const owner S, owner P, owner N} {
+    if (at(source, run, 41:UInt8)) return true;
+    while (true) {
+        if (!expression(rule, source, run, issue, output, 1:UInt64)) return false;
+        case output.node of {
+            null -> { return false };
+            ref item:const Expr in N -> { append_argument(list, item) }
+        };
+        if (at(source, run, 41:UInt8)) return true;
+        if (!at(source, run, 44:UInt8)) return fail(source, run, issue, "closing parenthesis");
+        advance(source, run)
+    };
+    return false
+}
+
+proc atom(ref rule:const CostRule in G, ref source:const SourceBytes in S, ref run:ParseSession in P,
+    ref issue:Diagnostic in P, ref output:ResultSlot[Expr] in N)
+    -> bool where {const owner G, const owner S, owner P, owner N} {
+    val first <- run.state.offset;
+    if (at(source, run, 40:UInt8)) {
+        advance(source, run);
+        if (!expression(rule, source, run, issue, output, 1:UInt64)) return false;
+        if (!at(source, run, 41:UInt8)) return fail(source, run, issue, "closing parenthesis");
+        case output.node of {
+            null -> { return false };
+            ref child:const Expr in N -> { group_node(output, first, run.state.offset + 1:UInt64, child) }
+        };
+        advance(source, run);
+        return true
+    };
+    ref name = make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 };
+    if (!read_identifier(rule.identifiers, source, run, issue, name, "term")) return false;
+    skip_cost_trivia(source, run);
+    if (!at(source, run, 40:UInt8)) {
+        name_node(output, first, name.past);
+        return true
+    };
+    advance(source, run);
+    const ref slots = make ExpressionDrafts[Expr,ArgumentDraft] in N { first = null; active = null; draft = null };
+    open_arguments(slots);
+    case slots.draft of {
+        null -> { return false };
+        ref list:ArgumentDraft in N -> {
+            if (!arguments(rule, source, run, issue, output, list)) return false;
+            write_call(output, list, first, run.state.offset + 1:UInt64, name.past)
+        }
+    };
+    advance(source, run);
+    return true
+}
+
+proc expression(ref rule:const CostRule in G, ref source:const SourceBytes in S, ref run:ParseSession in P,
+    ref issue:Diagnostic in P, ref output:ResultSlot[Expr] in N, minimum:UInt64)
+    -> bool where {const owner G, const owner S, owner P, owner N} {
+    if (!atom(rule, source, run, issue, output)) return false;
+    val compared <- false;
+    val op <- 0:UInt8;
+    val precedence <- 0:UInt64;
+    val threshold <- 0:UInt64;
+    while (run.state.offset < source.size) {
+        op <- source[run.state.offset];
+        precedence <- rank(op);
+        if (precedence < minimum) return true;
+        if (compared) return fail(source, run, issue, "end of comparison");
+        compared <- op == 60:UInt8;
+        advance(source, run);
+        threshold <- if (op == 94:UInt8) { precedence } else { precedence + 1:UInt64 };
+        case output.node of {
+            null -> { return false };
+            ref left:const Expr in N -> {
+                if (!expression(rule, source, run, issue, output, threshold)) return false;
+                case output.node of {
+                    null -> { return false };
+                    ref right:const Expr in N -> { binary_node(output, op, left, right) }
+                }
+            }
+        }
+    };
+    return true
+}
+
+export proc formula(ref rule:const CostRule in G, ref source:const SourceBytes in S, ref lines:const SourceLines in S,
+    ref run:ParseSession in P, ref issue:Diagnostic in P, ref token:OperatorSpan in P,
+    ref output:ResultSlot[Expr] in N) -> void where {const owner G, const owner S, owner P, owner N} {
+    if (expression(rule, source, run, issue, output, 1:UInt64)) {
+        if (run.state.offset == source.size) return;
+        if (at(source, run, 10:UInt8)) { run.move_cursor(run.state.offset + 1:UInt64); return };
+        fail(source, run, issue, "end of declaration"):void
+    };
+    run.outcome <- ConsumedFailure:ParseOutcome;
+    (output.node = null in N):void
+}

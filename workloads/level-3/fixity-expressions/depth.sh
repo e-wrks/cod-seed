@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 repo=$(realpath "$here/../../..")
 work=workloads/level-3/fixity-expressions
-mode=${1:?current, recursive, ordinary, transfer or megaparsec}
+mode=${1:?current, handwritten, recursive, ordinary, transfer or megaparsec}
 shift
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
@@ -26,6 +26,9 @@ else
     mkdir -p "$work"
     ln -s "$repo/booter" booter
     case $mode in
+        handwritten)
+            cp "$here"/*.cod "$work/"
+            sed -i 's@CostParser.cod" formula@FixedFormula.cod" formula@' "$work/CostFile.cod" ;;
         current) cp "${PCL_CLIENT:-$here}"/*.cod "$work/"
                  booter=${PCL_COMPILER:-$booter} ;;
         recursive|ordinary|transfer)
@@ -61,6 +64,16 @@ else
     echo 'shape,n,sampled_span_B,requests,requested_B,P_used_B,N_used_B,grammar_ns,iterations,parse_ns,verified_ns'
 fi
 ulimit -s "${STACK_KIB:-65536}"
+measure() {
+    if [[ $mode == megaparsec ]]; then
+        ./depth "$iterations" +RTS -T "-K${GHC_STACK:-256m}"
+    else
+        ./depth
+    fi
+}
+# Exercise mixed precedences in a separate process before collecting rows.
+echo 'cost m = f(g(x))+a+b^c^d' > depth.cost
+measure >/dev/null
 for n in "$@"; do
     [[ $n =~ ^[1-9][0-9]*$ ]]
     for shape in calls groups arguments left powers recovery; do
@@ -77,11 +90,7 @@ expr = {
 }[shape]
 print("cost " + shape[0] + " = " + expr)
 PY
-        if [[ $mode == megaparsec ]]; then
-            sample=$(./depth "$iterations" +RTS -T "-K${GHC_STACK:-256m}")
-        else
-            sample=$(./depth)
-        fi
+        sample=$(measure)
         printf '%s,%s,%s\n' "$shape" "$n" "$sample"
     done
 done
