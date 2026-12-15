@@ -25,3 +25,10 @@ and [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.3.0/spec/Regio
 can change. The installer receives the replacement through a second
 record in the same owner. It needs no allocation authority.
 With the same observer expect a movement line before each 1.
+
+[Shared](Shared.cod) receives the replacement as a String loan directly.
+The [forwarding checks](../loan-forwarding/README.md) exercise both
+formal orders and a split provider. Expect 1 twice after movement and
+2 twice on refusal. A nonallocating owner can install an existing
+same-owner spelling. It cannot construct a fresh one. A different owner
+of the same width cannot supply the field.
