@@ -1,3 +1,4 @@
+using "./NameResolution.cod" symbol_binding;
 using "./../syntax/Lexer.cod" { indexed_operator, IndexedOperator { IndexedReadOperator } };
 using "./ArgumentReceiving.cod" { InputSteps, CheckedInput { ConstantInput, SymbolInput, CallerSlot, WriteCallerSlot, ReceivedSlot, ReadInputElement, ComputeInput, SaveInput } };
 using "./../graph/ModuleExportStorage.cod" InputOperation;
@@ -11670,6 +11671,8 @@ func check_direct_call(source:const SourceBytes in S,
         loans_scoped_aggregate <- has_scoped_aggregate_loan(facts, member_head);
         (formal <- links[formal].next):void
     };
+    val lent_member <- no_node();
+    val lent_method <- no_node();
     val input <- no_node();
     val here_operand <- false;
     val checked_here_owner <- no_node();
@@ -11762,6 +11765,7 @@ func check_direct_call(source:const SourceBytes in S,
         if (!here_operand && (facts[definition].kind == never_result() || slice_method != no_node() ||
             ordinary_here || indexed_transfer || membership ||
             checks_slot_call || checks_scoped_call || pending || facts[formal].kind == function_value_result() ||
+            facts[formal].kind == stored_action_loan() ||
             facts[formal].reception == owning_region_argument() || region_consumption_link(facts, at) != no_node() ||
             is_text_call(facts, at) || (source_only && formatting))) {
             if (!ordinary_here) { (input <- ordinary_argument_value(nodes, used, revision, argument)):void };
@@ -11779,11 +11783,29 @@ func check_direct_call(source:const SourceBytes in S,
                     input, function_value_kind(facts, formal, true), function_value_kind(facts, formal, false),
                     used, revision, source_only);
                 if (diagnostic == 0:UInt8) { set_result(facts, argument, function_value_result()) }
+            } else { if (facts[formal].kind == stored_action_loan() && facts[input].kind == action_receiver_loan() &&
+                names[input].declaration < input && links[names[input].declaration].generic_action_method != no_node() &&
+                facts[names[input].declaration].action_field == no_node()) {
+                lent_member <- facts[input].identity;
+                lent_method <- links[names[input].declaration].generic_action_method;
+                if (lent_member >= members.product_count || !members.products[lent_member].complete ||
+                    facts[input].reception != borrowed_ref() || facts[input].reservation != no_node() ||
+                    checked_ref_argument(nodes, argument)) return wrong_operand_type();
+                diagnostic <- if (members.products[lent_member].module == module) {
+                    deliver_composed_action(local_interfaces, local_count, members, facts, generic, argument, formal, input, lent_method)
+                } else {
+                    deliver_composed_action(interfaces, published, members, facts, generic, argument, formal, input, lent_method)
+                };
+                if (diagnostic == 0:UInt8) {
+                    copy_fact(facts, argument, input);
+                    facts[argument].kind <- stored_action_loan();
+                    (diagnostic <- record_owner_argument(nodes, facts, owners, formal, facts[input].owner, argument, at)):void
+                }
             } else {
                 (diagnostic <- check_argument(nodes, names, selected, links, facts, types, owners, cases, views, argument,
                     formal, at, used, revision, permits_scoped_loan, definition, first_formal, source_only,
                     checks_scoped_call, checks_slot_call, checked_mixed_loan)):void
-            };
+            } };
             if (diagnostic != 0:UInt8) {
                 if (free_receiver != no_node() || facts[formal].kind == function_value_result()) {
                     report.diagnostic <- diagnostic;
@@ -24532,7 +24554,7 @@ func action_record_term(rows:const ModuleInterfaces in I, term:UInt64, module:UI
 }
 
 func written_action_symbol(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
-    links:const NameWork in L, first:UInt64, home:UInt64, identity:UInt64, used:UInt64, revision:UInt64) -> bool
+    links:const NameWork in L, first:UInt64, module:UInt64, home:UInt64, identity:UInt64, used:UInt64, revision:UInt64) -> bool
     where [const owner N, const owner B, const owner E, const owner L] {
     val item <- first;
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
@@ -24541,6 +24563,8 @@ func written_action_symbol(nodes:const ExprNodes in N, names:const NameBindings 
         if (item == no_node() ||
             inspect_sequence_entry(nodes, revision, used, item, entry) != ActionEffectSequence) return false;
         binding <- names[entry.item].declaration;
+        if (names[entry.item].kind != symbolic_selection() && symbol_binding(names[entry.item].kind) &&
+            module == home && binding == identity) return true;
         if (names[entry.item].kind == symbolic_selection() && binding < used &&
             selected[binding:AstRow].origin_module == home && selected[binding:AstRow].identity == identity)
             return true;
@@ -24579,7 +24603,7 @@ func action_signature_has_symbol(rows:const ModuleInterfaces in I, first:UInt64,
 
 func written_action_symbols_fit(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
     links:const NameWork in L, rows:const ModuleInterfaces in I, contract:const NominalActionContract in C,
-    first:UInt64, used:UInt64, revision:UInt64) -> bool
+    first:UInt64, module:UInt64, used:UInt64, revision:UInt64) -> bool
     where [const owner N, const owner B, const owner E, const owner L, const owner I, const owner C] {
     val item <- first;
     val binding <- no_node();
@@ -24587,10 +24611,15 @@ func written_action_symbols_fit(nodes:const ExprNodes in N, names:const NameBind
     for (unused in 0:UInt64 .. used) {
         if (item == no_node()) return true;
         if (inspect_sequence_entry(nodes, revision, used, item, entry) != ActionEffectSequence ||
-            names[entry.item].kind != symbolic_selection()) return false;
+            !symbol_binding(names[entry.item].kind)) return false;
         binding <- names[entry.item].declaration;
-        if (binding >= used || !action_signature_has_symbol(rows, contract.effects_first, contract.past,
-            selected[binding:AstRow].origin_module, selected[binding:AstRow].identity)) return false;
+        if (binding >= used) return false;
+        if (names[entry.item].kind == symbolic_selection()) {
+            if (!action_signature_has_symbol(rows, contract.effects_first, contract.past,
+                selected[binding:AstRow].origin_module, selected[binding:AstRow].identity)) return false
+        } else {
+            if (!action_signature_has_symbol(rows, contract.effects_first, contract.past, module, binding)) return false
+        };
         (item <- links[item].next):void
     };
     return false
@@ -24610,7 +24639,7 @@ func check_nominal_action_effects(nodes:const ExprNodes in N, names:const NameBi
         (inspect_sequence_entry(nodes, revision, used, signature.throwing, entry) != ActionEffectSequence ||
             entry.previous != no_node() ||
             !resolve_exception_type(nodes, names, selected, entry.item, module, used, revision, failure))) return 186:UInt8;
-    if (!written_action_symbols_fit(nodes, names, selected, links, rows, contract, first, used, revision)) return 186:UInt8;
+    if (!written_action_symbols_fit(nodes, names, selected, links, rows, contract, first, module, used, revision)) return 186:UInt8;
     # The defining visit checks local bodies against their declared effects
     # before publication. An imported body supplies its completed requirement.
     val failure_term <- no_node();
@@ -24622,7 +24651,7 @@ func check_nominal_action_effects(nodes:const ExprNodes in N, names:const NameBi
                 (failure_term <- row):void
             };
             RecipeActionSymbol { val defining_module <-, val identity <-, } -> {
-                if (!written_action_symbol(nodes, names, selected, links, first, defining_module, identity, used, revision) ||
+                if (!written_action_symbol(nodes, names, selected, links, first, module, defining_module, identity, used, revision) ||
                     (!local && !action_recipe_symbol_is_published(rows, published, header, defining_module, identity))) return 186:UInt8;
             };
             _ -> { return 186:UInt8 }
@@ -28350,6 +28379,16 @@ func check_composed_action_return(rows:const ModuleInterfaces in I, published:UI
     where [const owner I, const owner N, owner M, owner F, owner W] {
     if (facts[result].owner != facts[value].owner)
         return owner_conflict(nodes, facts[result].owner, facts[value].owner);
+    val issue <- deliver_composed_action(rows, published, members, facts, work, site, result, value, method);
+    if (issue == 0:UInt8) { set_result(facts, site, never_result()) };
+    return issue
+}
+
+# Use the same checked method, result and effect ceiling when lending
+# a composition to an ordinary action parameter or returning it.
+func deliver_composed_action(rows:const ModuleInterfaces in I, published:UInt64, members:ConcreteMembers in M,
+    facts:const OperandFacts in F, work:GenericCallWork in W, site:UInt64, result:UInt64, value:UInt64, method:UInt64)
+    -> UInt8 where [const owner I, owner M, const owner F, owner W] {
     val input <- facts[result].action_input;
     val member <- facts[value].identity;
     const ref unknown = make TypeKey {
@@ -28388,10 +28427,7 @@ func check_composed_action_return(rows:const ModuleInterfaces in I, published:UI
         !action_set_covers(types, facts[result].action_symbols, incoming, false))
         return wrong_return_type();
     val selected <- if (method == no_node()) { (action.method) } else { method };
-    val entry_issue <- retain_composed_action_operand(rows, published, work, members.products[member], member, selected, site);
-    if (entry_issue != 0:UInt8) return entry_issue;
-    set_result(facts, site, never_result());
-    return 0:UInt8
+    return retain_composed_action_operand(rows, published, work, members.products[member], member, selected, site)
 }
 
 func tail_entry_ready(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
@@ -28406,6 +28442,16 @@ func tail_entry_ready(nodes:const ExprNodes in N, links:const NameWork in L, fac
             _ -> false
         }))) return false;
     val kind <- facts[call].kind;
+    if (links[call].supplier_transfer &&
+        ((case facts[call].callable of { DirectTailInvocation { val receiver <-, } -> receiver != no_node(); _ -> false }) ||
+         (case links[call].sending of { ProjectedSend -> true; _ -> false }) ||
+         region_consumption_link(facts, call) != no_node())) return false;
+    if (links[scope].callback_scope) {
+        # A full callback's ordinary result join and the checked supplier
+        # contract establish its result, including an inferred scalar.
+        return !borrowed_reception(facts[call].reception) &&
+            (kind == void_result() || kind == never_result() || scalar_kind(kind))
+    };
     if (borrowed_reception(facts[call].reception)) {
         # No access conversion, null check or owner adaptation can run
         # in the departed activation after this call.

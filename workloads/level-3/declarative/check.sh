@@ -113,7 +113,11 @@ extra() {
     reject "$here/trials/Lexical.cod" 'code 5)'
     reject "$here/trials/Mismatch.cod" 'code 2)'
     patch -s -d "$src" --fuzz=0 -p1 < "$here/trials/outer.diff"
-    reject "$src/Payload.cod" 'generic interface recipe'
+    # The historical edit also inlines expect and moves the mapper.
+    reject "$src/Payload.cod" 'Payload.cod:34:5: error: operand checking failed (code 5)'
+    sed -i '/^data Body/i proc colon() -> void { expect(@ctx.run, @ctx.source, @ctx.issue, ":") }
+s/^    expect(@ctx.run, @ctx.source, @ctx.issue, ":");/    colon();/' "$src/Payload.cod"
+    reject "$src/Payload.cod" 'generic call instantiation is outside the supported compiler profile'
     echo 'Forwarded placement, mismatched action, direct lexical actions and factory controls matched'
 }
 if [[ ${3:-} == --extra ]]; then

@@ -83,7 +83,14 @@ the outcome and skips reading. A short payload leaves the previous span
 intact. The pure mapper still receives a placeholder on failure. The caller
 checks success before publishing. A general parser map would have to suppress
 a user action on failure. [Moving rejection outside both actions](trials/outer.diff)
-stopped at the generic interface check.
+stopped at the generic interface check at f4a54cc.
+
+The [callback transfer comparison](../../level-2/callback-transfers/README.md)
+keeps the imported mapper and the private colon helper. A single binding
+around invocation now prevents both failure cases from entering the mapper.
+The complete archived edit still stops at the inlined call to `expect`.
+Restoring only the colon helper reaches the separate limit on passing
+the local mapper to `<&>`.
 
 [The recursive reader](Recursive.cod) reuses the alternative adapter.
 Each nested call borrows the live session, installs its own level, creates

@@ -1,3 +1,4 @@
+using "./../semantics/OperandChecking.cod" CallableEvidence { DirectTailInvocation };
 using "./../semantics/OperandChecking.cod" caller_storage_result;
 using "./../semantics/OperandChecking.cod" { uses_c_record_storage };
 using "./../semantics/OperandChecking.cod" { array_slot_alias, placed_scalar_loan_bytes, storage_locator_operand, OwnerRequirement { LexicalAllocator } };
@@ -61,6 +62,10 @@ export data HereObjectSite {
     first_capture:UInt64,
     capture_count:UInt64,
     capture_words:UInt64,
+    # The scope heads the list and counts words. Each transfer links
+    # to the next site and records its own first word in the supplier.
+    transfer_link:UInt64,
+    transfer_words:UInt64,
     first_relay:UInt64,
     relay_words:UInt64,
     inherits_return:bool,
@@ -563,6 +568,37 @@ func complete_here_capture_layouts(facts:const OperandFacts in F, cases:const Co
     return no_node()
 }
 
+# A single-brace callback retires before the lexical supplier drains.
+# Reserve distinct words per site so a failed replacement can resume
+# an earlier transfer. Word zero remains the ordinary return view.
+func plan_supplier_transfer(links:const NameWork in L, facts:const OperandFacts in F,
+    here:HereObjectSites in H, scope:UInt64, call:UInt64) -> bool
+    where [const owner L, const owner F, owner H] {
+    if (scope >= here.size || !links[scope].has_tail_transfer) return false;
+    val argument <- case facts[call].callable of {
+        DirectTailInvocation { val first <-, } -> first;
+        _ -> case here[call].operation of {
+            HereEnter { val offers <-, } -> offers;
+            HereLaunch { val written <-, } -> written;
+            _ -> { return false }
+        }
+    };
+    val words <- 1:UInt64;
+    for (unused in 0:UInt64 .. here.size) {
+        if (argument == no_node()) {
+            here[call].transfer_link <- here[scope].transfer_link;
+            here[call].transfer_words <- 1:UInt64 + here[scope].transfer_words;
+            here[scope].transfer_link <- call;
+            here[scope].transfer_words <- here[scope].transfer_words + words;
+            return true
+        };
+        if (argument >= call) return false;
+        words <- words + (if (facts[argument].owner_chain == no_node()) { 1:UInt64 } else { 2:UInt64 });
+        argument <- links[argument].next
+    };
+    return false
+}
+
 export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseResult in T,
     names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
     completes:const CompletionSites in S, views:const SuppliedViews in V, cases:const ConstructorCaseFacts in C,
@@ -796,6 +832,8 @@ export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseRes
         };
         outline <- if (names[at].object_body_deferred) { no_node() } else { (completes[at].supplied_body) };
         delayed <- completes[at].delayed_action;
+        if (links[at].supplier_transfer && !names[at].object_body_deferred &&
+            (!group_literal(here, outline) || !plan_supplier_transfer(links, facts, here, names[at].scope, at))) return at;
         # A supplier-delayed entry is emitted in the owning frame. It
         # uses the bound places there after the group has returned.
         if (outline != no_node() && (case here[outline].operation of { HereOutline -> true; _ -> false }) &&
@@ -866,7 +904,11 @@ export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseRes
                 if (!capture_here_owner(cases, facts, completes, here, owners, owner_count, outline, actual_owner, used, mixed_native))
                     return at
             } } };
-            if (imported || mixed_native || generic_supply || group_literal(here, outline)) {
+            # A projection needs the original controller even in an ordinary
+            # local full-scope supplier with no placement argument.
+            synchronous_loan <- completes[at].registration == no_node() && delayed == no_node() &&
+                synchronous_ordinary_supplier(views, completes, outline, used);
+            if (synchronous_loan || imported || mixed_native || generic_supply || group_literal(here, outline)) {
                 if ((imported || mixed_native || generic_supply) && !capture_here_owner(cases, facts, completes, here, owners, owner_count, outline,
                     facts[at].allocation_owner, used, mixed_native || generic_supply)) return at;
                 if (at < cases.size) {
@@ -879,7 +921,7 @@ export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseRes
                         _ -> no_node()
                     };
                     if (!capture_here_owner(cases, facts, completes, here, owners, owner_count,
-                        outline, actual_owner, used, mixed_native)) return at
+                        outline, actual_owner, used, mixed_native || synchronous_loan)) return at
                 }
             };
             if (name_syntax(nodes, used, at) == OrdinaryName) {
@@ -897,8 +939,6 @@ export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseRes
                         regional_array <- mixed_native && binding == local_binding() &&
                             facts[place].kind == source_array_loan() && facts[place].reception == borrowed_ref() &&
                             regional_here_owner(cases, facts[place].owner);
-                        synchronous_loan <- completes[at].registration == no_node() && delayed == no_node() &&
-                            synchronous_ordinary_supplier(views, completes, outline, used);
                         # An incoming placement view can denote a moving region too.
                         # Capture its owner word alongside the constructed reference.
                         actual_owner <- facts[place].owner;
@@ -907,7 +947,11 @@ export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseRes
                             facts[place].target_presence == present_target() && actual_owner < used &&
                             (regional_here_owner(cases, actual_owner) || (facts[actual_owner].passes_owner != 0:UInt8 &&
                                 facts[actual_owner].owner_chain != no_node() && facts[actual_owner].owner_requirement != LexicalAllocator)) &&
-                            (case cases[place] of { ConstructedProductReference -> true; _ -> false });
+                            (case cases[place] of {
+                                ConstructedProductReference -> true;
+                                RegionalRootBorrow -> synchronous_loan;
+                                _ -> false
+                            });
                         if (regional_record) {{
                             ref local = make LocalBindingSites {
                                 binding <- no_node(); initializer <- no_node(); mode <- ReferenceLocal; declaration_const <- false

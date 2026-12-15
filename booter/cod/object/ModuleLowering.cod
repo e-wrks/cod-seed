@@ -475,6 +475,7 @@ data LoweringState {
     # final choice reaches the dispatch blocks.
     tail_slot:UInt64,
     tail_dispatch_slot:UInt64,
+    tail_arrival:UInt64,
     tail_dispatch:UInt64,
     tail_failure:UInt64,
     tail_controller:UInt64,
@@ -3373,6 +3374,28 @@ func close_bottom_call(code:NativeCommands in C, plan:NativePlan in P, state:Low
     (state.live <- false):void
 }
 
+# A target may arrive through an ordinary call or emerge after one or
+# more inner full scopes have drained. Adopt it only at its supplier.
+func receive_supplier_transfer(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    target:UInt64, category:UInt64, value:UInt64) -> void where [owner C, owner P, owner R] {
+    if (state.tail_arrival == no_node() || state.active_scope != state.active_function) return;
+    val agrees <- new_slot(plan);
+    val matched <- new_block(plan);
+    val receive <- new_block(plan);
+    val other <- new_block(plan);
+    command(code, plan, compare_words(), agrees, target, state.tail_arrival, equal_words());
+    command(code, plan, branch_equal(), agrees, 1:UInt64, matched, other);
+    position(code, plan, state, matched);
+    command(code, plan, branch_equal(), category, 0:UInt64, receive, other);
+    position(code, plan, state, receive);
+    state.local_return <- true;
+    emit(code, plan, copy_word(), state.tail_slot, value);
+    emit(code, plan, word_constant(), pending_category(), 0:UInt64);
+    clear_pending_target(code, plan);
+    finish_block(code, plan, state, state.return_target);
+    position(code, plan, state, other)
+}
+
 func propagate_invocation_failure(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
     value:UInt64, call_identity:UInt64) -> void where [owner C, owner P, owner R] {
     val ready <- new_block(plan);
@@ -3393,6 +3416,7 @@ func propagate_invocation_failure(code:NativeCommands in C, plan:NativePlan in P
             position(code, plan, state, further);
         };
         val forwarding <- new_block(plan);
+        receive_supplier_transfer(code, plan, state, call_target(), call_category(), value);
         # An installed exit can arrive through an ordinary call. Only a
         # successful return takes the protected result path. A body failure
         # keeps its address across every handler inside this activation.
@@ -3407,6 +3431,9 @@ func propagate_invocation_failure(code:NativeCommands in C, plan:NativePlan in P
             command(code, plan, branch_equal(), call_category(), 0:UInt64, local_return, forwarding);
             position(code, plan, state, local_return);
             state.local_return <- true;
+            if (state.tail_slot != no_node() && state.active_scope == state.active_function) {
+                emit(code, plan, word_constant(), state.tail_slot, 0:UInt64)
+            };
             if (state.return_slot != no_node()) { emit(code, plan, copy_word(), state.return_slot, value); };
             finish_block(code, plan, state, state.return_target);
         } else { finish_block(code, plan, state, forwarding); };
@@ -10864,17 +10891,16 @@ func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings 
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, operand:UInt64) -> void
     where [const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R] {
     val call <- ungrouped(nodes, state.syntax_revision, state.syntax_used, operand);
-    if (state.tail_slot == no_node() || call >= state.syntax_used || !links[call].tail_invocation) {
+    if (call >= state.syntax_used || !links[call].tail_invocation ||
+        (if (links[call].supplier_transfer) { state.supplier_return == no_node() || call >= state.here.size }
+         else { state.tail_slot == no_node() })) {
         plan.diagnostic <- native_unsupported();
         return
     };
     val first <- no_node();
     val receiver <- no_node();
-    # Keep the selected start for calls whose activation depends on the type argument.
-    val callee <- no_node();
     val direct <- case facts[call].callable of {
-        DirectTailInvocation { val argument <- first, val head <- receiver, val invoked <- callee, } -> {
-            callee <- invoked;
+        DirectTailInvocation { val argument <- first, val head <- receiver, } -> {
             first <- argument;
             receiver <- head;
             true
@@ -10901,6 +10927,15 @@ func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings 
         prepare_here_call(nodes, names, links, interfaces, facts, sites, code, plan, state, call):void
     };
     if (!state.live || plan.diagnostic != 0:UInt8) return;
+    if (links[call].supplier_transfer) {
+        move_transfer_words(links, facts, code, plan, state, call, state.supplier_return, true);
+        state.local_return <- true;
+        emit(code, plan, word_constant(), returned_word(), call + 1:UInt64);
+        emit(code, plan, word_constant(), pending_category(), 0:UInt64);
+        emit(code, plan, copy_word(), pending_target(), descriptor_word(code, plan, state.supplier_return, 1:UInt64));
+        finish_block(code, plan, state, state.return_target);
+        return
+    };
     val holder <- region_consumption_link(facts, call);
     if (holder != no_node()) {
         val controller <- region_controller(state, holder);
@@ -10917,12 +10952,73 @@ func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings 
     clear_pending_target(code, plan);
     finish_block(code, plan, state, state.return_target);
 
+    emit_tail_case(nodes, names, links, facts, code, plan, state, call)
+}
+
+func move_transfer_word(code:NativeCommands in C, plan:NativePlan in P, frame:UInt64, offset:UInt64,
+    word:UInt64, saving:bool) -> void where [owner C, owner P] {
+    val address <- descriptor_word(code, plan, frame, offset);
+    if (saving) { emit(code, plan, store_target(), address, word) }
+    else { emit(code, plan, load_target(), word, address) }
+}
+
+# Copy only after all arguments have succeeded. Both phases use the same
+# written sequence. Selection and label order stay on the original call.
+func move_transfer_words(links:const NameWork in L, facts:const OperandFacts in F, code:NativeCommands in C,
+    plan:NativePlan in P, state:const LoweringState in R, call:UInt64, frame:UInt64, saving:bool) -> void
+    where [const owner L, const owner F, owner C, owner P, const owner R] {
+    val offset <- state.here[call].transfer_words;
+    if (offset == 0:UInt64) { plan.diagnostic <- invalid_native_module(); return };
+    val argument <- case facts[call].callable of {
+        DirectTailInvocation { val first <-, } -> first;
+        _ -> case state.here[call].operation of {
+            HereEnter { val offers <-, } -> {
+                move_transfer_word(code, plan, frame, offset, slot(call), saving);
+                offers
+            };
+            HereLaunch { val written <-, } -> written;
+            _ -> { plan.diagnostic <- invalid_native_module(); return }
+        }
+    };
+    for (unused in 0:UInt64 .. state.syntax_used) {
+        if (argument == no_node()) return;
+        offset <- offset + 1:UInt64;
+        move_transfer_word(code, plan, frame, offset, slot(argument), saving);
+        if (facts[argument].owner_chain != no_node()) {
+            offset <- offset + 1:UInt64;
+            move_transfer_word(code, plan, frame, offset, slot(facts[argument].owner_chain), saving)
+        };
+        argument <- links[argument].next
+    };
+    (plan.diagnostic <- invalid_native_module()):void
+}
+
+func emit_tail_case(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    call:UInt64) -> void where [const owner N, const owner B, const owner L, const owner F, owner C, owner P, owner R] {
+    val first <- no_node();
+    val receiver <- no_node();
+    # Keep the selected start for calls whose activation depends on the type argument.
+    val callee <- no_node();
+    val direct <- case facts[call].callable of {
+        DirectTailInvocation { val argument <- first, val head <- receiver, val invoked <- callee, } -> {
+            callee <- invoked;
+            first <- argument;
+            receiver <- head;
+            true
+        };
+        _ -> false
+    };
+    val holder <- region_consumption_link(facts, call);
     val next <- state.tail_dispatch;
     val enter <- new_block(plan);
     state.tail_dispatch <- new_block(plan);
     position(code, plan, state, state.tail_dispatch);
     command(code, plan, branch_equal(), state.tail_dispatch_slot, call + 1:UInt64, enter, next);
     position(code, plan, state, enter);
+    if (links[call].supplier_transfer) {
+        move_transfer_words(links, facts, code, plan, state, call, state.return_identity, false)
+    };
     if (holder != no_node()) {
         # Entry owns every transferred input before the first default.
         emit(code, plan, word_constant(), state.tail_controller, 0:UInt64)
@@ -10940,6 +11036,57 @@ func prepare_tail_transfer(nodes:const ExprNodes in N, names:const NameBindings 
         _ -> { (plan.diagnostic <- invalid_native_module()):void }
     };
     (state.live <- false):void
+}
+
+func start_tail_dispatch(links:const NameWork in L, code:NativeCommands in C, plan:NativePlan in P,
+    state:LoweringState in R, scope:UInt64) -> void where [const owner L, owner C, owner P, owner R] {
+    val ordinary <- no_node();
+    if (links[scope].has_tail_transfer) {
+        ordinary <- new_block(plan);
+        if (scope < state.here.size && state.here[scope].transfer_link != no_node()) {
+            emit(code, plan, allocate_words(), state.return_identity, 1:UInt64 + state.here[scope].transfer_words);
+            val zero <- new_slot(plan);
+            emit(code, plan, word_constant(), zero, 0:UInt64);
+            emit(code, plan, store_target(), state.return_identity, zero);
+            state.tail_arrival <- descriptor_word(code, plan, state.return_identity, 1:UInt64)
+        };
+        state.tail_dispatch <- ordinary;
+        state.tail_failure <- ordinary;
+        if (links[scope].transfers_region) {
+            state.tail_controller <- new_slot(plan);
+            emit(code, plan, word_constant(), state.tail_controller, 0:UInt64)
+        };
+        state.tail_slot <- new_slot(plan);
+        state.tail_dispatch_slot <- state.tail_slot;
+        emit(code, plan, word_constant(), state.tail_slot, 0:UInt64)
+    };
+}
+
+func finish_tail_dispatch(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    scope:UInt64) -> void where [const owner N, const owner B, const owner L, const owner F, owner C, owner P, owner R] {
+    val ordinary <- state.tail_failure;
+    if (state.tail_arrival != no_node()) {
+        val dispatch_ready <- new_block(plan);
+        finish_block(code, plan, state, dispatch_ready);
+        val site <- state.here[scope].transfer_link;
+        while (site != no_node()) {
+            emit_tail_case(nodes, names, links, facts, code, plan, state, site);
+            site <- state.here[site].transfer_link
+        };
+        position(code, plan, state, dispatch_ready)
+    };
+    if (state.tail_slot != no_node()) {
+        val settled <- new_block(plan);
+        command(code, plan, branch_equal(), pending_category(), 0:UInt64, settled, ordinary);
+        position(code, plan, state, settled);
+        divert_actor_completion(code, plan, state, pending_actor_completion(), ordinary);
+        if (plan.here_outcomes) {
+            command(code, plan, branch_equal(), pending_target(), 0:UInt64, state.tail_dispatch, ordinary)
+        } else { finish_block(code, plan, state, state.tail_dispatch) };
+        position(code, plan, state, ordinary);
+        abandon_tail_region(code, plan, state)
+    };
 }
 
 func lower_return(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
@@ -14066,6 +14213,10 @@ func lower_full_scope(nodes:const ExprNodes in N, names:const NameBindings in B,
     state.active_scope <- scope;
     state.supplier_return <- no_node();
     if (plan.here_outcomes) { (state.return_identity <- new_destination(code, plan)):void; };
+    if (links[scope].callback_scope && links[scope].has_tail_transfer) {
+        state.active_function <- scope;
+        start_tail_dispatch(links, code, plan, state, scope)
+    };
     state.scope_cleanup <- cleanup;
     state.scope_scan_flag <- scan_flag;
     state.scope_scan_pending <- false;
@@ -14109,6 +14260,9 @@ func lower_full_scope(nodes:const ExprNodes in N, names:const NameBindings in B,
     drain_scope(nodes, names, links, interfaces, facts, sites, code, plan, state, scope);
     restore_effects(code, plan, state, scope);
     release_lexical_owner(facts, code, plan, state, scope);
+    if (links[scope].callback_scope && links[scope].has_tail_transfer) {
+        finish_tail_dispatch(nodes, names, links, facts, code, plan, state, scope)
+    };
     val resumes <- normal || state.local_return;
     state.active_scope <- outer_scope;
     state.defer_head <- outer_defer_head;
@@ -14128,6 +14282,7 @@ func lower_full_scope(nodes:const ExprNodes in N, names:const NameBindings in B,
     state.scope_cleanup <- outer_cleanup;
     state.scope_scan_flag <- outer_scan_flag;
     state.scope_scan_pending <- outer_scan_pending;
+    receive_supplier_transfer(code, plan, state, pending_target(), pending_category(), returned_word());
     if (!resumes && !scan_pending && (!plan.actor_outcomes || state.in_actor_cleanup)) {
         finish_block(code, plan, state, outer_exception);
         return
@@ -14179,6 +14334,7 @@ func reset_activation(state:LoweringState in R, scope:UInt64, cleanup:UInt64,
     state.return_ready <- return_ready;
     state.tail_slot <- no_node();
     state.tail_dispatch_slot <- no_node();
+    state.tail_arrival <- no_node();
     state.tail_dispatch <- no_node();
     state.tail_failure <- no_node();
     state.tail_controller <- no_node();
@@ -14996,19 +15152,7 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
     state.observes_return <- observes_value || names[scope].runtime_state == ObservesReturn;
     state.observes_value <- observes_value;
     start_activation(code, plan, state, entry);
-    val ordinary <- no_node();
-    if (links[scope].has_tail_transfer) {
-        ordinary <- new_block(plan);
-        state.tail_dispatch <- ordinary;
-        state.tail_failure <- ordinary;
-        if (links[scope].transfers_region) {
-            state.tail_controller <- new_slot(plan);
-            emit(code, plan, word_constant(), state.tail_controller, 0:UInt64)
-        };
-        state.tail_slot <- new_slot(plan);
-        state.tail_dispatch_slot <- state.tail_slot;
-        emit(code, plan, word_constant(), state.tail_slot, 0:UInt64)
-    };
+    start_tail_dispatch(links, code, plan, state, scope);
     if (result_kind == owned_region_value()) {
         state.pending_region_return <- new_slot(plan);
         emit(code, plan, word_constant(), state.pending_region_return, 0:UInt64)
@@ -15094,17 +15238,7 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
     if (module_scope && state.module_entry && !program) {
         emit(code, plan, word_constant(), returned_word(), 0:UInt64)
     };
-    if (state.tail_slot != no_node()) {
-        val settled <- new_block(plan);
-        command(code, plan, branch_equal(), pending_category(), 0:UInt64, settled, ordinary);
-        position(code, plan, state, settled);
-        divert_actor_completion(code, plan, state, pending_actor_completion(), ordinary);
-        if (plan.here_outcomes) {
-            command(code, plan, branch_equal(), pending_target(), 0:UInt64, state.tail_dispatch, ordinary)
-        } else { finish_block(code, plan, state, state.tail_dispatch) };
-        position(code, plan, state, ordinary);
-        abandon_tail_region(code, plan, state)
-    };
+    finish_tail_dispatch(nodes, names, links, facts, code, plan, state, scope);
     if (check_return) {
         val normal <- new_block(plan);
         val missing <- new_block(plan);
@@ -15706,6 +15840,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
     ref here = make HereObjectSites(here_capacity, make HereObjectSite {
         operation <- make OrdinaryObjectSite {}; next <- no_node(); receiver_outline <- no_node();
         first_capture <- no_node(); capture_count <- 0:UInt64; capture_words <- 0:UInt64;
+        transfer_link <- no_node(); transfer_words <- 0:UInt64;
         first_relay <- no_node(); relay_words <- 0:UInt64; inherits_return <- false;
         first_owner <- no_node(); owners <- 0:UInt64; owner_seen_by <- no_node(); supplier_drain <- false;
         reads_supplier_return <- false; lends_return_view <- false; captured_slot <- false; record_offers <- false;
@@ -16013,7 +16148,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         active_function <- no_node(); active_scope <- no_node(); defer_head <- no_node(); exception_target <- no_node();
         actor_target <- no_node(); in_actor_cleanup <- false;
         return_target <- no_node(); return_slot <- no_node(); return_ready <- no_node();
-        tail_slot <- no_node(); tail_dispatch_slot <- no_node(); tail_dispatch <- no_node(); tail_failure <- no_node(); tail_controller <- no_node();
+        tail_slot <- no_node(); tail_dispatch_slot <- no_node(); tail_arrival <- no_node(); tail_dispatch <- no_node(); tail_failure <- no_node(); tail_controller <- no_node();
         fitted_result_destination <- no_node(); view_result_destination <- no_node(); pending_region_return <- no_node();
         observes_return <- false; observes_value <- false;
         observed_normal <- no_node(); observed_ready <- no_node(); observed_value <- no_node();
@@ -16133,7 +16268,9 @@ func lower_generic_units(bodies:const GenericObjectBodies in G, operations:const
         units[at].command_first <- plan.used;
         units[at].literal_first <- literals;
         plan.function_base <- bodies[at].method.ordinal;
-        plan.here_outcomes <- bodies[at].body.supplier_count != 0:UInt64;
+        # A composed action can enter an installed here exit through
+        # either constituent even when its signature has no supplier.
+        plan.here_outcomes <- bodies[at].body.supplier_count != 0:UInt64 || bodies[at].body.action_entry;
         plan.labels <- 0:UInt64;
         plan.slots <- slot(0:UInt64);
         plan.literal_count <- 0:UInt64;

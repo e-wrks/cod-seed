@@ -1,0 +1,82 @@
+# Leaving a callback through a prepared call
+
+Run `workloads/level-2/callback-transfers/check.sh build/checked/bin/cod-booter`
+from the checkout root on Linux. Substitute `build/bin/cod-booter` for the
+first stage. The script checks declarations and hosted output, links the
+native observers and compares each observation with its expected result.
+
+## Which invocation leaves?
+
+[CoD v0.4.0 explicit tail transfer](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/ResultsAndCleanup.md#explicit-tail-transfer)
+uses the destination of a return. [Destinations](Destinations.cod) adds one
+after calling the callback. Single braces leave the supplier and skip that
+addition, giving 41. Double braces leave the callback itself, giving 42
+after the addition. [Void](Void.cod) distinguishes the same two paths by
+their effects.
+
+[Guard](Guard.cod) uses a [bottom-returning here symbol](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#bottom-returning-here-symbols)
+to transfer to the received alternative. Its argument 15 arrives once and
+the answer is 41. The outer 99 is unreachable. [Split](Split.cod) keeps the
+earlier two-step implementation, including a successful zero. In
+[Reenter](Reenter.cod) the inner alternative rejects again. The restored
+outer handler receives 17 and delivers 41.
+
+| Driver | Observable order |
+| --- | --- |
+| [Restored](Restored.cod) | Prepare 15 under mode 2. Drain the rejecting call, wrapper and inner scope at 10, 5 and 6. Only bare `if returning` matches at 20. Under restored mode 1 the alternative prints 30 and returns 41. Cancellation returns 42 and skips 30. |
+| [Discard](Discard.cod) | The full callback's defer prints 20 before leaf entry 10. Replacing the transfer with 44 skips entry. The caller adds one in either case. |
+| [Replace](Replace.cod) | A caught bounds failure at 10 during replacement leaves the first call pending at 20. It enters once at 30 and delivers 41. A residual deferred failure leaves 17 untouched. |
+| [Interrupted](Interrupted.cod) | A failure draining the intervening relay cancels entry. Only 17 prints. |
+
+[Bounce](Bounce.cod) alternates a forwarded callback and an installed exit.
+A final double-brace transfer either returns 41 or raises a bounds failure
+caught at the original caller with 17. The [observer](../tail-transfer/observe.c)
+samples stack addresses at the zero markers. Run with a 512 KiB native
+stack and compare the span over 22 and 2,000,002 samples separately for
+each outcome. The span covers only the sampled points.
+
+## Surviving places
+
+[Region](Region.cod) reads the caller's offset through the callback.
+[Late](Late.cod) reads both `run.row.offset` and a previously selected
+row after changing 7 to 15. The script runs ordinary and transferred calls
+and forces the backing to move. [Owners](Owners.cod) lends the original
+target and mutates it in cleanup. Single braces see the post-cleanup 41.
+Double braces read 17 before cleanup and the receiver adds 99. Both
+regional representations run in each of these clients. The same transfer
+with a loan into departing storage must fail.
+
+## Rejection during composition
+
+[Required](Required.cod) declares the incoming requirement on a constant
+operation. Constructing the action can succeed without a handler. Invoking
+it requires the original symbol, even when a same-spelled symbol is supplied.
+[Active](Active.cod) invokes one action under 41 and 42 before reaching
+the restored 99.
+
+[Mapping](Mapping.cod) lends `count >>= body`, mapped by `<&>`, to an
+ordinary action parameter. The invocation supplies the exit. The script
+instruments the [mapper](../../level-3/declarative/Map.cod) through its
+generated C provider. Each normal output consists of status (0 rejection,
+1 true, 2 false), body entries and the two published span offsets.
+
+| Input | Limit | Status | Body entries | Mapper input | Span |
+| --- | ---: | ---: | ---: | --- | --- |
+| `2 : x` | 3 | 2 | 1 | 2 | [3,5) |
+| `0:` | 3 | 1 | 1 | 0 | [2,2) |
+| `4:ABCD` | 3 | 0 | 0 | none | [99,99) |
+| `4:ABCD` | 65535 | 2 | 1 | 4 | [2,6) |
+| `2:x` | 3 | 0 | 1 | none | [99,99) |
+
+The span before each trial is [99,99). The first payload begins with
+a space. The [Boolean action control](../monad-action-mapping/__main__.cod)
+separately checks mapping false and short circuit.
+
+The current single-brace transfer path supports direct calls and received
+`here` descriptors with proved surviving inputs. Transferring owned regions,
+method receivers or projected argument preparation from a group remains
+outside this profile. A full callback can drain an unrepeated deferred
+block. This trial uses a private colon helper and the imported mapper
+from [Payload](../../level-3/declarative/Payload.cod). The archived
+[outer edit](../../level-3/declarative/trials/outer.diff) also inlines
+the colon operation and moves the mapper into the client.
