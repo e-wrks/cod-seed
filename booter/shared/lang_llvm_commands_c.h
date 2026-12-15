@@ -52,7 +52,7 @@ typedef enum cod_llvm_command_kind {
   COD_LLVM_BOUNDS_RANGE, COD_LLVM_NEGATE_WORD,
   COD_LLVM_I64_ADD, COD_LLVM_I64_SUBTRACT, COD_LLVM_I64_MULTIPLY,
   COD_LLVM_I64_DIVIDE, COD_LLVM_I64_REMAINDER,
-  COD_LLVM_F32_ARITHMETIC, COD_LLVM_F64_ARITHMETIC, COD_LLVM_WIDEN_FLOAT, COD_LLVM_SIGN_EXTEND_I32,
+  COD_LLVM_F32_ARITHMETIC, COD_LLVM_F64_ARITHMETIC, COD_LLVM_CONVERT_FLOAT, COD_LLVM_SIGN_EXTEND_I32,
   COD_LLVM_WRAP_ADD, COD_LLVM_WRAP_SUBTRACT, COD_LLVM_WORD_AND,
   /* 138 is the compiler's pre-publication concrete type command. */
   COD_LLVM_MANAGER_CURRENT = 139, COD_LLVM_MANAGER_INSTALL, COD_LLVM_MANAGER_RESTORE, COD_LLVM_COPY_BYTES,
@@ -62,7 +62,8 @@ typedef enum cod_llvm_command_kind {
   COD_LLVM_REGION_BUILDER_FINISH, COD_LLVM_READ_TEXT_SCALAR, COD_LLVM_DECODE_UTF8_SPAN,
   /* Terminal invocation. a is the direct entry or here descriptor slot.
      b, c and d must be zero. Pass on the current caller's result address. */
-  COD_LLVM_TRANSFER, COD_LLVM_TRANSFER_HERE
+  COD_LLVM_TRANSFER, COD_LLVM_TRANSFER_HERE,
+  COD_LLVM_F32_INTEGER, COD_LLVM_F64_INTEGER, COD_LLVM_F32_COMPARE, COD_LLVM_F64_COMPARE
 } cod_llvm_command_kind;
 
 /* DBMR_SCHEMA defines both immutable width descriptors under module-wide ID a.
@@ -238,8 +239,11 @@ typedef enum cod_llvm_actor_completion_operation {
 
 /* F32/F64_ARITHMETIC writes packed IEEE bits to a from slots b and c.
    Operand d is the existing ADD, SUBTRACT, MULTIPLY or DIVIDE opcode.
-   WIDEN_FLOAT writes a from b. Operand c indicates Float32 (1) or an
-   unsigned word (0), and d is the destination width (32 or 64). */
+   CONVERT_FLOAT writes a from b. Operand c is unsigned (0), signed (1)
+   or the floating source width. Operand d is the destination width.
+   F32/F64_INTEGER converts b to a, with exactness in slot c. Operand d
+   is the magnitude width (8, 32, 64 for unsigned results, 63 for Int64).
+   F32/F64_COMPARE uses the first six COMPARE predicates on packed floats. */
 
 /* DEFER_RECORD writes the allocated record to a, takes a constant word
    count in b and writes the failure category to c. DEFER_FREE uses a. */

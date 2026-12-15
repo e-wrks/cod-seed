@@ -890,18 +890,81 @@ static bool cod_llvm_float_arithmetic(cod_llvm_construction *state, cod_llvm_com
   return true;
 }
 
-static bool cod_llvm_widen_float(cod_llvm_construction *state, cod_llvm_command command) {
+static LLVMValueRef cod_llvm_float_input(cod_llvm_construction *state, size_t slot, bool binary32) {
+  LLVMValueRef bits = cod_llvm_read_word(state, slot);
+  return binary32 ? cod_llvm_float32(state, bits)
+                  : LLVMBuildBitCast(state->session->builder, bits, LLVMDoubleTypeInContext(state->session->context), "");
+}
+
+static bool cod_llvm_convert_float(cod_llvm_construction *state, cod_llvm_command command) {
   const size_t slots = state->units[state->unit_index].slots;
-  if (command.a >= slots || command.b >= slots || command.c > 1 ||
-      (command.d != 32 && command.d != 64) || (command.c == 1 && command.d != 64)) return false;
+  if (command.a >= slots || command.b >= slots || (command.d != 32 && command.d != 64)) return false;
   LLVMBuilderRef builder = state->session->builder;
   LLVMContextRef context = state->session->context;
-  LLVMValueRef input = cod_llvm_read_word(state, command.b);
   const bool binary32 = command.d == 32;
   LLVMTypeRef output = binary32 ? LLVMFloatTypeInContext(context) : LLVMDoubleTypeInContext(context);
-  LLVMValueRef value = command.c == 1 ? LLVMBuildFPExt(builder, cod_llvm_float32(state, input), output, "")
-                                       : LLVMBuildUIToFP(builder, input, output, "");
+  LLVMValueRef value;
+  switch (command.c) {
+    case 0: value = LLVMBuildUIToFP(builder, cod_llvm_read_word(state, command.b), output, ""); break;
+    case 1: value = LLVMBuildSIToFP(builder, cod_llvm_read_word(state, command.b), output, ""); break;
+    case 32:
+      if (binary32) return false;
+      value = LLVMBuildFPExt(builder, cod_llvm_float_input(state, command.b, true), output, "");
+      break;
+    case 64:
+      if (!binary32) return false;
+      value = LLVMBuildFPTrunc(builder, cod_llvm_float_input(state, command.b, false), output, "");
+      break;
+    default: return false;
+  }
   cod_llvm_write_word(state, command.a, cod_llvm_float_word(state, value, binary32));
+  return true;
+}
+
+static bool cod_llvm_float_integer(cod_llvm_construction *state, cod_llvm_command command) {
+  const size_t slots = state->units[state->unit_index].slots;
+  if (command.a >= slots || command.b >= slots || command.c >= slots || command.a == command.c) return false;
+  LLVMBuilderRef builder = state->session->builder;
+  const bool signed_result = command.d == 63;
+  double limit;
+  switch (command.d) {
+    case 8: limit = 0x1p8; break;
+    case 32: limit = 0x1p32; break;
+    case 63: limit = 0x1p63; break;
+    case 64: limit = 0x1p64; break;
+    default: return false;
+  }
+  LLVMValueRef input = cod_llvm_float_input(state, command.b, command.opcode == COD_LLVM_F32_INTEGER);
+  LLVMTypeRef source = LLVMTypeOf(input);
+  LLVMValueRef lower = LLVMConstReal(source, signed_result ? -limit : 0);
+  LLVMValueRef upper = LLVMConstReal(source, limit);
+  LLVMValueRef fits = LLVMBuildAnd(builder, LLVMBuildFCmp(builder, LLVMRealOGE, input, lower, ""),
+      LLVMBuildFCmp(builder, LLVMRealOLT, input, upper, ""), "");
+  /* Keep out-of-range values and NaNs out of FPToInt. An exact round
+     trip alone would accept the rounded upper endpoint of a wide type. */
+  LLVMValueRef safe = LLVMBuildSelect(builder, fits, input, LLVMConstNull(source), "");
+  LLVMValueRef result = signed_result ? LLVMBuildFPToSI(builder, safe, state->word, "")
+                                      : LLVMBuildFPToUI(builder, safe, state->word, "");
+  LLVMValueRef back = signed_result ? LLVMBuildSIToFP(builder, result, source, "")
+                                    : LLVMBuildUIToFP(builder, result, source, "");
+  LLVMValueRef exact = LLVMBuildAnd(builder, fits, LLVMBuildFCmp(builder, LLVMRealOEQ, input, back, ""), "");
+  cod_llvm_write_word(state, command.a, result);
+  cod_llvm_write_word(state, command.c, LLVMBuildZExt(builder, exact, state->word, ""));
+  return true;
+}
+
+static bool cod_llvm_float_compare(cod_llvm_construction *state, cod_llvm_command command) {
+  const LLVMRealPredicate predicates[] = {
+    LLVMRealOEQ, LLVMRealUNE, LLVMRealOLT, LLVMRealOLE, LLVMRealOGT, LLVMRealOGE
+  };
+  const size_t slots = state->units[state->unit_index].slots;
+  if (command.a >= slots || command.b >= slots || command.c >= slots ||
+      command.d >= sizeof(predicates) / sizeof(predicates[0])) return false;
+  const bool binary32 = command.opcode == COD_LLVM_F32_COMPARE;
+  LLVMBuilderRef builder = state->session->builder;
+  LLVMValueRef comparison = LLVMBuildFCmp(builder, predicates[command.d],
+      cod_llvm_float_input(state, command.b, binary32), cod_llvm_float_input(state, command.c, binary32), "");
+  cod_llvm_write_word(state, command.a, LLVMBuildZExt(builder, comparison, state->word, ""));
   return true;
 }
 
@@ -2387,8 +2450,14 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
     case COD_LLVM_F32_ARITHMETIC:
     case COD_LLVM_F64_ARITHMETIC:
       return cod_llvm_float_arithmetic(state, command);
-    case COD_LLVM_WIDEN_FLOAT:
-      return cod_llvm_widen_float(state, command);
+    case COD_LLVM_CONVERT_FLOAT:
+      return cod_llvm_convert_float(state, command);
+    case COD_LLVM_F32_INTEGER:
+    case COD_LLVM_F64_INTEGER:
+      return cod_llvm_float_integer(state, command);
+    case COD_LLVM_F32_COMPARE:
+    case COD_LLVM_F64_COMPARE:
+      return cod_llvm_float_compare(state, command);
     case COD_LLVM_PARAMETER:
       if (a >= slots || state->current == state->program ||
           b >= LLVMCountParams(state->current) - state->transfers) return false;

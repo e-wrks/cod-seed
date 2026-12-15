@@ -21,7 +21,8 @@ using "./../semantics/GenericBodyChecking.cod" GenericCallArgument;
 using "./../semantics/OperandChecking.cod" placed_word_loan;
 using "./../semantics/OperandChecking.cod" { lexical_record_result, lexical_view_place };
 using "./NativeCommands.cod" { checked_i64_add, checked_i64_subtract, checked_i64_multiply,
-    checked_i64_divide, checked_i64_remainder, f32_arithmetic, f64_arithmetic, widen_float, copy_bytes };
+    checked_i64_divide, checked_i64_remainder, f32_arithmetic, f64_arithmetic, convert_float, f32_integer, f64_integer,
+    f32_compare, f64_compare, copy_bytes };
 using "./../semantics/OperandChecking.cod" { scalar_i64, scalar_f32, scalar_f64 };
 using "./NativeCommands.cod" {
     compact_bounds_failure, range_bounds_failure, copy_bounds_failure, store_bounds_failure, load_bounds_failure,
@@ -100,7 +101,7 @@ using "./AggregateObjectPlan.cod" {
         ProjectBitsField, ProjectRecordField, ConstructArray, ConstructReferenceArray, IndexReferenceArray, BindReferenceArraySlot, IndexArray, IndexValuePack, ReplaceBits, GenericOperationCopy, GenericOperationLayout, GenericRecordFieldLayout, GenericRecordLayout, GenericArrayLayout, GenericManagedArrayLayout, GenericElementRead, GenericElementWrite, CopyProduct, CopySum, CopyAlternative, CopyField, CopyCRecord, CopyCField, MeasureRawLayout, FitArrayExtent, FitFixedExtent
     }
 };
-using "./../semantics/OperandChecking.cod" { unsigned_conversion_extent, scalar_representation, unresolved_integer, unresolved_decimal };
+using "./../semantics/OperandChecking.cod" { integer_conversion_extent, scalar_representation, unresolved_integer, unresolved_decimal };
 using "./../semantics/OperandChecking.cod" { integer_conversion, enum_assertion_check, predicate_assertion_check, allocation_before_initializers, IntegerConversion { NoIntegerCheck } };
 using "./../semantics/OperandChecking.cod" { membership_plan, discarded_result_mode };
 using "./../semantics/OperandChecking.cod" abstract_root_loan;
@@ -3964,9 +3965,11 @@ func extend_arithmetic_operand(facts:const OperandFacts in F, code:NativeCommand
     val kind <- scalar_representation(facts, operand);
     if (result == kind) return input;
     val converted <- new_slot(plan);
-    val binary32 <- if (kind == scalar_f32()) { 1:UInt64 } else { 0:UInt64 };
+    val format <- if (kind == scalar_f32()) { 32:UInt64 } else {
+        if (kind == scalar_f64()) { 64:UInt64 } else { if (kind == scalar_i64()) { 1:UInt64 } else { 0:UInt64 } }
+    };
     val width <- if (result == scalar_f32()) { 32:UInt64 } else { 64:UInt64 };
-    command(code, plan, widen_float(), converted, input, binary32, width);
+    command(code, plan, convert_float(), converted, input, format, width);
     return converted
 }
 
@@ -4042,17 +4045,30 @@ func lower_binary(nodes:const ExprNodes in N, names:const NameBindings in B, lin
         lower_selected_arithmetic(nodes, names, links, interfaces, facts, sites, code, plan, state, at, left, right);
         return
     };
-    val kind <- scalar_representation(facts, at);
+    val kind <- if (compare) { facts[at].arithmetic_argument_kind } else { scalar_representation(facts, at) };
     lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, left);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     val left_word <- extend_arithmetic_operand(facts, code, plan, left, kind);
     lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, right);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
+    val right_word <- extend_arithmetic_operand(facts, code, plan, right, kind);
     if (compare) {
-        command(code, plan, compare_words(), slot(at), left_word, slot(right), native_relation(operands.relation));
+        val relation <- native_relation(operands.relation);
+        if (kind == scalar_f32() || kind == scalar_f64()) {
+            command(code, plan, if (kind == scalar_f32()) { f32_compare() } else { f64_compare() },
+                slot(at), left_word, right_word, relation);
+            return
+        };
+        if (kind == scalar_i64() && relation != equal_words() && relation != unequal_words()) {
+            val reversed <- relation == greater_words() || relation == at_least_words();
+            command(code, plan, compare_words(), slot(at),
+                if (reversed) { right_word } else { left_word }, if (reversed) { left_word } else { right_word },
+                if (relation == less_words() || relation == greater_words()) { signed_less_words() } else { signed_at_most_words() });
+            return
+        };
+        command(code, plan, compare_words(), slot(at), left_word, right_word, relation);
         return
     };
-    val right_word <- extend_arithmetic_operand(facts, code, plan, right, kind);
     if (kind == scalar_f32() || kind == scalar_f64()) {
         val opcode <- if (kind == scalar_f32()) { f32_arithmetic() } else { f64_arithmetic() };
         command(code, plan, opcode, slot(at), left_word, right_word, native_arithmetic(operands.arithmetic, scalar_u64()):UInt64);
@@ -11835,10 +11851,27 @@ func lower_assertion(nodes:const ExprNodes in N, names:const NameBindings in B, 
     if (links[at].type_selection == ScalarValueAssertion) {
         lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, operand);
         if (!state.live) return;
+        val source_kind <- scalar_representation(facts, operand);
+        if (representation == scalar_f32() || representation == scalar_f64()) {
+            emit(code, plan, copy_word(), slot(at), extend_arithmetic_operand(facts, code, plan, operand, representation));
+            return
+        };
+        if (source_kind == scalar_f32() || source_kind == scalar_f64()) {
+            val fits <- new_slot(plan);
+            val magnitude <- if (representation == scalar_i64()) { 63:UInt64 } else {
+                if (representation == scalar_u64()) { 64:UInt64 } else {
+                    if (representation == scalar_u32()) { 32:UInt64 } else { 8:UInt64 }
+                }
+            };
+            command(code, plan, if (source_kind == scalar_f32()) { f32_integer() } else { f64_integer() },
+                slot(at), slot(operand), fits, magnitude);
+            guard_word(code, plan, state, fits, true, inexact_identity(), colon);
+            return
+        };
         if (integer_conversion(facts, at) != NoIntegerCheck) {
             val limit <- new_slot(plan);
             val exact <- new_slot(plan);
-            emit(code, plan, word_constant(), limit, unsigned_conversion_extent(representation));
+            emit(code, plan, word_constant(), limit, integer_conversion_extent(representation));
             command(code, plan, compare_words(), exact, slot(operand), limit, less_words());
             guard_word(code, plan, state, exact, true, inexact_identity(), colon)
         };
