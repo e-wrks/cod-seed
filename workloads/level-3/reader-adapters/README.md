@@ -170,10 +170,18 @@ its factory, the rejection symbol, both hint policies and both operations.
 The factory can borrow under const owners. The operations need allocation
 authority in P. The source stays readonly in S. This follows the
 [working view rules](https://github.com/e-wrks/cod-lang/blob/32688b19c3649b34c69b875631a3fc70ea31ac05/spec/Calls.md#borrowing-a-lexical-record).
-The imported profile covers a pair of owner parameters and projections
-of fixed record references and a readonly source array. Relations
-between one view role and a separate formal across a public boundary
-remain outside this trial.
+The imported profile covers one such view with two owner parameters.
+A separate diagnostic in P or source in S must agree with the corresponding
+slot in either parameter order. An independent source role A can use
+the same region or another one. These are checks at each call. Sharing
+a region grants no additional authority.
+
+[Reading](trials/Reading.cod) distinguishes the second field (41)
+from its neighbor (9). After moving the region, a field read, a grouped
+read, a method and a local alias must all see the same target. Writes
+through the slot and through the alias must reach the original. The
+split script checks both regional widths and rejects writes through
+a readonly view or a readonly target.
 
 The [manifest edit](whole/manifest.diff) starts from the
 [explicit version](../transfer-manifest/authoring/views/explicit/InlineFrame.cod)
@@ -187,12 +195,11 @@ inner rejection, normal completion and an exception.
 
 The [operator edit](whole/operators.diff) makes the view after the keyword
 matches. Rank uses `Omit`, preserving the exact expected set. Spelling
-keeps the local whitespace and operator-byte policies. The one-line
-`cursor` helper reads the offset from the borrowed session. The
-[direct nested projection](whole/nested.diff) still reaches the compiler's
-product storage limit. Apply this control to the edited Reader before
-[adding inheritance](whole/inherit.diff). The new branch constructs its
-own view and reuses spelling without reading a rank.
+keeps the local whitespace and operator-byte policies. The whole-view
+test applies the [direct nested projection](whole/nested.diff) before
+[adding inheritance](whole/inherit.diff). Both reads now use
+`p.run.state.offset`. The new branch constructs its own view and
+reuses spelling without reading a rank.
 
 | Complete edit | Original | Shared primitives | Shared view |
 | --- | ---: | ---: | ---: |
@@ -200,18 +207,19 @@ own view and reuses spelling without reading a rank.
 | InlineFrame | 90 / 4028 | 91 / 4081 | 72 / 3582 |
 | Reject and ManifestTokens | 110 / 6093 | 99 / 5389 | 99 / 5389 |
 | First reader with setup | 200 / 10121 | 211 / 10515 | 201 / 10289 |
-| Second reader before inheritance | 402 / 18445 | 407 / 18481 | 409 / 18538 |
+| Second reader before inheritance | 402 / 18445 | 407 / 18481 | 408 / 18448 |
 | Added inheritance | 12 / 636 | 16 / 800 | 17 / 830 |
-| Both after inheritance | 614 / 29202 | 634 / 29796 | 627 / 29657 |
+| Both after inheritance | 614 / 29202 | 634 / 29796 | 626 / 29567 |
 
 The same counting convention applies. The common module mentions
 `owner` 11 times and projects the view nine times. InlineFrame has
 30 owner mentions and 11 projections, with eight lines for note and
 14 for frame. Its three helpers take 11 lines. The second reader
-has 47 owner mentions and 13 projections before inheritance. Adding
-inheritance brings the owner count to 50. Sharing projections saves
-seven lines over sharing only the primitives across both edited files.
-The second grammar alone pays three more lines. The result depends
+has 46 owner mentions and 13 projections before inheritance. Adding
+inheritance brings the owner count to 49. The [previous cursor helper](https://github.com/e-wrks/cod-seed/tree/aaebf2c/workloads/level-3/reader-adapters/whole)
+cost one additional line and 90 characters across the edited reader.
+Sharing projections now saves eight lines over sharing only the primitives
+across both edited files. The second grammar alone pays two more lines. The result depends
 on which reader absorbs setup and how often each operation is used.
 
 ## Reproduce

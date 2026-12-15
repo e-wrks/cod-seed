@@ -23,17 +23,24 @@ sed '/^export proc read/,$d' Tokens.cod > Factory.cod
 sed -e 's/Tokens.cod/Factory.cod/;s/Input, input, read/Input, input/;/    read(it);/d' Imported.cod > Unused.cod
 sed -e '/    view it :=/a\    expect_chunk(it.session, it.bytes, it.issue, "4"):void;' Unused.cod > Projection.cod
 
+mkdir provider
 cursor() {
     "$booter" --check-declarations "$1.cod"
+    "$booter" --emit-c-provider "$1.cod" provider
+    test -s provider/cod_providers.h && test -s provider/cod_providers.c
+    rm provider/cod_providers.{h,c}
     "$booter" --run "$1.cod" > actual
     diff -u <(printf '%s\n' "$2") actual
 }
 refuse() {
     local flag status
-    for flag in --check-declarations --run; do
+    local args
+    for flag in --check-declarations --run --emit-c-provider; do
+        args=("$flag" "$1.cod")
+        if [[ $flag == --emit-c-provider ]]; then args+=(provider); fi
         status=0
-        "$booter" "$flag" "$1.cod" > actual 2>&1 || status=$?
-        if ((status != 1 && status != 2)) || ! grep -Fq "$2" actual; then
+        "$booter" "${args[@]}" > actual 2>&1 || status=$?
+        if ((status != 1 && status != 2)) || [[ -e provider/cod_providers.c ]] || ! grep -Fq "$2" actual; then
             echo "Recheck $1 ($flag, status $status)" >&2
             cat actual >&2
             exit 1
@@ -71,6 +78,62 @@ sed 's/    read(it);/    effect return consume(it);/
      /proc exercise/i\proc consume(view p:Input[S,P]) -> UInt64 where {const owner S, owner P} { read(p); return 1:UInt64 }' Imported.cod > Escape.cod
 refuse Escape 'cannot prove this call can enter after cleanup'
 
+# The session is the second slot. Its offset belongs to state inside
+# the live session, for named and borrowed views on either side of a split.
+for name in View Local Projection Imported; do
+    sed 's/return parsing.session/return it.session/' "$name.cod" > Nested.cod
+    cursor Nested 1
+done
+nested_rule() {
+    sed -e '/proc read(/s/ -> void/ -> UInt64/' \
+        -e '/    expect_chunk/s/):void$/):void;\n    return it.session.state.offset/' \
+        -e '/    return parsing.session/d;s/    read(it);/    return read(it)/' "$1.cod"
+}
+nested_rule View > Borrowed.cod
+nested_rule Tokens > Rule.cod
+nested_rule Imported | sed 's/Tokens.cod/Rule.cod/' > Public.cod
+cursor Borrowed 1
+cursor Public 1
+
+# The extra input can precede or follow its view. An independent A can
+# agree with S or use the other run. Repeated S or P must agree.
+for role in P S A; do
+    case $role in
+        P) formal='ref diag:Diagnostic in P'; actual=parsing.issue; other=second.issue ;;
+        S|A) formal="data_in:const SourceBytes in $role"; actual=source; other=extra ;;
+    esac
+    for order in first last; do
+        view='view it:Input[S,P]'
+        if [[ $order == first ]]; then
+            inputs="$view, $formal"; call="it, $actual"; alternate="it, $other"
+        else
+            inputs="$formal, $view"; call="$actual, it"; alternate="$other, it"
+        fi
+        sed "s/view it:Input\\[S,P\\]/$inputs/" Tokens.cod > Shared.cod
+        if [[ $role == P ]]; then
+            sed -i 's/it.issue, "4"/diag, "4"/' Shared.cod
+        else
+            sed -i 's/it.bytes, it.issue/data_in, it.issue/' Shared.cod
+            if [[ $role == A ]]; then
+                sed -i '/export proc read/s/owner P}/owner P, const owner A}/' Shared.cod
+            fi
+        fi
+        sed -e 's/Tokens.cod/Shared.cod/' -e '/    view it :=/i\    own region second:ParseRun <- fresh_run(64:UInt64);\n    const ref extra = make SourceBytes(1:UInt64, 52:UInt8) in second;' \
+            -e "s/read(it)/read($call)/" Imported.cod > Match.cod
+        sed "s/read($call)/read($alternate)/" Match.cod > Alternate.cod
+        cursor Match 1
+        if [[ $role == A ]]; then cursor Alternate 1
+        else refuse Alternate 'Alternate.cod:10:5: error: operand checking failed (code 6)'
+        fi
+    done
+done
+
+cp "$here/Reading.cod" .
+sed '/^func inspect/,/^}/s/return b.reading.amount/(b.reading.amount <- 31:UInt64):void; return b.reading.amount/' Reading.cod > Frozen.cod
+refuse Frozen 'operand checking failed (code 7)'
+sed 's/reading:Reading/reading:const Reading/; /    (b.reading.amount <-/d' Reading.cod > FrozenAlias.cod
+refuse FrozenAlias 'operand checking failed (code 7)'
+
 # Both the source and the parser storage move before the imported read.
 export VIEW_CLANG
 VIEW_CLANG=$(realpath "$(dirname "$booter")/clang")
@@ -85,4 +148,5 @@ sed 's/exercise()/exercise(width:UInt64)/;s/fresh_run(64:UInt64)/fresh_run(width
      /    read(it);/i\    const ref extra = make SourceBytes(1048576:UInt64, 17:UInt8) in parsing;
      /^behave/c\behave @print(exercise(32:UInt64));\nbehave @print(exercise(64:UInt64));' Same.cod > Move.cod
 cursor Move $'result region moved\n1\nresult region moved\n1'
+cursor Reading $'result region moved\n41\nresult region moved\n41'
 echo 'Split parser, renamed relay, access, lifetime and movement matched'

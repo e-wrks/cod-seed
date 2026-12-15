@@ -18,6 +18,9 @@ cp "$here/Reader.cod" "$src/"
 build() {
     local version=$1
     "$stage/bin/cod-booter" --check-declarations "$src/Reader.cod"
+    "$stage/bin/cod-booter" --emit-c-provider "$src/Reader.cod" "$stage"
+    test -s "$stage/cod_providers.c" && test -s "$stage/cod_providers.h"
+    rm "$stage"/cod_providers.{h,c}
     "$stage/bin/cod-booter" "$src/Reader.cod" "$stage/$version.o"
     "$stage/bin/clang" -O1 -Wl,--gc-sections -ffunction-sections -fdata-sections \
         -Ibooter/shared -Ibooter/shared/include -Ibuild/first \
@@ -41,6 +44,9 @@ if [[ ${2:-} == --shared || ${2:-} == --whole ]]; then
     if [[ ${2:-} == --whole ]]; then edits=$edits/whole; fi
     cp "$edits/Tokens.cod" "$src/"
     patch -s -d "$src" -p1 --fuzz=0 < "$edits/operators.diff"
+    if [[ ${2:-} == --whole ]]; then
+        patch -s -d "$src" -p1 --fuzz=0 < "$edits/nested.diff"
+    fi
 fi
 build before
 patch -s -d "$src" -p1 --fuzz=0 < "$edits/inherit.diff"
