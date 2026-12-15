@@ -115,6 +115,9 @@ test each enter it and preserve the pending true result. Expect 41.
 repeat FirstExact and FirstFolded with [Natural](Natural.cod) supplying
 the exact comparison. Expect four 41s in either order. The third
 insertion grows the index before the two spellings are probed.
+Removing `a1` then removes `A1` only in the folded table, which selects
+its equality through [Stock](Stock.cod). All three interpretations
+retain B2 and C3.
 
 [ForwardTable](ForwardTable.cod) selects a comparator that would fail on
 the short keys. Its `contains` calls still use each table's original
