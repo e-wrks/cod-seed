@@ -116,6 +116,8 @@ sed 's/\.@minimum_fee/.minimum_fee/' Fee.cod > WithoutCall.cod
 reject WithoutCall 'WithoutCall.cod:8:'
 sed '/^const func ShippingRate/p' Fee.cod > Duplicate.cod
 reject Duplicate 'ambiguous ordinary method selection'
+sed 's/base_fee/minimum_fee/g; s/return self.minimum_fee/return 33:UInt64/' Fee.cod > Clash.cod
+reject Clash 'ambiguous ordinary method selection'
 
 accept Readings '41 41'
 sed '/^const func Dense/p' Readings.cod > Ambiguous.cod

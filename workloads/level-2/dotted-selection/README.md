@@ -32,6 +32,7 @@ The indexed member reads 11 and 19. Reading position two raises
 The [indexed priority checks](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/libraries/Collections.md#bounds-and-indexed-destinations)
 put a fixed member ahead of a fixed free function and a variadic free
 function. With a variadic member and a fixed free function, the free
-function gives 97. Repeating a fixed member is ambiguous. These cases
+function gives 97. Repeating a fixed member is ambiguous. A field read also
+rejects a stored field and accessor of the same spelling. These cases
 exercise local readonly reads with one UInt64 selector. They do not
 exercise a variadic winner or any indexed write method.
