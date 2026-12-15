@@ -22,7 +22,7 @@ using "./../syntax/Lexer.cod" source_spelling_is;
 using "./../syntax/ParserStorage.cod" { method_qualifier, inspect_managed_construction, forwarding_callable_definition };
 using "./../graph/ModuleExportStorage.cod" ExportRow;
 using "./NameResolution.cod" TypeAssertionSelection { ConstantNumericAssertion };
-using "./NameResolution.cod" { owned_region_binding, size_member_spelling, ordinary_constructor_binding, parent_constructor_call, mark_annotated_integer, lexical_record_type, named_member_binding, named_requirement_binding, builtin_rune };
+using "./NameResolution.cod" { owned_region_binding, size_member_spelling, ordinary_constructor_binding, imported_product_construction, parent_constructor_call, mark_annotated_integer, lexical_record_type, named_member_binding, named_requirement_binding, builtin_rune };
 using "./GenericTypes.cod" { ConcreteMembers, ArrayMember, matches_member_application, matches_counted_type_parameter,
     type_recipe_past, TypeKey, TypeCategory { ScalarType, BitsNominal, NonBitsNominal, ConcreteProductType, ConcreteArrayType } };
 using "./NameResolution.cod" { unsupported_generic_type, generic_extension };
@@ -163,7 +163,7 @@ using "./../graph/ModuleExportStorage.cod" {
 };
 using "./DeclarationTypes.cod" { DeclaredType, describe_type, type_module, type_identity, interior_nul_in_c_string, published_named_field,
     local_sum_constructor, SumConstructorPosition, selected_brand_kind, string_brand_marker, brand_backing };
-using "./../graph/ModuleExportStorage.cod" InterfacePayload { BrandedArrayIndex };
+using "./../graph/ModuleExportStorage.cod" InterfacePayload { BrandedArrayIndex, StorageProduct };
 using "./../graph/ModuleExportStorage.cod" InterfaceCallableKind { NoCallableKind, CheckedFunction,
     CheckedProcedure };
 using "./ExceptionTypes.cod" { ExceptionType, resolve_exception_type };
@@ -205,8 +205,6 @@ func missing_qualified_method() -> UInt8 { return 113:UInt8 }
 export func conflicting_qualified_families() -> UInt8 { return 114:UInt8 }
 func incompatible_qualified_method() -> UInt8 { return 115:UInt8 }
 func unavailable_parent_order() -> UInt8 { return 242:UInt8 }
-func unproved_parent_initialization() -> UInt8 { return 31:UInt8 }
-func repeated_parent_initialization() -> UInt8 { return 32:UInt8 }
 func invalid_array_shape() -> UInt8 { return 27:UInt8; }
 func lexical_value_requires_bits() -> UInt8 { return 245:UInt8 }
 func unproved_lexical_value_layout() -> UInt8 { return 246:UInt8 }
@@ -3156,7 +3154,7 @@ export data SuppliedView =
     PreparedArgumentLabel { operand:UInt64, } |
     DefaultRequest {} |
     PreparedOrdinaryConstructor {
-        subject:UInt64, product:bool, parent_site:UInt64, delegation:UInt64,
+        subject:UInt64, product:bool, parent_site:UInt64, parent_definition:UInt64,
         first_parameter:UInt64, first_field:UInt64, owner_role:UInt64, words:UInt64,
     } |
     PreparedConstructorField { definition:UInt64, kind:UInt8, offset:UInt64, readonly:bool, initialization:UInt64, } |
@@ -7417,19 +7415,15 @@ func prepare_ordinary_constructor_signature(nodes:const ExprNodes in N, names:co
     };
     val parameter <- first_parameter;
     val embedded <- storage_parent_site(nodes, revision, used, arm);
-    val delegation <- no_node();
+    val parent_definition <- if (embedded < used) { work[names[embedded].declaration].next_method } else { no_node() };
     for (unused in 0:UInt64 .. used) {
         if (parameter == no_node()) {
             if (!prepare_ordinary_constructor_fields(nodes, names, work, aggregates, views, definition, arm,
                     first_field, used, revision, report) ||
-                !prepare_constructor_initializers(nodes, names, work, views, definition, body, used, revision,
-                    delegation, report)) return false;
-            if (embedded < used && delegation == no_node()) {
-                reject_declaration(report, definition, unproved_parent_initialization());
-                return false
-            };
+                !prepare_constructor_initializers(nodes, names, work, views, definition, body, used, revision, report))
+                return false;
             views[definition] <- make PreparedOrdinaryConstructor {
-                subject <- arm; product <- product; parent_site <- embedded; delegation <- delegation;
+                subject <- arm; product <- product; parent_site <- embedded; parent_definition <- parent_definition;
                 first_parameter <- first_parameter; first_field <- first_field;
                 owner_role <- owner_role; words <- aggregates[nominal].words
             };
@@ -7484,8 +7478,8 @@ func prepare_ordinary_constructor_fields(nodes:const ExprNodes in N, names:const
 # on delivery. Inner branches and delayed actions do not establish readiness.
 func prepare_constructor_initializers(nodes:const ExprNodes in N, names:const NameBindings in B,
     work:const NameWork in W, views:SuppliedViews in V, definition:UInt64, body:UInt64, used:UInt64,
-    revision:UInt64, delegation:UInt64 in D, report:NativeDeclarationResult in R) -> bool
-    where [const owner N, const owner B, const owner W, owner V, owner D, owner R] {
+    revision:UInt64, report:NativeDeclarationResult in R) -> bool
+    where [const owner N, const owner B, const owner W, owner V, owner R] {
     ref tail = make UInt64 { no_node() };
     ref item = make UInt64 { no_node() };
     if (body >= used || !block_tail(nodes, revision, used, body, tail) ||
@@ -7501,13 +7495,6 @@ func prepare_constructor_initializers(nodes:const ExprNodes in N, names:const Na
         if (inspect_sequence_entry(nodes, revision, body, item, entry) != BlockSequence) {
             reject_declaration(report, body, unsupported_ordinary_construction());
             return false
-        };
-        if (names[entry.item].kind == parent_constructor_call()) {
-            if (delegation != no_node()) {
-                reject_declaration(report, entry.item, repeated_parent_initialization());
-                return false
-            };
-            (delegation <- entry.item):void
         };
         if (inspect_assignment(nodes, revision, body, entry.item, assignment) == PlaceTransfer &&
             names[entry.item].kind == 0:UInt8 && name_syntax(nodes, used, assignment.destination) == OrdinaryName) {
@@ -7620,6 +7607,53 @@ func seal_constructor_argument_order(work:const NameWork in W, views:SuppliedVie
     return false
 }
 
+# The selected header proves a homogeneous positional signature. Retain
+# each actual once in written order, just like an ordered local call.
+func prepare_imported_constructor(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, rows:const ModuleInterfaces in I, published:UInt64, work:NameWork in W,
+    views:SuppliedViews in V, site:UInt64, used:UInt64, revision:UInt64, native:bool) -> bool
+    where [const owner N, const owner B, const owner E, const owner I, owner W, owner V] {
+    ref construction = make ConstructionSites {
+        requested <- no_node(); queried_operand <- no_node(); placement <- no_node();
+        initializer <- no_node(); contents <- no_node()
+    };
+    if (inspect_construction(nodes, revision, used, site, construction) != PositionalConstruction) return false;
+    val type <- construction.requested;
+    val head <- find_interface(rows, published, type_module(names, selected, type, 0:UInt64),
+        type_identity(names, selected, type));
+    if (head:UInt64 >= published || rows[head].interface_kind != record_type() ||
+        (native && (rows[head].object_words == 0:UInt64 || rows[head].native_function == no_node()))) return false;
+    val count <- case rows[head].payload of {
+        StorageProduct { val arity <-, } -> arity;
+        _ -> no_node()
+    };
+    ref first = make UInt64 { no_node() };
+    if (count >= used || !first_sequence_entry(nodes, revision, site, construction.contents, ArgumentSequence, first))
+        return false;
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    ref named = make NamedArgumentSites { operand <- no_node(); label <- no_node() };
+    val argument <- first;
+    for (unused in 0:UInt64 .. count) {
+        if (argument >= site || inspect_sequence_entry(nodes, revision, site, argument, entry) != ArgumentSequence ||
+            checked_ref_argument(nodes, argument) || inspect_named_argument(nodes, revision, argument, entry.item, named))
+            return false;
+        mark_annotated_integer(nodes, work, entry.item, used, revision, builtin_u64());
+        views[argument] <- make PreparedConstructorArgument {
+            formal <- no_node(); operand <- entry.item; next_formal <- work[argument].next
+        };
+        argument <- work[argument].next
+    };
+    if (argument != no_node()) return false;
+    work[site].imported_interface <- head;
+    work[site].imported_function <- rows[head].native_function;
+    work[site].imported_numeric_fault <- rows[head].source_numeric_fault;
+    views[site] <- make PreparedOrdinaryConstruction {
+        definition <- no_node(); parent_site <- no_node(); first_argument <- first;
+        first_formal_argument <- first; owner_site <- names[site].scope; tag <- no_node()
+    };
+    return true
+}
+
 func prepare_ordinary_constructor_calls(source:const SourceBytes in S, nodes:const ExprNodes in N,
     names:const NameBindings in B, work:NameWork in W, views:SuppliedViews in V,
     used:UInt64, revision:UInt64, report:NativeDeclarationResult in R)
@@ -7648,7 +7682,7 @@ func prepare_ordinary_constructor_calls(source:const SourceBytes in S, nodes:con
                 return false
             };
             prefix <- case views[child] of {
-                PreparedOrdinaryConstructor { val parent_site <-, val delegation <-, } | delegation == site -> parent_site;
+                PreparedOrdinaryConstructor { val parent_site <-, val parent_definition <-, } | parent_definition == definition -> parent_site;
                 _ -> no_node()
             };
             if (prefix >= used || !check_callable_permissions(nodes, names, site,
@@ -11277,6 +11311,12 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
                 Vacant -> false
             };
             {}
+        };
+        if (names[at].kind == imported_product_construction() &&
+            !prepare_imported_constructor(nodes, names, selected, interfaces, interface_used, work, views,
+                at, used, revision, emit_object)) {
+            reject_declaration(report, at, unsupported_ordinary_construction());
+            return false
         };
         form <- inspect_callable(nodes, revision, used, at, callable);
         # Each ordinary definition can stage a header, even at a failed

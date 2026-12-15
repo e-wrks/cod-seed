@@ -39,9 +39,7 @@ Run the same four combinations of mode and pointer width.
 | [RejectQualified](RejectQualified.cod) | An ordinary qualified call cannot initialize the parent. |
 | [RejectTwice](RejectTwice.cod) | Reject the second parent call. |
 
-The booter currently handles one local storage parent, with its constructor
-defined first, and one direct delegation statement. Delegation in exclusive
-branches, borrowing through an ancestor view, exported child layouts and
-multiple levels of inheritance remain outside this profile.
+See [Nominal layouts](../nominal-layouts) for exclusive branches, ancestor
+loans, deeper prefixes and construction through a selected type.
 
 [CoD construction and acquisition § Initializing the storage parent of a product](https://github.com/e-wrks/cod-lang/blob/618ca6d22e9882f3108886ec8a249d868da716ee/design/ConstructionAndAcquisition.md#initializing-the-storage-parent-of-a-product)

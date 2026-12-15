@@ -10,7 +10,7 @@ using "./../syntax/ParserStorage.cod" { CallableSites, inspect_callable, find_si
     CallableSyntax { ModuleCallable, ModuleCallablePromise } };
 using "./../graph/ModuleExportStorage.cod" { record_relation_interface, qualified_member_interface, qualified_activation_interface, interface_u64_word, InterfaceCallableKind { CheckedFunction },
     InterfacePayload { QualifiedMember, QualifiedActivation, ExhaustedStart, RecordRelation } };
-using "./../graph/ModuleExportStorage.cod" InterfacePayload { SliceConformance };
+using "./../graph/ModuleExportStorage.cod" InterfacePayload { SliceConformance, StorageProduct };
 using "./../graph/ModuleExports.cod" { generic_product_export, placement_only_product_shape };
 using "./NameResolution.cod" { type_parameter_binding, applied_product_binding };
 using "./../NativeLLVM.cod" llvm_decimal_bits;
@@ -183,6 +183,21 @@ export func describe_type(nodes:const ExprNodes in N, names:const NameBindings i
     return true;
 }
 
+# A borrow may narrow its visible fields through a real storage edge.
+# An abstract conformance or a coincident layout gives no such prefix.
+export func storage_ancestor(nodes:const ExprNodes in N, names:const NameBindings in B,
+    actual:UInt64, expected:UInt64, revision:UInt64, used:UInt64) -> bool where [const owner N, const owner B] {
+    val current <- actual;
+    val embedded <- no_node();
+    for (unused in 0:UInt64 .. used) {
+        embedded <- storage_parent_site(nodes, revision, used, current);
+        if (embedded >= used || names[embedded].kind != record_type()) return false;
+        current <- names[embedded].declaration;
+        if (current == expected) return true
+    };
+    return false
+}
+
 func local_member_type(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
                        selected:const SelectedExports in E, work:const NameWork in W,
                        name:UInt64, revision:UInt64, used:UInt64, inline_only:bool,
@@ -190,11 +205,12 @@ func local_member_type(source:const SourceBytes in S, nodes:const ExprNodes in N
     where [const owner S, const owner N, const owner B, const owner E, const owner W, owner T, owner R, owner H] {
     home <- result.identity;
     val field <- locate_record_field(source, nodes, work, home, name, revision, used, ordinal);
-    if (field == no_node()) {
-        val embedded <- storage_parent_site(nodes, revision, used, home);
-        if (embedded >= used) return false;
+    val embedded <- no_node();
+    while (field == no_node()) {
+        embedded <- storage_parent_site(nodes, revision, used, home);
+        if (embedded >= used || names[embedded].declaration >= used) return false;
         home <- names[embedded].declaration;
-        (field <- locate_record_field(source, nodes, work, home, name, revision, used, ordinal)):void
+        field <- locate_record_field(source, nodes, work, home, name, revision, used, ordinal)
     };
     ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal; };
     ref binding = make BindingSites {
@@ -262,9 +278,9 @@ export func lookup_imported_member(methods:const RecordMethodRows in RV, count:U
 }
 
 export func published_named_field(source:const SourceBytes in S, nodes:const ExprNodes in N,
-    spellings:const SourceBytes in G, spelling_used:UInt64, interfaces:const ModuleInterfaces in G,
+    spellings:const SourceBytes in G, spelling_used:UInt64, interfaces:const ModuleInterfaces in I,
     published:UInt64, head:UInt64, selector:UInt64, used:UInt64)
-    -> UInt64 where [const owner S, const owner N, const owner G] {
+    -> UInt64 where [const owner S, const owner N, const owner G, const owner I] {
     if (published > interfaces.size || head >= published ||
         interfaces[head:InterfaceRow].entry_count >= published - head ||
         spelling_used > spellings.size) return no_node();
@@ -284,26 +300,31 @@ func imported_member_type(source:const SourceBytes in S, nodes:const ExprNodes i
                           spellings:const SourceBytes in P, spelling_used:UInt64,
                           interfaces:const ModuleInterfaces in I, interface_count:UInt64,
                           name:UInt64, used:UInt64, inline_only:bool, result:DeclaredType in T,
-                          ordinal:UInt64 in R, readonly:bool in R) -> bool
-    where [const owner S, const owner N, const owner P, const owner I, owner T, owner R] {
-    val head <- (find_interface(interfaces, interface_count, result.defining_module, result.identity)):UInt64;
-    if (head == no_node() || interfaces[head:InterfaceRow].interface_kind != record_type() ||
-        spelling_used > spellings.size) return false;
-    val first <- syntax_first(nodes, used, name);
-    val past <- syntax_past(nodes, used, name);
-    for (row in head + 1:UInt64 .. head + 1:UInt64 + interfaces[head:InterfaceRow].entry_count) {
-        if (interfaces[row:InterfaceRow].name_first >= interfaces[row:InterfaceRow].name_past ||
-            interfaces[row:InterfaceRow].name_past > spelling_used) return false;
-        if (same_bytes(source, first, past, spellings, interfaces[row:InterfaceRow].name_first, interfaces[row:InterfaceRow].name_past)) {
-            if (inline_only && interfaces[row:InterfaceRow].field_mode != ValueFormal &&
-                interfaces[row:InterfaceRow].field_mode != ExplicitValueFormal) return false;
-            ordinal <- row - head - 1:UInt64;
-            readonly <- interfaces[row:InterfaceRow].target_readonly != 0:UInt8;
-            result.kind <- interfaces[row:InterfaceRow].value_kind;
-            result.defining_module <- interfaces[row:InterfaceRow].type_module;
-            result.identity <- interfaces[row:InterfaceRow].type_identity;
-            return true;
-        } else {};
+                          ordinal:UInt64 in R, readonly:bool in R, inherited:UInt64 in H) -> bool
+    where [const owner S, const owner N, const owner P, const owner I, owner T, owner R, owner H] {
+    val head <- no_node();
+    val current <- result.identity;
+    val field <- no_node();
+    for (unused in 0:UInt64 .. interface_count) {
+        head <- find_interface(interfaces, interface_count, result.defining_module, current):UInt64;
+        if (head >= interface_count || interfaces[head:InterfaceRow].interface_kind != record_type()) return false;
+        field <- published_named_field(source, nodes, spellings, spelling_used, interfaces, interface_count, head, name, used);
+        if (field != no_node()) {
+            if (inline_only && interfaces[field:InterfaceRow].field_mode != ValueFormal &&
+                interfaces[field:InterfaceRow].field_mode != ExplicitValueFormal) return false;
+            if (current != result.identity) { (inherited <- current):void };
+            ordinal <- field - head - 1:UInt64;
+            readonly <- interfaces[field:InterfaceRow].target_readonly != 0:UInt8;
+            result.kind <- interfaces[field:InterfaceRow].value_kind;
+            result.defining_module <- interfaces[field:InterfaceRow].type_module;
+            result.identity <- interfaces[field:InterfaceRow].type_identity;
+            return true
+        };
+        current <- case interfaces[head:InterfaceRow].payload of {
+            StorageProduct { val parent <-, } -> parent;
+            _ -> no_node()
+        };
+        if (current == no_node()) return false
     };
     return false;
 }
@@ -386,7 +407,7 @@ export func describe_projected_member(source:const SourceBytes in S, nodes:const
         return true
     };
     return imported_member_type(source, nodes, spellings, spelling_used, interfaces, interface_count, name,
-        used, inline_only, result, ordinal, readonly)
+        used, inline_only, result, ordinal, readonly, inherited)
 }
 
 # A fixed enum result is known before checking the call. This fact

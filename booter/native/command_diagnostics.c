@@ -204,9 +204,13 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: empty array literal requires an element type\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 247)
         fputs(": error: array literal has too many elements for its index domain\n", stderr);
-    else if (diagnostic->stage == 3 && diagnostic->code == 31)
-        fputs(": error: this compiler requires a direct super(...) statement to initialize the storage parent\n", stderr);
-    else if (diagnostic->stage == 3 && diagnostic->code == 32)
+    else if (diagnostic->stage == 5 && diagnostic->code == 29)
+        fputs(": error: the constructor cannot access an inherited field before super(...) completes\n", stderr);
+    else if (diagnostic->stage == 5 && diagnostic->code == 30)
+        fputs(": error: this compiler supports super(...) in a constructor block or conditional arm\n", stderr);
+    else if (diagnostic->stage == 5 && diagnostic->code == 31)
+        fputs(": error: the constructor can finish without initializing the storage parent\n", stderr);
+    else if (diagnostic->stage == 5 && diagnostic->code == 32)
         fputs(": error: the storage parent cannot be initialized twice\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 26)
         fputs(": error: the constructor cannot access this field before initialization\n", stderr);

@@ -14,7 +14,7 @@ using "./../graph/ModuleExportStorage.cod" { builder_result_interface, Interface
 using "./NativeDeclarations.cod" linked_argument_count;
 using "./../graph/ModuleExportStorage.cod" { SymbolNeedKind { ScalarNeed, HereNeed } };
 using "./NativeDeclarations.cod" { published_procedure_symbol_shape, SuppliedView { HereSymbolInstallation, DynamicHereCall, LocalProcedureActivation, LocalProcedureCall } };
-using "./DeclarationTypes.cod" qualified_scalar_entry;
+using "./DeclarationTypes.cod" { qualified_scalar_entry, storage_ancestor };
 using "./NameResolution.cod" imported_qualified_use;
 using "./../syntax/ParserStorage.cod" { collection_membership_call, ExprPayload { QualifiedTarget } };
 using "./../graph/ModuleExportStorage.cod" { AncestorHeaders, ParentInputs, RecordMethodRows, record_relation_interface, InterfacePayload { AbstractView, RecordRelation, RecipeBodyQualified } };
@@ -3976,6 +3976,20 @@ export func retained_record_offer(views:const SuppliedViews in V, facts:const Op
     }
 }
 
+# The completion walk checks readiness on each incoming path.
+func inherits_constructor(views:const SuppliedViews in V, scope:UInt64, constructor:UInt64) -> bool
+    where [const owner V] {
+    val current <- scope;
+    while (current < views.size && constructor < current) {
+        current <- case views[current] of {
+            PreparedOrdinaryConstructor { val parent_definition <-, } | parent_definition < current -> parent_definition;
+            _ -> no_node()
+        };
+        if (current == constructor) return true
+    };
+    return false
+}
+
 func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
     facts:OperandFacts in F, views:const SuppliedViews in V, members:const ConcreteMembers in M, at:UInt64, used:UInt64, revision:UInt64,
     source_only:bool, root_projection:UInt64, local:const LocalBindingSites in L) -> UInt8
@@ -4030,6 +4044,20 @@ func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, sele
          !(case views[native_owner] of { BoundHandleLoan -> true; _ -> false }))) return native_loan_required();
     val required_owner <- if (intrinsic) { native_owner } else {
         if (binding.owner_name == no_node()) { no_node() } else { (names[binding.owner_name].declaration) }
+    };
+    if (local.mode == ReferenceLocal && local.declaration_const && type_name < used &&
+        names[type_name].kind == record_type() && facts[initializer].kind == source_product_loan() &&
+        facts[initializer].identity_module == 0:UInt64 &&
+        storage_ancestor(nodes, names, facts[initializer].identity, names[type_name].declaration, revision, used)) {
+        if (facts[initializer].reception != borrowed_ref() || facts[initializer].reservation != no_node())
+            return unproved_nonnull_borrow();
+        if (required_owner != no_node() && required_owner != facts[initializer].owner)
+            return owner_conflict(nodes, facts[initializer].owner, required_owner);
+        if (readonly == 0:UInt8 && facts[initializer].target_readonly != 0:UInt8) return expected_writable_place();
+        copy_fact(facts, at, initializer);
+        facts[at].identity <- names[type_name].declaration;
+        facts[at].target_readonly <- readonly;
+        return 0:UInt8
     };
     if (facts[initializer].kind == abstract_root_loan()) {
         if (local.mode != ReferenceLocal || !local.declaration_const) return unproved_operand();
@@ -4146,8 +4174,13 @@ func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, sele
         val actual_destination_owner <- facts[initializer].owner;
         if (required_owner != no_node() && actual_destination_owner != required_owner)
             return owner_conflict(nodes, actual_destination_owner, required_owner);
-        if (type_name != no_node() && (names[type_name].kind != (if (product_target) { record_type() } else { sum_type() }) ||
-            names[type_name].declaration != facts[initializer].identity)) return wrong_operand_type();
+        if (type_name != no_node()) {
+            ref target = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
+            if (!describe_type(nodes, names, selected, binding.annotation, 0:UInt64, revision, used, target) ||
+                target.kind != (if (product_target) { record_type() } else { sum_type() }) ||
+                target.defining_module != facts[initializer].identity_module ||
+                target.identity != facts[initializer].identity) return wrong_operand_type()
+        };
         copy_fact(facts, at, initializer);
         (facts[at].target_readonly <- readonly):void;
         return 0:UInt8
@@ -21317,11 +21350,7 @@ func check_bound_name(names:const NameBindings in B, links:const NameWork in L,
                         _ -> false
                     }) return 0:UInt8;
                     if (constructor != scope) {
-                        if (scope >= used || !(case views[scope] of {
-                            PreparedOrdinaryConstructor { val delegation <-, }
-                                | delegation < at && names[delegation].declaration == constructor -> true;
-                            _ -> false
-                        })) return premature_field_access();
+                        if (!inherits_constructor(views, scope, constructor)) return premature_field_access();
                         (facts[at].owner <- scope):void
                     } else {
                         if (initialization == no_node() || at < initialization) return premature_field_access()
@@ -32501,21 +32530,25 @@ func mark_receiving_dependency(nodes:const ExprNodes in N, names:const NameBindi
 
 func check_ordinary_constructor_use(nodes:const ExprNodes in N, names:const NameBindings in B,
     links:const NameWork in L, facts:OperandFacts in F, views:const SuppliedViews in V,
-    at:UInt64, definition:UInt64, first:UInt64, owner_site:UInt64, used:UInt64, revision:UInt64)
-    -> UInt8 where [const owner N, const owner B, const owner L, owner F, const owner V] {
-    if (definition >= used || owner_site == no_node()) return invalid_operand_tree();
+    rows:const ModuleInterfaces in I, published:UInt64, at:UInt64, definition:UInt64, first:UInt64, owner_site:UInt64, used:UInt64, revision:UInt64)
+    -> UInt8 where [const owner N, const owner B, const owner L, owner F, const owner V, const owner I] {
+    val head <- links[at].imported_interface;
+    val imported <- definition == no_node() && head:UInt64 < published;
+    if ((!imported && definition >= used) || owner_site == no_node()) return invalid_operand_tree();
     val actual_scope <- names[at].scope;
     val regional <- owner_site != actual_scope;
     if (regional && (owner_site >= at || region_placement_access(nodes, owner_site) != WritableRegionHolder))
         return readonly_owner_argument();
-    val arm <- case views[definition] of {
+    val arm <- if (imported) { no_node() } else { case views[definition] of {
         PreparedOrdinaryConstructor { val subject <-, } -> subject;
         _ -> no_node()
+    } };
+    if (!imported && arm >= used) return invalid_operand_tree();
+    val product <- imported || names[arm].kind == record_type();
+    val identity <- if (imported) { (rows[head].declaration) } else {
+        if (product) { arm } else { (links[arm].declaring_sum) }
     };
-    if (arm >= used) return invalid_operand_tree();
-    val product <- names[arm].kind == record_type();
-    val identity <- if (product) { arm } else { (links[arm].declaring_sum) };
-    if (identity >= used || (product && regional)) return invalid_operand_tree();
+    if ((!imported && identity >= used) || (product && regional)) return invalid_operand_tree();
     if (regional) {
         facts[at].allocation_owner <- owner_site;
         mark_allocation_before_initializers(facts, at)
@@ -32531,6 +32564,7 @@ func check_ordinary_constructor_use(nodes:const ExprNodes in N, names:const Name
             }) { only_void(facts, at) } else {
                 set_fact(facts, at, if (product) { source_product_loan() } else { source_sum_target() },
                     borrowed_ref(), owner_site, identity, 0:UInt8);
+                if (imported) { (facts[at].identity_module <- rows[head].defining_module):void };
                 (facts[at].selection <- at):void
             };
             (facts[at].call_definition <- definition):void;
@@ -32539,12 +32573,14 @@ func check_ordinary_constructor_use(nodes:const ExprNodes in N, names:const Name
         if (argument >= at) return invalid_operand_tree();
         case views[argument] of {
             PreparedConstructorArgument { val formal <-, val input <- operand, } -> {
-                if (input >= argument || formal >= used) return invalid_operand_tree();
+                if (input >= argument || (!imported && formal >= used)) return invalid_operand_tree();
                 if (facts[input].kind == never_result()) {
                     set_result(facts, at, never_result());
                     return 0:UInt8
                 };
-                kind <- declared_scalar(independent_formal_kind(nodes, names, formal, used, revision));
+                kind <- if (imported) { scalar_u64() } else {
+                    declared_scalar(independent_formal_kind(nodes, names, formal, used, revision))
+                };
                 if (kind == 0:UInt8) return invalid_operand_tree();
                 diagnostic <- check_argument_operand(nodes, facts, argument, kind, local_place(), 0:UInt64,
                     0:UInt64, 0:UInt8, false, used, revision);
@@ -34036,7 +34072,7 @@ func check_operand(source:const SourceBytes in S,
                     header, family, used, revision, source_only, receiving)
             };
             PreparedOrdinaryConstruction { val definition <-, val first_argument <-, val owner_site <-, } -> {
-                return check_ordinary_constructor_use(nodes, names, links, facts, views, at, definition, first_argument,
+                return check_ordinary_constructor_use(nodes, names, links, facts, views, interfaces, published, at, definition, first_argument,
                     owner_site, used, revision)
             };
             ScalarSymbolRead { val contract <-, } -> {

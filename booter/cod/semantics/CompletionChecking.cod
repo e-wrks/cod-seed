@@ -630,6 +630,10 @@ func unproved_numeric_fault_route() -> UInt8 { return 21:UInt8; }
 func bottom_may_complete() -> UInt8 { return 22:UInt8 }
 func missing_scope_value() -> UInt8 { return 23:UInt8 }
 func unproved_scope_suffix() -> UInt8 { return 24:UInt8 }
+func unready_inherited_field() -> UInt8 { return 29:UInt8 }
+func unsupported_delegation_context() -> UInt8 { return 30:UInt8 }
+func missing_parent_initialization() -> UInt8 { return 31:UInt8 }
+func repeated_parent_initialization() -> UInt8 { return 32:UInt8 }
 func incomplete_constructor() -> UInt8 { return 25:UInt8 }
 func unproved_caught_place() -> UInt8 { return 26:UInt8 }
 func different_selector_call_failures() -> UInt8 { return 27:UInt8 }
@@ -1966,6 +1970,100 @@ func exception_initialization(constructions:const ExceptionConstructionFacts in 
     return InvalidExceptionInitializers:ExceptionInitialization
 }
 
+enum ParentState:UInt8 { AwaitingParent, ParentReady, ParentMixed, ParentDeparted }
+data ParentFlow { definition:UInt64, next:UInt64, state:ParentState }
+
+# Nodes are in postorder. Advance once through every argument and other
+# expression before admitting the normal return of a delegation statement.
+func parent_expression(nodes:const ExprNodes in N, names:const NameBindings in B, views:const SuppliedViews in H,
+    flow:ParentFlow in R, last:UInt64, statement:bool) -> UInt8
+    where [const owner N, const owner B, const owner H, owner R] {
+    val declaration <- no_node();
+    for (at in flow.next .. last + 1:UInt64) {
+        if (names[at].kind == formal_binding() && flow.state != ParentReady:ParentState) {
+            declaration <- names[at].declaration;
+            if (declaration < at && (case views[declaration] of {
+                PreparedConstructorField { val definition <-, } -> definition != flow.definition;
+                _ -> false
+            })) return unready_inherited_field()
+        };
+        case views[at] of {
+            PreparedOrdinaryConstruction { val parent_site <-, } | parent_site != no_node() -> {
+                if (!statement || at != last) return unsupported_delegation_context();
+                if (flow.state != AwaitingParent:ParentState) return repeated_parent_initialization();
+                (flow.state <- ParentReady:ParentState):void
+            };
+            _ -> {}
+        };
+        if (flow.state != ParentReady:ParentState && names[at].scope == flow.definition && case nodes[at:AstRow] of {
+            Occupied { val syntax <- node, } -> case syntax.payload of {
+                ReturnVoid -> true; ReturnValue -> true; _ -> false
+            };
+            _ -> false
+        }) return missing_parent_initialization()
+    };
+    flow.next <- last + 1:UInt64;
+    return 0:UInt8
+}
+
+# Only a continuing arm contributes to the state after a conditional.
+# Keep disagreement until a read, another delegation or normal delivery.
+func parent_statement(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    views:const SuppliedViews in H, sites:const CompletionSites in X, flow:ParentFlow in R,
+    at:UInt64, used:UInt64, revision:UInt64) -> UInt8
+    where [const owner N, const owner B, const owner L, const owner H, const owner X, owner R] {
+    ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() };
+    ref tail = make UInt64 { no_node() };
+    ref item = make UInt64 { no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    val issue <- 0:UInt8;
+    if (inspect_conditional(nodes, revision, used, at, branch)) {
+        issue <- parent_expression(nodes, names, views, flow, branch.test, false);
+        if (issue != 0:UInt8) return issue;
+        val before <- flow.state;
+        issue <- parent_statement(nodes, names, links, views, sites, flow, branch.consequent, used, revision);
+        if (issue != 0:UInt8) return issue;
+        val first <- flow.state;
+        flow.state <- before;
+        if (branch.alternative != no_node()) {
+            issue <- parent_statement(nodes, names, links, views, sites, flow, branch.alternative, used, revision);
+            if (issue != 0:UInt8) return issue
+        };
+        if (flow.state == ParentDeparted:ParentState) { (flow.state <- first):void }
+        else { if (first != ParentDeparted:ParentState && first != flow.state) { (flow.state <- ParentMixed:ParentState):void } };
+        (flow.next <- at + 1:UInt64):void
+    } else { if (block_tail(nodes, revision, used, at, tail)) {
+        if (!first_sequence_entry(nodes, revision, at, tail, BlockSequence, item)) return invalid_completion_tree();
+        while (item != no_node()) {
+            if (inspect_sequence_entry(nodes, revision, at, item, entry) != BlockSequence) return invalid_completion_tree();
+            issue <- parent_statement(nodes, names, links, views, sites, flow, entry.item, used, revision);
+            if (issue != 0:UInt8) return issue;
+            item <- links[item].next
+        };
+        (flow.next <- at + 1:UInt64):void
+    } else {
+        issue <- parent_expression(nodes, names, views, flow, at, true);
+        if (issue != 0:UInt8) return issue
+    } };
+    if (!can_continue(sites, at) || has_bottom_drain(sites, at)) { (flow.state <- ParentDeparted:ParentState):void };
+    return 0:UInt8
+}
+
+func parent_delivery(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    views:const SuppliedViews in H, sites:const CompletionSites in X, at:UInt64, used:UInt64, revision:UInt64) -> UInt8
+    where [const owner N, const owner B, const owner L, const owner H, const owner X] {
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    if (inspect_callable(nodes, revision, used, at, callable) != ModuleCallable ||
+        callable.signature >= callable.body || callable.body >= at) return invalid_completion_tree();
+    ref flow = make ParentFlow {
+        definition <- at; next <- callable.signature + 1:UInt64; state <- AwaitingParent:ParentState
+    };
+    val issue <- parent_statement(nodes, names, links, views, sites, flow, callable.body, used, revision);
+    if (issue != 0:UInt8) return issue;
+    if (flow.state == ParentReady:ParentState || flow.state == ParentDeparted:ParentState) return 0:UInt8;
+    return missing_parent_initialization()
+}
+
 func check_ordinary_constructor_delivery(links:const NameWork in L, views:const SuppliedViews in H,
     sites:const CompletionSites in X, first:UInt64, body:UInt64, used:UInt64) -> UInt8
     where [const owner L, const owner H, const owner X] {
@@ -2426,6 +2524,7 @@ func check_event(nodes:const ExprNodes in N, names:const NameBindings in B, link
                  root_postpon_first:UInt64, interfaces:const ModuleInterfaces in I, published:UInt64) -> UInt8
     where [const owner N, const owner B, const owner L, const owner F, const owner H, const owner D, const owner E, owner X,
         const owner Q, const owner I] {
+    val parent_issue <- 0:UInt8;
     val prefix <- sites[at].destination;
     if (prefix != no_node()) { (sites[at].destination <- no_node()):void }
     if (sites[at].event == skipped_operand()) {
@@ -2462,7 +2561,11 @@ func check_event(nodes:const ExprNodes in N, names:const NameBindings in B, link
                 if (!immediate_procedure_call(sites, at) && !module_deferred_body(nodes, names, sites, at, used, revision))
                     return unproved_deferred_error()
             };
-            PreparedOrdinaryConstructor { val first_field <-, } -> {
+            PreparedOrdinaryConstructor { val first_field <-, val parent_site <-, } -> {
+                if (parent_site != no_node()) {
+                    parent_issue <- parent_delivery(nodes, names, links, views, sites, at, used, revision);
+                    if (parent_issue != 0:UInt8) return parent_issue
+                };
                 return check_ordinary_constructor_delivery(links, views, sites, first_field,
                     completion_body(nodes, at, revision, used), used)
             };

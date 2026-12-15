@@ -1,5 +1,5 @@
 using "./NameResolution.cod" { action_signature_type, action_local_binding, implicit_receiver_binding, named_member_binding, named_member_call_head, nominal_receiver_method_binding };
-using "./../graph/ModuleExportStorage.cod" published_slice_product;
+using "./../graph/ModuleExportStorage.cod" { published_slice_product, InterfacePayload { StorageProduct } };
 using "./NameResolution.cod" fresh_policy_binding;
 using "./NameResolution.cod" LocalRuntimeState { NoLocalRuntimeState };
 using "./NativeDeclarations.cod" SuppliedView { PreparedFixedConstruction };
@@ -63,12 +63,12 @@ using "./NameResolution.cod" {
     NameBindings, NameWork, builtin_bool, builtin_rune, builtin_u8, builtin_u32, builtin_u64, builtin_void, builtin_string, record_type,
     find_named_field, locate_named_field, locate_record_field, array_type, formal_binding, ordinary_selection,
     owner_binding, local_binding, callable_binding, here_receiver_binding, native_scalar, record_initializer_label, enclosing_callable,
-    readonly_sum_loan_parameter, ordinary_constructor_binding, unsupported_structural_owner, same_name, fixed_raw_field_target,
+    readonly_sum_loan_parameter, ordinary_constructor_binding, imported_product_construction, unsupported_structural_owner, same_name, fixed_raw_field_target,
     closed_product_binding, construction_region_binding, ordinary_aggregate_loan_type, caller_scope_result_owner
 };
 using "./../graph/ModuleExports.cod" { SelectedExports, array_export, record_export, sum_export, callable_export,
     ordinary_callable_shape, generic_callable_export, workspace_limit_export };
-using "./DeclarationTypes.cod" { published_named_field, string_brand_marker, imported_brand_backing };
+using "./DeclarationTypes.cod" { storage_ancestor, published_named_field, string_brand_marker, imported_brand_backing };
 export published_named_field;
 using "./DeclarationTypes.cod" { DeclaredType, DeclaredExpressionResult, describe_type, describe_record_member, describe_projected_member, local_sum_constructor, SumConstructorPosition, remember_type, type_module, type_identity, abstract_type_marker, direct_record_conformance };
 using "./AggregateSchemas.cod" { AggregateFacts, graph_scalar_size };
@@ -370,7 +370,8 @@ export func needs_object_aggregate_plan(nodes:const ExprNodes in N, names:const 
         if (checked_direct_invocation(nodes, work, revision, used, at, call) &&
             imported_borrowed_aggregate_header(names, selected, interfaces, published, call.callee) != (no_node()):InterfaceRow)
             return true;
-        if (names[at].kind == ordinary_constructor_binding() || work[at].receiver_parameter != no_node() ||
+        if (names[at].kind == ordinary_constructor_binding() || names[at].kind == imported_product_construction() ||
+            work[at].receiver_parameter != no_node() ||
             work[at].value_place_target != no_node() ||
             work[at].inline_sum_initializer || is_array_construction(work, at) ||
             indexed_receiver(nodes, revision, used, at) != no_node() ||
@@ -4327,7 +4328,8 @@ func published_bits_schema(names:const NameBindings in B, selected:const Selecte
         selected[declaration:AstRow].origin_module != expected.defining_module ||
         selected[declaration:AstRow].identity != expected.identity) return no_node();
     val head <- (find_interface(interfaces, published, expected.defining_module, expected.identity)):UInt64;
-    return if (head != no_node() && interfaces[head:InterfaceRow].interface_kind == record_type()) { head } else { no_node() }
+    if (head == no_node() || interfaces[head:InterfaceRow].interface_kind != record_type()) return no_node();
+    return case interfaces[head:InterfaceRow].payload of { StorageProduct -> no_node(); _ -> head }
 }
 
 # The checked constructor selection supplies its own nominal identity. The
@@ -4731,7 +4733,9 @@ func prepare_reference_record(source:const SourceBytes in S, nodes:const ExprNod
     } else {
         if (imported) {
             head <- (find_interface(interfaces, published, record.defining_module, record.identity)):UInt64;
-            if (head == no_node()) return case_problem(report, at, unsupported_bits_construction());
+            if (head == no_node() || (case interfaces[head:InterfaceRow].payload of {
+                StorageProduct -> true; _ -> false
+            })) return case_problem(report, at, unsupported_bits_construction());
             (count <- interfaces[head:InterfaceRow].entry_count):void
         } else {
             if (inspect_declaration(nodes, revision, used, record.identity, schema) != NominalRecord)
@@ -5250,8 +5254,46 @@ func prepare_product_reference(source:const SourceBytes in S, nodes:const ExprNo
         name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false;
     };
     val shape <- inspect_binding(nodes, revision, at, local.binding, binding);
+    # A fresh construction and an existing loan expose the same declared
+    # prefix. The operand check separately retains the actual destination.
+    if (input < at && shape == TypedBinding && local.declaration_const && binding.target_type < used &&
+        names[binding.target_type].kind == record_type()) {
+        val base <- names[binding.target_type].declaration;
+        val actual <- no_node();
+        if (names[input].kind == local_binding() && names[input].declaration < input) {
+            actual <- case facts[names[input].declaration] of {
+                BorrowedRecordType { val record <- value_type, } | record.defining_module == 0:UInt64 -> record.identity;
+                _ -> no_node()
+            }
+        } else {
+            actual <- case views[input] of {
+                PreparedOrdinaryConstruction { val definition <-, } | definition < used -> names[definition].declaration;
+                _ -> no_node()
+            }
+        };
+        if (actual < used && actual != base && storage_ancestor(nodes, names, actual, base, revision, used)) {
+            facts[at] <- make BorrowedRecordType {
+                value_type <- make DeclaredType { kind <- record_type(); identity <- base; defining_module <- 0:UInt64 };
+                readonly <- binding.readonly
+            };
+            return true
+        }
+    };
+    val head <- no_node():InterfaceRow;
     if (input < at) {
         case views[input] of {
+            PreparedOrdinaryConstruction { val definition <-, } | definition == no_node() -> {
+                head <- work[input].imported_interface;
+                if (head:UInt64 >= published) return false;
+                facts[at] <- make BorrowedRecordType {
+                    value_type <- make DeclaredType {
+                        kind <- record_type(); identity <- interfaces[head].declaration;
+                        defining_module <- interfaces[head].defining_module
+                    };
+                    readonly <- binding.readonly
+                };
+                return true
+            };
             PreparedOrdinaryConstruction { val definition <-, } -> {
                 case views[definition] of {
                     PreparedOrdinaryConstructor { val subject <-, val product <-, } | product -> {
@@ -6065,6 +6107,7 @@ export func needs_constructor_case_plan(nodes:const ExprNodes in N, names:const 
     val indexed_source <- no_node();
     for (at in 0:UInt64 .. used) {
         if (case views[at] of {
+            PreparedOrdinaryConstruction -> true;
             PreparedNativeOperand { val kind <-, } -> kind == record_type();
             OrdinaryHereRecordReceiver -> true;
             OrdinaryHereProductReceiver -> true;
@@ -6238,7 +6281,7 @@ func prepared_sum_loan(views:const SuppliedViews in V, work:const NameWork in W,
     -> UInt64 where [const owner V, const owner W] {
     if (initializer >= views.size) return no_node();
     return case views[initializer] of {
-        PreparedOrdinaryConstruction { val definition <-, } -> {
+        PreparedOrdinaryConstruction { val definition <-, } | definition < views.size -> {
             case views[definition] of {
                 PreparedOrdinaryConstructor { val arm <- subject, val product <-, } | !product -> work[arm].declaring_sum;
                 _ -> no_node()
