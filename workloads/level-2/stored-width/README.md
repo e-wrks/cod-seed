@@ -21,3 +21,17 @@ and eight trivia cases. The action comes straight from the factory and uses
 the original byte settings. This control rebuilds it for each declaration,
 so it needs a writable input and allocation in the grammar owner. The earlier
 retained plan and its measurements remain a separate comparison.
+
+## Price slots
+
+Run `bash "$w/maps.sh" build/checked/bin/cod-booter` from the same root.
+The script uses the [existing slot callers](../container-membership)
+on both dict and tree_map. A UInt32 amount may update a UInt64 price
+directly, through a UInt64 relay or from a UInt32 relay. See CoD
+[v0.4.0 numeric conversions](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Storage.md#numeric-conversions).
+
+For an actual UInt32 slot check zero, 37 and 41 across the end of the key
+scope, forced growth and a failed rebind. A second key to the left of F
+retains its maximum UInt32 price after removing F. The script checks both
+regional widths, a readonly write and incompatible values, including a
+UInt64 amount small enough to fit in UInt32.
