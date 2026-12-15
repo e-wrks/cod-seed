@@ -33,7 +33,7 @@ if [[ -n $controls && -f $controls/factored.diff ]]; then modes+=(factored); fi
 modes+=(reject explicit dynamic baseline)
 if [[ ${2:-} == --shared ]]; then
     adapters=$here/../../reader-adapters
-    modes=(candidate dynamic shared methods)
+    modes=(candidate dynamic shared methods whole)
 fi
 for mode in "${modes[@]}"; do
     src=$stage/workloads/level-3/$mode
@@ -82,6 +82,12 @@ for mode in "${modes[@]}"; do
             patch -s -d "$src" -p1 --fuzz=0 < "$adapters/methods.diff"
         fi
     fi
+    if [[ $mode == whole ]]; then
+        cp "$here/../ManifestTokens.cod" "$here/reject/Reject.cod" "$here/views/explicit/InlineFrame.cod" \
+            "$adapters/whole/Tokens.cod" "$src/"
+        patch -s -d "$src" -p1 --fuzz=0 < "$adapters/scope.diff"
+        patch -s -d "$src" -p1 --fuzz=0 < "$adapters/whole/manifest.diff"
+    fi
     if [[ $mode == reject ]]; then
         cp "$here/../ManifestTokens.cod" "$here/reject"/{Reject,Rules,InlineFrame,Policies,Boundaries}.cod "$src/"
         for test in Policies Boundaries; do
@@ -128,7 +134,7 @@ for mode in "${modes[@]}"; do
         diff -u "$here/trivia.expected" "$stage/cod.rows"
         echo "$mode $edit matched $(wc -l < "$stage/expected") statements and 8 trivia cases"
     done
-    if [[ $mode == explicit || $mode == dynamic || $mode == shared || $mode == methods ]]; then
+    if [[ $mode == explicit || $mode == dynamic || $mode == shared || $mode == methods || $mode == whole ]]; then
         # Keep the new rule. Restore the original three alternatives
         # and their independent diagnostics, recovery and span checks.
         cp "$here/../Manifest.cod" "$src/"

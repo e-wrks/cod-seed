@@ -27,7 +27,8 @@ build() {
     chmod +x "$stage/$version"
 }
 edits=$here
-if [[ ${2:-} == --shared ]]; then
+recovery=
+if [[ ${2:-} == --shared || ${2:-} == --whole ]]; then
     edits=$here/../reader-adapters
     build original
     "$stage/original" "$edits/recovery.input" > "$stage/cod"
@@ -36,6 +37,8 @@ if [[ ${2:-} == --shared ]]; then
         "$controls/Operators.hs" -o "$stage/reference"
     "$stage/reference" "$edits/recovery.input" > "$stage/hs"
     diff -u "$edits/recovery.hs.expected" "$stage/hs"
+    recovery=$edits
+    if [[ ${2:-} == --whole ]]; then edits=$edits/whole; fi
     cp "$edits/Tokens.cod" "$src/"
     patch -s -d "$src" -p1 --fuzz=0 < "$edits/operators.diff"
 fi
@@ -44,9 +47,9 @@ patch -s -d "$src" -p1 --fuzz=0 < "$edits/inherit.diff"
 build after
 bash "$controls/compare.sh" "$stage/before" "$stage/after"
 for version in before after; do
-    if [[ ${2:-} == --shared ]]; then
-        "$stage/$version" "$edits/recovery.input" > "$stage/cod"
-        diff -u "$edits/recovery.expected" "$stage/cod"
+    if [[ -n ${recovery:-} ]]; then
+        "$stage/$version" "$recovery/recovery.input" > "$stage/cod"
+        diff -u "$recovery/recovery.expected" "$stage/cod"
     fi
     "$stage/$version" "$here/ties.input" > "$stage/ties"
     diff -u "$here/ties.expected" "$stage/ties"

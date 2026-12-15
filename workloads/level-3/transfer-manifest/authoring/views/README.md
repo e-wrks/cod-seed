@@ -115,16 +115,16 @@ view-symbol interfaces or general support for every lexical component.
 The [earlier scalar-reference factory](../reject/Lexical.cod) remains
 outside hosted layout support.
 
-There is a further conservative incoming requirement on an inline
-supplier. In Reentry import `run_rule` from Reject and replace only
-`complete(parsing.session, 0:UInt64, read_end(false))` with
-`run_rule(() => {{ colon() }}, parsing.session)`. Both commands report
-an unproved symbol supply at the first top-level check. The outer
-procedure already installed the parser. The ordinary read_end guard
-keeps that use in the supported path. Replacing only the inner end
-check with `run_rule(() => {{ larger() }}, nested.session)` works with
-the additional outer installation. This is a compiler limitation.
-The full frame still uses the imported rewind and description suppliers.
+The [guarded reentry check](check.sh) replaces the outer check with
+`run_rule(() => {{ colon() }}, parsing.session)`. The synchronous supplier
+uses the installed parser. The test still observes both moves and both
+41s. Removing the outer parser installation leaves an unproved supply.
+An installation private to a different procedure remains a
+[separate limit](../../../reader-adapters/trials/ProviderTest.cod).
+The [shared view edit](../../../reader-adapters/whole/reentry.diff)
+imports the type and factory, installs a module-local symbol and runs
+the same restoration checks. It uses the same shared operations as
+the two [reader edits](../../../reader-adapters/README.md#sharing-the-whole-view).
 
 ## Named operations
 

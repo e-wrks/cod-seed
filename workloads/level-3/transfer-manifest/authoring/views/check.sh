@@ -141,3 +141,8 @@ sed -e '1i using "./Plain.cod" {relay, two}' \
     -e '/    effect @parser = original;/a\    assert relay(@parser) == 41:UInt64;\n    assert two(original, @parser) == 41:UInt64;' \
     Reentry.cod > Carry.cod
 accept Carry "$moves"
+
+cp "$here/Reentry.cod" "$adapters/whole/Tokens.cod" .
+patch -s -p1 --fuzz=0 < "$adapters/whole/reentry.diff"
+accept Reentry "$moves"
+echo 'Imported view restored the outer parser and hints across both owner widths'

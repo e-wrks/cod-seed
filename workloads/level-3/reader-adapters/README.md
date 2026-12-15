@@ -5,18 +5,18 @@ The operator file reads a rank, then a parenthesized spelling. Both need
 a checked decimal value and an exact token. They disagree on what to
 expect if the token is missing.
 
-[Tokens.cod](Tokens.cod) is the entire shared implementation. It takes
+[Tokens.cod](Tokens.cod) shares the two primitives. It takes
 the live session, source and diagnostic, returns a UInt64 and invokes
 the current `@reject` on failure. The two scripts copy the same source
 into independent module roots. No grammar needs to import the other
 grammar's record, table or result types.
 
 **Assessment for [#10](https://github.com/e-wrks/cod-effects/issues/10).**
-This gives one place to maintain the two primitives. For these two
-readers the free adapters are the smaller shared edit. The original
-readers still take less code overall. The second reader pays for a
-rejection boundary it previously got from sequencing combinators.
-There is no public library API change in this trial.
+[Sharing the whole view](#sharing-the-whole-view) removes two manifest
+adapters and brings the first reader within one line of the original.
+The operator reader has more setup and carries its own rejection
+boundary. The two original grammars together still use fewer lines
+and characters. All three options leave the library API unchanged.
 
 ## First reader
 
@@ -152,22 +152,67 @@ operators.diff and **before** inherit.diff. Apply each in a fresh copy.
   The compiler still reports unproved supply at 7:15. No reader in
   this comparison relies on that path.
 
-### Can the shared module take the entire view?
+## Sharing the whole view
 
-[Split the one-token reader](trials/split.sh) while keeping its driver
-and activation together. The local reader ends at byte one. Exporting
-Input, its factory and read fails at the exported read signature.
-Exporting just the type and factory and keeping read local fails at
-the `Input[S,P]` application. Inferring the factory result and leaving
-it unused runs with cursor zero. Reading `it.session` directly in the
-driver then fails on the first projection.
+The [initial module split](https://github.com/e-wrks/cod-seed/blob/ccda243/workloads/level-3/reader-adapters/trials/split.sh)
+stopped at the exported procedure signature, the imported application
+or the first projection. The [current split](trials/split.sh) checks
+all three paths. Imported, Local and Projection each consume `4` and
+stop at one. An unused factory result leaves the cursor at zero.
+A renamed relay and a common region work, including a move of both
+the input and parser storage. A second factory with identical fields
+still defines a different view. The test also checks the readonly
+source, required authority in P, an equality constraint on S and P,
+and the lifetime of the lexical slots across a proposed tail transfer.
 
-All three split readers should eventually end at one. This is a
-separate compiler limit on importing a lexical record with source and
-session owners. It needs no installed symbol or forwarded supplier.
-The working Count operation borrows a closed record across modules.
-For the two real grammars the five manifest helpers still project the
-local context and the shared module receives explicit inputs.
+[The shared module](whole/Tokens.cod) now defines a three-slot Parser,
+its factory, the rejection symbol, both hint policies and both operations.
+The factory can borrow under const owners. The operations need allocation
+authority in P. The source stays readonly in S. This follows the
+[working view rules](https://github.com/e-wrks/cod-lang/blob/32688b19c3649b34c69b875631a3fc70ea31ac05/spec/Calls.md#borrowing-a-lexical-record).
+The imported profile covers a pair of owner parameters and projections
+of fixed record references and a readonly source array. Relations
+between one view role and a separate formal across a public boundary
+remain outside this trial.
+
+The [manifest edit](whole/manifest.diff) starts from the
+[explicit version](../transfer-manifest/authoring/views/explicit/InlineFrame.cod)
+with the same [scope edit](scope.diff). The line index belongs only to
+the manifest. Passing it separately keeps it out of the common view.
+The result stays in N. Three helpers for names, spaces and payloads
+remain. Note and frame call `bounded(p, ..., Retain:DigitHint)` and
+`expect(p, ...)` directly. The [reentry edit](whole/reentry.diff)
+also passes the installed view to these operations, including after
+inner rejection, normal completion and an exception.
+
+The [operator edit](whole/operators.diff) makes the view after the keyword
+matches. Rank uses `Omit`, preserving the exact expected set. Spelling
+keeps the local whitespace and operator-byte policies. The one-line
+`cursor` helper reads the offset from the borrowed session. The
+[direct nested projection](whole/nested.diff) still reaches the compiler's
+product storage limit. Apply this control to the edited Reader before
+[adding inheritance](whole/inherit.diff). The new branch constructs its
+own view and reuses spelling without reading a rank.
+
+| Complete edit | Original | Shared primitives | Shared view |
+| --- | ---: | ---: | ---: |
+| Tokens once | 0 | 21 / 1045 | 30 / 1318 |
+| InlineFrame | 90 / 4028 | 91 / 4081 | 72 / 3582 |
+| Reject and ManifestTokens | 110 / 6093 | 99 / 5389 | 99 / 5389 |
+| First reader with setup | 200 / 10121 | 211 / 10515 | 201 / 10289 |
+| Second reader before inheritance | 402 / 18445 | 407 / 18481 | 409 / 18538 |
+| Added inheritance | 12 / 636 | 16 / 800 | 17 / 830 |
+| Both after inheritance | 614 / 29202 | 634 / 29796 | 627 / 29657 |
+
+The same counting convention applies. The common module mentions
+`owner` 11 times and projects the view nine times. InlineFrame has
+30 owner mentions and 11 projections, with eight lines for note and
+14 for frame. Its three helpers take 11 lines. The second reader
+has 47 owner mentions and 13 projections before inheritance. Adding
+inheritance brings the owner count to 50. Sharing projections saves
+seven lines over sharing only the primitives across both edited files.
+The second grammar alone pays three more lines. The result depends
+on which reader absorbs setup and how often each operation is used.
 
 ## Reproduce
 
@@ -187,13 +232,14 @@ bash workloads/level-3/reader-adapters/trials/split.sh
 bash "$manifest/views/check.sh"
 bash "$manifest/check.sh" "$examples/dependent-rules" --shared
 bash workloads/level-3/operator-declarations/check.sh "$examples/grammar-authoring" --shared
+bash workloads/level-3/operator-declarations/check.sh "$examples/grammar-authoring" --whole
 rm -r -- "$scratch"
 ```
 
-The two shared scripts take an optional booter path after `--shared`.
+The scripts take an optional booter path after `--shared` or `--whole`.
 The manifest checks 15 policy observations, 15/21/21 statements for the
 limits, copy and reordered alternatives and eight trivia inputs per edit.
 It repeats 20 linked observations with the original alternatives on the
-dynamic, shared free and method versions. The operator script checks 34
+dynamic, shared free, method and shared view versions. The operator script checks 34
 results before and after inheritance, the two tie cases and the extra
 recovery input. These are behavior and authoring comparisons only.
