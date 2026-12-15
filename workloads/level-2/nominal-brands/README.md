@@ -17,6 +17,12 @@ The script checks declarations and runs each command in a temporary copy. It use
 
 [Spelling](Spelling.cod) checks the bytes of `str(code)` and `code ++ "!"` for the [guide's stock key](https://github.com/e-wrks/cod-lang/blob/12ee1ca/docs/IdiomaticCoD.md#keep-the-first-spelling-of-a-bin-code). Its function uses an explicit String projection. The procedure can select the general rendering overload. [Traverse](Traverse.cod) sees two runes, including a four-byte rocket, through both direct and bounded iteration. The client imports only the renamed brand from [Words](Words.cod). [Derived methods](https://github.com/e-wrks/cod-lang/blob/12ee1ca/spec/Calls.md#methods-of-a-nominal-brand)
 
+## In the declaring module
+
+[Render](Render.cod) checks the bytes of A1, its quoted spelling and A1! and prints 65, 4 and 3. [Hash](Hash.cod) compares the selected method with the constrained helper on the same key. Its control selects only the helper, compares with the projected String and checks that direct lookup still needs the String view. No fixed hash value is required. [Building and rendering](https://github.com/e-wrks/cod-lang/blob/12ee1ca/spec/libraries/String.md#building-and-rendering)
+
+The script repeats these calls, traversal, exact stock and both comparisons with private and exported local declarations. It also checks a forward synonym, two distinct defining modules, an opaque declaration, a procedure-only body and a failed comparison. The local numeric control calls the constrained helper on the branded sum without selecting a direct UInt64 method.
+
 ## Which comparison runs?
 
 The script first runs the opaque key. It then changes the stock declaration to `type AsciiBinCode =: String`, selects String from the interfaces module and removes the explicit Hashable relation. The folded override keeps A1 with value 3 followed by B2 with value 2. The exact String audit retains three entries. Removing A1 and reinserting a1 puts the new spelling last. The stock exercises retain the chosen operations across forwarding, re-export, growth and both orders of exact and folded clients. A failed comparison leaves the pending update untouched.
@@ -33,4 +39,6 @@ ExactStock writes A1, a1 and A1 again. It checks that A1 now holds 3 and prints 
 
 ## Coverage
 
-The tests cover builtin views with checked entries, imported nominal String brands, numeric word receivers and unary or binary knowhow heads. The C++ translator bootstraps the compiler. These commands require the CoD booter for execution.
+The tests cover builtin views with checked entries, local and imported nominal String brands, numeric word receivers and unary or binary knowhow heads. The C++ translator bootstraps the compiler. These commands require the CoD booter for execution.
+
+The local explicit hash control returns 97 directly. A constrained use of that local override and a local Eq implementation consumed in the same module currently reach compiler limits. The probes require a diagnostic at the demand because the local body has no published entry there. These are coverage limits. The intended behavior is to call the explicit implementation. An unrelated method leaves the derived hash available. The imported folded stock exercises execution of both published overrides.

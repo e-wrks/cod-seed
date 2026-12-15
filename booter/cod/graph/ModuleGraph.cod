@@ -1,5 +1,8 @@
 using "./../semantics/ArgumentReceiving.cod" { InputSteps, CheckedInput { NoInputStep } };
-using "./ModuleExportStorage.cod" InterfacePayload { ParameterInitializer, StorageProduct };
+using "./ModuleExportStorage.cod" InterfacePayload { ParameterInitializer, StorageProduct, RecipeNominal, KnowhowImplementationHead, FulfilledFamily };
+using "./../syntax/ParserStorage.cod" { BindingSites, inspect_type_annotation };
+using "./../semantics/NameResolution.cod" { definition_name, named_member_binding };
+using "./../semantics/GenericTypes.cod" { BrandMethods, BrandMethod, BrandPositions, BrandPosition };
 using "./../semantics/ArgumentReceiving.cod" { initializer_extent, append_initializers };
 using "./../semantics/ArgumentSending.cod" { ArgumentSends, SentInput };
 using "./ModuleExportStorage.cod" { OrderLink, OrderLinks };
@@ -236,7 +239,7 @@ using "./ModuleExportStorage.cod" InterfacePayload { GenericCallable, RecordConf
 using "./ModuleExportStorage.cod" InterfacePayload { ClosedMemberTerm };
 using "./../semantics/OperandChecking.cod" GenericOperand { NoGenericOperand, PendingSourceGeneric };
 using "./../semantics/GenericTypes.cod" {
-    ConcreteMembers, QualifiedSteps, QualifiedStep, Products, Product, ArrayMembers, ArrayMember, AbstractMembers, AbstractMember,
+    ConcreteMembers, LocalBrands, LocalBrand, QualifiedSteps, QualifiedStep, Products, Product, ArrayMembers, ArrayMember, AbstractMembers, AbstractMember,
     SumMembers, SumMember, SumMemberArms, SumMemberArm,
     TypeKeys, TypeKey, MemberFields, MemberField, MemberInitializerWrites, MemberInitializerWrite,
     ImportedProductFields, ImportedProductField,
@@ -4275,6 +4278,81 @@ proc append_ancestor(pool:ModulePublications in G, at:UInt64, header:InterfaceRo
     pool.ancestors = next
 }
 
+# Only explicitly named local receivers can shadow an inherited
+# method. Intern those names before taking the visit's spelling loan.
+proc brand_methods(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    work:const NameWork in W, root:UInt64, used:UInt64, revision:UInt64, table:StringTable in G,
+    methods:BrandMethods in M) -> bool where [const owner S, const owner N, const owner B, const owner W, owner G, owner M] {
+    ref type = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    };
+    ref span = make StringSpan { first <- 0:UInt64; past <- 0:UInt64 };
+    val method <- work[root].first_receiver_method;
+    val name <- no_node();
+    for (i in 0:UInt64 .. methods.size) {
+        if (method >= used) return false;
+        if (names[method].kind == named_member_binding() && work[method].receiver_parameter < used &&
+            inspect_type_annotation(nodes, revision, used, work[method].receiver_parameter, type) &&
+            type.target_type < used && names[type.target_type].kind == string_brand_type()) {
+            name <- definition_name(nodes, revision, used, method);
+            if (name >= used || !retain_spelling(table, source, syntax_first(nodes, used, name), syntax_past(nodes, used, name), span))
+                return false;
+            methods[i].declaration <- names[type.target_type].declaration;
+            methods[i].first <- span.first;
+            (methods[i].past <- span.past):void
+        };
+        method <- work[method].first_receiver_method
+    };
+    return true
+}
+
+func brand_position_capacity(rows:const ModuleInterfaces in I, past:UInt64) -> UInt64 where [const owner I] {
+    val at <- 0:InterfaceRow;
+    val capacity <- 0:UInt64;
+    while (at < past) {
+        case rows[at].payload of {
+            KnowhowImplementationHead { val arguments <-, } -> { (capacity <- capacity + arguments):void };
+            _ -> {}
+        };
+        at <- at + 1:UInt64 + rows[at].entry_count
+    };
+    return capacity
+}
+
+func retain_brand_positions(rows:const ModuleInterfaces in I, past:UInt64, module:UInt64,
+    positions:BrandPositions in M) -> UInt64 where [const owner I, owner M] {
+    if (positions.size == 0:UInt64) return 0:UInt64;
+    val at <- 0:InterfaceRow;
+    val count <- 0:UInt64;
+    val operation <- no_node();
+    while (at < past) {
+        case rows[at].payload of {
+            KnowhowImplementationHead { val origin <-, val head <-, val arguments <-, val operation_only <-, } -> {
+                operation <- if (operation_only) {
+                    case rows[at + 1:UInt64 + arguments].payload of {
+                        FulfilledFamily { val family <- operation, } -> family;
+                        _ -> no_node()
+                    }
+                } else { no_node() };
+                for (i in 0:UInt64 .. arguments) {
+                    case rows[at + 1:UInt64 + i].payload of {
+                        RecipeNominal { val home <- defining_module, val declaration <-, } | home == module -> {
+                            positions[count] <- make BrandPosition {
+                                declaration <- declaration; position <- i; origin <- origin; head <- head; operation <- operation
+                            };
+                            (count <- count + 1:UInt64):void
+                        };
+                        _ -> {}
+                    }
+                }
+            };
+            _ -> {}
+        };
+        at <- at + 1:UInt64 + rows[at].entry_count
+    };
+    return count
+}
+
 proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in S,
                        handle diagnostic:DiagnosticDestination in D, nodes:const ExprNodes in F,
                        selected:SelectedExports in F, progress:ModuleProgressRows in F,
@@ -4317,7 +4395,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
         requires_operand_checks <- false; has_host_callables <- false; has_scalar_symbols <- false;
         path_default_site <- no_node();
         has_deferred_catch <- false; has_source_bodies <- false;
-        rune_traversal <- no_node(); has_closed_application <- false; has_imported_here_products <- false;
+        rune_traversal <- no_node(); first_brand <- no_node(); brand_count <- 0:UInt64; has_closed_application <- false; has_imported_here_products <- false;
         has_regional_roles <- false; has_array_placement <- false; source_interface_rows <- no_node();
     };
     val used <- result.frontend.tree.used;
@@ -4452,6 +4530,19 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
                 table.bytes, key_first, key_past, run)
         }
     };
+    val method_slots <- 0:UInt64;
+    if (result.brand_count != 0:UInt64) {
+        val method <- work[result.frontend.tree.root].first_receiver_method;
+        while (method < used) {
+            method_slots <- method_slots + 1:UInt64;
+            method <- work[method].first_receiver_method
+        }
+    };
+    ref overrides = make BrandMethods(method_slots, make BrandMethod {
+        declaration <- no_node(); first <- no_node(); past <- no_node()
+    });
+    if (method_slots != 0:UInt64 && !brand_methods(source, nodes, names, work, result.frontend.tree.root,
+        used, revision, table, overrides)) return ScratchFailed;
     if (builds_object(progress[0:UInt64].purpose) && used >= no_node() - objects.function_used) return ScratchFailed;
     progress[0:UInt64].function_base <- objects.function_used;
     const ref entries = objects.methods;
@@ -4666,7 +4757,27 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
             return Rejected
         }
     };
+    ref local_brands = make LocalBrands(result.brand_count, make LocalBrand { declaration <- no_node(); backing <- 0:UInt8 });
+    val brand <- result.first_brand;
+    for (index in 0:UInt64 .. result.brand_count) {
+        if (brand >= used) return ScratchFailed;
+        local_brands[index].declaration <- brand;
+        local_brands[index].backing <- work[brand].scalar_backing;
+        brand <- work[brand].next_specialization
+    };
+    val fixed_claim <- managed_fixed_claim(views, result.frontend.tree.root);
+    val generic_prefix <- stage_generic_interfaces(source, nodes, names, selected, work, views, staged_interfaces,
+        published_interfaces, spellings, interface_count, interface_report,
+        used, revision, progress[0:UInt64].identity, 0:UInt64, result.has_closed_application, counted_claim, fixed_claim, result.frontend.tree.root);
+    val position_count <- if (result.brand_count == 0:UInt64 || generic_prefix == no_node()) { 0:UInt64 }
+        else { brand_position_capacity(staged_interfaces, generic_prefix) };
+    ref positions = make BrandPositions(position_count, make BrandPosition {
+        declaration <- no_node(); position <- no_node(); origin <- 0:UInt64; head <- no_node(); operation <- no_node()
+    });
     ref members = make ConcreteMembers {
+        brand_methods = overrides; brand_positions = positions;
+        brand_position_count <- retain_brand_positions(staged_interfaces, generic_prefix, module, positions);
+        local_module <- module; local_brands = local_brands;
         continuation_count <- 0:UInt64;
         # One cooperative family per composed order fits the existing
         # C3 extent. Extra runs must fit before any wrapper is emitted.
@@ -4687,10 +4798,6 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
         arguments = member_arguments; fields = member_fields; initializers = initializer_writes;
         imported_fields = imported_fields
     };
-    val fixed_claim <- managed_fixed_claim(views, result.frontend.tree.root);
-    val generic_prefix <- stage_generic_interfaces(source, nodes, names, selected, work, views, staged_interfaces,
-        published_interfaces, spellings, interface_count, interface_report,
-        used, revision, progress[0:UInt64].identity, 0:UInt64, result.has_closed_application, counted_claim, fixed_claim, result.frontend.tree.root);
     val dictionary <- matches_dictionary(packages, keys, key_first, key_past);
     val hash_collection <- dictionary || matches_hash_set(packages, keys, key_first, key_past);
     ref key_operation = make SelectedExport {

@@ -42,6 +42,8 @@ run_case "$d/Local.cod" 16
 sed '1iusing "./../knowhow/capabilities/HashOf.cod" hash_of
 s/row.hash()/hash_of(row)/' "$d/Total.cod" >"$d/Bound.cod"
 run_case "$d/Bound.cod" 16
+sed 's|using "./PlainRow.cod" Row as Seat|type Seat =: UInt64;|' "$d/Bound.cod" >"$d/LocalBound.cod"
+run_case "$d/LocalBound.cod" 16
 sed 's/func key/export func key/; /val row/,$d' "$d/Total.cod" >"$d/Plain.cod"
 sed '1iusing "containers/interfaces" UInt64' "$d/Plain.cod" >"$d/Selected.cod"
 for order in "Selected Plain" "Plain Selected"; do
@@ -134,6 +136,92 @@ sed '1iusing "std:exceptions" IndexOutOfBoundsError
 s/Bytes.cod/Fail.cod/;s/return cross_eq(a,b)/try { return cross_eq(a,b) } catch (err:const IndexOutOfBoundsError) { return true }/
 s/ \&\& !same("A":Code, "ab":Code)//' "$d/Pair.cod" >"$d/Caught.cod"
 run_case "$d/Caught.cod" 41
+
+# Repeat demands in a private declaring module. Exporting the brand
+# must not affect what the declaring module can use.
+run_case "$d/Render.cod" '65 4 3'
+run_case "$d/Hash.cod" 41
+for prefix in '' 'export '; do
+    for name in Render Hash Standard Pair ExactStock; do
+        sed "1c${prefix}type Code =: String;" "$d/$name.cod" >"$d/Here$name.cod"
+    done
+    run_case "$d/HereRender.cod" '65 4 3'
+    run_case "$d/HereHash.cod" 41
+    run_case "$d/HereStandard.cod" 41
+    run_case "$d/HerePair.cod" 41
+    run_case "$d/HereExactStock.cod" 2
+    sed "1c${prefix}type Code =: String;\nusing \"string\" String" "$d/Traverse.cod" >"$d/HereTraverse.cod"
+    run_case "$d/HereTraverse.cod" '2 2'
+done
+# Keep direct selection distinct from the implementation in a bound.
+sed '1ctype Alias = Code; type Code =: String;
+    /interfaces/d; s/const Code/const Alias/; s/code.hash()/hash_of(code:String)/' "$d/Hash.cod" >"$d/BoundHash.cod"
+run_case "$d/BoundHash.cod" 41
+sed 's/hash_of(code:String)/code.hash()/' "$d/BoundHash.cod" >"$d/NoHash.cod"
+reject "$d/NoHash.cod" "operand checking failed (code 11)"
+sed '1cdata Code =: String;' "$d/Hash.cod" >"$d/NoDerivation.cod"
+reject "$d/NoDerivation.cod" "operand checking failed (code 11)"
+sed '1cdata Code =: String;' "$d/Pair.cod" >"$d/NoBlock.cod"
+reject "$d/NoBlock.cod" "no selected knowhow"
+sed 's|using "./Base.cod" Code|type Code =: String;|' "$d/Two.cod" >"$d/TwoOrigins.cod"
+reject "$d/TwoOrigins.cod" "no selected knowhow"
+sed 's|using "./Base.cod" Code|type Code =: String;|' "$d/Seen.cod" >"$d/HereSeen.cod"
+run_case "$d/HereSeen.cod" '17 17 41'
+sed 's|using "./Base.cod" Code|type Code =: String;|' "$d/Caught.cod" >"$d/HereCaught.cod"
+run_case "$d/HereCaught.cod" 41
+sed 's|using "./Base.cod" Code|type Code =: String;|' "$d/BadKind.cod" >"$d/HereBad.cod"
+reject "$d/HereBad.cod" "a function cannot invoke a procedure"
+sed '1ctype AsciiBinCode =: String;' "$stock/Implicit.cod" >"$stock/LocalImplicit.cod"
+reject "$stock/LocalImplicit.cod" "operation requires immutable"
+
+# A client of a public helper can use its result without naming its key.
+cat >"$d/Private.cod" <<'END'
+default {}
+type Code =: String;
+using "./../knowhow/capabilities/HashOf.cod" hash_of
+export func compare() -> bool {
+    const ref code = "A1":Code
+    return hash_of(code) == hash_of(code:String)
+}
+END
+cat >"$d/PrivateClient.cod" <<'END'
+using "./Private.cod" compare
+using symbol "std:io" @print;
+behave @print(if (compare()) { 41:UInt64 } else { 0:UInt64 });
+END
+run_case "$d/PrivateClient.cod" 41
+sed '1s/ compare/ { Code, compare }/' "$d/PrivateClient.cod" >"$d/TryExpose.cod"
+reject "$d/TryExpose.cod" "module selection failed (code 2)"
+
+# A local explicit body must never be replaced by a derived one.
+# The direct call runs. Constrained local overrides currently stop at
+# a compiler limit until their entries can be used before publication.
+sed '1ctype Code =: String;\nconst func Code.hash() -> UInt64 { return 97:UInt64 }
+s/ == hash_of(code)/ == 97:UInt64/' "$d/Hash.cod" >"$d/Override.cod"
+run_case "$d/Override.cod" 41
+sed 's/code.hash()/hash_of(code)/' "$d/Override.cod" >"$d/OverrideBound.cod"
+reject "$d/OverrideBound.cod" "could not prove the generic method"
+sed 's/Code.hash/Code.other/;s/ == 97:UInt64/ == hash_of(code:String)/' "$d/OverrideBound.cod" >"$d/OtherMethod.cod"
+run_case "$d/OtherMethod.cod" 41
+sed '1ctype Code =: String;\nconst func Code.hash() -> UInt64 { return 97:UInt64 }' "$d/ExactStock.cod" >"$d/OverrideKey.cod"
+reject "$d/OverrideKey.cod" "selected callable has no supported native import signature"
+for client in Standard ExactStock; do
+    {
+        cat <<'END'
+import "cod/operators" Eq
+type Code =: String;
+knowhow Eq[Code] {
+    func (==)(a:const Code in L, b:const Code in R) -> bool where [const owner L, const owner R] {
+        return false
+    }
+}
+END
+        tail -n +2 "$d/$client.cod"
+    } >"$d/Override$client.cod"
+    reject "$d/Override$client.cod" "generic call instantiation is outside"
+done
+sed 's/a == b && !different(a, b)/!different(a, b)/' "$d/OverrideStandard.cod" >"$d/OverrideDiff.cod"
+reject "$d/OverrideDiff.cod" "generic call instantiation is outside"
 
 # Repeat the stock caller first with the opaque key, then exactly the
 # nominal declaration and selected backing from the guide.
