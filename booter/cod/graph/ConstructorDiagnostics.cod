@@ -15,7 +15,13 @@ using "./../semantics/NameResolution.cod" { NameBindings, abstract_type_binding,
     builtin_u8, builtin_u32, builtin_u64, builtin_i32, builtin_i64, builtin_f32, builtin_f64,
     builtin_bool, builtin_string, builtin_c_string, builtin_void,
 };
-using "./../semantics/OperandChecking.cod" { ConstructorAlternatives, OperandCheckResult };
+using "./ModuleExports.cod" SelectedExports;
+using "./../syntax/ParserStorage.cod" local_resource_name;
+using "./../semantics/NameResolution.cod" { string_brand_type, builtin_rune, builtin_i8 };
+using "./../semantics/OperandChecking.cod" {
+    ConstructorAlternatives, OperandCheckResult, OperandFacts, reported_operand, interface_scalar,
+    CallableEvidence { RejectedInput, RejectedOutput }
+};
 
 data ApplicationText {
     first:UInt64, past:UInt64, term:UInt64, offset:UInt64, arguments:UInt64, arity:UInt64,
@@ -46,6 +52,8 @@ func write_text(output:SourceBytes in O, target:UInt64, value:const String in S)
 }
 
 func write_scalar_name(output:SourceBytes in O, target:UInt64, kind:UInt8) -> UInt64 where {owner O} {
+    if (kind == builtin_i8()) return write_text(output, target, "Int8");
+    if (kind == builtin_rune()) return write_text(output, target, "Rune");
     if (kind == builtin_u8()) return write_text(output, target, "UInt8");
     if (kind == builtin_u32()) return write_text(output, target, "UInt32");
     if (kind == builtin_u64()) return write_text(output, target, "UInt64");
@@ -406,5 +414,123 @@ proc qualifier_note(source:const SourceBytes in S, lines:const SourceLines in S,
     ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
     locate_source_position(source, lines, syntax_first(nodes, used, written), position);
     return format_qualifier(message, source, nodes, used, written, selection, canonical, name_first, name_past, keys, home_first, home_past) == size &&
+        report_text_note(diagnostic, finding, keys, first, past, message, position.line, position.column)
+}
+
+# Only a rejected comparison needs display spellings. The checked identities
+# determine both declarations. A second alias cannot change that comparison.
+data ComparisonName {
+    builtin:UInt8, local_name:UInt64, header:InterfaceRow, home:CanonicalKeyRange,
+}
+
+func describe_imported_name(nodes:const ExprNodes in N, revision:UInt64, used:UInt64, selected:const SelectedExports in E,
+    rows:const ModuleInterfaces in G, count:UInt64, visits:const vector[VisitSlot, VisitId] in G,
+    visit_count:UInt64, key_used:UInt64, name:ComparisonName in R) -> bool
+    where {const owner N, const owner E, const owner G, owner R} {
+    val header <- name.header;
+    if (header >= count || rows[header].name_first >= rows[header].name_past ||
+        !published_module_key(visits, visit_count, key_used, rows[header].defining_module, name.home)) return false;
+    val site <- no_node();
+    val alias <- no_node();
+    for (at in 0:UInt64 .. selected.size:UInt64) {
+        if (selected[at:AstRow].origin_module == rows[header].defining_module &&
+            selected[at:AstRow].identity == rows[header].declaration) {
+            site <- selected[at:AstRow].selection_site:UInt64;
+            if (site < used) {
+                alias <- local_resource_name(nodes, revision, used, site);
+                if (alias < used && alias != name.local_name) {
+                    if (name.local_name != no_node()) { name.local_name <- no_node(); return true };
+                    (name.local_name <- alias):void
+                }
+            }
+        }
+    };
+    return true
+}
+
+func write_comparison_name(out:SourceBytes in O, start:UInt64, name:const ComparisonName in R,
+    source:const SourceBytes in S, nodes:const ExprNodes in N, used:UInt64,
+    keys:const SourceBytes in G, rows:const ModuleInterfaces in G, spellings:const SourceBytes in G)
+    -> UInt64 where {owner O, const owner R, const owner S, const owner N, const owner G} {
+    if (name.builtin != 0:UInt8) return write_scalar_name(out, start, name.builtin);
+    val end <- start;
+    if (name.local_name < used) {
+        end <- copy_part(out, end, source, syntax_first(nodes, used, name.local_name), syntax_past(nodes, used, name.local_name));
+        (end <- write_text(out, end, " (")):void
+    };
+    end <- copy_part(out, end, keys, name.home.first, name.home.past);
+    end <- write_text(out, end, "::");
+    end <- copy_part(out, end, spellings, rows[name.header].name_first, rows[name.header].name_past);
+    if (name.local_name < used) return write_text(out, end, ")");
+    return end
+}
+
+func format_comparison(out:SourceBytes in O, expected:const ComparisonName in R, actual:const ComparisonName in R,
+    ordinal:UInt64, source:const SourceBytes in S, nodes:const ExprNodes in N, used:UInt64,
+    keys:const SourceBytes in G, rows:const ModuleInterfaces in G, spellings:const SourceBytes in G)
+    -> UInt64 where {owner O, const owner R, const owner S, const owner N, const owner G} {
+    val end <- if (ordinal == 0:UInt64) { write_text(out, 0:UInt64, "return expects ") } else {
+        val cursor <- write_text(out, 0:UInt64, "parameter ");
+        if (ordinal != no_node()) {
+            val power <- 1:UInt64;
+            while (ordinal / power >= 10:UInt64) { (power <- power * 10:UInt64):void };
+            while (power != 0:UInt64) {
+                if (out.size != 0:UInt64) { (out[cursor] <- (48:UInt64 + ordinal / power % 10:UInt64):UInt8):void };
+                cursor <- cursor + 1:UInt64;
+                (power <- power / 10:UInt64):void
+            };
+            (cursor <- write_text(out, cursor, " ")):void
+        };
+        write_text(out, cursor, "expects ")
+    };
+    end <- write_comparison_name(out, end, expected, source, nodes, used, keys, rows, spellings);
+    end <- write_text(out, end, ", got ");
+    return write_comparison_name(out, end, actual, source, nodes, used, keys, rows, spellings)
+}
+
+export proc report_operand_comparison(source:const SourceBytes in S, lines:const SourceLines in S,
+    nodes:const ExprNodes in N, used:UInt64, revision:UInt64, selected:const SelectedExports in E,
+    facts:const OperandFacts in F, at:UInt64, handle diagnostic:DiagnosticDestination in D, finding:UInt64,
+    keys:const SourceBytes in G, first:UInt64, past:UInt64,
+    visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64, key_used:UInt64,
+    spellings:const SourceBytes in G, rows:const ModuleInterfaces in G, count:UInt64)
+    -> bool where {const owner S, const owner N, const owner E, const owner F, owner D, const owner G} {
+    if (at >= facts.size) return true;
+    val operand <- reported_operand(facts, at);
+    if (operand >= at) return true;
+    ref expected = make ComparisonName { builtin <- 0:UInt8; local_name <- no_node(); header <- no_node():InterfaceRow;
+        home <- make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 } };
+    ref actual = make ComparisonName { builtin <- 0:UInt8; local_name <- no_node(); header <- no_node():InterfaceRow;
+        home <- make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 } };
+    val ordinal <- 0:UInt64;
+    case facts[at].callable of {
+        RejectedInput { val header <- expected, val index <- position, } -> {
+            ordinal <- index;
+            (expected.header <- header):void
+        };
+        RejectedOutput { val result <-, } -> {
+            if (facts[result].kind == string_brand_type() && facts[operand].kind == string_brand_type()) {
+                (expected.header <- find_interface(rows, count, facts[result].identity_module, facts[result].identity)):void
+            } else {
+                expected.builtin <- interface_scalar(facts[result].kind);
+                actual.builtin <- interface_scalar(facts[operand].kind);
+                if (expected.builtin == 0:UInt8 || actual.builtin == 0:UInt8 || expected.builtin == actual.builtin) return true
+            }
+        };
+        _ -> { return true }
+    };
+    if (actual.builtin == 0:UInt8) {
+        actual.header <- find_interface(rows, count, facts[operand].identity_module, facts[operand].identity);
+        if (actual.header == expected.header ||
+            !describe_imported_name(nodes, revision, used, selected, rows, count, visits, visit_count, key_used, expected) ||
+            !describe_imported_name(nodes, revision, used, selected, rows, count, visits, visit_count, key_used, actual)) return true
+    };
+    ref measure = make SourceBytes(0:UInt64, 0:UInt8);
+    val size <- format_comparison(measure, expected, actual, ordinal, source, nodes, used, keys, rows, spellings);
+    if (size == no_node()) return true;
+    ref message = make SourceBytes(size, 0:UInt8);
+    ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
+    locate_source_position(source, lines, syntax_first(nodes, used, operand), position);
+    return format_comparison(message, expected, actual, ordinal, source, nodes, used, keys, rows, spellings) == size &&
         report_text_note(diagnostic, finding, keys, first, past, message, position.line, position.column)
 }

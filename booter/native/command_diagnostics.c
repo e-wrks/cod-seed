@@ -121,6 +121,10 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: validating a published DBMR against its expected schema is outside the supported compiler profile\n", stderr);
     else if (unsupported)
         fprintf(stderr, ": error: %s is outside the supported compiler profile\n", unsupported);
+    else if (diagnostic->stage == 4 && diagnostic->code == 2)
+        fputs(": error: operand checking failed (code 2). The operand does not match the required type\n", stderr);
+    else if (diagnostic->stage == 4 && diagnostic->code == 10)
+        fputs(": error: operand checking failed (code 10). The result does not match the required return type\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 255)
         fputs(": error: lexical record is outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 233)
@@ -212,6 +216,10 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: the booter cannot establish whether this scope returns a value on all normal paths\n", stderr);
     else if (diagnostic->stage == 5 && diagnostic->code == 25)
         fputs(": error: the constructor can finish without initializing every field\n", stderr);
+    else if (diagnostic->stage == 5 && diagnostic->code == 1)
+        fputs(": error: this checked exception must be caught or declared by the enclosing callable\n", stderr);
+    else if (diagnostic->stage == 5 && diagnostic->code == 28)
+        fputs(": error: catch IOException or declare it on the enclosing callable\n", stderr);
     else if (diagnostic->stage == 5 && diagnostic->code == 22)
         fputs(": error: bottom type (`⊥`): never returns normally\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 183)

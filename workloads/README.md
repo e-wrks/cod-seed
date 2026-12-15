@@ -8,6 +8,8 @@
 
 An observer or helper stays with the source it serves. A hosted command starts at its entry module. Some component workloads expose functions or C providers and are exercised by their associated caller.
 
+The [diagnostic checks](level-2/diagnostics/README.md) compare rejected arguments, returns, selected procedures, checked departures and custody across commands. They also check recovery in both readers under a two-error limit.
+
 The [saved report actions](level-2/saved-report-actions/README.md) reopen two regional images. They distinguish repeated selections with independent receiver values, compatible report actions and separate batch actions.
 
 The [argument sending and receiving clients](level-2/argument-defaults/README.md) exercise labelled selection, caller and entry defaults, transfer cleanup, failure destinations and retained targets. CheckMode distinguishes the two times a default can read the active installation.

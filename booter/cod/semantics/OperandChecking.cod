@@ -404,6 +404,10 @@ export enum MembershipPlan:UInt8 { KnownNonmember, KnownMember, PresentMember, C
 enum PayloadReadiness:UInt8 { ReadyPayload, RawArrayElements, RawElementPlace, }
 
 export data CallableEvidence = NoCallableEvidence {} |
+    # A rejected call or return has no executable evidence. Retain only
+    # its failed comparison, using the already selected formal or result.
+    RejectedInput { operand:UInt64, expected:InterfaceRow, position:UInt64, } |
+    RejectedOutput { operand:UInt64, result:UInt64, } |
     ViewOwnerPair { role:UInt64, actual:UInt64, } |
     ImportedViewOwners { first:UInt64, second:UInt64, } |
     UnaryFunctionValue { method:InterfaceRow } |
@@ -1157,7 +1161,7 @@ export func independent_product_bits() -> UInt8 { return 21:UInt8 }
 export func generic_member_loan() -> UInt8 { return 22:UInt8 }
 export func unresolved_integer() -> UInt8 { return 24:UInt8 }
 # A located failure marker. This state never supplies a prepared result.
-export func rejected_return_result() -> UInt8 { return 25:UInt8 }
+export func rejected_operand_result() -> UInt8 { return 25:UInt8 }
 func blocked_return_result() -> UInt8 { return 26:UInt8 }
 export func prepared_product_argument() -> UInt8 { return 27:UInt8 }
 func pending_return_operand() -> UInt8 { return 28:UInt8 }
@@ -11650,6 +11654,33 @@ func check_view_roles(nodes:const ExprNodes in N, names:const NameBindings in B,
     }
 }
 
+export func reported_operand(facts:const OperandFacts in F, at:UInt64) -> UInt64 where {const owner F} {
+    if (at >= facts.size) return at;
+    return case facts[at].callable of {
+        RejectedInput { val operand <-, } -> operand;
+        RejectedOutput { val operand <-, } -> operand;
+        _ -> at
+    }
+}
+
+export func rejected_operand_code(facts:const OperandFacts in F, at:UInt64) -> UInt8 where {const owner F} {
+    return case facts[at].callable of {
+        RejectedInput -> wrong_operand_type();
+        _ -> wrong_return_type()
+    }
+}
+
+func retain_brand_difference(facts:OperandFacts in F, rows:const ModuleInterfaces in I, count:UInt64,
+    at:UInt64, operand:UInt64, module:UInt64, declaration:UInt64, position:UInt64)
+    -> void where {owner F, const owner I} {
+    if (facts[operand].kind != string_brand_type() || module == 0:UInt64 || facts[operand].identity_module == 0:UInt64 ||
+        (facts[operand].identity_module == module && facts[operand].identity == declaration)) return;
+    val header <- find_interface(rows, count, module, declaration);
+    if (header < count) {
+        (facts[at].callable <- make RejectedInput { operand <- operand; expected <- header; position <- position }):void
+    }
+}
+
 func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in B,
                          selected:const SelectedExports in E, links:const NameWork in L, facts:OperandFacts in F, cases:const ConstructorCaseFacts in C, views:const SuppliedViews in H,
     interfaces:const ModuleInterfaces in I, published:UInt64, members:ConcreteMembers in M, report:OperandCheckResult in R,
@@ -12028,10 +12059,13 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
                 }
             } };
             if (diagnostic != 0:UInt8) {
-                if (interfaces[result_header].independent_signature) {
+                if (diagnostic == wrong_operand_type() && expected == string_brand_type()) {
+                    retain_brand_difference(facts, interfaces, published, at, value, links[argument].imported_type_module,
+                        links[argument].imported_type_identity, parameter - result_header:UInt64)
+                } else { if (interfaces[result_header].independent_signature) {
                     report.node <- value;
                     (report.diagnostic <- diagnostic):void
-                };
+                } };
                 return diagnostic
             }
         } } } } };
@@ -15640,7 +15674,7 @@ func publish_nominal_identity(facts:const OperandFacts in F, value:UInt64, modul
     return
 }
 
-func interface_scalar(kind:UInt8) -> UInt8 {
+export func interface_scalar(kind:UInt8) -> UInt8 {
     if (kind == scalar_rune()) return builtin_rune();
     if (kind == scalar_i8()) return builtin_i8();
     if (kind == scalar_u8()) return builtin_u8();
@@ -19208,6 +19242,17 @@ func validate_return(nodes:const ExprNodes in N, names:const NameBindings in B, 
         if (!inspect_scoped_procedure(nodes, revision, used, scope, handler)) return unproved_result_contract();
         (result_site <- handler.head):void
     };
+    val diagnostic <- validate_declared_return(nodes, names, links, facts, arguments, result_site, value, used, revision);
+    if (diagnostic == wrong_return_type() && value < at) {
+        (facts[at].callable <- make RejectedOutput { operand <- value; result <- result_site }):void
+    };
+    return diagnostic
+}
+
+func validate_declared_return(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    facts:OperandFacts in F, arguments:const TypeKeys in T, result_site:UInt64, value:UInt64,
+    used:UInt64, revision:UInt64) -> UInt8
+    where {const owner N, const owner B, const owner L, owner F, const owner T} {
     if (operand_has_omitted_result(facts, result_site)) {
         if (value == no_node() || facts[value].kind == never_result() || facts[value].kind == void_result()) return 0:UInt8;
         return wrong_return_type()
@@ -24972,11 +25017,12 @@ func check_view_substitution(nodes:const ExprNodes in N, names:const NameBinding
         expected, operand, no_node(), used, revision, false)
 }
 
-func check_generic_actual(nodes:const ExprNodes in N, facts:const OperandFacts in F, interfaces:const ModuleInterfaces in I,
+func check_generic_actual(nodes:const ExprNodes in N, facts:OperandFacts in F, interfaces:const ModuleInterfaces in I,
+    call:UInt64,
     members:const ConcreteMembers in M, owners:PreparedGenericOwners in O, invocation_owner:UInt64,
     operand:UInt64, first:UInt64, past:UInt64, formal:UInt64, argument_first:UInt64, arity:UInt64, published:UInt64, current_module:UInt64,
     scalar_family:bool, argument_widening:UInt8 in V) -> UInt8
-    where {const owner N, const owner F, const owner I, const owner M, owner O, owner V} {
+    where {const owner N, owner F, const owner I, const owner M, owner O, owner V} {
     const ref arguments = members.arguments;
     argument_widening <- 0:UInt8;
     val role <- no_node();
@@ -25049,6 +25095,16 @@ func check_generic_actual(nodes:const ExprNodes in N, facts:const OperandFacts i
                 key.identity != facts[operand].identity || key.module != facts[operand].identity_module)
                 return wrong_operand_type()
         } else { if (!generic_prepared_type(facts, operand, key, current_module)) {
+            if (key.category == NonBitsNominal && key.type_kind == string_brand_type()) {
+                # Only the failing substitution needs the declaration ordinal.
+                val position <- 1:UInt64;
+                for (entry in first .. formal) {
+                    if (case interfaces[entry:InterfaceRow].payload of { RecipeFormal -> true; _ -> false }) {
+                        (position <- position + 1:UInt64):void
+                    }
+                };
+                retain_brand_difference(facts, interfaces, published, call, operand, key.module, key.identity, position)
+            };
             val source <- facts[operand].kind;
             val target <- declared_scalar(key.type_kind);
             if (!scalar_family || !by_value || key.category != ScalarType || !accepts_numeric_widening(source, target))
@@ -28527,7 +28583,7 @@ func check_generic_call(nodes:const ExprNodes in N, names:const NameBindings in 
                 if (facts[operand].kind == never_result()) {
                     (abrupt <- true):void
                 } else {
-                    diagnostic <- check_generic_actual(nodes, facts, interfaces, members, owners, names[at].scope,
+                    diagnostic <- check_generic_actual(nodes, facts, interfaces, at, members, owners, names[at].scope,
                         operand, first, past, formal, argument_first, arity, published, work.module, scalar_family, argument_widening);
                     if (diagnostic != 0:UInt8) return diagnostic;
                     if (facts[operand].kind == lexical_view_place()) {
@@ -30036,6 +30092,19 @@ proc collect_dependency_sites(rows:const ModuleInterfaces in I, published:UInt64
                     rows[required].target_readonly != 0:UInt8,
                     case rows[site:InterfaceRow].payload of { RecipeBodyKeyQuery -> true; RecipeBodyKeyUpdate -> true; _ -> false }, required)) return no_node();
                 method <- (requests[staged_used - 1:UInt64].first - 1:UInt64):InterfaceRow;
+                # The selected child can be a procedure under the abstract
+                # ceiling even when the surrounding recipe is a function.
+                if (case rows[(requests[call].first - 1:UInt64):InterfaceRow].payload of {
+                    GenericCallable { val function_form <-, } -> function_form;
+                    _ -> false
+                } && (case rows[method].payload of {
+                    GenericCallable { val function_form <-, } -> !function_form;
+                    _ -> false
+                })) {
+                    report.node <- bad;
+                    report.diagnostic <- procedure_call_in_function();
+                    return no_node()
+                };
                 if (rows[method].symbol_needs_count != 0:UInt64) { (member_needs <- true):void }
             } else { if (count != 0:UInt64) {
                 if (count >= no_node() - staged_used || count >= no_node() - next) return no_node();
@@ -34793,6 +34862,25 @@ func complete_nominal_scalar_backing(links:const NameWork in L, interfaces:const
 
 # After a fixed explicit return mismatch, the declared scalar signature
 # remains usable. The remainder of the rejected body cannot supply facts.
+# A rejected call or borrowed result can block the rest of an explicitly
+# declared body. Resume at the next declaration, with coverage still open.
+func rejected_comparison_body(nodes:const ExprNodes in N, names:const NameBindings in B,
+    facts:const OperandFacts in F, at:UInt64, past:UInt64, used:UInt64, revision:UInt64,
+    diagnostic:UInt8, callable:CallableSites in S) -> UInt64
+    where {const owner N, const owner B, const owner F, owner S} {
+    val scope <- names[at].scope;
+    if (scope <= at || scope >= past || operand_has_omitted_result(facts, scope)) return no_node();
+    if (!(case facts[at].callable of {
+        RejectedInput -> diagnostic == wrong_operand_type();
+        RejectedOutput { val operand <-, } -> diagnostic == wrong_return_type() &&
+            facts[scope].kind == string_brand_type() && facts[operand].kind == string_brand_type();
+        _ -> false
+    })) return no_node();
+    if (inspect_callable(nodes, revision, used, scope, callable) != ModuleCallable ||
+        callable.body <= at || callable.body >= scope || callable.signature >= at) return no_node();
+    return scope
+}
+
 func failed_return_body(nodes:const ExprNodes in N, names:const NameBindings in B,
     facts:const OperandFacts in F, at:UInt64, past:UInt64, used:UInt64, revision:UInt64,
     callable:CallableSites in S) -> UInt64 where {const owner N, const owner B, const owner F, owner S} {
@@ -34824,7 +34912,9 @@ func total_return_operand(nodes:const ExprNodes in N, at:UInt64, used:UInt64, re
     ref value = make UInt64 { no_node() };
     if (!completion_operand(nodes, revision, used, at, value)) return false;
     if (value == no_node()) return true;
-    return case nodes[value:AstRow] of {
+    val leaf <- ungrouped(nodes, revision, used, value);
+    if (leaf >= at) return false;
+    return case nodes[leaf:AstRow] of {
         Occupied { val syntax <- node, } -> case syntax.payload of {
             BooleanLiteral -> true;
             IntegerLiteral -> true;
@@ -34903,7 +34993,7 @@ func plan_terminal_returns(nodes:const ExprNodes in N, facts:const OperandFacts 
 }
 
 func unavailable_return_result(kind:UInt8) -> bool {
-    return kind == rejected_return_result() || kind == blocked_return_result()
+    return kind == rejected_operand_result() || kind == blocked_return_result()
 }
 
 func blocked_return_operand(sites:const ReturnRecoverySites in S, facts:const OperandFacts in F,
@@ -35445,11 +35535,19 @@ proc check_operand_range(source:const SourceBytes in S, nodes:const ExprNodes in
                             diagnostic == wrong_return_type()) {
                             failed_return_body(nodes, names, facts, at, past, used, revision, callable)
                         } else { no_node() };
+                        if (failed_body == no_node() && recovery.maximum != 0:UInt64 && context == no_node() &&
+                            rejected_definition == no_node()) {
+                            failed_body <- rejected_comparison_body(nodes, names, facts, at, past, used, revision, diagnostic, callable);
+                            if (failed_body != no_node()) {
+                                recovery.outstanding <- true;
+                                (resume <- failed_body + 1:UInt64):void
+                            }
+                        };
                         if (failed_body == no_node()) return operand_problem(report,
                             if (report.diagnostic == diagnostic && report.node < at) { (report.node) } else { at }, diagnostic);
-                        facts[at].kind <- rejected_return_result();
+                        facts[at].kind <- rejected_operand_result();
                         recovery.rejected <- recovery.rejected + 1:UInt64;
-                        if (rejected_definition == no_node() || !planned_return(recovery_sites, at)) {
+                        if (resume == no_node() && (rejected_definition == no_node() || !planned_return(recovery_sites, at))) {
                             resume <- failed_body + 1:UInt64;
                             outstanding <- true;
                             if (sole_block_item(nodes, callable.body, used, revision) == at) {
@@ -36728,10 +36826,14 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
             requested_site <- requests[request].site;
             (facts[requested_site].generic_operand <- (PendingSourceGeneric:GenericOperand)):void
         };
-        return false
+        # A terminal result mismatch need not hide an independent selected
+        # method. Only expand complete requests with budget remaining. Their
+        # bodies and effects are still pending and cannot authorize emission.
+        if (!ready || recovery.outstanding || recovery.budget_stopped ||
+            recovery.rejected >= recovery.maximum || generic.calls == 0:UInt64) return false
+    } else {
+        if (!ready || !complete_slice_field_calls(nodes, names, links, facts, report, tree.used, tree.revision)) return false
     };
-    if (!ready) return false;
-    if (!complete_slice_field_calls(nodes, names, links, facts, report, tree.used, tree.revision)) return false;
     if (generic.field_capacity == no_node()) return false;
     ref managed = make GenericRecipeSites(0:UInt64, make GenericRecipeSite {
         missing_member <- no_node():InterfaceRow;
@@ -36748,6 +36850,10 @@ export proc check_module_operands(source:const SourceBytes in S, nodes:const Exp
     val extra_fields <- collect_dependency_sites(interfaces, published, ancestors, ancestor_count, spellings,
         report, local, local_count, members,
         prepared, managed, generic.calls, request_count, edge_count, bad_generic, member_needs);
+    if (recovery.rejected != 0:UInt64) {
+        if (extra_fields == no_node()) { (recovery.outstanding <- true):void };
+        return false
+    };
     if (extra_fields == no_node()) {
         if (report.diagnostic != 0:UInt8) return false;
         return operand_problem(report, bad_generic, unsupported_generic_type())
