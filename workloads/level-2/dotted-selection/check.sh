@@ -8,7 +8,7 @@ trap 'rm -r -- "$stage"' EXIT
 cd "$stage"
 mkdir provider
 cp "$here"/*.cod .
-for package in bin-keys container-counts container-membership path-resolution; do
+for package in bin-keys container-counts container-membership path-resolution borrowed-member-result; do
     mkdir "$package"
     cp "$here/../$package/"*.cod "$package/"
 done
@@ -106,6 +106,17 @@ done
 accept plain/Model 93
 accept plain/UseInteger 93
 accept plain/UseAlternative 97
+sed 's/n.score()/score(n)/' plain/UseAlternative.cod > plain/Regional.cod
+sed 's/ in pool { value/ { value/' plain/Regional.cod > plain/Lexical.cod
+accept plain/Regional 97
+accept plain/Lexical 97
+
+# A readonly imported formal needs a loan even in isolation. Check it
+# without a field read, then in its own module and the complete caller.
+sed 's/self.adjustment + issue.offset/99:UInt64/' borrowed-member-result/Independent.cod > borrowed-member-result/Constant.cod
+accept borrowed-member-result/Constant ''
+accept borrowed-member-result/Independent ''
+accept borrowed-member-result/__main__ '41 41 77 77'
 
 accept Fee 19
 sed 's/return rate.minimum_fee/return rate.minimum_fee()/' Fee.cod > Called.cod
