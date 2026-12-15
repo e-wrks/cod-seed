@@ -2,14 +2,15 @@
 
 A carrier publishes a minimum price before it has an order. These small
 modules distinguish method selection from constructing or borrowing a parcel.
-See [type-qualified methods and C3](https://github.com/e-wrks/cod-lang/blob/97635958d5889efcb557427d57b345ae61f46c28/spec/Calls.md#c3-for-type-qualified-calls).
+See [type-qualified methods and C3](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#c3-for-type-qualified-calls).
 
-Run from this directory with a matching booter and library. Repeat at 32 and
-64 pointer bits. Use both commands for rejection cases too.
+Run from this directory with a matching booter and library. The checkout
+drivers vary the regional pointer width themselves. Use both commands for
+rejection cases too.
 
 ```sh
-cod-booter --ptr-bits 32 --check-declarations Inherited.cod
-cod-booter --ptr-bits 32 --run Inherited.cod
+cod-booter --check-declarations Inherited.cod
+cod-booter --run Inherited.cod
 ```
 
 | Entry | Expected observation |
@@ -134,7 +135,7 @@ types. Run each client from there with the same commands.
 ## Receiving-world acceptance
 
 The [parcel clients](public/parcel) select views of one Parcel.
-Under [Modules § A type in the receiving module world](https://github.com/e-wrks/cod-lang/blob/97635958d5889efcb557427d57b345ae61f46c28/spec/Modules.md#a-type-in-the-receiving-module-world)
+Under [Modules § A type in the receiving module world](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Modules.md#a-type-in-the-receiving-module-world)
 all aliases share a final list of abstract parents. Repeat Both and
 Reverse with `import` in place of each Parcel `using`. Keep the aliases.
 Run both commands at both widths.
@@ -227,7 +228,7 @@ combined rates. [Local](public/cooperative/Local.cod) prints 330 and
 order must preserve both results.
 
 [Quote](public/cooperative/Quote.cod) needs 100, 130, 230 and 260 under
-[Calls § C3 for type-qualified calls](https://github.com/e-wrks/cod-lang/blob/97635958d5889efcb557427d57b345ae61f46c28/spec/Calls.md#c3-for-type-qualified-calls).
+[Calls § C3 for type-qualified calls](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#c3-for-type-qualified-calls).
 The two combined tariffs use the same methods with different successors.
 Calling only Handling and Peak inside Rates must never cause the importer
 to print 130 and 200 for the combined tariffs.
@@ -248,9 +249,25 @@ gives 130, the local wrappers still give 330 and 490, and the imported
 HolidayParcel demand must stay located. A private function returning
 the fee of 30 inside the public Handling method is fine.
 
-Run the local Tariff and ChainDeparture alongside these checks. A record
-that acquires a different order from its receiving module still needs
-a continuation for that order, including through a generic bound.
+Run the local Tariff and ChainDeparture alongside these checks. The
+[continuation checks](continuations.sh) also run the two orders through
+the imported record and a generic bound. From the repository root run
+
+```sh
+workloads/level-2/type-qualified/continuations.sh build/bin/cod-booter
+workloads/level-2/type-qualified/continuations.sh build/checked/bin/cod-booter
+```
+
+The script changes only temporary copies of the providers and adapters.
+With Handling followed by Peak, both local aliases give 230. Reversing
+those inputs gives 260. One command imports the clients in both orders,
+keeping each receiving module's view of the same Parcel. Calling
+`T::minimum() + T::minimum()` doubles each charge, including the original
+noncooperative prices of 130 and 200. In the failing variant, a bounds
+failure in Peak prevents evaluation of a later division by zero. Moving
+the division first instead reports the division in Checkout. The caught
+path keeps 41 in the destination, adds 10 in the handler and adds 1
+during cleanup.
 
 [Services](public/cooperative/Services.cod) exports a common Tariff
 requirement. Neither Handling nor HandlingOnly has a successor on its
@@ -261,6 +278,20 @@ report a missing successor at minimum and identify Surcharge as
 Services.cod::Handling. Change the selection to HandlingOnly under
 the same alias and expect the same error with that starting type.
 
-Removing Parcel from Services leaves the provider without a concrete
-successor for checking Handling's body. The current profile stops at
-the super expression in that case, even for an unused import.
+Removing Parcel from Services leaves Handling with no concrete
+successor in that module. The provider still checks its body. A client
+that only imports Handling prints 41 and a separate BaseRate call gives
+100. Demanding Handling reports the missing successor at the call. An
+importing record that adds BaseRate after Handling supplies the missing
+continuation and gives 130.
+
+The booter supports these foreign chains for public niladic UInt64
+functions without incoming symbol requirements. A provider offers
+one additional entry per eligible cooperative method. A receiving
+module supplies its checked successor through local functions for the
+demanded order. The temporary step table is bounded by the size of
+the composed orders. An unproved private step or an order exceeding
+that space stops at the use. The tests cover `finally` with arithmetic
+and a lexical `defer` with a forwarding method. Standalone checking
+still rejects the combination of an active user defer and a possible
+fatal arithmetic exit in the imported method.
