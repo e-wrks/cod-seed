@@ -40,6 +40,8 @@ Run `bash workloads/level-2/booter-cli/check-view-declarations.sh build/bin/cod-
 
 [Operations on lexical records](level-2/knowhow/views) exercise free implementations selected by a constrained caller and forwarded through a second module.
 
+[Nominal brands](level-2/nominal-brands/README.md) cover selected methods, traversal, the first spelling of a stock key and the distinction between a knowhow head and its operation.
+
 ## Writing a grammar with `pcl`
 
 [Sharing a decimal reader and exact tokens](level-3/reader-adapters) compares two independent grammars, including procedure methods on a dynamically supplied view, recovery differences and the marginal cost of a second reader.

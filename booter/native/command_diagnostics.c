@@ -171,7 +171,7 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
     else if ((diagnostic->stage == 3 || diagnostic->stage == 4) && diagnostic->code == 178)
         fputs(": error: integer literal is outside the selected scalar type's range\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 179)
-        fputs(": error: a brand requires a builtin numeric type or, for a data brand, String\n", stderr);
+        fputs(": error: a brand requires a builtin numeric type or String\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 238)
         fputs(": error: 'handle' is reserved for the native C owner\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 239)

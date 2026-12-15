@@ -36,7 +36,7 @@ using "./../syntax/ParserStorage.cod" { FunctionValueTypeSites, inspect_function
 using "./GenericTypes.cod" { bind_fixed_constructor_parameters, constructor_result_row, more_specific_functor_formals, reset_type_arguments, generic_receiver_formal, value_action_slot, same_contract_type };
 using "./GenericTypes.cod" MemberInitializerWrite;
 using "./GenericBodyChecking.cod" { required_method, BoundBodyAction, ConstructorFieldWrite, ConstructorFieldWrites, prepare_argument_constructor_writes };
-using "./../graph/BuiltinMemberViews.cod" builtin_receiver_operand;
+using "./../graph/BuiltinMemberViews.cod" { builtin_receiver_operand, backing_contribution, nominal_backing };
 using "./GenericTypes.cod" { type_argument_domain_choice, builtin_bound_argument, bound_builtin_view };
 using "./NameResolution.cod" {
     action_signature_type, nominal_receiver_method_binding, named_member_binding, named_requirement_binding, named_member_call_head, implicit_receiver_binding,
@@ -9852,11 +9852,11 @@ func check_imported_named_member(nodes:const ExprNodes in N, links:NameWork in L
 
 func selected_builtin_member(source:const SourceBytes in S, spellings:const SourceBytes in I,
     interfaces:const ModuleInterfaces in I, members:const BuiltinMembers in M, count:UInt64,
-    kind:UInt8, first:UInt64, past:UInt64) -> UInt64 where [const owner S, const owner I, const owner M] {
+    kind:UInt8, home:UInt64, identity:UInt64, first:UInt64, past:UInt64) -> UInt64 where [const owner S, const owner I, const owner M] {
     val method <- no_node():InterfaceRow;
     for (index in 0:UInt64 .. count) {
-        method <- members[index];
-        if (interfaces[method].interface_kind == named_member_interface() &&
+        method <- backing_contribution(interfaces, members[index], home, identity);
+        if (method < interfaces.size && interfaces[method].interface_kind == named_member_interface() &&
             text_conforms(kind, member_receiver_kind(interfaces[method])) &&
             same_bytes(source, first, past, spellings, interfaces[method].name_first, interfaces[method].name_past))
             return method:UInt64
@@ -9879,7 +9879,7 @@ export func bind_fixed_text_member(source:const SourceBytes in S, nodes:const Ex
         inspect_binding(nodes, revision, used, formal.binding, target) != TypedBinding ||
         names[target.target_type].kind != builtin_string()) return;
     val method <- selected_builtin_member(source, spellings, interfaces, members.builtin_members,
-        members.builtin_member_count, string_kind(), rows[row].name_first, rows[row].name_past);
+        members.builtin_member_count, string_kind(), 0:UInt64, no_node(), rows[row].name_first, rows[row].name_past);
     (rows[row].payload <- make RecipeBodyMember {
         receiver <- receiver; binding <- binding; fixed_text <- true; method <- method:InterfaceRow
     }):void
@@ -9904,13 +9904,15 @@ func check_named_member_call(source:const SourceBytes in S, nodes:const ExprNode
     ref imported = make UInt64 { no_node() };
     val first <- syntax_first(nodes, used, spelling);
     val past <- syntax_past(nodes, used, spelling);
-    val integer <- integer_receiver(facts[callee].kind);
+    val numeric_brand <- facts[callee].kind == numeric_brand_type();
+    val integer <- integer_receiver(facts[callee].kind) || numeric_brand;
     if (integer || immutable_text_kind(facts[callee].kind)) {
         val exact_c_string <- method != no_node() && facts[callee].kind == c_string_kind() &&
             facts[links[method].receiver_parameter].kind == c_string_kind();
         if (!exact_c_string) {
             (imported <- selected_builtin_member(source, spellings, interfaces, members.builtin_members,
-                members.builtin_member_count, facts[callee].kind, first, past)):void
+                members.builtin_member_count, scalar_representation(facts, callee),
+                facts[callee].identity_module, facts[callee].identity, first, past)):void
         }
     } else { if (intrinsic_rune_array(facts, callee)) {
         val iterator <- members.rune_iterator:InterfaceRow;
@@ -9921,7 +9923,13 @@ func check_named_member_call(source:const SourceBytes in S, nodes:const ExprNode
     } else {
         val imported_issue <- select_imported_named_member(members, source, spellings, interfaces, published,
             facts[callee].identity_module, facts[callee].identity, facts[callee].kind, first, past, 0:UInt8, imported);
-        if (imported_issue != 0:UInt8) return imported_issue
+        if (imported_issue != 0:UInt8) return imported_issue;
+        if (method == no_node() && imported == no_node() && facts[callee].kind == string_brand_type() &&
+            nominal_backing(interfaces, published, facts[callee].identity_module, facts[callee].identity) == builtin_string()) {
+            (imported <- selected_builtin_member(source, spellings, interfaces, members.builtin_members,
+                members.builtin_member_count, string_kind(), facts[callee].identity_module,
+                facts[callee].identity, first, past)):void
+        }
     } };
     if (exception) {
         if (imported >= published) return unproved_call_target();
@@ -9942,7 +9950,10 @@ func check_named_member_call(source:const SourceBytes in S, nodes:const ExprNode
         if (case_place_requires_read(facts, actual)) return unproved_case_place_lifetime();
         val issue <- require_value_bits(nodes, facts, actual, facts[callee].kind);
         if (issue != 0:UInt8) return issue;
-        set_fact(facts, callee, facts[actual].kind, borrowed_ref(), facts[actual].owner, 0:UInt64, 0:UInt8);
+        # Adapt only this loan to the selected member's original self.
+        # Do not make a free backing overload applicable to a branded value.
+        if (numeric_brand && imported >= published) return unproved_call_target();
+        set_fact(facts, callee, scalar_representation(facts, actual), borrowed_ref(), facts[actual].owner, 0:UInt64, 0:UInt8);
         if (facts[actual].reception == independent_value()) {
             facts[callee].generic_operand <- (GenericTemporary:GenericOperand);
             (facts[callee].owner <- names[at].scope):void
@@ -10123,6 +10134,34 @@ func matches_knowhow_input(rows:const ModuleInterfaces in I, published:UInt64, t
     }
 }
 
+# Only explicit head positions supply a derivation. A bound still checks
+# the actual type, and a fixed operation formal never enters this path.
+func matches_block_input(rows:const ModuleInterfaces in I, published:UInt64, term:InterfaceRow,
+    members:const ConcreteMembers in M, actual:const TypeKey in T) -> bool where [const owner I, const owner M, const owner T] {
+    if (matches_knowhow_input(rows, published, term, members, actual)) return true;
+    if (actual.mode != 0:UInt8 || (actual.type_kind != string_brand_type() &&
+        actual.type_kind != numeric_brand_type())) return false;
+    return case rows[term].payload of {
+        RecipeBuiltin { val kind <-, val mode <-, } | mode == 0:UInt8 ->
+            kind == nominal_backing(rows, published, actual.module, actual.identity);
+        _ -> false
+    }
+}
+
+# The bootstrap has unary and binary heads. Replace both occurrences
+# of a repeated backing in one step, even if only one input is branded.
+func consistent_derivation(rows:const ModuleInterfaces in I, candidate:InterfaceRow,
+    left:const TypeKey in A, right:const TypeKey in B) -> bool where [const owner I, const owner A, const owner B] {
+    if (left.type_kind != string_brand_type() && right.type_kind != string_brand_type() &&
+        left.type_kind != numeric_brand_type() && right.type_kind != numeric_brand_type()) return true;
+    val first <- case rows[candidate + 1:UInt64].payload of { RecipeBuiltin { val kind <-, } -> kind; _ -> 0:UInt8 };
+    if (first == 0:UInt8) return true;
+    return case rows[candidate + 2:UInt64].payload of {
+        RecipeBuiltin { val kind <-, } | kind == first -> same_type(left, right);
+        _ -> true
+    }
+}
+
 # Both patterns have matched the same application. At each position
 # the concrete terms therefore agree. Distinct applicable direct bounds
 # are incomparable in this profile. Narrowing at one position cannot
@@ -10138,7 +10177,27 @@ func narrower_knowhow(rows:const ModuleInterfaces in I, left:InterfaceRow, right
         if (a && !b) return false;
         if (!a && b) { (strict <- true):void }
     };
+    if (strict) return true;
+    # At equal specificity prefer the written block for the brand.
+    for (index in 0:UInt64 .. count) {
+        a <- case rows[left + 1:UInt64 + index].payload of { RecipeNominal -> true; _ -> false };
+        b <- case rows[right + 1:UInt64 + index].payload of { RecipeNominal -> true; _ -> false };
+        if (b && !a) return false;
+        if (a && !b) { (strict <- true):void }
+    };
     return strict
+}
+
+# The head can carry standard blocks without importing their bare
+# operations. Both concrete key selection and a generic demand use
+# the same list after the receiving module's selected entries.
+func knowhow_candidate(members:const ConcreteMembers in M, rows:const ModuleInterfaces in I,
+    standards:InterfaceRow, index:UInt64) -> InterfaceRow where [const owner M, const owner I] {
+    if (index < members.knowhow_count) return members.knowhow_entries[index].implementation;
+    return case rows[standards + 1:UInt64 + (index - members.knowhow_count)].payload of {
+        KnowhowLink { val implementation <-, } -> implementation;
+        _ -> no_node():InterfaceRow
+    }
 }
 
 func select_knowhow_pair(members:const ConcreteMembers in M, rows:const ModuleInterfaces in I,
@@ -10168,18 +10227,25 @@ func select_knowhow_pair(members:const ConcreteMembers in M, rows:const ModuleIn
     if ((a >= count && !matches_knowhow_input(rows, published, (first + 1:UInt64):InterfaceRow, members, left_type)) ||
         (b >= count && !matches_knowhow_input(rows, published, (first + 3:UInt64):InterfaceRow, members, right_type))) return 228:UInt8;
     if (a == b && !same_type(left_type, right_type)) return 228:UInt8;
+    val standards <- case rows[head].payload of {
+        KnowhowHead { val view <- standards, } | whole_head -> view;
+        _ -> no_node():InterfaceRow
+    };
+    val extra <- if (standards < published) { rows[standards].entry_count } else { 0:UInt64 };
     val chosen <- no_node():InterfaceRow;
     val candidate <- no_node():InterfaceRow;
     # A later block may dominate two incomparable earlier ones. Only
     # diagnose a tie after verifying the provisional winner against all.
     for (pass in 0:UInt64 .. 2:UInt64) {
-        for (index in 0:UInt64 .. members.knowhow_count) {
-            candidate <- members.knowhow_entries[index].implementation;
-            if ((members.knowhow_entries[index].operation == no_node() ||
+        for (index in 0:UInt64 .. members.knowhow_count + extra) {
+            candidate <- knowhow_candidate(members, rows, standards, index);
+            if (candidate >= published) return unsupported_imported_call();
+            if ((index >= members.knowhow_count || members.knowhow_entries[index].operation == no_node() ||
                  (!whole_head && members.knowhow_entries[index].operation == operation)) &&
                 candidate != chosen && implements_head(rows, candidate, origin, identity) &&
-                (a >= count || matches_knowhow_input(rows, published, candidate + 1:UInt64 + a, members, left_type)) &&
-                (b >= count || matches_knowhow_input(rows, published, candidate + 1:UInt64 + b, members, right_type))) {
+                (a >= count || matches_block_input(rows, published, candidate + 1:UInt64 + a, members, left_type)) &&
+                (b >= count || matches_block_input(rows, published, candidate + 1:UInt64 + b, members, right_type)) &&
+                (count != 2:UInt64 || consistent_derivation(rows, candidate, left_type, right_type))) {
                 if (pass == 0:UInt64) {
                     if (chosen >= published || narrower_knowhow(rows, candidate, chosen, count)) {
                         (chosen <- candidate):void
@@ -10230,6 +10296,30 @@ func complete_rune_argument(facts:OperandFacts in F, site:UInt64, members:Concre
     return true
 }
 
+# The implementation keeps its original entry. Adapt the selected
+# argument contract only, never the input expression or its binding.
+func bind_derived_input(links:NameWork in L, argument:UInt64, actual:const TypeKey in T)
+    -> void where [owner L, const owner T] {
+    if (links[argument].imported_kind == string_kind() && actual.type_kind == string_brand_type()) {
+        links[argument].imported_kind <- string_brand_type();
+        links[argument].imported_type_module <- actual.module;
+        (links[argument].imported_type_identity <- actual.identity):void
+    }
+}
+
+func readonly_string_pair(rows:const ModuleInterfaces in I, header:InterfaceRow)
+    -> bool where [const owner I] {
+    val formal <- header;
+    for (ordinal in 0:UInt64 .. 2:UInt64) {
+        formal <- header + 1:UInt64 + ordinal;
+        if (rows[formal].value_kind != string_kind() || rows[formal].native_reception != borrowed_ref() ||
+            rows[formal].owner_role != ordinal || rows[formal].owner_readonly != 1:UInt8 ||
+            rows[formal].target_readonly != 1:UInt8 || rows[formal].source_allocates ||
+            rows[formal].native_passes_owner != 0:UInt8 || rows[formal].storage_locator) return false
+    };
+    return true
+}
+
 func bind_knowhow_call(nodes:const ExprNodes in N, links:NameWork in L, facts:OperandFacts in F,
     members:ConcreteMembers in M, rows:const ModuleInterfaces in I, published:UInt64,
     module:UInt64, at:UInt64, arguments:UInt64, used:UInt64, revision:UInt64, source_only:bool,
@@ -10262,17 +10352,30 @@ func bind_knowhow_call(nodes:const ExprNodes in N, links:NameWork in L, facts:Op
     # authoritative for kind, owner roles, access and completion.
     val entry <- fulfilled_entry(rows, published, chosen:InterfaceRow, family);
     if (entry < published && rows[entry].interface_kind == generic_callable_interface()) {
+        # Tie adaptation to this operation. Inference still sees the
+        # nominal key at variable positions (including a bounded R).
+        if (left_type.type_kind == string_brand_type() &&
+            nominal_backing(rows, published, left_type.module, left_type.identity) == builtin_string()) {
+            (links[left].imported_interface <- entry):void
+        };
+        if (right_type.type_kind == string_brand_type() &&
+            nominal_backing(rows, published, right_type.module, right_type.identity) == builtin_string()) {
+            (links[right].imported_interface <- entry):void
+        };
         links[at].imported_interface <- entry;
         return 0:UInt8
     };
     if (entry >= published || rows[entry].interface_kind != callable_binding() ||
-        !rows[entry].placement_signature || rows[entry].entry_count != 2:UInt64 ||
+        published - entry:UInt64 < 3:UInt64 || rows[entry].entry_count != 2:UInt64 ||
         rows[entry].membership != FixedMethods || rows[entry].has_here != 0:UInt8 ||
         rows[entry].failure_identity != no_node() || !checked_placement_result(rows, entry) ||
-        !checked_placement_parameters(rows, entry:UInt64, source_only) ||
+        !(if (rows[entry].placement_signature) { checked_placement_parameters(rows, entry:UInt64, source_only) }
+            else { readonly_string_pair(rows, entry) }) ||
         !valid_ordinary_nominal_rows(rows, published, entry:UInt64)) return unsupported_imported_call();
     if (!bind_imported_call(nodes, links, rows, published, members.products, members.arrays, members.arguments,
         at, entry:UInt64, arguments, used, revision, false, false)) return wrong_argument_count();
+    bind_derived_input(links, left, left_type);
+    bind_derived_input(links, right, right_type);
     remember_imported_call(links, rows, at, entry, false);
     if (source_only) {
         links[at].imported_array_read_completion <- rows[entry].array_read_completion;
@@ -11117,7 +11220,7 @@ func check_direct_call(source:const SourceBytes in S,
         return member_problem
     };
     if (member_head < at && names[member_head].kind == named_member_call_head() &&
-        (integer_receiver(facts[member_head].kind) || text_target_storage(facts[member_head].kind) || facts[member_head].kind == lexical_view_place() ||
+        ((integer_receiver(facts[member_head].kind) || facts[member_head].kind == numeric_brand_type()) || text_target_storage(facts[member_head].kind) || facts[member_head].kind == lexical_view_place() ||
          facts[member_head].kind == source_array_loan() || facts[member_head].kind == exception_type() ||
          facts[member_head].kind == never_result())) {
         if (links[at].expects_here != 0:UInt8) return unproved_call_target();
@@ -21024,8 +21127,9 @@ export func selected_equality(views:const SuppliedViews in V, links:const NameWo
 func check_equality_operand(nodes:const ExprNodes in N, facts:OperandFacts in F,
     rows:const ModuleInterfaces in I, input:UInt64, formal:InterfaceRow) -> UInt8
     where [const owner N, owner F, const owner I] {
-    if (facts[input].identity != rows[formal].type_identity || facts[input].identity_module != rows[formal].type_module ||
-        (facts[input].kind != string_brand_type() && !record_loan_operand(facts, input))) return wrong_operand_type();
+    # equality_entry has already proved both original formals against the
+    # chosen head, including any substitution of the backing String.
+    if (facts[input].kind != string_brand_type() && !record_loan_operand(facts, input)) return wrong_operand_type();
     if (case_place_requires_read(facts, input)) return unproved_case_place_lifetime();
     if (binds_local_storage(nodes, input) || facts[input].reception != borrowed_ref() ||
         facts[input].target_presence != present_target() || facts[input].reservation != no_node())
@@ -21060,13 +21164,20 @@ func equality_entry(members:const ConcreteMembers in M, rows:const ModuleInterfa
         rows[header].entry_count != 2:UInt64 || rows[header].has_here != 0:UInt8 ||
         rows[header].failure_identity != no_node() || rows[header].native_reception != 0:UInt8)
         return unsupported_imported_call();
+    val backing <- key.type_kind == string_brand_type() && (case rows[(block + 1:UInt64):InterfaceRow].payload of {
+        RecipeBuiltin { val kind <-, } -> kind == builtin_string(); _ -> false
+    });
     val formal <- header;
     for (ordinal in 0:UInt64 .. 2:UInt64) {
         formal <- header + 1:UInt64 + ordinal;
-        if ((key.type_kind == string_brand_type() && rows[formal].value_kind != string_brand_type()) ||
-            rows[formal].type_module != key.module ||
-            rows[formal].type_identity != key.identity || rows[formal].owner_role != ordinal)
-            return unsupported_imported_call()
+        if (rows[formal].owner_role != ordinal) return unsupported_imported_call();
+        if (backing) {
+            if (rows[formal].value_kind != string_kind()) return unsupported_imported_call()
+        } else {
+            if ((key.type_kind == string_brand_type() && rows[formal].value_kind != string_brand_type()) ||
+                rows[formal].type_module != key.module || rows[formal].type_identity != key.identity)
+                return unsupported_imported_call()
+        }
     };
     entry <- header:UInt64;
     return 0:UInt8
@@ -23963,6 +24074,8 @@ func display_piece(nodes:const ExprNodes in N, facts:OperandFacts in F, members:
     where [const owner N, owner F, const owner M, const owner I, owner R] {
     val kind <- facts[input].kind;
     val owner_site <- facts[input].owner;
+    val branded <- kind == string_brand_type() &&
+        nominal_backing(rows, count, facts[input].identity_module, facts[input].identity) == builtin_string();
     val text <- immutable_text_kind(kind) || kind == source_builder_loan();
     val integer <- kind == scalar_u64();
     val temporary <- integer && facts[input].reception == independent_value();
@@ -23989,10 +24102,14 @@ func display_piece(nodes:const ExprNodes in N, facts:OperandFacts in F, members:
             identity <- rows[header].declaration;
             (receiver <- scalar_u64()):void
         } else {
-            if (!record_loan_operand(facts, input) || home == 0:UInt64) return unsupported_imported_call();
-            ref join = make UInt64 { no_node() };
-            val parent_issue <- check_record_parent(rows, count, members, home, identity, bound, false, join);
-            if (parent_issue != 0:UInt8) return parent_issue
+            if (branded) {
+                (receiver <- string_brand_type()):void
+            } else {
+                if (!record_loan_operand(facts, input) || home == 0:UInt64) return unsupported_imported_call();
+                ref join = make UInt64 { no_node() };
+                val parent_issue <- check_record_parent(rows, count, members, home, identity, bound, false, join);
+                if (parent_issue != 0:UInt8) return parent_issue
+            }
         };
         if (!temporary && (facts[input].target_presence != present_target() || facts[input].reservation != no_node()))
             return unproved_nonnull_borrow();
@@ -24002,7 +24119,7 @@ func display_piece(nodes:const ExprNodes in N, facts:OperandFacts in F, members:
         if (target:UInt64 >= count || rows[target].entry_count != 0:UInt64 ||
             rows[target].result_kind != void_result() || rows[target].target_readonly == 0:UInt8 ||
             rows[target].owner_readonly == 0:UInt8 || rows[target].failure_identity != no_node() ||
-            rows[target].symbol_needs_count != 0:UInt64 || (!integer && !rows[target].storage_locator))
+            rows[target].symbol_needs_count != 0:UInt64 || (!integer && !branded && !rows[target].storage_locator))
             return unsupported_imported_call();
         if (member_uses_writer(rows[target])) {
             contract <- checked_member_writer(rows, count, target);
@@ -25849,11 +25966,24 @@ func check_view_substitution(nodes:const ExprNodes in N, names:const NameBinding
         expected, operand, no_node(), used, revision, false)
 }
 
+func derived_string_input(rows:const ModuleInterfaces in I, formal:UInt64, past:UInt64, first:UInt64,
+    selected:InterfaceRow) -> bool where [const owner I] {
+    return selected < first && selected:UInt64 + 1:UInt64 == first && formal + 1:UInt64 < past &&
+        (case rows[formal:InterfaceRow].payload of {
+            RecipeFormal { val readonly <-, val owner_role <-, val raw_target <-, } ->
+                readonly && !raw_target && owner_role != no_node();
+            _ -> false
+        }) && (case rows[(formal + 1:UInt64):InterfaceRow].payload of {
+            RecipeBuiltin { val kind <-, val mode <-, } -> kind == builtin_string() && mode == 0:UInt8;
+            _ -> false
+        })
+}
+
 func check_generic_actual(nodes:const ExprNodes in N, facts:OperandFacts in F, interfaces:const ModuleInterfaces in I,
     call:UInt64,
     members:const ConcreteMembers in M, owners:PreparedGenericOwners in O, invocation_owner:UInt64,
     operand:UInt64, first:UInt64, past:UInt64, formal:UInt64, argument_first:UInt64, arity:UInt64, published:UInt64, current_module:UInt64,
-    argument_widening:UInt8 in V) -> UInt8
+    selected:InterfaceRow, argument_widening:UInt8 in V) -> UInt8
     where [const owner N, owner F, const owner I, const owner M, owner O, owner V] {
     const ref arguments = members.arguments;
     argument_widening <- 0:UInt8;
@@ -25946,7 +26076,9 @@ func check_generic_actual(nodes:const ExprNodes in N, facts:OperandFacts in F, i
             if (!readonly || by_value || key.category != NonBitsNominal || key.type_kind != record_type() ||
                 key.identity != facts[operand].identity || key.module != facts[operand].identity_module)
                 return wrong_operand_type()
-        } else { if (!generic_prepared_type(facts, operand, key, current_module)) {
+        } else { if (!generic_prepared_type(facts, operand, key, current_module) &&
+            !(facts[operand].kind == string_brand_type() && facts[operand].reception == borrowed_ref() &&
+              derived_string_input(interfaces, formal, past, first, selected))) {
             if (key.category == NonBitsNominal && key.type_kind == string_brand_type()) {
                 # Only the failing substitution needs the declaration ordinal.
                 val position <- 1:UInt64;
@@ -26777,7 +26909,9 @@ func match_value_inputs(nodes:const ExprNodes in N, links:const NameWork in L, f
                     if (!read_promise_actual(facts, operand, module, actual)) return wrong_operand_type()
                 };
                 matched <- match_promise_term(interfaces, first, past, row + 1:UInt64, members, actual, inferred, true, false, 0:UInt64);
-                if (matched == no_node() && widens_text_loan(interfaces, row, past, actual)) {
+                if (matched == no_node() && (widens_text_loan(interfaces, row, past, actual) ||
+                    (actual.type_kind == string_brand_type() &&
+                     derived_string_input(interfaces, row, past, first, links[argument].imported_interface)))) {
                     (matched <- row + 2:UInt64):void
                 };
                 # Only an independent, fixed input can admit a conversion
@@ -28708,7 +28842,8 @@ func matches_knowhow_terms(rows:const ModuleInterfaces in I, first:UInt64, past:
         RecipeKnowhow { val terms <-, } -> terms;
         _ -> no_node()
     };
-    if (count >= past - requirement || count >= contracts[candidate].entry_count) return false;
+    if (count > 2:UInt64 || count >= past - requirement || count >= contracts[candidate].entry_count) return false;
+    val previous <- no_node();
     val ordinal <- no_node();
     val slot <- no_node();
     for (i in 0:UInt64 .. count) {
@@ -28719,7 +28854,9 @@ func matches_knowhow_terms(rows:const ModuleInterfaces in I, first:UInt64, past:
         };
         if (ordinal >= arity) return false;
         slot <- begin + ordinal;
-        if (!matches_knowhow_input(contracts, published, candidate + 1:UInt64 + i, members, members.arguments[slot])) return false
+        if (!matches_block_input(contracts, published, candidate + 1:UInt64 + i, members, members.arguments[slot])) return false;
+        if (i == 1:UInt64 && !consistent_derivation(contracts, candidate, members.arguments[previous], members.arguments[slot])) return false;
+        previous <- slot
     };
     return true
 }
@@ -28738,11 +28875,7 @@ func select_required_block(rows:const ModuleInterfaces in I, first:UInt64, past:
     val candidate <- no_node():InterfaceRow;
     for (pass in 0:UInt64 .. 2:UInt64) {
         for (index in 0:UInt64 .. members.knowhow_count + extra) {
-            candidate <- if (index < members.knowhow_count) { members.knowhow_entries[index].implementation }
-                else { case contracts[standards + 1:UInt64 + (index - members.knowhow_count)].payload of {
-                    KnowhowLink { val implementation <-, } -> implementation;
-                    _ -> no_node():InterfaceRow
-                } };
+            candidate <- knowhow_candidate(members, contracts, standards, index);
             if (candidate >= published) return unsupported_generic_type();
             if (candidate != signature.implementation &&
                 (index >= members.knowhow_count || members.knowhow_entries[index].operation == no_node()) &&
@@ -28910,6 +29043,11 @@ func check_plain_parent(rows:const ModuleInterfaces in I, term:UInt64,
             return unsupported_builtin_bound()
         }
     } else {
+        if (actual.type_kind == string_brand_type() || actual.type_kind == numeric_brand_type()) {
+            val backing <- nominal_backing(contracts, contract_count, actual.module, actual.identity);
+            if (backing != 0:UInt8 && bound_builtin_view(contracts, contract_count, required, backing) < contract_count)
+                return 0:UInt8
+        };
         if (actual.category != NonBitsNominal) return wrong_operand_type();
         if (actual.type_kind == string_brand_type()) {
             val header <- find_interface(contracts, contract_count, actual.module, actual.identity);
@@ -29030,12 +29168,12 @@ func select_applied_element(contracts:const ModuleInterfaces in C, published:UIn
     };
     if (actual.category != NonBitsNominal) return unsupported_generic_type();
     val view <- no_node():InterfaceRow;
-    if (actual.type_kind == builtin_string() || actual.type_kind == builtin_c_string()) {
+    if (actual.type_kind == builtin_string() || actual.type_kind == builtin_c_string() ||
+        (actual.type_kind == string_brand_type() && nominal_backing(contracts, published, actual.module, actual.identity) == builtin_string())) {
         val item <- 0:UInt8;
         for (at in 0:UInt64 .. members.builtin_member_count) {
-            view <- members.builtin_members[at];
-            if (view:UInt64 >= published) return unsupported_generic_type();
-            if (contracts[view].interface_kind == intrinsic_type_view_interface() &&
+            view <- backing_contribution(contracts, members.builtin_members[at], actual.module, actual.identity);
+            if (view < published && contracts[view].interface_kind == intrinsic_type_view_interface() &&
                 contracts[view].result_kind == builtin_string()) {
                 item <- applied_element(contracts, view, required);
                 if (item != 0:UInt8) {
@@ -29567,7 +29705,8 @@ func try_generic_call(source:const SourceBytes in X, spellings:const SourceBytes
                     (abrupt <- true):void
                 } else {
                     diagnostic <- check_generic_actual(nodes, facts, interfaces, at, members, owners, names[at].scope,
-                        operand, first, past, formal, argument_first, arity, published, work.module, argument_widening);
+                        operand, first, past, formal, argument_first, arity, published, work.module,
+                        links[argument].imported_interface, argument_widening);
                     if (diagnostic != 0:UInt8) return diagnostic;
                     if (facts[operand].kind == lexical_view_place()) {
                         diagnostic <- check_view_substitution(nodes, names, selected, facts, interfaces, owners, first,
@@ -35767,7 +35906,7 @@ func check_operand(source:const SourceBytes in S,
             }
         };
         if (names[at].kind == named_member_call_head() &&
-            (facts[receiver].kind == source_builder_loan() || integer_receiver(facts[receiver].kind) || text_target_storage(facts[receiver].kind) || facts[receiver].kind == lexical_view_place() ||
+            (facts[receiver].kind == source_builder_loan() || integer_receiver(facts[receiver].kind) || facts[receiver].kind == numeric_brand_type() || text_target_storage(facts[receiver].kind) || facts[receiver].kind == lexical_view_place() ||
              (facts[receiver].kind == lexical_record_result() && facts[receiver].identity_module != 0:UInt64) ||
              facts[receiver].kind == source_array_loan() || facts[receiver].kind == exception_type() ||
              facts[receiver].kind == never_result())) {

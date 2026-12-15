@@ -1,7 +1,9 @@
-using "./ModuleExports.cod" { CheckedSelections, CheckedSelection { SelectedResource }, scalar_type_export };
+using "./ModuleExports.cod" { CheckedSelections, CheckedSelection { SelectedResource }, brand_export, scalar_type_export };
 using "./ModuleExportStorage.cod" {
-    ModuleInterfaces, BuiltinMembers, InterfaceRow, find_interface, intrinsic_type_view_interface,
-    named_member_interface, member_receiver_kind, interface_string_loan, interface_u32_word, interface_u64_word, InterfacePayload { NamedMember, AppliedConformance },
+    ExportRow, ModuleExports, brand_view_interface, recipe_entry, write_payload_row, write_interface_header,
+    InterfacePayload { NominalBacking, BrandContribution, NamedMember, AppliedConformance },
+    ModuleInterfaces, BuiltinMembers, InterfaceRow, find_interface, interned_named_member, intrinsic_type_view_interface,
+    named_member_interface, member_receiver_kind, interface_string_loan, interface_u32_word, interface_u64_word,
 };
 using "./../syntax/ParserStorage.cod" { no_node, ModuleSelectionMode { UseResource, ImportResource } };
 using "./../semantics/NameResolution.cod" { builtin_string, builtin_u32, builtin_u64 };
@@ -31,6 +33,45 @@ func selected_builtin_view(selections:const CheckedSelections in C, at:UInt64,
     }
 }
 
+# Opaque and nominal String brands have the same representation.
+# Only the nominal declaration is evidence for a derivation.
+export func nominal_backing(rows:const ModuleInterfaces in I, limit:UInt64,
+    module:UInt64, identity:UInt64) -> UInt8 where [const owner I] {
+    if (module == 0:UInt64 || identity == no_node()) return 0:UInt8;
+    val head <- find_interface(rows, limit, module, identity);
+    if (head >= limit) return 0:UInt8;
+    return case rows[head].payload of {
+        NominalBacking -> rows[head].element_kind;
+        _ -> 0:UInt8
+    }
+}
+
+# Keep the original nominal identity on every link. A selected brand
+# exposes its public contributions only on that brand, never on T.
+func selected_brand_view(selections:const CheckedSelections in C, at:UInt64,
+    rows:const ModuleInterfaces in I, published:UInt64) -> InterfaceRow
+    where [const owner C, const owner I] {
+    return case selections[at] of {
+        SelectedResource { val kind <- export_kind, val home <- defining_module, val identity <-,
+            val publisher <- owner_module, val view <- owner_identity, } |
+            kind == brand_export() && publisher != 0:UInt64 && view < published &&
+            rows[view:InterfaceRow].interface_kind == brand_view_interface() &&
+            rows[view:InterfaceRow].defining_module == publisher &&
+            rows[view:InterfaceRow].type_module == home && rows[view:InterfaceRow].type_identity == identity ->
+            view:InterfaceRow;
+        _ -> no_node():InterfaceRow
+    }
+}
+
+export func backing_contribution(rows:const ModuleInterfaces in I, row:InterfaceRow,
+    home:UInt64, identity:UInt64) -> InterfaceRow where [const owner I] {
+    return case rows[row].payload of {
+        BrandContribution { val target <-, } -> if (rows[row].type_module == home &&
+            rows[row].type_identity == identity && target < row) { target } else { no_node():InterfaceRow };
+        _ -> row
+    }
+}
+
 # Each link strictly decreases its positive offset from the view header.
 # The first link therefore bounds the number of contracts in that contribution.
 export func builtin_member_capacity(selections:const CheckedSelections in C, used:UInt64,
@@ -39,6 +80,11 @@ export func builtin_member_capacity(selections:const CheckedSelections in C, use
     val head <- no_node():InterfaceRow;
     val offset <- no_node();
     for (at in 0:UInt64 .. used) {
+        head <- selected_brand_view(selections, at, interfaces, published);
+        if (head < published) {
+            if (interfaces[head].entry_count >= no_node() - capacity) return no_node();
+            (capacity <- capacity + interfaces[head].entry_count):void
+        };
         head <- selected_builtin_view(selections, at, interfaces, published);
         if (head:UInt64 < published) {
             if (interfaces[head].interface_kind != intrinsic_type_view_interface() ||
@@ -63,22 +109,41 @@ export func builtin_member_capacity(selections:const CheckedSelections in C, use
 
 # Relation-only headers also participate in specialization identity.
 # Only callable rows can conflict on a member name.
-func insert_contribution(interfaces:const ModuleInterfaces in I, row:InterfaceRow,
+func insert_contribution(interfaces:const ModuleInterfaces in I, published:UInt64, row:InterfaceRow,
     members:BuiltinMembers in M, count:UInt64 in C, conflict:BuiltinViewConflict in R) -> bool
     where [const owner I, owner M, owner C, owner R] {
-    val kind <- member_receiver_kind(interfaces[row]);
+    val target <- backing_contribution(interfaces, row, interfaces[row].type_module, interfaces[row].type_identity);
+    if (target >= published) return false;
+    val kind <- member_receiver_kind(interfaces[target]);
     val previous <- no_node():InterfaceRow;
+    val other <- no_node():InterfaceRow;
+    val brand <- no_node():InterfaceRow;
+    val shared <- false;
     val insertion <- count;
     for (index in 0:UInt64 .. count) {
         previous <- members[index];
         if (previous == row) return true;
         if (insertion == count && previous:UInt64 > row:UInt64) { (insertion <- index):void };
-        if (kind != 0:UInt8 && member_receiver_kind(interfaces[previous]) == kind &&
-            interfaces[previous].name_first == interfaces[row].name_first &&
-            interfaces[previous].name_past == interfaces[row].name_past) {
-            conflict.first <- previous;
-            conflict.second <- row;
-            return false
+        other <- backing_contribution(interfaces, previous, interfaces[previous].type_module, interfaces[previous].type_identity);
+        if (other >= published) return false;
+        # Two brand views meet only on the same brand. The receiving
+        # builtin view contributes to every nominal brand of that type.
+        shared <- row != target && previous != other &&
+            interfaces[row].type_module == interfaces[previous].type_module &&
+            interfaces[row].type_identity == interfaces[previous].type_identity;
+        if (shared && target == other) return true;
+        if ((shared || row == target || previous == other) && target != other &&
+            kind != 0:UInt8 && member_receiver_kind(interfaces[other]) == kind &&
+            interfaces[other].name_first == interfaces[target].name_first &&
+            interfaces[other].name_past == interfaces[target].name_past) {
+            brand <- if (target != row) { row } else { previous };
+            if ((row == target && previous == other) ||
+                interned_named_member(interfaces, published, interfaces[brand].type_module, interfaces[brand].type_identity,
+                    interfaces[target].name_first, interfaces[target].name_past, named_member_interface()) >= published) {
+                conflict.first <- other;
+                conflict.second <- target;
+                return false
+            }
         }
     };
     if (count >= members.size) return false;
@@ -101,7 +166,7 @@ func merge_builtin_view(interfaces:const ModuleInterfaces in I, published:UInt64
     val next <- no_node();
     val method <- no_node():InterfaceRow;
     if ((case interfaces[head].payload of { AppliedConformance -> true; _ -> false }) &&
-        !insert_contribution(interfaces, head, members, count, conflict)) return false;
+        !insert_contribution(interfaces, published, head, members, count, conflict)) return false;
     for (unused in 0:UInt64 .. published - head:UInt64) {
         if (offset == no_node()) return true;
         if (offset == 0:UInt64 || offset >= published - head:UInt64) return false;
@@ -116,7 +181,7 @@ func merge_builtin_view(interfaces:const ModuleInterfaces in I, published:UInt64
                 receiver_identity == interfaces[head].declaration -> { (next <- following):void };
             _ -> { return false }
         };
-        if (!insert_contribution(interfaces, method, members, count, conflict)) return false;
+        if (!insert_contribution(interfaces, published, method, members, count, conflict)) return false;
         if (next != no_node() && next >= offset) return false;
         offset <- next
     };
@@ -127,10 +192,25 @@ export func stage_builtin_members(selections:const CheckedSelections in C, used:
     interfaces:const ModuleInterfaces in I, published:UInt64, members:BuiltinMembers in M,
     count:UInt64 in R, conflict:BuiltinViewConflict in R) -> bool where [const owner C, const owner I, owner M, owner R] {
     if (members.size == 0:UInt64) return true;
+    val complete <- true;
     val head <- no_node():InterfaceRow;
     for (at in 0:UInt64 .. used) {
-        head <- selected_builtin_view(selections, at, interfaces, published);
-        if (head:UInt64 < published && !merge_builtin_view(interfaces, published, head, members, count, conflict)) {
+        head <- selected_brand_view(selections, at, interfaces, published);
+        if (head < published) {
+            if (interfaces[head].entry_count >= published - head:UInt64) return false;
+            for (row in head:UInt64 + 1:UInt64 .. head:UInt64 + 1:UInt64 + interfaces[head].entry_count) {
+                if (!(case interfaces[row:InterfaceRow].payload of { BrandContribution -> true; _ -> false })) return false;
+                if (complete && !insert_contribution(interfaces, published, row:InterfaceRow, members, count, conflict)) {
+                    (complete <- false):void
+                }
+            }
+        } else {
+            head <- selected_builtin_view(selections, at, interfaces, published);
+            if (head < published) {
+                (complete <- merge_builtin_view(interfaces, published, head, members, count, conflict)):void
+            }
+        };
+        if (!complete) {
             (conflict.site <- case selections[at] of {
                 SelectedResource { val site <-, } -> site:UInt64;
                 _ -> no_node()
@@ -139,4 +219,84 @@ export func stage_builtin_members(selections:const CheckedSelections in C, used:
         }
     };
     return true
+}
+
+# One header and at most one link per visible contribution. The
+# application pays nothing for brand publication without a backing view.
+export func brand_view_capacity(exports:const ModuleExports in E, count:UInt64, members:UInt64)
+    -> UInt64 where [const owner E] {
+    if (members == 0:UInt64) return 0:UInt64;
+    val capacity <- 0:UInt64;
+    for (index in 0:UInt64 .. count) {
+        if (exports[index:ExportRow].kind == brand_export()) {
+            if (members >= no_node() - capacity) return no_node();
+            (capacity <- capacity + members + 1:UInt64):void
+        }
+    };
+    return capacity
+}
+
+func write_contribution(rows:ModuleInterfaces in I, next:UInt64, module:UInt64, home:UInt64,
+    identity:UInt64, target:InterfaceRow) -> void where [owner I] {
+    write_payload_row(rows, next, module, no_node(), 0:UInt8, 0:UInt64, 0:UInt64, 0:UInt64,
+        make BrandContribution { target <- target });
+    rows[next:InterfaceRow].type_module <- home;
+    rows[next:InterfaceRow].type_identity <- identity;
+    (rows[next:InterfaceRow].value_kind <- recipe_entry()):void
+}
+
+export func publish_brand_views(exports:ModuleExports in E, count:UInt64, module:UInt64,
+    members:const BuiltinMembers in M, used:UInt64, published:const ModuleInterfaces in P, prefix:UInt64,
+    rows:ModuleInterfaces in I, past:UInt64) -> UInt64 where [owner E, const owner M, const owner P, owner I] {
+    val next <- past;
+    val home <- no_node();
+    val identity <- no_node();
+    val backing <- 0:UInt8;
+    val head <- no_node();
+    val target <- no_node():InterfaceRow;
+    val kind <- 0:UInt8;
+    val duplicate <- false;
+    val prior <- no_node();
+    for (index in 0:UInt64 .. count) {
+        if (exports[index:ExportRow].kind == brand_export()) {
+            home <- exports[index:ExportRow].origin_module;
+            identity <- exports[index:ExportRow].identity;
+            backing <- if (home == module) { nominal_backing(rows, past, home, identity) }
+                else { nominal_backing(published, prefix, home, identity) };
+            kind <- builtin_receiver_operand(backing);
+            if (kind != 0:UInt8) {
+                head <- next;
+                for (at in 0:UInt64 .. used) {
+                    target <- backing_contribution(published, members[at], home, identity);
+                    if (target < prefix && (member_receiver_kind(published[target]) == kind ||
+                        (published[target].interface_kind == intrinsic_type_view_interface() &&
+                         published[target].result_kind == backing))) {
+                        duplicate <- false;
+                        prior <- head + 1:UInt64;
+                        while (prior < next && !duplicate) {
+                            duplicate <- case rows[prior:InterfaceRow].payload of {
+                                BrandContribution { val old <- target, } -> target == old; _ -> false
+                            };
+                            prior <- prior + 1:UInt64
+                        };
+                        if (!duplicate) {
+                            if (head == next) { (next <- next + 1:UInt64):void };
+                            if (next >= rows.size) return no_node();
+                            write_contribution(rows, next, module, home, identity, target);
+                            (next <- next + 1:UInt64):void
+                        }
+                    }
+                };
+                if (next > head) {
+                    write_interface_header(rows[head:InterfaceRow], module, no_node(), brand_view_interface(),
+                        0:UInt8, next - head - 1:UInt64);
+                    rows[head:InterfaceRow].type_module <- home;
+                    rows[head:InterfaceRow].type_identity <- identity;
+                    exports[index:ExportRow].owner_module <- module;
+                    (exports[index:ExportRow].owner_identity <- prefix + head):void
+                }
+            }
+        }
+    };
+    return next
 }
