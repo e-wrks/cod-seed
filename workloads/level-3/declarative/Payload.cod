@@ -1,0 +1,78 @@
+using "./Map.cod" is_empty
+using "monad" { (>>=), (<&>) }
+using "pcl" { ByteSpan, Diagnostic, ParseOutcome, ParseRun, ParseSession, SourceBytes, SourceLine, SourceLines, fresh_run }
+using "./Reject.cod" { decimal, expect, payload, complete }
+using symbol "./Reject.cod" @reject
+using "./ManifestTokens.cod" skip_manifest_space
+using "std:text-storage" { utf8_size, utf8_byte }
+using symbol "std:io" @print
+
+view Input[owner S, owner P] {
+    const ref source:const SourceBytes in S,
+    const ref lines:const SourceLines in S,
+    const ref run:ParseSession in P,
+    const ref issue:Diagnostic in P,
+    const ref result:ByteSpan in P,
+    val reads:UInt64,
+}
+func input(source:const SourceBytes in S, lines:const SourceLines in S,
+    ref run:ParseSession in P, issue:Diagnostic in P, result:ByteSpan in P) -> Input[S,P]
+    where [const owner S, const owner P] {
+    return { source -> source, lines -> lines, run -> run, issue -> issue,
+        result -> result, 0:UInt64 -> reads }
+}
+view symbol @ctx:Input[S,P] where [const owner S, owner P];
+
+data Count { limit:UInt64 }
+const proc Count.(())() -> UInt64 from (@ctx) {
+    effect @reject = () => { return 0:UInt64 };
+    return decimal(@ctx.run, @ctx.source, @ctx.issue, self.limit, "count", "too long")
+}
+
+proc colon() -> void { expect(@ctx.run, @ctx.source, @ctx.issue, ":") }
+data Body {}
+const proc Body.(())(size:UInt64) -> UInt64 from (@ctx) {
+    if (@ctx.run.outcome != (ConsumedSuccess:ParseOutcome)) return 0:UInt64;
+    effect @reject = () => { return 0:UInt64 };
+    @ctx.reads <- @ctx.reads + 1:UInt64;
+    skip_manifest_space(@ctx.source, @ctx.run);
+    colon();
+    payload(@ctx.run, @ctx.source, @ctx.lines, @ctx.issue, @ctx.result, size, "body byte");
+    return @ctx.result.past - @ctx.result.first
+}
+
+
+region Grammar {}
+region Revision { ref bytes:SourceBytes, ref lines:SourceLines }
+
+proc trial(text:const String in T, maximum:UInt64) -> void where [const owner T] {
+    own region grammar:Grammar <- make region {};
+    const ref count = make Count in grammar { limit <- maximum };
+    const ref body = make Body in grammar {};
+    action counted = count >>= body;
+    action empty = counted <&> is_empty;
+    val size <- utf8_size(text);
+    own region revision:Revision <- make region {
+        bytes = make SourceBytes(size, 0:UInt8)
+        lines = make SourceLines(1:UInt64, make SourceLine { first <- 0:UInt64; past <- size })
+    };
+    for (i in 0:UInt64 .. size) { (revision.bytes[i] <- utf8_byte(text, i)):void };
+    own region parsing:ParseRun <- fresh_run(64:UInt64);
+    const ref result = make ByteSpan in parsing { first <- 99; past <- 99 };
+    view p := input(revision.bytes, revision.lines, parsing.session, parsing.issue, result);
+    effect @ctx = p;
+    # Bind and map are ordinary action operators. A failed decimal skips the
+    # actual body read. The total mapper can still see its placeholder zero.
+    # Publish its result only on parser success.
+    val mapped <- empty();
+    val ok <- complete(parsing.session, 0:UInt64, p.run.outcome == (ConsumedSuccess:ParseOutcome) || p.run.outcome == (EmptySuccess:ParseOutcome));
+    behave @print(if (ok) { if (mapped) { 1:UInt64 } else { 2:UInt64 } } else { 0:UInt64 });
+    behave @print(p.reads);
+    behave @print(result.first);
+    behave @print(result.past)
+}
+trial("2 : x", 3);
+trial("0:", 3);
+trial("4:ABCD", 3);
+trial("4:ABCD", 65535);
+trial("2:x", 3);

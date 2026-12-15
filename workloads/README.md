@@ -62,6 +62,7 @@ Three short comparisons exercise the public entry points.
 
 - [Fixity](level-3/authored-operators/README.md#indexed-cod-formulas). For `1 <+> 2 <+> 3`, where `a <+> b` means `10*a+b`, the left and right trees yield 123 and 33. A nonassociative declaration rejects the second token at `[8,11)`. Explicit right grouping yields 33 in all four baseline vocabularies.
 - [Syntax errors](level-3/fixity-expressions/README.md). The three errors in `recover.cost` occur at bytes 16, 36 and 54. Both parsers retain the declaration at `[55,73)` with tree `+(*(a,b),c)`.
+- [Declarative choices](level-3/declarative/README.md). Compare a reusable manifest action, closed type-literal inputs and Megaparsec on the same edits, recovery and grouping.
 - [Rewind](level-3/transfer-manifest/README.md). An attempted parse returns to byte 0. Recovery registers the error at byte 47 once, resumes at byte 23 and leaves the alias at `[23,46)` for the next parse.
 
 The [stored expression rule](level-3/stored-expression-rule/README.md) exercises a separate image-based caller.
