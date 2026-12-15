@@ -26,10 +26,15 @@ then replaces the duplicate with an unknown spelling.
 For every ordered pair of UInt8, UInt32, UInt64, Int64, Float32 and Float64,
 the script passes a typed 7 or 7.0 to a function, explicitly converts its
 parameter and compares the result with a value written in the destination
-type. All 36 programs must print 41. The two implicit matrices move the type
-change to argument passing and to return respectively. Each admits the six
+type. All 36 programs must print 41. The four implicit matrices move the type
+change to argument passing, return, annotated local initialization and
+reassignment. Each admits the six
 identities and nine widenings in [CoD v0.4.0 numeric conversions](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Storage.md#numeric-conversions).
 The remaining 21 pairs in each matrix must fail even though 7 fits.
+A writable reference keeps its exact target type at binding and at a call.
+With a UInt64 default the UInt8 and UInt64 overloads pick UInt8 for a typed
+byte and UInt64 for bare 256. Bare 7 remains ambiguous under the
+[CoD v0.4.0 literal rules](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Source.md#numeric-inference-and-text-literals).
 
 | Program | Observation |
 | --- | --- |
@@ -38,6 +43,7 @@ The remaining 21 pairs in each matrix must fail even though 7 fits.
 | [Finite](finite/__main__.cod) | Signed and unsigned bounds, fractions, negative zero, infinities and NaN exercise integer conversion from Float64. |
 | [Rounding](rounding/__main__.cod) | 4611686293305294849 rounds to 4611686568183201792 directly through Float32. Going through Float64 first gives 4611686018427387904. |
 | [Read](read/__main__.cod) | Three readonly loans retain their original values. |
+| [Stores](stores/__main__.cod) | The UInt32 maximum survives widening to Float64 in a local and a field. A counted read runs once. A negative Float32 and a byte stored through a Float32 reference retain their values. |
 | [Mixed](mixed/__main__.cod) | Arithmetic, comparisons, initialization and assignment consume the converted values. |
 
 The script also checks overload specificity, an incomparable pair and a

@@ -25,6 +25,12 @@ The script first runs the opaque key. It then changes the stock declaration to `
 
 [Pair](Pair.cod) uses [a length comparison](Bytes.cod) with two explicit String positions. Substitution replaces both positions together. Raw text paired with a brand, two different brands and an opaque key all fail. The procedure variant prints 17 twice and the caller prints 41. The failing variant reaches the original bounds error. [Bounded](Bounded.cod) exercises a separate conditional block whose second input still requires Iterable[Rune]. [Deriving knowhow](https://github.com/e-wrks/cod-lang/blob/12ee1ca/spec/Calls.md#deriving-knowhow-for-a-nominal-brand)
 
+## Amounts
+
+[CoD v0.4.0 numeric inference](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Source.md#numeric-inference-and-text-literals) applies to both the substituted V in `stock.put` and the fixed UInt64 in `ForwardTable.post`. The script removes the amount annotations in FirstSpelling and runs both paths. Both must still print 41 twice. A negative amount and an explicitly signed amount fail independently.
+
+ExactStock writes A1, a1 and A1 again. It checks that A1 now holds 3 and prints the entry count 2. Bare amounts work for both Code and String. A separate String run stores and reads the full UInt64 maximum under a UInt8 default.
+
 ## Coverage
 
-The tests cover builtin views with checked entries, imported nominal String brands, numeric word receivers and unary or binary knowhow heads. They keep the existing typed UInt64 prices. The C++ translator bootstraps the compiler. These commands require the CoD booter for execution.
+The tests cover builtin views with checked entries, imported nominal String brands, numeric word receivers and unary or binary knowhow heads. The C++ translator bootstraps the compiler. These commands require the CoD booter for execution.

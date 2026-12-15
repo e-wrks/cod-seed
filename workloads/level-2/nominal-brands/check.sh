@@ -94,6 +94,15 @@ run_case "$d/Repeat.cod" 23
 # The published String view provides both the relation and its method.
 run_case "$d/Traverse.cod" '2 2'
 run_case "$d/ExactStock.cod" 2
+sed '/table.put/s/:UInt64//g' "$d/ExactStock.cod" >"$d/Bare.cod"
+run_case "$d/Bare.cod" 2
+sed 's/Code,UInt64/String,UInt64/; s/:Code//g' "$d/Bare.cod" >"$d/Text.cod"
+run_case "$d/Text.cod" 2
+# Read back the maximum. It must not default to a byte or a signed word.
+sed '1i default UInt8;
+    s/, 3);/, (18446744073709551615));/
+    s/latest != 3:UInt64/latest != 18446744073709551615:UInt64/' "$d/Text.cod" >"$d/Maximum.cod"
+run_case "$d/Maximum.cod" 2
 run_case "$d/Standard.cod" 41
 run_case "$d/Pair.cod" 41
 run_case "$d/Bounded.cod" 41
@@ -132,6 +141,17 @@ run_case "$stock/FirstSpelling.cod" '41 41'
 reject "$d/Spelling.cod" "generic call instantiation is outside"
 sed -i 's/export data AsciiBinCode/export type AsciiBinCode/;s/interfaces" Hashable/interfaces" String/;/^data AsciiBinCode <: Hashable;/d' "$stock/Bin.cod"
 run_case "$d/Spelling.cod" 41
+# The direct method receives V from the dictionary. The relay declares
+# UInt64 on the parameter itself. Both retain the table's own key laws.
+sed '/audit.put/s/:UInt64//g; /post(stock,/s/:UInt64//g' "$stock/FirstSpelling.cod" >"$stock/Forward.cod"
+sed 's/post(stock, /stock.put(/' "$stock/Forward.cod" >"$stock/Direct.cod"
+for mode in Direct Forward; do
+    run_case "$stock/$mode.cod" '41 41'
+    sed '/first:Bin/s/, 1)/, -1)/' "$stock/$mode.cod" >"$stock/Negative.cod"
+    reject "$stock/Negative.cod" "integer literal is outside"
+    sed '/first:Bin/s/, 1)/, 1:Int64)/' "$stock/$mode.cod" >"$stock/Signed.cod"
+    reject "$stock/Signed.cod" "operand checking failed (code 2)"
+done
 for name in FirstSpelling HashScan FailedUpdate CheckScan; do run_case "$stock/$name.cod" '41 41'; done
 for name in FirstExact FirstFolded GrowthLimit; do run_case "$stock/$name.cod" '41 41 41 41'; done
 run_case "$stock/CheckPair.cod" 41

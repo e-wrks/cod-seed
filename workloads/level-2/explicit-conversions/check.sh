@@ -51,27 +51,27 @@ reject_program() {
     rejected=$((rejected + 1))
 }
 
-for name in codes exact finite range read rounding mixed; do
+for name in codes exact finite range read rounding mixed stores; do
     case $name in
         codes) expected='10 41 3 42' ;;
         exact) expected='11 12 255 11 13 12 41 11 13 12 41 11 13 12 41' ;;
         finite) expected='17 41 41 41 18446744073709549568 42 0 42 41 41' ;;
         range) expected='9223372036854775807 41 42 0 255 43 43 4294967295 44 44' ;;
-        read|mixed) expected=41 ;;
+        read|mixed|stores) expected=41 ;;
         rounding) expected='4611686568183201792 4611686018427387904' ;;
     esac
     check_program "$suite/$name/__main__.cod" "$expected"
 done
 
 # Every input to the explicit conversion is a typed formal. Keep implicit
-# argument passing and implicit return as independent controls.
+# argument passing, return, initialization and reassignment independent.
 types=(UInt8 UInt32 UInt64 Int64 Float32 Float64)
 for source in "${types[@]}"; do
     for target in "${types[@]}"; do
         x=7 y=7
         if [[ $source == Float* ]]; then x=7.0; fi
         if [[ $target == Float* ]]; then y=7.0; fi
-        for site in explicit result argument; do
+        for site in explicit result argument initialize assign; do
             dir=$tmp/$source-$target-$site
             mkdir "$dir"
             file=$dir/__main__.cod
@@ -79,9 +79,16 @@ for source in "${types[@]}"; do
             value=v
             if [[ $site == explicit ]]; then value=v:$target; fi
             if [[ $site == argument ]]; then formal=$target; fi
+            body="return $value"
+            if [[ $site == initialize ]]; then body="val t:$target <- v; return t"; fi
+            if [[ $site == assign ]]; then
+                initial=1
+                if [[ $target == Float* ]]; then initial=1.0; fi
+                body="val t <- $initial:$target; (t <- v):void; return t"
+            fi
             cat > "$file" <<END
 using symbol "std:io" @print;
-func read(v:$formal) -> $target { return $value }
+func read(v:$formal) -> $target { $body }
 behave @print(if (read($x:$source) == ($y:$target)) { 41:UInt64 } else { 0:UInt64 });
 END
             if [[ $site == explicit || $source == "$target" ]]; then
@@ -103,6 +110,35 @@ END
 done
 
 file=$tmp/__main__.cod
+# A copied value may widen. An alias must still refer to the actual type.
+cat > "$file" <<'END'
+func overwrite(ref p:Float64 in O) -> void where [const owner O] { (p <- 7.0:Float64):void }
+val source <- 1:UInt32;
+overwrite(source);
+END
+reject_program "$file" 'required type'
+cat > "$file" <<'END'
+func read(v:UInt8) -> UInt64 {
+    val a <- v;
+    ref b:UInt64 = a;
+    return b
+}
+END
+reject_program "$file" 'operand checking failed (code 1)'
+
+# Neither the default nor an earlier exact selection settles a bare tie.
+cat > "$file" <<'END'
+using symbol "std:io" @print;
+default UInt64;
+func pick(input:UInt8) -> UInt64 { return 8:UInt64 }
+func pick(input:UInt64) -> UInt64 { return 64:UInt64 }
+behave @print(pick(7:UInt8));
+behave @print(pick(256));
+END
+check_program "$file" '8 64'
+echo 'behave @print(pick(7));' >> "$file"
+reject_program "$file" 'ambiguous ordinary method'
+
 codes=$suite/codes/__main__.cod
 sed 's/return input:UInt8/return input/;s/return input:Int64/return input/' "$codes" > "$file"
 check_program "$file" '10 41 3 42'

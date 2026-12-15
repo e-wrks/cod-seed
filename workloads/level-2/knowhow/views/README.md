@@ -11,6 +11,9 @@ Pass a booter path to check a particular installation.
 * FixedHead instead fixes the imported Count and varies the limit type.
   The implementation forwards the slots to Data.add. FixedUse and
   Checked add 2 to 40 and obtain 42 directly and through the bound.
+  With a bare 2 the default Int64 has no Fixed implementation. A UInt64
+  default gives 42. A typed UInt64 input for the same T gives 42 with the
+  bare input in either position, even with the usual Int64 default.
   Another module’s Count has the same
   spelling and layout and fails the fixed signature.
 * Worlds calls the same relay with two independently selected implementations

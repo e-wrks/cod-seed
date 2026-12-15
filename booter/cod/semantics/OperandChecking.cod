@@ -1612,6 +1612,15 @@ func require_prepared_value_bits(facts:OperandFacts in F, operand:UInt64, expect
     return require_prepared_typed_bits(facts, operand, read_kind)
 }
 
+# A scalar store reads the source in its own representation. Only the
+# independent copy is widened. Binding a reference still requires a match.
+func require_store_bits(nodes:const ExprNodes in N, facts:OperandFacts in F, input:UInt64, target:UInt8)
+    -> UInt8 where [const owner N, owner F] {
+    val source <- facts[input].kind;
+    if (widens_number(source, target)) return require_typed_bits(nodes, facts, input, source);
+    return require_value_bits(nodes, facts, input, target)
+}
+
 func require_matching_value_bits(nodes:const ExprNodes in N, facts:OperandFacts in F, operand:UInt64, expected:UInt64) -> UInt8
     where [const owner N, owner F] {
     if (!compatible_operand_nominal(facts, operand, facts[expected].kind, facts[expected].identity,
@@ -4401,7 +4410,7 @@ func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, sele
             facts[at].reservation <- initializer;
             return 0:UInt8;
         } else {};
-        val diagnostic <- require_value_bits(nodes, facts, initializer, value_kind);
+        val diagnostic <- require_store_bits(nodes, facts, initializer, value_kind);
         if (diagnostic != 0:UInt8) return diagnostic;
         set_fact(facts, at, value_kind, local_place(), names[at].scope, identity, 0:UInt8);
         if (value_kind == scalar_enum() || brand_type(value_kind)) {
@@ -6327,7 +6336,9 @@ func check_transfer(nodes:const ExprNodes in N, facts:OperandFacts in F,
         set_result(facts, at, never_result());
         return 0:UInt8
     };
-    diagnostic <- require_matching_value_bits(nodes, facts, supplied, destination);
+    if (!compatible_operand_nominal(facts, supplied, facts[destination].kind, facts[destination].identity,
+        facts[destination].identity_module)) return wrong_operand_type();
+    diagnostic <- require_store_bits(nodes, facts, supplied, facts[destination].kind);
     if (diagnostic != 0:UInt8) return diagnostic;
     if (array_payload_readiness(facts, destination) == (RawElementPlace:PayloadReadiness)) {
         if (!is_statement_operand(facts, at) && discarded_result_mode(facts, at) == 0:UInt64)
@@ -26100,6 +26111,12 @@ func check_generic_actual(nodes:const ExprNodes in N, facts:OperandFacts in F, i
         ref key = make TypeKey { category <- ScalarType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
         if (!scalar_generic_term(interfaces, first, past, term, arguments, argument_first, arity, key))
             return unsupported_generic_type();
+        if (by_value && facts[operand].kind == unresolved_integer()) {
+            if (key.category != ScalarType || !builtin_numeric_kind(declared_scalar(key.type_kind)))
+                return wrong_operand_type();
+            val problem <- finish_arithmetic_numeral(facts, operand, declared_scalar(key.type_kind));
+            if (problem != 0:UInt8) return problem
+        };
         if (key.category == ConcreteArrayType) {
             if (!readonly || by_value || !rune_array_member(members.arrays, key.identity) ||
                 !intrinsic_rune_array(facts, operand) || facts[operand].array_member != key.identity ||
@@ -26930,6 +26947,8 @@ func match_value_inputs(nodes:const ExprNodes in N, links:const NameWork in L, f
     };
     val argument <- argument_first;
     val matched <- no_node();
+    val pending_row <- no_node();
+    val pending_argument <- no_node();
     val operand <- no_node();
     for (row in first .. past) {
         case interfaces[row:InterfaceRow].payload of {
@@ -26938,37 +26957,84 @@ func match_value_inputs(nodes:const ExprNodes in N, links:const NameWork in L, f
                 operand <- ordinary_argument_value(nodes, used, revision, argument);
                 if (operand >= at) return wrong_operand_type();
                 if ((facts[operand].kind == lexical_view_place()) != (mode == ViewFormal)) return wrong_operand_type();
-                if (operand == exception_site) {
-                    # Only the type participates in inference. The actual
-                    # remains a live borrow of the handler's matched root.
-                    actual.category <- NonBitsNominal;
-                    actual.type_kind <- record_type();
-                    actual.module <- facts[operand].identity_module;
-                    (actual.identity <- facts[operand].identity):void
+                if (facts[operand].kind == unresolved_integer() && owner_role == no_node() &&
+                    (mode == ValueFormal || mode == ExplicitValueFormal)) {
+                    # A numeral supplies no type evidence. A later actual may
+                    # still establish the parameter used by this position.
+                    if (row + 1:UInt64 >= past) return invalid_operand_tree();
+                    case interfaces[(row + 1:UInt64):InterfaceRow].payload of {
+                        RecipeBuiltin { val kind <-, val access <- mode, } | access == 0:UInt8 &&
+                            builtin_numeric_kind(declared_scalar(kind)) -> {};
+                        RecipeTypeParameter { val access <- mode, } | access == 0:UInt8 -> {
+                            if (pending_row == no_node()) {
+                                pending_row <- row;
+                                (pending_argument <- argument):void
+                            }
+                        };
+                        _ -> { return wrong_operand_type() }
+                    }
                 } else {
-                    if (!read_promise_actual(facts, operand, module, actual)) return wrong_operand_type()
+                    if (operand == exception_site) {
+                        # Only the type participates in inference. The actual
+                        # remains a live borrow of the handler's matched root.
+                        actual.category <- NonBitsNominal;
+                        actual.type_kind <- record_type();
+                        actual.module <- facts[operand].identity_module;
+                        (actual.identity <- facts[operand].identity):void
+                    } else {
+                        if (!read_promise_actual(facts, operand, module, actual)) return wrong_operand_type()
+                    };
+                    matched <- match_promise_term(interfaces, first, past, row + 1:UInt64, members, actual, inferred, true, false, 0:UInt64);
+                    if (matched == no_node() && (widens_text_loan(interfaces, row, past, actual) ||
+                        (actual.type_kind == string_brand_type() &&
+                         derived_string_input(interfaces, row, past, first, links[argument].imported_interface)))) {
+                        (matched <- row + 2:UInt64):void
+                    };
+                    # Only an independent, fixed input can admit a conversion
+                    # here. Never infer a type argument from the destination.
+                    if (matched == no_node() && !(owner_role == no_node() &&
+                        (mode == ValueFormal || mode == ExplicitValueFormal) && (case interfaces[(row + 1:UInt64):InterfaceRow].payload of {
+                        RecipeBuiltin { val kind <-, val access <- mode, } -> access == 0:UInt8 &&
+                            accepts_numeric_widening(facts[operand].kind, declared_scalar(kind));
+                        _ -> false
+                    }))) return wrong_operand_type();
+                    if (matched == unrepresented_promise_term()) return unsupported_generic_type();
                 };
-                matched <- match_promise_term(interfaces, first, past, row + 1:UInt64, members, actual, inferred, true, false, 0:UInt64);
-                if (matched == no_node() && (widens_text_loan(interfaces, row, past, actual) ||
-                    (actual.type_kind == string_brand_type() &&
-                     derived_string_input(interfaces, row, past, first, links[argument].imported_interface)))) {
-                    (matched <- row + 2:UInt64):void
-                };
-                # Only an independent, fixed input can admit a conversion
-                # here. Never infer a type argument from the destination.
-                if (matched == no_node() && !(owner_role == no_node() &&
-                    (mode == ValueFormal || mode == ExplicitValueFormal) && (case interfaces[(row + 1:UInt64):InterfaceRow].payload of {
-                    RecipeBuiltin { val kind <-, val access <- mode, } -> access == 0:UInt8 &&
-                        accepts_numeric_widening(facts[operand].kind, declared_scalar(kind));
-                    _ -> false
-                }))) return wrong_operand_type();
-                if (matched == unrepresented_promise_term()) return unsupported_generic_type();
                 (argument <- links[argument].next):void
             };
             _ -> {}
         }
     };
     if (argument != no_node()) return wrong_argument_count();
+    if (pending_row == no_node()) return 0:UInt8;
+    # Only direct type parameters without other evidence need the written
+    # default. Fixed formals and receiver substitutions never reach this walk.
+    val index <- no_node();
+    val site <- no_node();
+    val kind <- 0:UInt8;
+    argument <- pending_argument;
+    for (row in pending_row .. past) {
+        if (argument == no_node()) return 0:UInt8;
+        if (case interfaces[row:InterfaceRow].payload of { RecipeFormal -> true; _ -> false }) {
+            operand <- ordinary_argument_value(nodes, used, revision, argument);
+            if (facts[operand].kind == unresolved_integer()) {
+                index <- case interfaces[(row + 1:UInt64):InterfaceRow].payload of {
+                    RecipeTypeParameter { val binder <-, } -> type_argument_ordinal(interfaces, first, past, binder);
+                    _ -> no_node()
+                };
+                if (index < inferred.size && inferred[index].category == UnknownType) {
+                    site <- ungrouped(nodes, revision, used, operand);
+                    kind <- default_integer_kind(links, links[site].numeric_defaults,
+                        facts[operand].value_bits, facts[operand].identity != 0:UInt64);
+                    if (kind == 0:UInt8) return no_numeric_default_fits();
+                    inferred[index].category <- ScalarType;
+                    inferred[index].type_kind <- interface_scalar(kind);
+                    (inferred[index].identity <- 0:UInt64):void
+                }
+            };
+            (argument <- links[argument].next):void
+        }
+    };
     return 0:UInt8
 }
 
@@ -29495,7 +29561,7 @@ func try_generic_call(source:const SourceBytes in X, spellings:const SourceBytes
     val has_receiver <- !whole_array && generic_member_actual(facts, first_actual, products, arrays, anchor);
     ref type = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
     val exception <- facts[first_actual].kind == exception_type();
-    if (!exception && !read_promise_actual(facts, first_actual, work.module, type)) return wrong_operand_type();
+    if (has_receiver && !read_promise_actual(facts, first_actual, work.module, type)) return wrong_operand_type();
     ref first_receiver = make UInt64 { no_node() };
     val offer_count <- no_node();
     val here_count <- 0:UInt64;

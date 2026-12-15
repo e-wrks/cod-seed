@@ -35,6 +35,17 @@ sed -e '2,3d;1a using "./Limit.cod" return_limit\nusing "./Advance.cod" advance_
 accept Reversed $'41\n42'
 accept FixedUse 42
 accept Checked 42
+# Fixed is available only for UInt64. Its availability cannot infer T.
+sed 's/it, 2:UInt64/it, 2/' Checked.cod > Bare.cod
+refuse Bare 'no selected knowhow implementation'
+sed '1i default UInt64;' Bare.cod > SelectedDefault.cod
+accept SelectedDefault 42
+# A typed witness in either position supplies T before defaulting.
+sed 's/n:T)/n:T, hint:T)/' Checker.cod > WithHint.cod
+for amounts in '2, 1:UInt64' '2:UInt64, 1'; do
+    sed "s/Checker/WithHint/;s/it, 2:UInt64/it, $amounts/" Checked.cod > Witness.cod
+    accept Witness 42
+done
 sed 's@./Data.cod@./CounterImpl.cod@' Checked.cod > Foreign.cod
 refuse Foreign "7:12:"
 accept Inside 41
