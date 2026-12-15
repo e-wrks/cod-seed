@@ -3622,7 +3622,6 @@ class BodyExtraction {
       if (primitive->second == COD_LANG_BUILDER_APPEND_EXPORT) return BuiltinOperation::builder_append;
       if (primitive->second == COD_LANG_BUILDER_APPEND_UTF8_SPAN_EXPORT)
         return BuiltinOperation::builder_append_utf8_span;
-      if (primitive->second == COD_LANG_RUNE_PRECEDES_EXPORT) return BuiltinOperation::rune_precedes;
       if (primitive->second == COD_LANG_DECODE_UTF8_SPAN_EXPORT) return BuiltinOperation::decode_utf8_span;
       return text_access(primitive->second);
     }
@@ -3637,10 +3636,6 @@ class BodyExtraction {
     static void check_text_operation_input(const CheckedProgram &program, const OwnerFacts &facts,
                                            BuiltinOperation builtin, const Location &at, size_t index,
                                            const CheckedOperation &input) {
-      if (builtin == BuiltinOperation::rune_precedes) {
-        expect(input.type == Type::rune, at, "scalar comparison requires Rune operands");
-        return;
-      }
       const bool decode = builtin == BuiltinOperation::decode_utf8_span;
       if (decode || builtin == BuiltinOperation::builder_append || builtin == BuiltinOperation::builder_append_utf8_span) {
         if (index == 0 && decode) {
@@ -3684,11 +3679,6 @@ class BodyExtraction {
       if (builtin == BuiltinOperation::builder_append)
         expect(expr.children.size() == 2 && !expr.has_here_body(), expr.at,
                "text append requires a builder and one text piece");
-      else if (builtin == BuiltinOperation::rune_precedes) {
-        expect(expr.children.size() == 2 && !expr.has_here_body(), expr.at,
-               "scalar comparison requires two Runes");
-        op.type = Type::boolean;
-      }
       else if (builtin == BuiltinOperation::decode_utf8_span) {
         expect(expr.children.size() == 4 && !expr.has_here_body(), expr.at,
                "UTF-8 decoding requires a Rune destination, two bounds and a byte array");

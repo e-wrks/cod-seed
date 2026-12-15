@@ -506,3 +506,12 @@ Check the following changes independently.
 - Moving `const` after `proc` fails in both readers. The same applies to
   the function in [the stock key](../bin-keys/Bin.cod). An explicit
   receiver carries its access inside the parentheses.
+
+## Rune scalar values
+
+Run `RunePoints/__main__.cod` through the seed translator and the booter.
+The readonly input loans project to `0`, `30028` and `128640` under
+[Rune scalar values](https://github.com/e-wrks/cod-lang/blob/35dc8a1/spec/Storage.md#rune-scalar-values).
+Removing `:UInt32` from the return or attempting to convert the number back
+with `:Rune` must fail. `GenericRunes.cod` exercises the ordering operation
+that compares those projections. Expect 41, 42 and 43.

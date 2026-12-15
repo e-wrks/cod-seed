@@ -338,6 +338,7 @@ inline bool supplies_enum_code(const Type &source, const Type &target) {
       target == Type{source.scalar_backing};
 }
 inline bool explicit_scalar_conversion(const Type &from, const Type &to) {
+  if (from == Type::rune) return to == Type::uint32;
   if (from == to && (branded(from) || from == Type::int32)) return true;
   if (branded(from) && branded(to)) return false;
   if (from.kind == Type::opaque_brand || to.kind == Type::opaque_brand)
