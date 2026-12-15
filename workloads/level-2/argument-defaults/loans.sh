@@ -76,6 +76,14 @@ LINK
 chmod +x link
 export CC=$scratch/link
 check SharedLoan $'result region moved\n3141\nresult region moved\n3141\nresult region moved\n41\nresult region moved\n41'
-check ReturnedLoans $'result region moved\n41\nresult region moved\n41'
+# Move the formal that supplies the return owner behind the other loan.
+# Only the positional call needs to change its argument order.
+sed -e 's/lend(a:const UInt64 in L, b:const UInt64 in R)/lend(b:const UInt64 in R, a:const UInt64 in L)/' \
+    -e 's/borrow(ptr a:const UInt64 in L, b:const UInt64 in R)/borrow(b:const UInt64 in R, ptr a:const UInt64 in L)/' \
+    Loans.cod > Later.cod
+sed 's/Loans.cod/Later.cod/;s/lend(first, last)/lend(last, first)/' ReturnedLoans.cod > LaterOwner.cod
+for client in ReturnedLoans LaterOwner; do
+    check "$client" $'result region moved\n41\nresult region moved\n41'
+done
 check "$here/ScanLoans" $'result region moved\n12\nresult region moved\n12'
 echo 'Stock, local and imported loans, failures and movement matched'

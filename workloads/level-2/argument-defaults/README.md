@@ -67,8 +67,9 @@ calls. The movement observer needs Linux mremap.
 * [ReturnedLoans](ReturnedLoans.cod) borrows the first word directly,
   through reversed labels and through a forwarding function. A second
   function returns nullable loans. After movement each live loan sees
-  41 and the explicitly absent target stays absent. Swapping only the
-  labels in the relay would return the wrong owner and must fail.
+  41 and the explicitly absent target stays absent. Repeat with the
+  formal providing the result owner declared second. Swapping only
+  the labels in the relay would return the wrong owner and must fail.
 * [PrepareLoans](PrepareLoans.cod) logs each written index and a 9 on
   cleanup. Success gives 1929. A bounds failure at index 3 gives 39 or
   1939 depending on which input failed. The result remains 41 on both
