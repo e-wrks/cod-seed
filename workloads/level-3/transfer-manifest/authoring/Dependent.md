@@ -152,11 +152,12 @@ instead avoids the P allocation but drops the named span at the handoff.
 
 In [CheckSpan](trials/CheckSpan.cod) the one-byte input `x` gives 1.
 Removing `in P` from the offer and construction fails at `next(span)`
-on the checked booter. Moving only the P construction out of the nested
-supplier so it captures the reference instead passes declarations and
-crashes during hosting (exit 139). This is a separate compiler finding.
-The public decimal path captures an independent value. The crashing
-variant is excluded from the comparison. To reproduce in a private copy
+on the checked booter. Moving the P construction outside the nested
+supplier passed declarations but crashed during hosting at ccda243.
+The [capture checks](../../fixity-expressions/check-loans.sh) now require
+both placements to give 1, including after a forced move. The historical
+comparison used an independent decimal value. To try the captured span
+in a private copy
 with the built checkout as the working directory, run the following
 commands with core dumps disabled.
 

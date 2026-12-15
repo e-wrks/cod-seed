@@ -253,3 +253,35 @@ The Megaparsec column forces the matched observations on every call using one pa
 Use [the prebuilt cost reader](reader/README.md) to change the named branch, preserve the shared leaf or reject an ill-typed graph after the executable is built. The `reader` mode of `depth.sh` observes both row traversal and a prepared named branch.
 
 See [the comparison and its limits](Evaluation.md) before using these observations to choose a parser.
+
+## Borrowed outputs across synchronous callbacks
+
+[check-loans.sh](check-loans.sh) checks declarations, emits providers and
+runs these clients with a built booter. It uses the [operator fixtures](https://github.com/e-wrks/cod-effects/tree/6719bea3e825dd2bb7a8e1b1a197c7412997f915/papers/examples/grammar-authoring)
+and the output-argument reader from [119ffe1](https://github.com/e-wrks/cod-seed/commit/119ffe142f6c3e6ca23aac79755741aadb05b420).
+Run from the repository root with a sibling cod-effects checkout.
+
+```sh
+fixtures=$(mktemp -d)
+git -C ../cod-effects archive 6719bea3e825dd2bb7a8e1b1a197c7412997f915 papers/examples/grammar-authoring | tar -x -C "$fixtures"
+bash workloads/level-3/fixity-expressions/check-loans.sh build/checked/bin/cod-booter "$fixtures/papers/examples/grammar-authoring"
+rm -r -- "$fixtures"
+```
+
+* CheckSpan reads the single byte and offers the span in P. Moving
+  construction outside the supplier, then forcing backing growth before
+  the offer, must keep the end at 1. A mutable reference initially gives
+  the same result. Rebinding that slot to a second span in the supplier
+  changes the end to 7 for both the next callback and the enclosing rule.
+* The unchanged Depth caller, a local operator token and an inlined loop
+  must each verify mixed precedence and recover into a valid declaration
+  after missing a close at depths 1, 16 and 1,000. Check the whole marker
+  sequence through the result read after parsing. The observer forces
+  relocation on every resize and records it on stderr in this test.
+  Depths 16 and 1,000 must each exercise movement. The counts cover the
+  process and do not identify a particular owner.
+* Compare the original rank output with a field output both inside and
+  outside the continuation. Match the before and after fixtures and
+  inspect the raw traces for a missing opener and overflow. On overflow
+  the projected output stays 73, its preceding field stays 71 and its
+  following field retains the right-associative direction.

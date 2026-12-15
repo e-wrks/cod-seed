@@ -86,13 +86,15 @@ and six edit rows, before and after, for each implementation.
   in the reference reports expected Expr and actual Token at 83:21.
   Both reject the wrong result. Only GHC identifies both types here.
 
-The local rank is also a compiler workaround. In the [baseline][old],
+The local rank was a compiler workaround. In the [baseline][old],
 remove `val rank <- 0:UInt64` and `row.rank <- rank` from `declaration`,
 pass `row.rank` as the decimal output in the continuation and build the
 before reader as in [check.sh](check.sh). On 18d11f6 the resulting
-executable faults on the single line `infixl 6 (<+>)`. The delivered
-readers use a local and copy its value after success. This compiler
-finding remains separate.
+executable faults on the single line `infixl 6 (<+>)`. The [loan regression](../fixity-expressions/check-loans.sh)
+now checks the original reader and both direct field variants, with and
+without the continuation. The edited grammar must still pass all 34
+observations. Overflow must leave the destination and its neighbours
+unchanged.
 
 ## Other edits on the same public library
 
