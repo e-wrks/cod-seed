@@ -179,7 +179,7 @@ For production acceptance, run the two suspended C frames in the table above. Ch
 An ordinary C-linked operation can declare an independent `bool` result. The [path provider](../native/path_provider.c) tests whether the selected owner holds a canonical path. In [`path_key`](../cod/NativeSource.cod), an unprepared owner follows the existing checked failure path.
 
 ```cod
-func "C" path_ready(handle prepared:PathOwner in P) -> bool where {const owner P};
+func "C" path_ready(handle prepared:PathOwner in P) -> bool where [const owner P];
 
 # Inside path_key
 if (!path_ready(prepared)) {
@@ -231,7 +231,7 @@ Use `defer init(res_var)()` for cleanup written in CoD. At registration, `init(r
 handle type LLVMSession;
 handle type ModuleView in LLVMSession;
 func "C" ModuleView(val index:u64);
-func "C" inspect_module(handle view:ModuleView in O) where {const owner O};
+func "C" inspect_module(handle view:ModuleView in O) where [const owner O];
 
 # Inside a caller with a live binding declared as own handle session:LLVMSession:
 inspect_module(make handle ModuleView(0u64) in session);
@@ -304,7 +304,7 @@ The seed and booter migration replaces fieldless `data "C"` declarations in both
 
 ```cod
 proc forward(handle input:ModuleView in O) -> handle ModuleView in O
-    where {const owner O} {
+    where [const owner O] {
     handle view:ModuleView in O = input;
     return view;
 }
@@ -404,15 +404,15 @@ handle type SourceRevision;
 data SourceOpenException <: Exception { os_error:u64 }
 
 func "C" SourceRevision(handle path:Path in A) throws SourceOpenException
-    where {const owner A};
+    where [const owner A];
 
 func "C" source_use(
     here work(ref bytes:const SourceBytes in S, ref lines:const SourceLines in S) -> u8,
     handle revision:SourceRevision in S
-) -> u8 where {const owner S};
+) -> u8 where [const owner S];
 
 proc "C" compile_cli(handle path:Path in A, output:const String in A) -> u8
-    where {const owner A} {
+    where [const owner A] {
     try {
         own handle src:SourceRevision <- make own handle SourceRevision(path);
         return source_use(src) (bytes, lines) => {
@@ -442,11 +442,11 @@ For example, these fragments show the command-array part of the scratch interfac
 
 ```cod
 func "C" scratch_use(here work(ref rows:NativeCommands in W) -> u8,
-                     handle scratch:Scratch in W) -> u8 where {owner W};
+                     handle scratch:Scratch in W) -> u8 where [owner W];
 
 func "C" construct(handle session:LLVMSession in L,
                    ref rows:const NativeCommands in W, used:u64) -> u8
-    where {owner L, const owner W};
+    where [owner L, const owner W];
 ```
 
 **Generated first-host representation.** A separate C struct per borrowed CType contains `uint64_t payload` and `uint64_t owner`; preserve the two opaque words at the C boundary. The current first-host generator uses typed descriptors with a base pointer and an element count for native array loans. For example, a byte view has a `const uint8_t *`, a source-line view a pointer to const layout-checked rows, and a writable scratch view a pointer to writable rows. A generated call context may share the owner witness and active loan. For a CoD-managed location delivered to C, the target interface uses the [owner-base byte offset](#passing-a-location-to-c) even on first entry. It also supports [resolution after reentry](#regional-loans-across-callbacks). These descriptors are boundary machinery, never persisted CoD by-value records. Validate range and initialized length, count conversion and multiplication, layout and alignment, read/write permissions and the actual backing contract before exposing a CoD view. Allow valid empty ranges without dereferencing a base. C must attest to backing and stability where a generated check cannot infer them from an address.
@@ -479,7 +479,7 @@ proc "C" IntrinsicCatalog();
 export proc "C" catalog_use(
     here work(ref spellings:const SourceBytes in B, ref exports:const ModuleExports in B) -> CompilerStatus,
     handle catalog:IntrinsicCatalog in B
-) -> CompilerStatus where {const owner B};
+) -> CompilerStatus where [const owner B];
 ```
 
 The existing launcher supplies one initially empty, fixed-size bits record under its own live owner. It suffices for one rejection. Whole-file recovery requires every recovered diagnostic to reach the normal caller. Keep the primary report available and deliver the ordered sequence using caller-owned storage or synchronous delivery. Repeatedly overwriting the primary record loses earlier diagnostics. Take offsets from scratch-backed nodes while those nodes are live. Resolve the half-open source span and any available related location through the live revision’s line index. Write the existing stage, diagnostic code and available numeric positions into the record. A failure before a revision is available has no source position. In particular, the OS error of a failed open remains available through the ordinary typed acquisition path.

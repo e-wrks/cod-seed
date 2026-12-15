@@ -55,8 +55,8 @@ done
 sed 's/    proc/    func/' Head.cod > FuncHead.cod
 sed 's/Head.cod/FuncHead.cod/' CounterImpl.cod > WrongKind.cod
 sed 's/r:Count/r:const Count/;/r.n <-/d' CounterImpl.cod > WrongAccess.cod
-sed 's/view r:Count/r:const Count in O/;s/limit:UInt64) -> UInt64 {/limit:UInt64) -> UInt64 where {const owner O} {/' CounterImpl.cod > Loan.cod
-sed 's/limit:UInt64) -> UInt64 {/limit:UInt64) -> UInt64 where {owner O} {/' CounterImpl.cod > Authority.cod
+sed 's/view r:Count/r:const Count in O/;s/limit:UInt64) -> UInt64 {/limit:UInt64) -> UInt64 where [const owner O] {/' CounterImpl.cod > Loan.cod
+sed 's/limit:UInt64) -> UInt64 {/limit:UInt64) -> UInt64 where [owner O] {/' CounterImpl.cod > Authority.cod
 refuse WrongKind 'does not satisfy the required knowhow signature'
 refuse WrongAccess 'does not satisfy the required knowhow signature'
 refuse Loan '5:29:'

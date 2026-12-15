@@ -118,11 +118,11 @@ check Choice.cod $'41\n97'
 echo 'func rank(a:UInt64, b:UInt8) -> UInt64 { return 99:UInt64 }' >>Rank.cod
 check Choice.cod 'reject:ambiguous ordinary method selection'
 sed -i '4d;3s/utf8_byte("x", b):UInt64/true/' Rank.cod
-check Choice.cod 'reject:Rank.cod:3:42: error:'
+check Choice.cod 'reject:Rank.cod:3:49: error:'
 
 cat >Deferred.cod <<'COD'
 export func exact(a:UInt8, b:UInt8) -> bool { return a == b }
-export func alternate(value:T) -> bool where {T} { return value.missing() }
+export func alternate(value:T) -> bool where [T] { return value.missing() }
 COD
 cat >Demand.cod <<'COD'
 using "./Deferred.cod" { exact, alternate }

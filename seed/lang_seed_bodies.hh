@@ -13219,10 +13219,12 @@ class BodyExtraction {
         [[fallthrough]];
       case Kind::unary: return eager_operator_site(expr) ? call(expr).value() : eager(expr);
       case Kind::call:
+        if (!expr.explicit_arguments.empty()) implementation_gap(expr.explicit_arguments.front().at, "explicit generic call arguments");
         if (selects_host_operation(expr.text, HostedSelection::exit))
           return host_process_exit(expr);
         return call(expr, discard_iteration_result ? CallSite::exception_source : CallSite::value).value();
       case Kind::value_call: {
+        if (!expr.explicit_arguments.empty()) implementation_gap(expr.explicit_arguments.front().at, "explicit generic call arguments");
         const auto &callee = ungrouped_expression(*expr.children.front());
         if (expr.named_dotted) return call_dotted_member(expr, callee);
         if (callee.kind == Kind::field && callee.text == "spare") return call_shallow_spare(expr, callee);

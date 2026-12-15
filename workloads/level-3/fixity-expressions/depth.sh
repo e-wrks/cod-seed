@@ -44,6 +44,7 @@ else
                 if [[ ${file##*/} != pcl ]]; then ln -s "$file" lib/cod/; fi
             done
             git -C "$repo" archive "$base" booter/library/pcl | tar -x -C lib/cod --strip-components=2
+            python3 "$here/../pinned-clauses.py" "$work" lib/cod/pcl
             booter="$stage/bin/cod-booter" ;;
         *) exit 2 ;;
     esac

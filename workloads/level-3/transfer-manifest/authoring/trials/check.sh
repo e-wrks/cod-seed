@@ -14,6 +14,7 @@ for trial in first exits; do
     src=$stage/$trial
     mkdir "$src"
     git archive 16e6c8e workloads/level-3/transfer-manifest | tar -xC "$src" --strip-components=3
+    python3 "$here/../../../pinned-clauses.py" "$src"
     cp "$here"/{Rules,Exits}.cod "$here/../Observe.cod" "$src/"
     patch -s -p1 -d "$src" --fuzz=0 < "$here/../limits.diff"
     patch -s -p1 -d "$src" --fuzz=0 < "$here/$trial.diff"
@@ -33,6 +34,7 @@ echo 'Guarded and escaping branches gave 1 and 99. The span ended at 1.'
 # Replay the typed span edit through the existing before/after reader test.
 path=workloads/level-3/operator-declarations
 git archive aa19611 "$path" | tar -xC "$stage"
+python3 "$here/../../../pinned-clauses.py" "$stage/$path" "$stage/$path/inherit.diff"
 for item in build booter .deps; do ln -s "$PWD/$item" "$stage/$item"; done
 cp "$here/Spanned.cod" "$stage/$path/"
 patch -s -p1 -d "$stage/$path" --fuzz=0 < "$here/span.diff"

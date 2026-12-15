@@ -58,7 +58,7 @@ accept bin-keys/CountMember '2 2'
 sed 's/Decoy.cod" len/Decoy.cod" len as measure/;s/len(stock)/measure(stock)/;s/(selected).len()/selected.measure()/' \
     bin-keys/CountMember.cod > bin-keys/Measure.cod
 accept bin-keys/Measure '97 97'
-sed '/CountDecoy/d; /region Store/i func measure(table:const dict[K,V] in O) -> UInt64 where {K,V,const owner O} { return 96:UInt64 }
+sed '/CountDecoy/d; /region Store/i func measure(table:const dict[K,V] in O) -> UInt64 where [K,V,const owner O] { return 96:UInt64 }
 s/97:UInt64/96:UInt64/g' bin-keys/Measure.cod > bin-keys/Local.cod
 accept bin-keys/Local '96 96'
 
@@ -83,7 +83,7 @@ sed 's/return 97:UInt64/return node.value.bad/' Alternative.cod > Bad.cod
 sed 's/Alternative.cod/Bad.cod/' UseAlternative.cod > UseBad.cod
 reject UseBad 'UseBad.cod:8:'
 cat >> Node.cod <<'COD'
-export const func Node[T].score(val key:UInt64) -> UInt64 where {T} { return 99:UInt64 }
+export const func Node[T].score(val key:UInt64) -> UInt64 where [T] { return 99:UInt64 }
 COD
 accept Model 93
 accept UseAlternative 97
@@ -99,7 +99,7 @@ accept Once '41 41'
 # The same precedence for a concrete record with a readonly query.
 mkdir plain
 for name in Model Node Alternative Integer UseAlternative UseInteger; do
-    sed -e '/const func Node/d' -e 's/Node\[T\]/Node/g; s/value:T/value:UInt64/; s/{T, const owner O}/{const owner O}/; s/Ticket\[UInt64\]/Ticket/' \
+    sed -e '/const func Node/d' -e 's/Node\[T\]/Node/g; s/value:T/value:UInt64/; s/\[T, const owner O\]/[const owner O]/; s/Ticket\[UInt64\]/Ticket/' \
         -e 's/return 93:UInt64/return node.value + 56:UInt64/; s/return 97:UInt64/return node.value + 60:UInt64/' \
         "$name.cod" > "plain/$name.cod"
 done
@@ -133,7 +133,7 @@ reject Clash 'ambiguous ordinary method selection'
 accept Readings '41 41'
 sed '/^const func Dense/p' Readings.cod > Ambiguous.cod
 reject Ambiguous 'ambiguous ordinary method selection'
-sed '/^const func Dense/a func ([])(table:const Dense in O, index:UInt64) -> UInt64 where {const owner O} { return 97:UInt64 }' \
+sed '/^const func Dense/a func ([])(table:const Dense in O, index:UInt64) -> UInt64 where [const owner O] { return 97:UInt64 }' \
     Readings.cod > Fixed.cod
 accept Fixed '41 41'
 sed 's/in O, index:UInt64)/in O, index:UInt64...)/' Fixed.cod > FreePack.cod

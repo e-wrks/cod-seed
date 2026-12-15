@@ -47,7 +47,7 @@ for role in owner 'const owner'; do
     for body in relay direct; do
         for extra in '' 'region Spare {}' 'data Point { n:UInt64 }'; do
             echo "$role $body $extra"
-            sed "s/where {owner /where {$role /" "$here/Write.cod" > Write.cod
+            sed "s/where \[owner /where [$role /" "$here/Write.cod" > Write.cod
             if [[ $body == direct ]]; then
                 sed -i '1d;s/put(value)/(value <- 41:UInt64):void/' Write.cod
             fi
@@ -71,11 +71,11 @@ for entry in "$visits/ExitVisit.cod" BorrowedTrace.cod Direct.cod LocalTrace.cod
     check "$entry" $'12\n41\n12\n41'
 done
 check CatchTotal.cod $'5\n5'
-sed -e 's/first(width:UInt64) -> UInt64 {/first(width:UInt64, ref fallback:UInt64 in T) -> ref UInt64 in T where {const owner T} {/' \
+sed -e 's/first(width:UInt64) -> UInt64 {/first(width:UInt64, ref fallback:UInt64 in T) -> ref UInt64 in T where [const owner T] {/' \
     -e 's/return 9:UInt64/return fallback/' -e '/^behave/d' CatchTotal.cod > Escape.cod
 sed 's/return total/return fallback/' Escape.cod > Safe.cod
 check Safe.cod ''
-reject Escape.cod 'Escape.cod:15:9:'
+reject Escape.cod 'Escape.cod:15:16:'
 
 # Shared spelling in either formal order, both local and imported.
 ones="$moved"$'\n1\n'"$moved"$'\n1'
@@ -101,9 +101,9 @@ sed 's/install(key, replacement);/install(key, make String("b") in O);/' Small.c
 sed 's/install(key, replacement);/const ref fresh = make String("b") in O; install(key, fresh);/' Small.cod > Named.cod
 check Fresh.cod $'1\n1\n2\n2'
 check Named.cod $'1\n1\n2\n2'
-sed 's/{owner O}/{const owner O}/' Small.cod > Existing.cod
+sed 's/\[owner O\]/[const owner O]/' Small.cod > Existing.cod
 check Existing.cod $'1\n1\n1\n1'
-sed 's/{owner O}/{const owner O}/' Fresh.cod > Denied.cod
+sed 's/\[owner O\]/[const owner O]/' Fresh.cod > Denied.cod
 reject Denied.cod 'const owner cannot'
 sed -e '/const ref letter/i\    own region other:Input <- make region(width -> ptr_bits) {};' \
     -e 's/"b") in input/"b") in other/' Shared.cod > Other.cod

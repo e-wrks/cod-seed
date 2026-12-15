@@ -8,6 +8,8 @@
 
 An observer or helper stays with the source it serves. A hosted command starts at its entry module. Some component workloads expose functions or C providers and are exercised by their associated caller.
 
+The [call-clause checks](level-2/call-clauses/README.md) cover type literals, competing candidates, the 230-cent price card and lexical placement through cleanup.
+
 The [dotted selection checks](level-2/dotted-selection/README.md) distinguish a member, a free function selected by the caller and a public function in the type's defining module. They also cover grouped path receivers, field accessors and indexed reads.
 
 The [diagnostic checks](level-2/diagnostics/README.md) compare rejected arguments, returns, selected procedures, checked departures and custody across commands. They also check recovery in both readers under a two-error limit.

@@ -82,7 +82,7 @@ view Reader[owner S, owner P] {
     const ref session:ParseSession in P,
     const ref issue:Diagnostic in P,
 }
-view symbol @reader:Reader[S,P] where {const owner S, owner P}
+view symbol @reader:Reader[S,P] where [const owner S, owner P]
 
 # Runner with explicit source, index, run, issue and permission in P
 view input := reader(source, lines, run, issue)
@@ -112,7 +112,7 @@ remain explicit. All names for the context-reading adapters below are
 illustrative.
 
 ```text
-proc note(maximum:UInt64, result:InlineFrame in N) -> void where {const owner N} {
+proc note(maximum:UInt64, result:InlineFrame in N) -> void where [const owner N] {
     head(result.name, "note", "note name")
     val size <- number(maximum, "note length", "note exceeds 3 bytes")
     space()
@@ -120,7 +120,7 @@ proc note(maximum:UInt64, result:InlineFrame in N) -> void where {const owner N}
     bytes(result.payload, size, "note byte")
 }
 
-proc frame(maximum:UInt64, result:InlineFrame in N) -> void where {const owner N} {
+proc frame(maximum:UInt64, result:InlineFrame in N) -> void where [const owner N] {
     attempt_head(() => {{
         head(result.name, "frame", "frame name")
         token("[")

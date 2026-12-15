@@ -44,7 +44,7 @@ for path in original capture move mutable rebind; do
         printf 'behave @print(check(32:UInt64));\nbehave @print(check(64:UInt64));\n' >> "$src/CheckSpan.cod"
         cat > "$stage/growth" <<'COD'
 array Growth[UInt64]:UInt8
-proc expand(ref run:ParseSession in P) -> void where {owner P} {
+proc expand(ref run:ParseSession in P) -> void where [owner P] {
     const ref growth = make Growth(1048576:UInt64, 7:UInt8) in P;
     assert growth[1048575:UInt64] == 7:UInt8
 }
@@ -115,9 +115,11 @@ done
 # result instead. Exercise the full table and both inheritance grammars.
 reader=workloads/level-3/operator-declarations
 git show 119ffe142f6c3e6ca23aac79755741aadb05b420:"$reader/Reader.cod" > "$src/Reader.cod"
+python3 "$here/../pinned-clauses.py" "$src/Reader.cod"
 for version in before after; do
     if [[ $version == after ]]; then
         git show 119ffe142f6c3e6ca23aac79755741aadb05b420:"$reader/inherit.diff" |
+            python3 "$here/../pinned-clauses.py" |
             patch -s -d "$src" -p1 --fuzz=0
     fi
     sed '/val rank <- 0:UInt64;/d; /row.rank <- rank;/d; s/issue, rank, 1844/issue, row.rank, 1844/' \

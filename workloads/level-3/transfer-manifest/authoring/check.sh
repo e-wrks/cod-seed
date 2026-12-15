@@ -18,6 +18,7 @@ ln -s "$repo/build/lib/libcod-runtime.a" "$stage/lib/libcod-runtime.a"
 ln -s "$repo/.deps/llvm/bin/clang" "$stage/bin/clang"
 cp "${3:-build/checked/bin/cod-booter}" "$stage/bin/cod-booter"
 git archive 119ffe1 booter/library | tar -xC "$stage/lib" --strip-components=1
+python3 "$here/../../pinned-clauses.py" "$stage/lib/library"
 if [[ -n $controls ]]; then bash "$controls/check.sh" "$repo"; fi
 link_driver() {
     "$stage/bin/cod-booter" --check-declarations "$src/$1.cod"
@@ -39,6 +40,7 @@ for mode in "${modes[@]}"; do
     src=$stage/workloads/level-3/$mode
     mkdir "$src"
     git archive 16e6c8e workloads/level-3/transfer-manifest | tar -xC "$src" --strip-components=3
+    python3 "$here/../../pinned-clauses.py" "$src"
     cp "$here"/{Edits.cod,changes.manifest} "$src/"
     patch -s -d "$src" -p1 --fuzz=0 < "$here/limits.diff"
     prefix=
@@ -67,7 +69,7 @@ for mode in "${modes[@]}"; do
     fi
     if [[ $mode == factored ]]; then
         cp "$here/../ManifestTokens.cod" "$here/entry/InlineFrame.cod" "$src/"
-        patch -s --fuzz=0 -d "$src" -p1 < "$controls/factored.diff"
+        python3 "$here/../../pinned-clauses.py" < "$controls/factored.diff" | patch -s --fuzz=0 -d "$src" -p1
     fi
     if [[ $mode == explicit || $mode == dynamic ]]; then
         cp "$here/../ManifestTokens.cod" "$here/reject/Reject.cod" "$here/views/$mode/InlineFrame.cod" "$src/"

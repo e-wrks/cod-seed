@@ -497,7 +497,7 @@ Check the following changes independently.
 - Remove just the diagnostic conformance. Keeping the method alone must
   leave `repr` without its required nominal bound.
 - Replace the display head with
-  `export proc (const Price in P).emitStr() -> void where {const owner P}`.
+  `export proc (const Price in P).emitStr() -> void where [const owner P]`.
   Both receipts stay the same.
 - Removing the caller's installation leaves the direct call without a
   writer. The collector only supplies its own call.

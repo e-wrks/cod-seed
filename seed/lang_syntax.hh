@@ -487,6 +487,9 @@ struct Expression {
   bool indexed_write_syntax = false;
   bool collection_membership_syntax = false;
   bool named_dotted = false;
+  // Kept outside children so labels and types never become runtime operands.
+  struct ExplicitArgument { Type actual; std::string label; Location at; };
+  std::vector<ExplicitArgument> explicit_arguments;
   enum SelectorField : unsigned { selector_start = 1, selector_stop = 2, selector_step = 4 };
   unsigned selector_fields = 0;
   std::array<const Expression *, 3> selector_operands() const {
@@ -1664,6 +1667,17 @@ class Parser {
       } while (take(","));
       expect(")");
     }
+    if (inline_here && take("where")) {
+      expect("[");
+      do {
+        const auto at = peek().at;
+        auto actual = parse_nominal_argument();
+        auto label = take("->") ? ordinary_name().text : std::string{};
+        expr.explicit_arguments.push_back({std::move(actual), std::move(label), at});
+      } while (take(","));
+      expect("]");
+      if (is("where")) fail(peek().at, "a call has only one where clause");
+    }
   }
   Type region_annotation(bool owned, bool *read_only = nullptr) {
     Type type{Type::region};
@@ -1868,7 +1882,7 @@ class Parser {
     form.result_type = Type::void_type;
   }
   void generic_clause(Form &form) {
-    const bool grouped = take("{");
+    expect("[");
     do {
       if (is("region") || is("owner") || (is("const") && is("owner", 1))) {
         const bool read_only = take("const");
@@ -1892,8 +1906,8 @@ class Parser {
         if (take("<:")) type_parameter.bound = parse_type();
         form.type_parameters.push_back(std::move(type_parameter));
       }
-    } while (grouped && take(","));
-    if (grouped) expect("}");
+    } while (take(","));
+    expect("]");
   }
   std::shared_ptr<const Expression> read_mirrored_slice() {
     auto pattern = make(Expression::Kind::case_arm, expect("("));
@@ -4164,12 +4178,12 @@ public:
           return;
         }
         const auto selected = ordinary_name();
-        expect("where"); expect("{");
+        expect("where"); expect("[");
         const bool const_owner = take("const");
         expect("owner");
         const auto owner = ordinary_name();
         if (owner.text != selected.text) fail(selected.at, "reference symbol must name its declared owner parameter");
-        expect("}"); expect(";");
+        expect("]"); expect(";");
         form->symbol_reference = SymbolReference{nullable, read_only, const_owner};
         append(std::move(form));
         return;
@@ -4272,11 +4286,11 @@ public:
             if (form->exporting && is(",")) fail(peek().at, "export requires a single named symbol declaration");
           } while (take(","));
           if (take("where")) {
-            expect("{"); expect("region");
+            expect("["); expect("region");
             auto owner = ordinary_name();
             type_separator();
             auto constraint = std::make_shared<SymbolOwner>(SymbolOwner{owner.text, parse_type(), owner.at});
-            expect("}");
+            expect("]");
             for (auto &[declaration, name] : declarations) {
               if (region_symbol || name != owner.text)
                 fail(declaration->at, "each object symbol must name the declared region owner");
@@ -4284,7 +4298,7 @@ public:
             }
           } else {
             for (const auto &[declaration, owner] : declarations)
-              if (!owner.empty()) fail(declaration->at, "symbol owner requires a where {region ...} declaration");
+              if (!owner.empty()) fail(declaration->at, "symbol owner requires a where [region ...] declaration");
           }
           expect(";");
           for (const auto &[declaration, name] : declarations)
