@@ -47,11 +47,10 @@ parser keeps its failure details in the session and diagnostic.
   would need separate evidence for an arbitrary cursor edit or a parser
   committing without movement. It does not replace pcl sequencing.
 
-[Caller.cod](trials/Caller.cod) records the checked booter's conservative
-incoming requirement. Even a local installation beside the supplied
-parser leaves an unsatisfied requirement on `test()`.
-[Outer.cod](trials/Outer.cod) installs in its ordinary caller instead.
-It returns 41 from the inner guard path. The outer exit would yield 99.
+[Caller.cod](trials/Caller.cod) installs the rejection handler beside the
+synchronous call. [Outer.cod](trials/Outer.cod) supplies it from the
+enclosing procedure. Both return 41 through the inner guard. Invoking
+`fail()` again after the guard reaches the restored handler (98 in Caller).
 The manifest's one runner installation covers the incoming requirement.
 The two stand-alone tests each include their own outer installation.
 

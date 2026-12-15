@@ -85,6 +85,10 @@ chmod +x link
 export CC=$stage/link
 moves=$'result region moved\n41\nresult region moved\n41'
 accept Reentry "$moves"
+sed 's/{ complete,/{ run_rule, complete,/;s/complete(parsing.session, 0:UInt64, read_end(false))/run_rule(() => {{ colon() }}, parsing.session)/' Reentry.cod > Guarded.cod
+accept Guarded "$moves"
+sed '/effect @parser = original/d' Guarded.cod > Unbound.cod
+refuse Unbound 'supply is unproved'
 sed 's/@parser:Input\[S,P\] where {const owner S, owner P}/@parser:Input[P,P] where {owner P}/' Reentry.cod > Same.cod
 accept Same "$moves"
 sed 's/proc grow(view p:Input\[S,P\])/func Input[S,P].grow()/;s/grow(@parser)/@parser.grow()/' Reentry.cod > Member.cod

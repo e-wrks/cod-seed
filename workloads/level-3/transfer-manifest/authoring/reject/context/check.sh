@@ -3,7 +3,7 @@
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 cd "$here/../../../../../.."
-booter=$PWD/build/checked/bin/cod-booter
+booter=$(realpath "${1:-build/checked/bin/cod-booter}")
 stage=$(mktemp -d "${TMPDIR:-/tmp}/manifest-context.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 export TMPDIR=$stage
@@ -38,7 +38,18 @@ stops() {
 passes "$here/../Scoped.cod"
 passes "$here/../trials/Outer.cod"
 stops "$stage/WrongAccess.cod" 'WrongAccess.cod:33:5:'
-stops "$here/../trials/Caller.cod" 'no installed here symbol'
+passes "$here/../trials/Caller.cod"
+cp "$here/../trials/Guard.cod" "$stage/"
+cp "$stage/Guard.cod" "$stage/Other.cod"
+caller="$here/../trials/Caller.cod"
+sed '1s/@reject/@reject as @quit/;s/effect @reject/effect @quit/' "$caller" > "$stage/Alias.cod"
+sed 's/    return 41/    fail(); return 41/' "$caller" > "$stage/Resume.cod"
+sed '/effect @reject/d' "$caller" > "$stage/Missing.cod"
+sed '1s/Guard/Other/' "$caller" > "$stage/Foreign.cod"
+passes "$stage/Alias.cod"
+passes "$stage/Resume.cod" 98
+stops "$stage/Missing.cod" 'Guard.cod::@reject'
+stops "$stage/Foreign.cod" 'Guard.cod::@reject'
 stops "$stage/Scoped.cod" 'this scalar symbol supply is unproved'
 stops "$here/Grouped.cod" 'Grouped.cod:4:30:'
 passes "$here/Indexed.cod" 1
@@ -50,3 +61,12 @@ if "$booter" --run "$here/../Lexical.cod" > "$stage/seen" 2>&1; then
 fi
 grep -Fq 'Lexical.cod:13:8: error: lexical record is outside' "$stage/seen"
 echo "Scoped loans, guard placement, access and current profile limits agree"
+
+# A forwarded first descriptor can still return to its original supplier.
+# Entering the inline second operand would print an extra 99.
+passes "$here/forward/Exit.cod"
+cp "$here/forward/Pair.cod" "$stage/"
+for edit in 's/f() -> void/f() -> UInt64/' 's/f()/f(n:UInt64)/'; do
+    sed "$edit" "$here/forward/Relay.cod" > "$stage/Wrong.cod"
+    stops "$stage/Wrong.cod" 'forwarded here argument does not match'
+done

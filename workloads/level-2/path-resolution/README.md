@@ -35,3 +35,8 @@ the input after resolution leaves the returned bytes intact.
 changes the input to `/proc/0`. The lookup raises `IOException`. The catch
 reads the previous result and verifies that the failed assignment left
 79 in the caller's pending destination.
+
+[check-scopes.sh](check-scopes.sh) installs the path policy in a full
+scope. Writing an outer local and returning on both paths each preserve
+the caller's policy. A return of 12 on just the mismatch path leaves
+the successful path missing the inner scope's result.

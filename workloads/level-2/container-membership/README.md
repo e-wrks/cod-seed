@@ -91,3 +91,8 @@ and run at both pointer widths.
   the function walk_prices in place of the procedure report_prices must
   fail even with a supply. A further call outside the supplying scope
   needs its own supply.
+
+[check-supply.sh](check-supply.sh) repeats CheckVisible with single braces
+and with an empty visit. The caller still has its installation after
+either supplier. A skipped callback cannot install a value for a later
+call after the outer scope ends.

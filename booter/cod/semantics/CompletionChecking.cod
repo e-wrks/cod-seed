@@ -3274,8 +3274,8 @@ func join_scope_paths(left:ScopePath, right:ScopePath) -> ScopePath {
 
 # A nested callback in operand preparation can return from the receiver
 # before it reaches the handoff under examination.
-func scope_scalar_preparation(nodes:const ExprNodes in N, at:UInt64, used:UInt64, revision:UInt64)
-    -> bool where {const owner N} {
+func scope_scalar_preparation(nodes:const ExprNodes in N, facts:const OperandFacts in F, condition:bool, at:UInt64, used:UInt64, revision:UInt64)
+    -> bool where {const owner N, const owner F} {
     if (at == no_node()) return true;
     if (case nodes[at:AstRow] of {
         Occupied { val syntax <- node, } -> case syntax.payload of {
@@ -3289,19 +3289,27 @@ func scope_scalar_preparation(nodes:const ExprNodes in N, at:UInt64, used:UInt64
     }) return true;
     ref child = make UInt64 { no_node() };
     if (direct_operand(nodes, revision, used, at, true, child))
-        return scope_scalar_preparation(nodes, child, used, revision);
+        return scope_scalar_preparation(nodes, facts, condition, child, used, revision);
+    # A checked local call in a condition can depart. On normal
+    # completion its scalar arguments introduce no supplier exit.
+    if (condition && facts[at].call_definition < used) {
+        ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+        if (inspect_invocation(nodes, revision, used, at, call) == OrdinaryInvocation &&
+            name_syntax(nodes, used, call.callee) == OrdinaryName)
+            return scope_call_preparation(nodes, facts, at, used, revision)
+    };
     ref binary = make BinarySites {
         left_operand <- no_node(); right_operand <- no_node(); operator_at <- 0:UInt64;
         arithmetic <- Addition; relation <- Equal
     };
     val shape <- inspect_binary(nodes, revision, used, at, binary);
     return (shape == ArithmeticBinary || shape == ComparisonBinary) &&
-        scope_scalar_preparation(nodes, binary.left_operand, used, revision) &&
-        scope_scalar_preparation(nodes, binary.right_operand, used, revision)
+        scope_scalar_preparation(nodes, facts, condition, binary.left_operand, used, revision) &&
+        scope_scalar_preparation(nodes, facts, condition, binary.right_operand, used, revision)
 }
 
-func scope_call_preparation(nodes:const ExprNodes in N, at:UInt64, used:UInt64, revision:UInt64)
-    -> bool where {const owner N} {
+func scope_call_preparation(nodes:const ExprNodes in N, facts:const OperandFacts in F, at:UInt64, used:UInt64, revision:UInt64)
+    -> bool where {const owner N, const owner F} {
     ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
     if (inspect_invocation(nodes, revision, used, at, call) != OrdinaryInvocation) return false;
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
@@ -3309,7 +3317,7 @@ func scope_call_preparation(nodes:const ExprNodes in N, at:UInt64, used:UInt64, 
     for (unused in 0:UInt64 .. used) {
         if (next == no_node()) return true;
         if (inspect_sequence_entry(nodes, revision, used, next, entry) != ArgumentSequence ||
-            !scope_scalar_preparation(nodes, entry.item, used, revision)) return false;
+            !scope_scalar_preparation(nodes, facts, false, entry.item, used, revision)) return false;
         (next <- entry.previous):void
     };
     return false
@@ -3330,12 +3338,12 @@ func scope_item_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
         if (sites[at].event != callable_return()) return NoScopePath:ScopePath;
         if (sites[at].destination != route.scope) return OpenScopePath:ScopePath;
         if (completion_operand(nodes, revision, used, at, value) &&
-            !scope_scalar_preparation(nodes, value, used, revision)) return OpenScopePath:ScopePath;
+            !scope_scalar_preparation(nodes, facts, false, value, used, revision)) return OpenScopePath:ScopePath;
         return if (route.formal == no_node()) { NoScopePath:ScopePath } else { NormalScopePath:ScopePath }
     };
     if (transfer == ContinueCompletion || transfer == BreakCompletion) {
         if (completion_operand(nodes, revision, used, at, value) && !can_continue(sites, value)) return NoScopePath:ScopePath;
-        if (!scope_scalar_preparation(nodes, value, used, revision)) return OpenScopePath:ScopePath;
+        if (!scope_scalar_preparation(nodes, facts, false, value, used, revision)) return OpenScopePath:ScopePath;
         if (route.group && transfer == ContinueCompletion) return NormalScopePath:ScopePath;
         # A break belongs to the launch, rather than to the next receiver operation.
         return OpenScopePath:ScopePath
@@ -3343,7 +3351,7 @@ func scope_item_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
     ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() };
     if (inspect_conditional(nodes, revision, used, at, branch)) {
         if (!can_continue(sites, branch.test)) return NoScopePath:ScopePath;
-        if (!scope_scalar_preparation(nodes, branch.test, used, revision)) return OpenScopePath:ScopePath;
+        if (!scope_scalar_preparation(nodes, facts, route.formal == no_node(), branch.test, used, revision)) return OpenScopePath:ScopePath;
         val truth <- boolean_literal(nodes, used, ungrouped(nodes, revision, used, branch.test));
         val yes <- if (truth == LiteralFalse) { NoScopePath:ScopePath } else {
             scope_item_path(nodes, names, facts, sites, views, route, branch.consequent, after, used, revision)
@@ -3371,7 +3379,7 @@ func scope_item_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
         case views[at] of {
             OrdinaryHereInvocation { val formal <-, } -> {
                 if (formal != route.formal || sites[at].registration != no_node() ||
-                    !scope_call_preparation(nodes, at, used, revision)) return OpenScopePath:ScopePath;
+                    !scope_call_preparation(nodes, facts, at, used, revision)) return OpenScopePath:ScopePath;
                 if (!invocation_reached(nodes, sites, at, used, revision) || route.feedback == NoScopePath:ScopePath)
                     return NoScopePath:ScopePath;
                 return if (route.feedback == NormalScopePath:ScopePath) { after } else { OpenScopePath:ScopePath }
@@ -3393,18 +3401,18 @@ func scope_item_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
     ref action = make DeferSites { operand <- no_node(); invocation <- no_node(); clauses <- no_node() };
     val deferred <- inspect_defer(nodes, revision, used, at, action);
     if (deferred == NotADefer) {
-        if (scope_scalar_preparation(nodes, at, used, revision)) return after;
+        if (scope_scalar_preparation(nodes, facts, false, at, used, revision)) return after;
         ref binding = make LocalBindingSites {
             binding <- no_node(); initializer <- no_node(); mode <- ValueLocal; declaration_const <- false
         };
         if (inspect_local_binding(nodes, revision, used, at, binding) &&
-            scope_scalar_preparation(nodes, binding.initializer, used, revision)) return after;
-        if (!scope_call_preparation(nodes, at, used, revision) ||
+            scope_scalar_preparation(nodes, facts, false, binding.initializer, used, revision)) return after;
+        if (!scope_call_preparation(nodes, facts, at, used, revision) ||
             (facts[at].call_definition >= used && after != NoScopePath:ScopePath)) return OpenScopePath:ScopePath;
         return after
     };
     if (deferred != DeferCall) return OpenScopePath:ScopePath;
-    if (!scope_call_preparation(nodes, action.invocation, used, revision)) return OpenScopePath:ScopePath;
+    if (!scope_call_preparation(nodes, facts, action.invocation, used, revision)) return OpenScopePath:ScopePath;
     if (route.group) return after;
     if (after == NoScopePath:ScopePath) return after;
     # The fixed call cannot create a successful result or overwrite a

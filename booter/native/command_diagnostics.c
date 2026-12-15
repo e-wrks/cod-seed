@@ -206,6 +206,10 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: the storage parent cannot be initialized twice\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 26)
         fputs(": error: the constructor cannot access this field before initialization\n", stderr);
+    else if (diagnostic->stage == 5 && diagnostic->code == 23)
+        fputs(": error: this scope can finish without returning a required value\n", stderr);
+    else if (diagnostic->stage == 5 && diagnostic->code == 24)
+        fputs(": error: the booter cannot establish whether this scope returns a value on all normal paths\n", stderr);
     else if (diagnostic->stage == 5 && diagnostic->code == 25)
         fputs(": error: the constructor can finish without initializing every field\n", stderr);
     else if (diagnostic->stage == 5 && diagnostic->code == 22)
