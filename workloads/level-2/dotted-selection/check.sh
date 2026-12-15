@@ -137,3 +137,8 @@ COD
 accept FixedFirst 97
 sed '1iusing "containers/vector" ([])' Readings.cod > Selected.cod
 accept Selected '41 41'
+
+# The compiler passes its graph visits beside rebindable scratch arrays.
+accept ReadVisit '41 41'
+sed 's/ref scratch = table/const ref scratch = table/' ReadVisit.cod > FixedSlot.cod
+reject FixedSlot 'FixedSlot.cod:17:'

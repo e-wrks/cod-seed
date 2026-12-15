@@ -36,3 +36,11 @@ function gives 97. Repeating a fixed member is ambiguous. A field read also
 rejects a stored field and accessor of the same spelling. These cases
 exercise local readonly reads with one UInt64 selector. They do not
 exercise a variadic winner or any indexed write method.
+
+[ReadVisit](ReadVisit.cod) reduces the compiler's own call to its operand
+checker. Looking up a function in the receiver's defining module needs
+the graph's visit vector. The same call passes scratch arrays by slot.
+The imported [procedure](Visits.cod) reads 17 through the vector, replaces
+the scratch binding, and still sees 17 through the original array. The
+caller sees 41 through the new binding. Fixing the binding rejects the
+call even when its target is writable.
