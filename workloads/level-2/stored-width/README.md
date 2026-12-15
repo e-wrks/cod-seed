@@ -35,3 +35,18 @@ scope, forced growth and a failed rebind. A second key to the left of F
 retains its maximum UInt32 price after removing F. The script checks both
 regional widths, a readonly write and incompatible values, including a
 UInt64 amount small enough to fit in UInt32.
+
+## Packing slip
+
+Run `bash workloads/level-2/stored-width/iterators.sh` with the booter path.
+The first edit changes quantities to UInt32 and keeps the independent
+totals at 74, 34 and 17. The next edit starts again from the original
+UInt64 caller. A procedural cursor reports each advance. A function
+cannot drive it. A procedure prints the indices 0 through 3 twice,
+0 and 1 for the short prefix and nothing for the empty input. Returning
+the first 11 skips advance.
+
+The separate synchronous Line visitor lends a readonly count of 17.
+The callback can return the outer 73 loan. Replacing that return with
+the shorter lived count, or writing through the offer, must fail.
+The zip driver itself uses independent items.
