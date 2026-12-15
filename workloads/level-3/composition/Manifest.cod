@@ -1,0 +1,189 @@
+using "./Reject.cod" run_rule
+using symbol "./Reject.cod" @reject
+using "monad" (<|>);
+using "./Alternatives.cod" { Alternatives, alternatives, alternative };
+using "pcl" {
+    ByteSpan, Diagnostic, ParseOutcome, ParseSession, SourceBytes, SourceLines,
+    Expectation, reject_token, continue_with, end_of_input, expect_chunk, label, ordered_choice,
+};
+using "./ManifestTokens.cod" { read_keyword_name, read_identifier, skip_manifest_space, take_manifest_space };
+using "./InlineFrame.cod" { InlineFrame, InlineFrameRule, parse_inline_frame, parse_note };
+using "./FrameReference.cod" { FrameReference, ReferenceRule };
+using "./Route.cod" { Route, RouteRule };
+
+enum DeclarationKind:UInt8 { NoDeclaration, InlineDeclaration, AliasDeclaration, RouteDeclaration }
+
+proc line_end(source:const SourceBytes in S, ref run:ParseSession in P, issue:Diagnostic in P) -> void
+    where [const owner S, owner P] {
+    label(() => {{
+        ordered_choice(
+            () => {{ expect_chunk(run, source, issue, "\n"):void }},
+            () => {{ end_of_input(run, issue, source) }},
+            run, issue
+        )
+    }}, run, issue, "end of declaration")
+}
+
+view Reader[owner S, owner P] {
+    const ref source:const SourceBytes in S,
+    const ref lines:const SourceLines in S,
+    const ref run:ParseSession in P,
+    const ref issue:Diagnostic in P,
+    const ref start:Alternatives in P,
+    const ref frame:InlineFrame in P,
+    const ref reference:FrameReference in P,
+    const ref route:Route in P,
+    val selected:DeclarationKind,
+}
+func context(source:const SourceBytes in S, lines:const SourceLines in S,
+    ref run:ParseSession in P, issue:Diagnostic in P, start:Alternatives in P,
+    frame:InlineFrame in P, reference:FrameReference in P, route:Route in P)
+    -> Reader[S,P] where [const owner S, const owner P] {
+    return { source -> source, lines -> lines, run -> run, issue -> issue, start -> start,
+        frame -> frame, reference -> reference, route -> route, NoDeclaration:DeclarationKind -> selected }
+}
+view symbol @reader:Reader[S,P] where [const owner S, owner P];
+
+proc branch(here parser() -> void, kind:DeclarationKind) -> bool {
+    val stop <- alternative(parser, @reader.start, @reader.run, @reader.issue);
+    if (@reader.run.outcome == (ConsumedSuccess:ParseOutcome)) { (@reader.selected <- kind):void };
+    return stop
+}
+
+proc read_frame(x:UInt64) -> void {
+    const ref policy = make InlineFrameRule { maximum <- x };
+    parse_inline_frame(policy, @reader.source, @reader.lines, @reader.run, @reader.issue, @reader.frame):void
+}
+# Terminal adapters for references and route.
+proc named(name:ByteSpan in N, keyword:const String in K, label:const String in L)
+    -> void where [const owner N, const owner K, const owner L] {
+    if (!read_keyword_name(@reader.source, @reader.run, @reader.issue, name, keyword, label)) { behave @reject() }
+}
+proc target(name:ByteSpan in N, label:const String in L) -> void where [const owner N, const owner L] {
+    if (!read_identifier(@reader.source, @reader.run, @reader.issue, name, label)) { behave @reject() }
+}
+proc separator(first:UInt8, token:const String in T, span:UInt64) -> void where [const owner T] {
+    val at <- @reader.run.state.offset;
+    if (at >= @reader.source.size || @reader.source[at] != first) {
+        reject_token(@reader.run, @reader.source, @reader.issue, span, Token:Expectation, token);
+        behave @reject()
+    };
+    if (span == 1:UInt64) { @reader.run.move_cursor(at + 1:UInt64) }
+    else if (!expect_chunk(@reader.run, @reader.source, @reader.issue, token)) { behave @reject() };
+    skip_manifest_space(@reader.source, @reader.run)
+}
+proc read_alias(byte:UInt8, draft:FrameReference in N) -> void where [const owner N] {
+    draft.declaration.first <- @reader.run.state.offset;
+    named(draft.name, "frame", "frame name");
+    separator(byte, "=", 1:UInt64);
+    target(draft.target, "source frame");
+    draft.declaration.past <- draft.target.past
+}
+proc read_route(byte:UInt8, draft:Route in N) -> void where [const owner N] {
+    draft.declaration.first <- @reader.run.state.offset;
+    named(draft.name, "route", "route name");
+    separator(byte, "->", 2:UInt64);
+    target(draft.target, "destination frame");
+    draft.declaration.past <- draft.target.past
+}
+proc syntax(here body() -> void, kind:DeclarationKind) -> bool {
+    return branch(() => {{ run_rule(body, @reader.run):void }}, kind)
+}
+proc read_note() -> void { parse_note(@reader.source, @reader.lines, @reader.run, @reader.issue, @reader.frame):void }
+
+data Note {}
+const proc Note.(())() -> bool from (@reader, @reject) {
+    return branch(() => {{ read_note() }}, InlineDeclaration:DeclarationKind)
+}
+data ReadFrame { maximum:UInt64 }
+const proc ReadFrame.(())() -> bool from (@reader, @reject) {
+    val limit <- self.maximum;
+    return branch(() => {{ read_frame(limit) }}, InlineDeclaration:DeclarationKind)
+}
+data ReadReference { separator:UInt8 }
+const proc ReadReference.(())() -> bool from (@reader, @reject) {
+    val byte <- self.separator;
+    return syntax(() => {{ read_alias(byte, @reader.reference) }}, AliasDeclaration:DeclarationKind)
+}
+data ReadRoute { arrow:UInt8 }
+const proc ReadRoute.(())() -> bool from (@reader, @reject) {
+    val byte <- self.arrow;
+    return syntax(() => {{ read_route(byte, @reader.route) }}, RouteDeclaration:DeclarationKind)
+}
+
+export data Plan[owner G] { action read:[-> bool] from (@reader, @reject) in G }
+# The retained action carries the requirement. Each fallible leaf has
+# an inner installation so choice sees its outcome before continuing.
+proc invoke(plan:const Plan in G) -> void where [const owner G] {
+    effect @reject = () => { return };
+    plan.read():void
+}
+
+proc choose(inline:const InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G)
+    -> action[-> bool] from (@reader, @reject) in G where [owner G] {
+    const ref note = make Note in G {};
+    const ref frame = make ReadFrame in G { maximum <- inline.maximum };
+    const ref reference = make ReadReference in G { separator <- alias.separator };
+    const ref route = make ReadRoute in G { arrow <- selected_route.arrow };
+    action rule = note <|> frame <|> reference <|> route;
+    return rule
+}
+export proc prepare(here ready(plan:const Plan in G) -> void, inline:InlineFrameRule in G, alias:const ReferenceRule in G, selected_route:const RouteRule in G)
+    -> void where [owner G] {
+    action rule = choose(inline, alias, selected_route);
+    const ref plan = make Plan in G { read = rule };
+    ready(plan)
+}
+
+export proc parse_declaration(plan:const Plan in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N) -> void
+    where [const owner G, const owner S, owner P, const owner N] {
+    const ref frame_draft = make InlineFrame in P {
+        declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        payload <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+    };
+    const ref reference_draft = make FrameReference in P {
+        declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        target <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+    };
+    const ref route_draft = make Route in P {
+        declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        target <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+    };
+    take_manifest_space(source, run);
+    const ref start = alternatives(run);
+    view ctx := context(source, lines, run, issue, start, frame_draft, reference_draft, route_draft);
+    effect @reader = ctx;
+    if (!continue_with(() => {{ invoke(plan) }}, run, issue)) return;
+    skip_manifest_space(source, run);
+    if (!continue_with(() => {{ line_end(source, run, issue) }}, run, issue)) return;
+    # Only the winning draft is published, once the terminator succeeds.
+    val selected:DeclarationKind <- ctx.selected;
+    if (selected == (InlineDeclaration:DeclarationKind)) {
+        (frame.declaration.first <- frame_draft.declaration.first):void;
+        (frame.declaration.past <- frame_draft.declaration.past):void;
+        (frame.name.first <- frame_draft.name.first):void;
+        (frame.name.past <- frame_draft.name.past):void;
+        (frame.payload.first <- frame_draft.payload.first):void;
+        (frame.payload.past <- frame_draft.payload.past):void
+    } else if (selected == (AliasDeclaration:DeclarationKind)) {
+        (reference.declaration.first <- reference_draft.declaration.first):void;
+        (reference.declaration.past <- reference_draft.declaration.past):void;
+        (reference.name.first <- reference_draft.name.first):void;
+        (reference.name.past <- reference_draft.name.past):void;
+        (reference.target.first <- reference_draft.target.first):void;
+        (reference.target.past <- reference_draft.target.past):void
+    } else if (selected == (RouteDeclaration:DeclarationKind)) {
+        (route.declaration.first <- route_draft.declaration.first):void;
+        (route.declaration.past <- route_draft.declaration.past):void;
+        (route.name.first <- route_draft.name.first):void;
+        (route.name.past <- route_draft.name.past):void;
+        (route.target.first <- route_draft.target.first):void;
+        (route.target.past <- route_draft.target.past):void
+    } else { return };
+    run.state.published <- run.state.published + 1:UInt64
+}

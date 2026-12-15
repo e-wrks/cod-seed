@@ -66,6 +66,17 @@ for form in State Ticket; do
     "$tmp/map" > "$tmp/actual"
     diff -u "$tmp/expected" "$tmp/actual"
 
+    # Insert the same nested invocation in each body, after the delimiter.
+    sed -E '1i using "std:exceptions" AssertionFailedError
+        /^using "std:exceptions"/d
+        /^view Context/,$d
+        /^trial/d
+        s|"\./[^"]+/([A-Za-z]+.cod)"|"./\1"|
+        /^    colon\(\);/r workloads/level-3/composition/trials/nested.inc
+    ' "$input" > "$tmp/Nested.cod"
+    echo 'trial("0:", 3);' >> "$tmp/Nested.cod"
+    check "$tmp/Nested.cod" 0 1 99 99 1 1 2 2
+
     # Hold the retention and reentry inputs fixed. Exclude the five mapper runs.
     sed '/^trial("/d' "$here/$form.cod" | sed -E 's|"\./[^"]+/([A-Za-z]+.cod)"|"./\1"|' > "$tmp/Probe.cod"
     "$tool" "$tmp/Probe.cod" "$tmp/probe.o"
