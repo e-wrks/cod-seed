@@ -30,6 +30,7 @@ reject() {
 
 for name in Standard Records Labels Override; do run_case "knowhow/equality/$name" 41; done
 run_case knowhow/equality/ProcLabels '11 11 11 41'
+run_case bin-keys/CompareOrder '1 41 1 2 41 1 2 11 42'
 run_case knowhow/RuneEffects '1 2 43 1 44 1 2 44'
 run_case knowhow/seals/Ordered '41 42 43'
 run_case knowhow/equality/Runes '41 42 41'

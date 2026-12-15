@@ -104,6 +104,11 @@ comparison which cannot serve a function caller. Reject
 
 ## Selection and retention
 
+[CompareOrder](CompareOrder.cod) prints 1 then 41 when the first operand
+departs, and 1 then 2 then 41 when the second departs. Only the complete
+call prints 1, 2, 11 and 42. The 11 comes from the selected procedure
+comparison, before the successful result is negated.
+
 [Preferred](Preferred.cod) returns 41. An explicit equality keeps a
 failing comparison out of direct calls, generic calls and the set.
 [DerivedFault](DerivedFault.cod) selects only the failing order. The
