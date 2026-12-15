@@ -1,0 +1,108 @@
+using "monad" (<|>)
+using "pcl" {
+    ByteSpan, ParseRun, ParseSession, ParseOutcome, Diagnostic, SourceBytes,
+    attempt, continue_with, expect_chunk, fresh_run, end_of_input,
+}
+using "./ManifestTokens.cod" { read_identifier, skip_manifest_space }
+using "./Alternatives.cod" { Alternatives, alternative, alternatives }
+using "std:text-storage" { utf8_byte, utf8_size }
+using symbol "std:io" @print
+
+view Level[owner S, owner P] {
+    const ref text:const SourceBytes in S,
+    const ref run:ParseSession in P,
+    const ref issue:Diagnostic in P,
+    const ref start:Alternatives in P,
+    const ref name:ByteSpan in P,
+    val mixed:bool,
+}
+func make_level(text:const SourceBytes in S, ref run:ParseSession in P, issue:Diagnostic in P,
+    start:Alternatives in P, name:ByteSpan in P, mixed:bool) -> Level[S,P]
+    where [const owner S, const owner P] {
+    return { text -> text, run -> run, issue -> issue, start -> start, name -> name, mixed -> mixed }
+}
+view symbol @level:Level[S,P] where [const owner S, owner P];
+
+proc name() -> void {
+    read_identifier(@level.text, @level.run, @level.issue, @level.name, "term"):void
+}
+proc punctuation(token:const String in T) -> void where [const owner T] {
+    if (expect_chunk(@level.run, @level.text, @level.issue, token)) {
+        skip_manifest_space(@level.text, @level.run)
+    }
+}
+proc at(byte:UInt8) -> bool {
+    val offset <- @level.run.state.offset;
+    return offset < @level.text.size && @level.text[offset] == byte
+}
+proc strict() -> bool {
+    val first <- @level.name.first;
+    if (@level.name.past - first != 6:UInt64) return false;
+    for (i in 0:UInt64 .. 6:UInt64) {
+        if (@level.text[first + i] != utf8_byte("strict", i)) return false
+    };
+    return true
+}
+proc child() -> void {
+    expression(@level.text, @level.run, @level.issue, @level.mixed)
+}
+proc call() -> void {
+    attempt(() => {{
+        name();
+        continue_with(() => {{ punctuation("(") }}, @level.run, @level.issue):void
+    }}, @level.run);
+    if (@level.run.outcome != (ConsumedSuccess:ParseOutcome)) return;
+    val trailing <- @level.mixed && !strict();
+    if (!at(41:UInt8)) {
+        if (!continue_with(() => {{ child() }}, @level.run, @level.issue)) return;
+        while (at(44:UInt8)) {
+            punctuation(",");
+            if (trailing && at(41:UInt8)) { punctuation(")"); return };
+            if (!continue_with(() => {{ child() }}, @level.run, @level.issue)) return
+        }
+    };
+    continue_with(() => {{ punctuation(")") }}, @level.run, @level.issue):void
+}
+
+data Call {}
+data Name {}
+const proc Call.(())() -> bool from (@level) {
+    return alternative(() => {{ call() }}, @level.start, @level.run, @level.issue)
+}
+const proc Name.(())() -> bool from (@level) {
+    return alternative(() => {{ name() }}, @level.start, @level.run, @level.issue)
+}
+
+region Rules {}
+proc expression(text:const SourceBytes in S, ref run:ParseSession in P, issue:Diagnostic in P,
+    mixed:bool) -> void where [const owner S, owner P] {
+    own region rules:Rules <- make region {};
+    const ref list = make Call in rules {};
+    const ref atom = make Name in rules {};
+    action read = list <|> atom;
+    const ref entry = alternatives(run);
+    const ref span = make ByteSpan in P { first <- 0; past <- 0 };
+    view here_level := make_level(text, run, issue, entry, span, mixed);
+    effect @level = here_level;
+    read():void
+}
+
+proc finish(text:const SourceBytes in S, ref run:ParseSession in P, issue:Diagnostic in P) -> bool where [const owner S, owner P] {
+    return continue_with(() => {{ end_of_input(run, issue, text) }}, run, issue)
+}
+
+proc inspect(sample:const String in T, mixed:bool) -> void where [const owner T] {
+    val size <- utf8_size(sample);
+    const ref text = make SourceBytes(size, 0:UInt8);
+    for (i in 0:UInt64 .. size) { (text[i] <- utf8_byte(sample, i)):void };
+    own region p:ParseRun <- fresh_run(64:UInt64);
+    expression(text, p.session, p.issue, mixed);
+    if (finish(text, p.session, p.issue)) {
+        behave @print(1:UInt64);
+        behave @print(p.session.state.offset)
+    } else {
+        assert p.session.outcome == (ConsumedFailure:ParseOutcome);
+        behave @print(0:UInt64);
+        behave @print(p.issue.offset)
+    }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: bash check.sh path/to/papers/examples/dependent-rules [cod-booter]
+# Usage: bash check.sh path/to/papers/examples/dependent-rules [cod-booter] [--extra|--counts]
 set -euo pipefail
 controls=$(realpath "${1:?supply the dependent-rules directory}")
 here=$(dirname "$(realpath "$0")")
@@ -21,6 +21,10 @@ cp "$ed"/{Edits,Observe}.cod "$ed"/../{FrameReference,Route,ManifestTokens}.cod 
 cp "$ed/reject/Reject.cod" "$ed/views/dynamic/InlineFrame.cod" "$src/"
 cp "$here"/{Manifest,Alternatives}.cod "$src/"
 patch -s -d "$src" --fuzz=0 -p1 < "$here/drivers.diff"
+if [[ ${3:-} == --counts ]]; then
+    python3 "$here/counts.py" "$base" "$src" "$ed" "$here"
+    exit
+fi
 
 printf 'frame dispatch ?\ncopy dispatch from notice\n' > "$stage/group.manifest"
 printf 'error | 15 | "="\nalias | 17 | 42 | 22 | 30 | 36 | 42\n' > "$stage/group.expected"
@@ -87,6 +91,36 @@ run() {
     "$tool" --run "$driver" > "$stage/out"
     diff -u <(printf '%s\n' "$@") "$stage/out"
 }
+extra() {
+    local edit=placement
+    files=(changes trivia group)
+    cp "$ed"/{changes,trivia}.{manifest,expected} "$stage/"
+    patch -s -d "$src" --fuzz=0 -p1 < "$here/copy.diff"
+    patch -s -d "$src" --fuzz=0 -p1 < "$here/lexical.diff"
+    check_reader "$src" 2
+
+    patch -s -R -d "$src" --fuzz=0 -p1 < "$here/lexical.diff"
+    patch -s -d "$src" --fuzz=0 -p1 < "$here/trials/factory.diff"
+    if "$tool" --check-declarations "$src/Observe.cod" > "$stage/error" 2>&1; then
+        echo "Recheck the regional factory limit" >&2
+        exit 1
+    fi
+    grep -F 'code 5)' "$stage/error"
+    "$tool" --run "$src/Observe.cod" | python3 "$ed/probe.py" > "$stage/factory"
+    diff -u "$controls/probe.expected" "$stage/factory"
+    run "$here/trials/Leaf.cod" 11 29
+    reject "$here/trials/Dispatch.cod" "code 2)"
+    reject "$here/trials/Lexical.cod" 'code 5)'
+    reject "$here/trials/Mismatch.cod" 'code 2)'
+    patch -s -d "$src" --fuzz=0 -p1 < "$here/trials/outer.diff"
+    reject "$src/Payload.cod" 'generic interface recipe'
+    echo 'Forwarded placement, mismatched action, direct lexical actions and factory controls matched'
+}
+if [[ ${3:-} == --extra ]]; then
+    extra
+    exit
+fi
+
 run "$src/Payload.cod" 2 1 3 5 1 1 2 2 0 0 99 99 2 1 2 6 0 1 99 99
 run "$here/Branches.cod" 3 2 3 1 1
 run "$here/Booleans.cod" 0 1 1
