@@ -2991,7 +2991,7 @@ func check_formals(nodes:const ExprNodes in N, names:const NameBindings in B, li
         # An ordinary word loan travels with its owner view. Two distinct roles
         # can denote the same region, including a role that permits growth.
         if (array_placement && names[definition].kind == callable_binding() &&
-            facts[formal].kind == scalar_u64() && facts[formal].reception == borrowed_ref()) {
+            facts[formal].kind == scalar_u64() && borrowed_reception(facts[formal].reception)) {
             mark_storage_locator_operand(facts, formal);
             if (!source_only) { require_owner(facts, owner_site, OwnerPlacement:OwnerRequirement) }
         };
@@ -10513,7 +10513,7 @@ func project_written(source:const SourceBytes in S, nodes:const ExprNodes in N, 
             for (i in first .. past) {
                 if (inputs[i].operand == no_node()) {
                     if (inputs[i].origin == no_node()) {
-                        if (inputs[i].argument == no_node()) { (error_site <- no_node()):void };
+                        error_site <- no_node();
                         return missing_call_argument()
                     };
                     (choice.defaults <- choice.defaults + 1:UInt64):void
@@ -10545,6 +10545,7 @@ func project_written(source:const SourceBytes in S, nodes:const ExprNodes in N, 
             if (position >= past) return extra_call_argument()
         };
         if (inputs[destination].argument != no_node()) return repeated_input();
+        if (operand == no_node() && inputs[destination].origin == no_node()) return missing_call_argument();
         inputs[destination].argument <- argument;
         inputs[destination].operand <- operand;
         if (operand != no_node() && multiple) {
@@ -11294,15 +11295,21 @@ func check_direct_call(source:const SourceBytes in S,
         }
     };
     if (case links[at].sending of { PendingImportedSend -> true; _ -> false }) {
+        val handles <- false;
+        val declared <- false;
+        case links[at].sending of {
+            PendingImportedSend { val h <- handles, val d <- declared, } -> { handles <- h; (declared <- d):void };
+            _ -> {}
+        };
         val fixed_signature <- links[at].imported_interface;
-        if (fixed_signature >= published:InterfaceRow || !interfaces[fixed_signature].independent_signature) return unsupported_parameter_default();
+        if (fixed_signature >= published:InterfaceRow || interfaces[fixed_signature].membership != FixedMethods) return unsupported_parameter_default();
         val fixed_arg <- first_argument_site(nodes, arguments, used, revision);
         val fixed_selected <- no_node();
         val fixed_issue <- select_projection(source, nodes, names, links, facts, interfaces, spellings, sends, input_steps, report,
             at, fixed_signature:UInt64, fixed_signature:UInt64 + 1:UInt64 + interfaces[fixed_signature].entry_count, fixed_arg, used, revision, fixed_selected);
         if (fixed_issue != 0:UInt8) return fixed_issue;
         if (!record_imported_call(nodes, links, interfaces, published, members.products, members.arrays,
-            types, at, fixed_selected, arguments, used, revision, false, false, false, no_node())) return wrong_argument_count()
+            types, at, fixed_selected, arguments, used, revision, handles, declared, false, no_node())) return wrong_argument_count()
     };
     if (names[callee].kind == imported_qualified_use()) {
         return check_imported_call(nodes, names, selected, links, facts, cases, views, interfaces, published,
@@ -12332,13 +12339,7 @@ func ordinary_text_query(nodes:const ExprNodes in N, links:const NameWork in L,
 # send can put the corresponding values in a different written order.
 func view_input_owner(links:const NameWork in L, facts:const OperandFacts in F,
     call:UInt64, first:UInt64, position:UInt64) -> UInt64 where [const owner L, const owner F] {
-    val arg <- first;
-    if (!projected_send(links, call)) {
-        (arg <- argument_at_position(links, first, position)):void
-    } else {
-        val row <- links[call].imported_interface:UInt64 + 1:UInt64 + position;
-        while (arg < call && sent_parameter(links, arg) != row) { (arg <- links[arg].next):void }
-    };
+    val arg <- imported_input(links, call, first, links[call].imported_interface:UInt64, position);
     return if (arg < call) { (facts[arg].owner) } else { no_node() }
 }
 
@@ -12464,6 +12465,8 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
     val requirement <- (NoOwnerRequirement:OwnerRequirement);
     val order <- invocation_argument_order(nodes, links, used, at);
     val first_actual <- argument;
+    val projected <- projected_send(links, at);
+    val deferred_owner <- no_node();
     val view_parameter <- no_node();
     val first_role <- no_node();
     val second_role <- no_node();
@@ -12473,13 +12476,20 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
         kind <- record_type(); defining_module <- 0:UInt64; identity <- no_node();
     };
     for (unused in 0:UInt64 .. used) {
-        if (projected_send(links, at)) {
+        if (projected) {
             while (argument < at && requested_input(links, argument)) {
                 argument <- links[argument].next
             };
             if (argument != no_node()) { (parameter <- sent_parameter(links, argument)):void }
         };
         if (argument == no_node()) {
+            # A labelled loan can precede its owner witness in the source.
+            while (deferred_owner < at) {
+                witness <- links[deferred_owner].imported_owner_argument;
+                if (witness < at && witness != deferred_owner && facts[witness].owner != facts[deferred_owner].owner)
+                    return owner_conflict(nodes, facts[witness].owner, facts[deferred_owner].owner);
+                (deferred_owner <- links[deferred_owner].next):void
+            };
             # Compare roles only after both inputs have their checked owners,
             # in either written order. A view has no single owner argument.
             if (view_parameter != no_node()) {
@@ -12558,8 +12568,10 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
                     facts[at].identity <- links[at].imported_type_identity;
                     (facts[at].identity_module <- links[at].imported_type_module):void
                 };
+                # Both ref and ptr can return a locator. Preserve the
+                # selected target in the owner's view just as for local calls.
                 if (returned_kind == scalar_u64() && interfaces[result_header].storage_locator &&
-                    facts[at].reception == nullable_ptr()) {
+                    borrowed_reception(facts[at].reception)) {
                     facts[at].selection <- at;
                     mark_storage_locator_operand(facts, at)
                 };
@@ -12822,8 +12834,13 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
             if (slot_call && (actual >= used || facts[argument].reservation != no_node())) return unproved_owner();
             diagnostic <- check_owner_access(nodes, actual, links[argument].imported_owner_readonly == 0:UInt8);
             if (diagnostic != 0:UInt8) return diagnostic;
-            if (argument != witness && facts[witness].owner != actual)
-                return owner_conflict(nodes, facts[witness].owner, actual);
+            if (argument != witness) {
+                if (projected) {
+                    if (deferred_owner == no_node()) { (deferred_owner <- argument):void }
+                } else {
+                    if (facts[witness].owner != actual) return owner_conflict(nodes, facts[witness].owner, actual)
+                }
+            };
             if (links[argument].imported_regional_owner) {
                 diagnostic <- check_imported_regional_owner(nodes, names, links, facts, actual, at, used, revision);
                 if (diagnostic != 0:UInt8) return diagnostic
@@ -12860,10 +12877,20 @@ func argument_at_position(links:const NameWork in L, first:UInt64, position:UInt
     return argument;
 }
 
-func imported_owner_actual(links:const NameWork in L, first:UInt64, role:UInt64, receiver:UInt64, arity:UInt64)
+func imported_input(links:const NameWork in L, call:UInt64, first:UInt64, header:UInt64, position:UInt64)
+    -> UInt64 where [const owner L] {
+    if (position == no_node()) return no_node();
+    if (!projected_send(links, call)) return argument_at_position(links, first, position);
+    val row <- header + 1:UInt64 + position;
+    val argument <- first;
+    while (argument < call && sent_parameter(links, argument) != row) { (argument <- links[argument].next):void };
+    return argument
+}
+
+func imported_owner_actual(links:const NameWork in L, call:UInt64, first:UInt64, header:UInt64, role:UInt64, receiver:UInt64, arity:UInt64)
     -> UInt64 where [const owner L] {
     if (receiver != no_node() && role == arity) return receiver;
-    return argument_at_position(links, first, role)
+    return imported_input(links, call, first, header, role)
 }
 
 func first_handle_formal(contracts:const ModuleInterfaces in I, header:UInt64, role:UInt64)
@@ -12961,8 +12988,7 @@ func record_imported_call(nodes:const ExprNodes in N, links:NameWork in L, contr
         } else {
             if (projected) {
                 row <- sent_parameter(links, argument);
-                if (row <= header || row - header > contracts[header:InterfaceRow].entry_count ||
-                    contracts[row:InterfaceRow].native_reception != local_place()) return false
+                if (row <= header || row - header > contracts[header:InterfaceRow].entry_count) return false
             };
             if (argument == no_node()) return false;
             if (contracts[header:InterfaceRow].interface_kind == named_member_interface() &&
@@ -13005,7 +13031,7 @@ func record_imported_call(nodes:const ExprNodes in N, links:NameWork in L, contr
             links[argument].imported_target_readonly <- contracts[row:InterfaceRow].target_readonly;
             links[argument].imported_owner_readonly <- contracts[row:InterfaceRow].owner_readonly;
             role <- contracts[row:InterfaceRow].owner_role;
-            links[argument].imported_passes_owner <- if (slot_signature && role == index && contracts[row:InterfaceRow].source_allocates) {
+            links[argument].imported_passes_owner <- if (slot_signature && role == row - header - 1:UInt64 && contracts[row:InterfaceRow].source_allocates) {
                 (ManagedAllocator:OwnerRequirement):UInt8
             } else { (contracts[row:InterfaceRow].native_passes_owner) };
             if (kind == generic_member_loan() && contracts[row:InterfaceRow].enum_code == 1:UInt64) {
@@ -13037,7 +13063,7 @@ func record_imported_call(nodes:const ExprNodes in N, links:NameWork in L, contr
                     if (handles) { first_handle_formal(contracts, header, role) } else { role }
                 }
             };
-            links[argument].imported_owner_argument <- imported_owner_actual(links, first, role, receiver,
+            links[argument].imported_owner_argument <- imported_owner_actual(links, at, first, header, role, receiver,
                 contracts[header:InterfaceRow].entry_count);
             if (prepare_operands && links[argument].imported_reception == local_place() &&
                 (links[argument].imported_kind == numeric_brand_type() || fixed_integer_kind(links[argument].imported_kind))) {
@@ -13056,7 +13082,7 @@ func record_imported_call(nodes:const ExprNodes in N, links:NameWork in L, contr
     val result_role <- contracts[header:InterfaceRow].owner_role;
     links[at].imported_owner_argument <- if (result_role == static_text_owner() ||
         result_role == caller_scope_result_owner()) { result_role }
-        else { imported_owner_actual(links, first, result_role, receiver, contracts[header:InterfaceRow].entry_count) };
+        else { imported_owner_actual(links, at, first, header, result_role, receiver, contracts[header:InterfaceRow].entry_count) };
     return true;
 }
 
@@ -13064,6 +13090,16 @@ func bind_imported_call(nodes:const ExprNodes in N, links:NameWork in L, contrac
     published:UInt64, products:const Products in M, arrays:const ArrayMembers in M, type_keys:const TypeKeys in M,
     at:UInt64, header:UInt64, arguments:UInt64, used:UInt64, revision:UInt64,
     source_handles:bool, source_declared_signature:bool) -> bool where [const owner N, owner L, const owner I, const owner M] {
+    # A label selects a declared parameter before it selects the loan,
+    # placement and owner facts to apply to its written operand.
+    if (labelled_send(links, at) || (contracts[header:InterfaceRow].optional_inputs &&
+        contracts[header:InterfaceRow].entry_count != linked_argument_count(links,
+            first_argument_site(nodes, arguments, used, revision), used))) {
+        if (contracts[header:InterfaceRow].membership != FixedMethods ||
+            !prepare_imported_value_actuals(nodes, links, arguments, used, revision)) return false;
+        links[at].sending <- make PendingImportedSend { handles <- source_handles; declared <- source_declared_signature };
+        return true
+    };
     return record_imported_call(nodes, links, contracts, published, products, arrays, type_keys,
         at, header, arguments, used, revision, source_handles, source_declared_signature, true, no_node())
 }
@@ -14029,8 +14065,11 @@ func checked_readonly_query_past(contracts:const ModuleInterfaces in I, publishe
 func prepare_imported_aggregate_loans(nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, links:const NameWork in W, contracts:const ModuleInterfaces in I,
     published:UInt64, aggregate:const AggregateFacts in A, cases:ConstructorCaseFacts in C,
-    arguments:UInt64, first:UInt64, past:UInt64, used:UInt64, revision:UInt64, source_only:bool) -> bool
+    call:UInt64, arguments:UInt64, first:UInt64, past:UInt64, used:UInt64, revision:UInt64, source_only:bool) -> bool
     where [const owner N, const owner B, const owner E, const owner W, const owner I, const owner A, owner C] {
+    # This prepass needs positional formal kinds. A pending projection
+    # owns its arity and has no such association yet.
+    if (case links[call].sending of { PendingImportedSend -> true; _ -> false }) return true;
     ref argument = make UInt64 { no_node() };
     if (!first_sequence_entry(nodes, revision, used, arguments, ArgumentSequence, argument)) return false;
     val kind <- 0:UInt8;
@@ -14820,15 +14859,9 @@ func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings 
                 !contains_checked_object_function(visits, visit_count, origin_module, fixed_definition, fixed_entry))
                 return operand_problem(report, at, unproved_call_target())
         };
-        if (labelled_send(links, at) || (contracts[header].optional_inputs &&
-            fixed_count != linked_argument_count(links, first_argument_site(nodes, call.arguments, used, revision), used))) {
-            if (!prepare_imported_value_actuals(nodes, links, call.arguments, used, revision))
-                return operand_problem(report, at, invalid_operand_tree());
-            (links[at].sending <- make PendingImportedSend {}):void
-        } else { if (!bind_imported_call(nodes, links, contracts, interface_count, products, arrays, type_keys,
+        if (!bind_imported_call(nodes, links, contracts, interface_count, products, arrays, type_keys,
             at, header_index, call.arguments, used, revision, false, false))
             return operand_problem(report, at, wrong_argument_count());
-        };
         remember_imported_call(links, contracts, at, header, false);
         remember_independent_exit(links, contracts, at, header);
         if (required == no_node()) { (required <- at):void };
@@ -14876,7 +14909,7 @@ func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings 
             at, header_index, call.arguments, used, revision, false, false))
             return operand_problem(report, at, wrong_argument_count());
         if (!prepare_imported_aggregate_loans(nodes, names, selected, links, contracts, interface_count,
-            aggregate, cases, call.arguments, header_index + 1:UInt64, header_index + 1:UInt64 + loan_count,
+            aggregate, cases, at, call.arguments, header_index + 1:UInt64, header_index + 1:UInt64 + loan_count,
             used, revision, false)) return operand_problem(report, at, invalid_operand_tree());
         remember_imported_call(links, contracts, at, header, false);
         if (source_only && placement_loan) {
@@ -15038,7 +15071,7 @@ func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings 
             at, header_index, call.arguments, used, revision, true, true))
             return operand_problem(report, at, wrong_argument_count());
         if (!prepare_imported_aggregate_loans(nodes, names, selected, links, contracts, interface_count,
-            aggregate, cases, call.arguments, header_index + 1:UInt64, slot_past, used, revision, false))
+            aggregate, cases, at, call.arguments, header_index + 1:UInt64, slot_past, used, revision, false))
             return operand_problem(report, at, invalid_operand_tree());
         remember_imported_call(links, contracts, at, header, true);
         links[at].imported_numeric_fault <- contracts[header].source_numeric_fault;
@@ -15493,7 +15526,7 @@ func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings 
                 at, header_index, call.arguments, used, revision, false, true))
                 return operand_problem(report, at, wrong_argument_count());
             if (aggregate_loan && !prepare_imported_aggregate_loans(nodes, names, selected, links, contracts, interface_count,
-                aggregate, cases, call.arguments, header_index + 1:UInt64, query_past, used, revision, true))
+                aggregate, cases, at, call.arguments, header_index + 1:UInt64, query_past, used, revision, true))
                 return operand_problem(report, at, invalid_operand_tree());
             remember_imported_call(links, contracts, at, header, true);
             links[at].imported_type_module <- contracts[header].type_module;
@@ -15609,7 +15642,7 @@ func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings 
     };
     if (!source_only && cases.size != 0:UInt64 &&
         !prepare_imported_aggregate_loans(nodes, names, selected, links, contracts, interface_count,
-            aggregate, cases, call.arguments, header_index + 1:UInt64, header_index + 1:UInt64 + contracts[header].entry_count,
+            aggregate, cases, at, call.arguments, header_index + 1:UInt64, header_index + 1:UInt64 + contracts[header].entry_count,
             used, revision, false)) return operand_problem(report, at, invalid_operand_tree());
     remember_imported_call(links, contracts, at, header, handles || scalar_reader);
     if (!source_only && (case contracts[header].payload of { CheckedTextReceiver -> true; _ -> false })) {
@@ -17494,7 +17527,8 @@ export func append_callable_interfaces(source:const SourceBytes in S, lines:cons
         # operation still needs its nominal loans and the query's exits.
         record_query <- fulfillment && completed_source_body &&
             (case views[at] of { CheckedReadonlyReader -> true; _ -> false });
-        placement <- ordinary && !readonly_product && !placed_loan_result(facts, at) && links[at].next_method == no_node() &&
+        placement <- ordinary && !readonly_product && !placed_loan_result(facts, at) &&
+            !scalar_loan_result(facts, at) && links[at].next_method == no_node() &&
             (publishes_ordinary_call(exports, export_count, module_id, at, false) ||
              fulfillment ||
              generic_loan_contract_needed(contracts, loan_recipe_past, at) ||
@@ -17673,10 +17707,10 @@ export func append_callable_interfaces(source:const SourceBytes in S, lines:cons
                             return no_node()
                         }
                     };
-                    # A text loan's semantic owner role is already recorded.
+                    # A loan's semantic owner role is already recorded.
                     # Its hidden placement argument belongs to object preparation.
                     if (source_only && (primary_signature || placed_loan_result(facts, at) || facts[formal].kind == erased_extent() ||
-                        (immutable_text_kind(facts[formal].kind) &&
+                        ((immutable_text_kind(facts[formal].kind) || placed_word_loan(facts, formal)) &&
                             contracts[row:InterfaceRow].native_passes_owner == (OwnerPlacement:OwnerRequirement):UInt8))) {
                         (contracts[row:InterfaceRow].native_passes_owner <- 0:UInt8):void
                     };

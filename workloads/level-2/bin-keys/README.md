@@ -14,6 +14,7 @@ regional tests vary the width of the affected owner in the driver.
 | Driver | Output | Observation |
 | --- | --- | --- |
 | [RoundTrip](RoundTrip.cod) | 41 twice | A forward synonym names the brand, whose backing is also a synonym. A second construction has identical bytes and a different target. The saved loan still selects the first after rebinding and growth. |
+| [CheckLabels](CheckLabels.cod) | 12888, 103, 12888, 12888, 12888 | Stock hashes the spelling sent to `a`. Only the reversed positional call sends F there. |
 | [CheckScan](CheckScan.cod) | 41 twice | A renamed imported brand round-trips. ASCII case folds through a zero byte, and Ä and ä stay distinct. The second operand replaces the field and grows the region. The first operand keeps the previous spelling. A later scalar operand grows the other region. The caught bounds failure leaves 120 in the result. |
 | [ReadStock](ReadStock.cod) | 41 twice | The first key returned by stock keeps the scan’s original spelling as the other call replaces the field and grows the region. The renamed spelling function returns the same target before and after growth, including a three-byte input with a zero in the middle. |
 | [HashScan](HashScan.cod) | 41 twice | The renamed brand’s own hash and the imported constrained helper agree. A1 and a1 give 12888 while String gives 8696 for A1. Direct and re-exported equality select the same method. Folding continues past an embedded zero and leaves Ä and ä distinct. |

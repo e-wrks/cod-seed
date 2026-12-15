@@ -43,6 +43,41 @@ governs these checks. Use `--check-declarations` and `--run` on each driver.
   then fails during initialization with status 70 at the division in
   `Royalty.cod`. Its byte offset exceeds the length of the caller.
 
+## Labelled loans
+
+Run [loans.sh](loans.sh) with an optional booter path. It checks
+declarations, C provider generation and execution for the following
+calls. The movement observer needs Linux mremap.
+
+* [CheckLabels](../bin-keys/CheckLabels.cod) selects Stock.first_hash
+  under another name. The first parameter receives A1 in both labelled
+  orders. A distinct brand sent first to `b` must be diagnosed on that
+  operand as parameter 2. Unknown, repeated and missing inputs fail
+  before execution.
+* [CheckLoans](CheckLoans.cod) sends F and 17 first, both to `b`.
+  A1's first byte and the first word are 65 and 41 with both local
+  and imported declarations.
+* [ScanLoans](ScanLoans.cod) selects A1 before rebinding its slot to
+  F and moving the region. The comparison sees two different spellings.
+  The two steps leave 12. [SharedLoan](SharedLoan.cod) lends 17 to
+  `b` before the second expression moves the region, writes 41 to the
+  original target and lends 31 to `a`. The result must be 3141.
+  Supplying two owners for the same role fails. With a nullable input
+  the earlier loan must still see the write of 41 after growth.
+* [ReturnedLoans](ReturnedLoans.cod) borrows the first word directly,
+  through reversed labels and through a forwarding function. A second
+  function returns nullable loans. After movement each live loan sees
+  41 and the explicitly absent target stays absent. Swapping only the
+  labels in the relay would return the wrong owner and must fail.
+* [PrepareLoans](PrepareLoans.cod) logs each written index and a 9 on
+  cleanup. Success gives 1929. A bounds failure at index 3 gives 39 or
+  1939 depending on which input failed. The result remains 41 on both
+  failures.
+
+The [split reader](../../level-3/reader-adapters/trials/split.sh)
+also reverses sends to a view factory and an imported consumer whose
+other loan may share either role of the view.
+
 ## Custody of a transferred region
 
 The [transfer contract](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/ResultsAndCleanup.md#explicit-tail-transfer)
