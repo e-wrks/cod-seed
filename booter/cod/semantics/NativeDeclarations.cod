@@ -12,6 +12,8 @@ using "./../graph/ModuleExportStorage.cod" {
     ordinary_value_family_interface, ordinary_here_interface, named_member_interface, generic_callable_interface, interface_enum_word, interface_string_loan, interface_reference_mode
 };
 using "./../graph/ModuleExports.cod" lexical_record_export;
+using "./NameResolution.cod" { lexical_export_shape, lexical_argument_at };
+using "./../graph/ModuleExportStorage.cod" { lexical_record_interface, InterfacePayload { LexicalRecordComponent, LexicalRecordParameter, LexicalRecordShape } };
 using "./../graph/ModuleExportStorage.cod" BackedLayout;
 using "./NameResolution.cod" { is_array_construction, selector_abstraction, source_call_scalar, fresh_policy_binding };
 using "./../syntax/Lexer.cod" source_spelling_is;
@@ -2523,7 +2525,8 @@ func scalar_symbol_contract(nodes:const ExprNodes in N, names:const NameBindings
         if (names[name].kind == reference_symbol_binding()) {
             val view_shape <- inspect_declaration(nodes, revision, used, definition, target);
             if (view_shape == ViewSymbolDeclaration) {
-                if (names[target.value_type].kind != lexical_record_type()) return false;
+                if (names[target.value_type].kind != lexical_record_type() &&
+                    imported_kind(names, selected, target.value_type) != lexical_record_export()) return false;
                 contract.module <- 0:UInt64;
                 contract.identity <- definition;
                 contract.mode <- ViewFormal;
@@ -7917,9 +7920,46 @@ func pending_here_receiver(nodes:const ExprNodes in N, names:const NameBindings 
 
 # The supplier signature needs the role before ordinary operand
 # checking validates the actual type and access of this projection.
+# The two role positions come from the originating record, independently
+# of local owner names and of whether the actual regions coincide.
+export func paired_view_header(rows:const ModuleInterfaces in I, count:UInt64, module:UInt64, identity:UInt64)
+    -> UInt64 where {const owner I} {
+    val head <- find_interface(rows, count, module, identity);
+    if (head >= count:InterfaceRow || rows[head].interface_kind != lexical_record_interface() ||
+        rows[head].entry_count < 2:UInt64 || rows[head].entry_count >= count - head:UInt64 ||
+        !(case rows[head].payload of { LexicalRecordShape { val parameters <-, } -> parameters == 2:UInt64; _ -> false }))
+        return no_node();
+    for (i in head:UInt64 + 1:UInt64 .. head:UInt64 + 3:UInt64) {
+        if (!(case rows[i:InterfaceRow].payload of { LexicalRecordParameter { val role <- owner, } -> role; _ -> false }))
+            return no_node()
+    };
+    return head:UInt64
+}
+
+export func published_view_slot(source:const SourceBytes in S, nodes:const ExprNodes in N, name:UInt64, used:UInt64,
+    rows:const ModuleInterfaces in I, spellings:const SourceBytes in I, head:UInt64) -> InterfaceRow
+    where {const owner S, const owner N, const owner I} {
+    val first <- syntax_first(nodes, used, name);
+    val past <- syntax_past(nodes, used, name);
+    for (i in head + 3:UInt64 .. head + 1:UInt64 + rows[head:InterfaceRow].entry_count) {
+        if (same_bytes(source, first, past, spellings, rows[i:InterfaceRow].name_first, rows[i:InterfaceRow].name_past))
+            return i:InterfaceRow
+    };
+    return no_node():InterfaceRow
+}
+
+export func view_slot_position(rows:const ModuleInterfaces in I, field:InterfaceRow) -> UInt64 where {const owner I} {
+    return case rows[field].payload of {
+        LexicalRecordComponent { val position <- owner_position, val fixed <-, } |
+            fixed && rows[field].field_mode == ReferenceFormal -> position;
+        _ -> no_node()
+    }
+}
+
 func view_component_owner(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
-    work:const NameWork in W, input:UInt64, used:UInt64, revision:UInt64) -> UInt64
-    where {const owner S, const owner N, const owner B, const owner W} {
+    work:const NameWork in W, selected:const SelectedExports in E, interfaces:const ModuleInterfaces in I,
+    spellings:const SourceBytes in I, published:UInt64, input:UInt64, used:UInt64, revision:UInt64) -> UInt64
+    where {const owner S, const owner N, const owner B, const owner W, const owner E, const owner I} {
     ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
     if (!inspect_field_selection(nodes, revision, used, input, field)) return no_node();
     val declaration <- names[field.receiver].declaration;
@@ -7940,6 +7980,17 @@ func view_component_owner(source:const SourceBytes in S, nodes:const ExprNodes i
         inspect_declaration(nodes, revision, used, declaration, type) == ViewSymbolDeclaration) {
         (annotation <- type.value_type):void
     } };
+    if (annotation < used && names[annotation].kind == ordinary_selection()) {
+        val imported <- names[annotation].declaration;
+        if (imported >= selected.size || selected[imported:AstRow].kind != lexical_record_export()) return no_node();
+        val head <- paired_view_header(interfaces, published, selected[imported:AstRow].origin_module,
+            selected[imported:AstRow].identity);
+        if (head == no_node()) return no_node();
+        val slot <- published_view_slot(source, nodes, field.field, used, interfaces, spellings, head);
+        if (slot >= published:InterfaceRow) return no_node();
+        val actual <- lexical_argument_at(nodes, annotation, view_slot_position(interfaces, slot), used, revision);
+        return if (actual < used) { (names[actual].declaration) } else { no_node() }
+    };
     if (annotation >= used || names[annotation].kind != lexical_record_type() ||
         inspect_declaration(nodes, revision, used, names[annotation].declaration, type) != LexicalRecordDeclaration)
         return no_node();
@@ -8794,7 +8845,8 @@ func bind_imported_ordinary_here_call(record_views:const RecordViews in RV, sour
             if (!slots[slot].descriptor) {
                 slots[slot].owner <- declared_here_actual_owner(nodes, names, views, input, used, revision);
                 if (slots[slot].owner == no_node()) {
-                    (slots[slot].owner <- view_component_owner(source, nodes, names, work, input, used, revision)):void
+                    (slots[slot].owner <- view_component_owner(source, nodes, names, work, selected, interfaces,
+                        spellings, published, input, used, revision)):void
                 };
                 if (slots[slot].owner == no_node()) {
                     (slots[slot].owner <- projected_here_actual_owner(source, nodes, names, selected, interfaces,
@@ -12828,8 +12880,7 @@ func publish_declaration(nodes:const ExprNodes in N, names:const NameBindings in
     if (kind == lexical_record_type()) {
         if (shape != LexicalRecordDeclaration) return false;
         exports[at:ExportRow].kind <- lexical_record_export();
-        # Only closed records can be passed by a bare imported view name.
-        if (declaration.value_type == no_node()) { (exports[at:ExportRow].shape <- 1:UInt8):void };
+        exports[at:ExportRow].shape <- lexical_export_shape(nodes, names, declaration, revision, used);
         return true
     };
     if (brand_type(kind) || kind == string_brand_type()) {
