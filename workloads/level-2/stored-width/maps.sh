@@ -30,12 +30,21 @@ for map in dict tree_map; do
             sed -i 's/value:UInt64/value:UInt32/' "$tmp/WriteLabel.cod"
             sed -i 's/"F", 0:UInt64/"F", 0:UInt32/' "$tmp/Prices.cod"
             check
+            sed '/set_price(prices,/q' "$tmp/Prices.cod" > "$tmp/CallNarrow.cod"
+            cat >> "$tmp/CallNarrow.cod" <<'EOF'
+    return prices.len()
+}
+behave @print(exercise(32:UInt64));
+EOF
+            "$compiler" --check-declarations "$tmp/CallNarrow.cod"
+            [[ $("$compiler" --run "$tmp/CallNarrow.cod") == 1 ]]
         fi
         sed -i 's/UInt64/UInt32/g' "$tmp"/{Slots,WriteLabel}.cod
         # A is the left child of F. In 32-bit storage the link follows F's value.
         sed -i -e 's/String,UInt64/String,UInt32/g;s/UInt64 in r/UInt32 in r/g' \
             -e 's/"F", 0:UInt64/"F", 0:UInt32/;s/slot != 0:UInt64/slot != 0:UInt32/;s/slot <- 37:UInt64/slot <- 37:UInt32/' \
             -e 's/amount + 0:UInt64/amount:UInt64/' \
+            -e '/const ref prices =/a\    if (prices.contains("F")) return 10:UInt64;' \
             -e '/ptr held/i\    prices.put("A", 4294967295:UInt32);' \
             -e '/return case held/i\    if (!prices.remove("F") || prices.contains("F")) return 6:UInt64;\n    case view.lookup("A") of {\n        null -> { return 8:UInt64 };\n        ref neighbour:const UInt32 in r -> { if (neighbour != 4294967295:UInt32) return 9:UInt64 }\n    };' \
             "$tmp/Prices.cod"
