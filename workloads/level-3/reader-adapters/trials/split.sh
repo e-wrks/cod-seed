@@ -125,6 +125,27 @@ for role in P S A; do
         if [[ $role == A ]]; then cursor Alternate 1
         else refuse Alternate 'Alternate.cod:10:5: error: operand checking failed (code 6)'
         fi
+
+        # Reverse the sends to both the factory and the consumer. The
+        # separately labelled loan must still agree with the view role.
+        label=data_in
+        if [[ $role == P ]]; then label=diag; fi
+        if [[ $order == first ]]; then
+            reversed="$actual -> $label, it -> it"
+        else
+            reversed="it -> it, $actual -> $label"
+        fi
+        sed -e 's/input(source, parsing.session, parsing.issue)/input(parsing.issue -> issue, parsing.session -> session, source -> bytes)/' \
+            -e "s/read($call)/read($reversed)/" Match.cod > Labelled.cod
+        sed "s/$actual -> $label/$other -> $label/" Labelled.cod > OtherOwner.cod
+        cursor Labelled 1
+        if [[ $role == P && $order == first ]]; then
+            sed "s/read($reversed)/read(it -> it)/" Labelled.cod > Incomplete.cod
+            refuse Incomplete 'a required call argument is missing'
+        fi
+        if [[ $role == A ]]; then cursor OtherOwner 1
+        else refuse OtherOwner 'OtherOwner.cod:10:5: error: operand checking failed (code 6)'
+        fi
     done
 done
 

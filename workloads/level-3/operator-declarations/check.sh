@@ -31,7 +31,7 @@ build() {
 }
 edits=$here
 recovery=
-if [[ ${2:-} == --shared || ${2:-} == --whole ]]; then
+if [[ ${2:-} == --shared || ${2:-} == --labelled || ${2:-} == --whole ]]; then
     edits=$here/../reader-adapters
     build original
     "$stage/original" "$edits/recovery.input" > "$stage/cod"
@@ -46,6 +46,8 @@ if [[ ${2:-} == --shared || ${2:-} == --whole ]]; then
     patch -s -d "$src" -p1 --fuzz=0 < "$edits/operators.diff"
     if [[ ${2:-} == --whole ]]; then
         patch -s -d "$src" -p1 --fuzz=0 < "$edits/nested.diff"
+    elif [[ ${2:-} == --labelled ]]; then
+        patch -s -d "$src" -p1 --fuzz=0 < "$edits/trials/labelled.diff"
     fi
 fi
 build before

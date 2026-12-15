@@ -139,9 +139,12 @@ operators.diff and **before** inherit.diff. Apply each in a fresh copy.
 
 * [Capturing the session](trials/captured.diff) would commit directly
   in the installed exit. The booter rejects the capture at 196:30.
-* [Labelled Boolean](trials/labelled.diff) checks, then fails native
-  lowering at 201:98. The two-valued hint argument names both policies
-  at their uses without depending on a named Boolean send.
+* [Labelled Boolean](trials/labelled.diff) sends `false -> hint` after
+  the borrowed inputs to `bounded`. Before imported loans used the
+  selected labels it passed checking and failed lowering at 201:98.
+  Run `--labelled` to compare this version with the same reference
+  before and after adding inheritance. The shared reader retains
+  `DigitHint` to name the two policies.
 * [Ranked spelling](trials/ranked.diff) and its [subsequent edit](trials/ranked-inherit.diff)
   pass both sets of 34 observations and the tie cases. A Boolean on
   spelling decides whether to read a rank. This moves rank into the
@@ -240,11 +243,12 @@ bash workloads/level-3/reader-adapters/trials/split.sh
 bash "$manifest/views/check.sh"
 bash "$manifest/check.sh" "$examples/dependent-rules" --shared
 bash workloads/level-3/operator-declarations/check.sh "$examples/grammar-authoring" --shared
+bash workloads/level-3/operator-declarations/check.sh "$examples/grammar-authoring" --labelled
 bash workloads/level-3/operator-declarations/check.sh "$examples/grammar-authoring" --whole
 rm -r -- "$scratch"
 ```
 
-The scripts take an optional booter path after `--shared` or `--whole`.
+The scripts take an optional booter path after the choice of reader.
 The manifest checks 15 policy observations, 15/21/21 statements for the
 limits, copy and reordered alternatives and eight trivia inputs per edit.
 It repeats 20 linked observations with the original alternatives on the
