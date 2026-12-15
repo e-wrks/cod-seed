@@ -510,8 +510,41 @@ Check the following changes independently.
 ## Rune scalar values
 
 Run `RunePoints/__main__.cod` through the seed translator and the booter.
-The readonly input loans project to `0`, `30028` and `128640` under
+The readonly input loans project to `0`, `30028`, `128640` and `1114111` under
 [Rune scalar values](https://github.com/e-wrks/cod-lang/blob/35dc8a1/spec/Storage.md#rune-scalar-values).
-Removing `:UInt32` from the return or attempting to convert the number back
+The final two lines are the single evaluation marker 17 and the value
+128640 through transparent synonyms. Removing `:UInt32` from the
+return or attempting to convert the number back
 with `:Rune` must fail. `GenericRunes.cod` exercises the ordering operation
 that compares those projections. Expect 41, 42 and 43.
+
+## Same-type equality
+
+Run [the checks](equality/check.sh) from the repository root with
+`bash workloads/level-2/knowhow/equality/check.sh build/checked/bin/cod-booter`.
+They cover both declaration checking and hosted execution. Regional
+tests choose the affected owner widths inside the drivers.
+
+[Same-type equality](https://github.com/e-wrks/cod-lang/blob/35dc8a1/spec/libraries/Ordering.md#same-type-equality)
+uses the free operation in `cod/operators`. [Diff](equality/Diff.cod)
+selects the head and operation and requires `Eq[T]`. [Standard](equality/Standard.cod)
+selects only this helper. It compares UInt32, UInt64 and the two
+[colliding strings](capabilities/HashCollision.cod), including bytes
+after zero and an independent copy of each spelling.
+
+- [Labels](equality/Labels.cod) selects the renamed comparison head
+  without its free operation. The three answers for 2, 3 and 4 against
+  3 are true, false and true. Selecting [only cmp](equality/OperationOnly.cod)
+  leaves the requirement unfulfilled.
+- [Records](equality/Records.cod) loads the modules in the other order.
+  It compares lexical and regional labels with direct operators and
+  [forwards](equality/Forward.cod) the selected comparison to Diff.
+  [Runes](equality/Runes.cod) uses the same helper with the bundled order.
+- [ProcLabels](equality/ProcLabels.cod) prints one 11 per comparison,
+  then 41. Adding an [explicit equality](equality/Override.cod) leaves
+  just 41. [BadKind](equality/BadKind.cod) attempts to use the procedure
+  from a function and must reject at the call.
+- [Stock scans](../bin-keys/README.md#selection-and-retention) distinguish
+  direct comparisons from construction, and the stored operation from
+  the one visible in a forwarding module. [Ordered](seals/Ordered.cod)
+  retains the independent cross-type comparison.

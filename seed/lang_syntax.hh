@@ -752,6 +752,7 @@ struct Form {
   bool supplied_scope = false;
   bool supplied_group = false;
   std::vector<TypeParameter> type_parameters;
+  std::vector<std::pair<Location, Type>> knowhow_constraints;
   std::vector<Type> throws_types;
   std::vector<OwnerParameter> owner_parameters;
   // The two parameter vectors are separate; these positions preserve their written interleaving.
@@ -1898,6 +1899,11 @@ class Parser {
         }
         form.owner_parameters.push_back(std::move(parameter));
       } else {
+        if (is("[", 1)) {
+          const auto site = peek().at;
+          form.knowhow_constraints.emplace_back(site, parse_type());
+          continue;
+        }
         const auto modes = parse_element_modes();
         auto parameter = ordinary_name();
         for (const auto &previous : form.type_parameters)

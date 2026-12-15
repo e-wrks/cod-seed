@@ -8,8 +8,8 @@ The scanner borrows the original text, including every byte after a zero.
 ordinary String helpers. Its two borrowed results let a client select
 the same text as a key or as a spelling.
 
-Check each driver with `--check-declarations` and `--run`, at both
-`--ptr-bits 32` and `--ptr-bits 64`.
+Use `--check-declarations` and `--run` at the default compiler width. The
+regional tests vary the width of the affected owner in the driver.
 
 | Driver | Output | Observation |
 | --- | --- | --- |
@@ -66,11 +66,16 @@ these two implementations. Reject [BorrowedOwner](BorrowedOwner.cod) at
 `clone(spelling)` because the short readonly receiver cannot grant
 allocation through a loan of the spelling.
 
-[Bin](Bin.cod) imports the [standard operator family](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/Source.md#standard-operator-vocabulary)
-from `cod/operators` and contributes the scanner’s equality function.
-[Stock](Stock.cod) re-exports that selection. Reject [TypeOnly](TypeOnly.cod)
-because selecting the type and the original vocabulary leaves the scanner’s
-implementation out of scope.
+[Bin](Bin.cod) imports [Eq](https://github.com/e-wrks/cod-lang/blob/35dc8a1/spec/libraries/Ordering.md#same-type-equality)
+from `cod/operators`. It publishes the head for constrained clients and
+the scanner’s `(==)` method for direct comparisons. [Stock](Stock.cod)
+re-exports both. [CheckPair](CheckPair.cod) selects only the enriched
+head and checks `K <: Hashable, Eq[K]` on a single inferred K. It gives
+41. [DirectOnly](DirectOnly.cod) gives 41 with the separate free
+overload in [Standalone](Standalone.cod). Selecting that overload
+alone leaves [StandaloneBound](StandaloneBound.cod) without an Eq
+implementation. [TypeOnly](TypeOnly.cod) selects only the type and
+the original vocabulary and must reject its comparison.
 
 [Admission](Admission.cod) uses the [nominal capability rule](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/Storage.md#named-library-capabilities).
 The constructor never reads a key. Reject [WrongKey](WrongKey.cod) at
@@ -84,14 +89,32 @@ Reject [WrongProjection](WrongProjection.cod) at `check_key`. The list
 itself has no bound and the outer call has only one type argument.
 The current diagnostic identifies a generic instantiation limit.
 
-[Selecting key operations](https://github.com/e-wrks/cod-lang/blob/0871cf38ffc80ae18aad4edef10ef40d41c1752d/spec/libraries/Collections.md#selecting-key-operations)
+[Selecting key operations](https://github.com/e-wrks/cod-lang/blob/35dc8a1/spec/libraries/Collections.md#selecting-key-operations)
 requires a compatible hash and equality at each dictionary or hash set
 construction. Reject [NoEquality](NoEquality.cod) at `make dict`. Reject
 [ForeignEquality](ForeignEquality.cod) at `make hash_set` even though
 [the other scanner](ReplicaEquality.cod) compares codes with the same
 name, representation and folding rule.
 
+[OperationOnly](OperationOnly.cod) selects a real operator and must
+still reject construction. [ProcKey](ProcKey.cod) has a procedure
+comparison which cannot serve a function caller. Reject
+[Ambiguous](Ambiguous.cod) even with an available comparison, and
+[AmbiguousOrder](AmbiguousOrder.cod) with two matching comparisons.
+
 ## Selection and retention
+
+[Preferred](Preferred.cod) returns 41. An explicit equality keeps a
+failing comparison out of direct calls, generic calls and the set.
+[DerivedFault](DerivedFault.cod) selects only the failing order. The
+first insertion and a miss on a different full hash must skip it. A
+direct inequality test, a constrained call and a negated membership
+test each enter it and preserve the pending true result. Expect 41.
+
+[FirstNatural](FirstNatural.cod) and [NaturalLast](NaturalLast.cod)
+repeat FirstExact and FirstFolded with [Natural](Natural.cod) supplying
+the exact comparison. Expect four 41s in either order. The third
+insertion grows the index before the two spellings are probed.
 
 [ForwardTable](ForwardTable.cod) selects a comparator that would fail on
 the short keys. Its `contains` calls still use each table's original

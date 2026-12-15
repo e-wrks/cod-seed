@@ -2281,7 +2281,7 @@ class ModuleBinder {
     if (head.operations.size() != 1 || !block.owner_parameters.empty())
       implementation_gap(block.at, "knowhow outside a single free operation with type arguments");
     const auto &op = *head.operations.front();
-    if (op.symbolic || op.operation || op.named_receiver || op.c_linkage || op.conversion ||
+    if (op.symbolic || (op.operation && op.name != "==") || op.named_receiver || op.c_linkage || op.conversion ||
         !op.grouped_methods.empty() || !op.throws_types.empty() || !op.captures.empty() ||
         op.type_parameters.size() != block.type_parameters.size() || !op.result_type ||
         !op.result_owner.empty() || op.parameters.size() != 2 || op.owner_parameters.size() != 2)
@@ -2318,7 +2318,7 @@ class ModuleBinder {
             position == binders.end()) implementation_gap(input.at, "expected a knowhow input type parameter");
         requirement.input_binders.push_back(position->second);
       }
-      const auto family = register_family({}, op.at, {});
+      const auto family = register_family({}, op.at, op.operation ? op.name : "");
       names.knowhow_heads.emplace(block.name, family);
       if (!names.callables.emplace(op.name, family).second) fail(op.at, "knowhow operation already bound");
       knowhow_requirements_.emplace(family, std::move(requirement));
@@ -2331,13 +2331,13 @@ class ModuleBinder {
     if (head.arguments.size() != requirement.arity || !op.body || op.name != requirement.operation->name ||
         (requirement.operation->kind == Form::Kind::function && op.kind != Form::Kind::function))
       fail(op.at, "implementation does not fulfill the selected knowhow operation");
-    if (selected->second != origin)
-      implementation_gap(block.at, "additional knowhow implementations in this seed view");
-    const auto family = register_family({}, op.at, {});
-    program_.families[family].origin = origin;
+    // All the local blocks extend one view. Retain the imported methods
+    // and their original family when adding another concrete input type.
+    const auto prior = selected->second;
+    const auto family = program_.families[prior].module == module_ ? prior : import_family(prior, op.at);
     selected->second = family;
     const auto [binding, inserted] = names.callables.emplace(op.name, family);
-    if (!inserted && binding->second != origin)
+    if (!inserted && binding->second != family && binding->second != prior)
       implementation_gap(op.at, "knowhow operation conflicts with an existing selection");
     binding->second = family;
     implementations.emplace(&op, &block);
@@ -2685,6 +2685,16 @@ class ModuleBinder {
             bound.element_mode != ElementMode::unspecified)
           fail(parameter.at, "a type parameter bound must name an abstract type");
         prepared.type_bounds.emplace_back(ordinal, std::move(bound));
+      }
+      // Applied requirements consume no argument position. Keep the
+      // selected head and the declared binder independent of owner roles.
+      for (const auto &[at, application] : form->knowhow_constraints) {
+        auto head = module_names().knowhow_heads.find(application.name);
+        if (head == module_names().knowhow_heads.end() || application.parameters.size() != 1 ||
+            !binder(prepared, application.parameters.front()))
+          implementation_gap(at, "expected a unary knowhow constraint on a declared type parameter");
+        const auto &contract = knowhow_requirements_.at(program_.families.at(head->second).origin);
+        if (contract.arity != 1) fail(at, "wrong knowhow argument count");
       }
       const auto resolve_signature = [&](const Type &type, const Location &at) {
         if (type.kind == Type::named && !type.target && !binder(prepared, type)) {

@@ -1221,6 +1221,8 @@ class BodyExtraction {
   size_t specialize_arguments(size_t caller, size_t base, std::vector<Type> arguments, const Location &at) {
     const auto &source = declarations_.method(base);
     TextIterators iterators;
+    if (!source.source->knowhow_constraints.empty())
+      implementation_gap(at, "specialization requiring a selected knowhow operation");
     for (const auto &[ordinal, bound] : source.type_bounds) {
       const auto required = nominal_layouts_.resolve(Declarations::apply_direct_types(source, bound, arguments), at);
       const auto &actual = arguments[ordinal];

@@ -140,7 +140,7 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
     else if (diagnostic->stage == 4 && diagnostic->code == 231)
         fputs(": error: argument type does not satisfy the required nominal bound\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 238)
-        fputs(": error: hash collection requires a selected (==) function for this key type\n", stderr);
+        fputs(": error: hash collection requires function-callable Eq for this key type\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 232)
         fputs(": error: no selected method implements the required operation\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 229)
@@ -331,7 +331,7 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
     else if (diagnostic->stage == 3 && diagnostic->code == 229)
         fputs(": error: expected exactly one infix left 1200 (==) declaration in cod/operators\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 231)
-        fputs(": error: cod/operators must export the builtin func (==)(UInt64, UInt64) -> bool declaration\n", stderr);
+        fputs(": error: invalid standard equality or ordering vocabulary\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 224)
         fputs(": error: missing fixity declaration for this standard monad operator\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 225)
