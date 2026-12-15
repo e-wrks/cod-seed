@@ -1,0 +1,222 @@
+using "./../declarative/Map.cod" is_empty
+using "monad" { (>>=), (<&>) }
+using "pcl" { ByteSpan, Diagnostic, ParseOutcome, ParseRun, ParseSession, SourceBytes, SourceLine, SourceLines, Expectation, attempt, ordered_choice, fresh_run }
+using "./../transfer-manifest/authoring/reject/Reject.cod" complete
+using "pcl" { read_bounded_decimal_with_hint, expect_chunk, take_bounded_bytes, try_line_past }
+using "./../transfer-manifest/ManifestTokens.cod" skip_manifest_space
+using "std:text-storage" { utf8_size, utf8_byte }
+using symbol "std:io" @print
+
+using "std:exceptions" AssertionFailedError
+
+type Complaint =: UInt64;
+data Saved { ptr issue:const Diagnostic, ptr previous:const Saved }
+data Store { ptr head:const Saved, count:UInt64 }
+func store(ref issue:Diagnostic in P) -> ref Store in P where [owner P] {
+    const ref table = make Store in P { head = null; count <- 0:UInt64 };
+    return table
+}
+func remember(issue:const Diagnostic in P, book:Store in P) -> Complaint where [owner P] {
+    val id <- book.count;
+    val count <- id + 1:UInt64;
+    const ref snapshot = issue.snapshot_failure();
+    const ref item = make Saved in P { issue = snapshot; previous = book.head };
+    book.head = item;
+    book.count <- count;
+    return id:Complaint
+}
+func reveal(book:const Store in P, id:Complaint, issue:Diagnostic in P) -> bool where [const owner P] {
+    val index <- id:UInt64;
+    if (index >= book.count) return false;
+    ptr at:const Saved in P = book.head;
+    for (offset in 0:UInt64 .. book.count) {
+        case at of {
+            null -> { return false };
+            ref saved:const Saved in P -> {
+                if (book.count - 1:UInt64 - offset == index) {
+                    case saved.issue of {
+                        null -> { return false };
+                        ref original:const Diagnostic in P -> { issue.copy_failure(original); return true }
+                    }
+                };
+                (at = saved.previous):void
+            }
+        }
+    };
+    return false
+}
+
+here symbol @reject(id:Complaint) -> ⊥;
+
+view Input[owner S, owner P] {
+    const ref source:const SourceBytes in S,
+    const ref lines:const SourceLines in S,
+    const ref run:ParseSession in P,
+    const ref issue:Diagnostic in P,
+    const ref result:ByteSpan in P,
+    const ref book:Store in P,
+    val last:Complaint,
+    val reads:UInt64,
+}
+func input(source:const SourceBytes in S, lines:const SourceLines in S,
+    ref run:ParseSession in P, issue:Diagnostic in P, result:ByteSpan in P, book:Store in P) -> Input[S,P]
+    where [const owner S, const owner P] {
+    return { source -> source, lines -> lines, run -> run, issue -> issue,
+        result -> result, book -> book, 0:Complaint -> last, 0:UInt64 -> reads }
+}
+view symbol @ctx:Input[S,P] where [const owner S, owner P];
+
+proc fail() -> void {
+    behave @reject(remember(@ctx.issue, @ctx.book))
+}
+proc number(limit:UInt64) -> UInt64 {
+    val value <- 0:UInt64;
+    if (!read_bounded_decimal_with_hint(@ctx.run, @ctx.source, @ctx.issue, value, limit, "count", "too long", "count")) { fail() };
+    return value
+}
+proc bytes(size:UInt64) -> void {
+    val past <- 0:UInt64;
+    assert try_line_past(@ctx.source, @ctx.lines, @ctx.run.state.offset, past);
+    if (!take_bounded_bytes(@ctx.run, @ctx.source, @ctx.issue, @ctx.result, size, past, "body byte")) { fail() }
+}
+data Count { limit:UInt64 }
+const proc Count.(())() -> UInt64 from (@ctx, @reject) {
+    return number(self.limit)
+}
+
+proc colon() -> void { if (!expect_chunk(@ctx.run, @ctx.source, @ctx.issue, ":")) { fail() } }
+data Body {}
+const proc Body.(())(size:UInt64) -> UInt64 from (@ctx, @reject) {
+    @ctx.reads <- @ctx.reads + 1:UInt64;
+    skip_manifest_space(@ctx.source, @ctx.run);
+    colon();
+    bytes(size);
+    return @ctx.result.past - @ctx.result.first
+}
+
+region Grammar {}
+region Revision { ref bytes:SourceBytes, ref lines:SourceLines }
+proc invoke(action parser:[-> bool] from (@ctx, @reject) in G, ref answer:bool in R)
+    -> bool where [const owner G, const owner R] {
+    effect @reject = (id) => { @ctx.last <- id; return false };
+    answer <- parser();
+    return true
+}
+
+proc trial(text:const String in T, maximum:UInt64) -> void where [const owner T] {
+    own region grammar:Grammar <- make region {};
+    const ref count = make Count in grammar { limit <- maximum };
+    const ref body = make Body in grammar {};
+    action counted = count >>= body;
+    action empty = counted <&> is_empty;
+    val size <- utf8_size(text);
+    own region revision:Revision <- make region {
+        bytes = make SourceBytes(size, 0:UInt8)
+        lines = make SourceLines(1:UInt64, make SourceLine { first <- 0:UInt64; past <- size })
+    };
+    for (i in 0:UInt64 .. size) { (revision.bytes[i] <- utf8_byte(text, i)):void };
+    own region parsing:ParseRun <- fresh_run(64:UInt64);
+    const ref result = make ByteSpan in parsing { first <- 99; past <- 99 };
+    const ref book = store(parsing.issue);
+    view p := input(revision.bytes, revision.lines, parsing.session, parsing.issue, result, book);
+    effect @ctx = p;
+    val answer <- true;
+    val ok <- complete(parsing.session, 0:UInt64, invoke(empty, answer));
+    if (!ok) { assert reveal(book, p.last, parsing.issue) };
+    behave @print(if (ok) { if (answer) { 1:UInt64 } else { 2:UInt64 } } else { 0:UInt64 });
+    behave @print(p.reads);
+    behave @print(result.first);
+    behave @print(result.past)
+}
+trial("2 : x", 3);
+trial("0:", 3);
+trial("4:ABCD", 3);
+trial("4:ABCD", 65535);
+trial("2:x", 3);
+
+view Context[owner S, owner P] {
+    const ref source:const SourceBytes in S,
+    const ref run:ParseSession in P,
+    const ref issue:Diagnostic in P,
+    const ref book:Store in P,
+    val last:Complaint,
+    val cleanups:UInt64,
+}
+func context(text:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P, book:Store in P)
+    -> Context[S,P] where [const owner S, const owner P] {
+    return { text -> source, run -> run, issue -> issue, book -> book, 0:Complaint -> last, 0:UInt64 -> cleanups }
+}
+view symbol @probe:Context[S,P] where [const owner S, owner P];
+
+proc token(text:const String in T) -> void where [const owner T] {
+    if (!expect_chunk(@probe.run, @probe.source, @probe.issue, text)) { behave @reject(remember(@probe.issue, @probe.book)) }
+}
+proc guard(here parser() -> void) -> bool {
+    effect @reject = (id) => { @probe.last <- id; return false };
+    parser();
+    return true
+}
+proc left(fault:bool) -> void {
+    defer { (@probe.cleanups <- @probe.cleanups + 1:UInt64):void };
+    token("a");
+    assert !fault;
+    token("!")
+}
+proc rewind(fault:bool) -> void {
+    attempt(() => {{
+        val start <- @probe.run.state.offset;
+        complete(@probe.run, start, guard(() => {{ left(fault) }})):void
+    }}, @probe.run)
+}
+
+proc fallback() -> void { guard(() => {{ token("?") }}):void }
+
+# The first error must still be available after the second write.
+# This is a retention test. The public choice decides what to report.
+proc exercise(width:UInt64, nested:bool) -> void {
+    own region p:ParseRun <- fresh_run(width);
+    const ref bytes = make SourceBytes(2:UInt64, 97:UInt8);
+    bytes[1:UInt64] <- 98:UInt8;
+    const ref book = store(p.issue);
+    view state := context(bytes, p.session, p.issue, book);
+    effect @probe = state;
+    rewind(false);
+    assert p.session.outcome == (EmptyFailure:ParseOutcome) && p.session.state.offset == 0:UInt64;
+    assert state.cleanups == 1:UInt64;
+    val first <- state.last;
+    if (nested) { exercise(32:UInt64, false) };
+    assert !guard(() => {{ token("?") }});
+    assert p.issue.offset == 0:UInt64 && p.issue.expects_only(Token:Expectation, "?");
+    assert book.count == 2:UInt64;
+    assert !reveal(book, 2:Complaint, p.issue);
+    assert reveal(book, first, p.issue);
+    assert p.issue.offset == 1:UInt64 && p.issue.unexpected_past == 2:UInt64;
+    assert p.issue.expects_only(Token:Expectation, "!");
+    assert p.session.state.registered == 0:UInt64;
+    assert case p.session.history of { null -> true; _ -> false };
+    val caught <- false;
+    try { rewind(true) }
+    catch (bad:const AssertionFailedError) { (caught <- true):void };
+    assert caught && state.cleanups == 2:UInt64;
+    assert p.session.state.offset == 1:UInt64;
+    assert guard(() => {{ token("b") }});
+    assert p.session.state.offset == 2:UInt64;
+    behave @print(p.issue.offset);
+    p.session.restore_choice_entry(0:UInt64);
+    ordered_choice(
+        () => {{ rewind(false) }},
+        () => {{ fallback() }},
+        p.session, p.issue);
+    assert p.session.outcome == (EmptyFailure:ParseOutcome) && p.session.state.offset == 0:UInt64;
+    assert p.issue.offset == 0:UInt64 && p.issue.expects_only(Token:Expectation, "?");
+    assert p.session.state.registered == 0:UInt64 && state.cleanups == 3:UInt64
+}
+proc restored() -> UInt64 {
+    own region p:ParseRun <- fresh_run(64:UInt64);
+    const ref book = store(p.issue);
+    p.issue.offset <- 41:UInt64;
+    effect @reject = (id) => { return id:UInt64 + 41:UInt64 };
+    exercise(64:UInt64, true);
+    behave @reject(remember(p.issue, book))
+}
+behave @print(restored());

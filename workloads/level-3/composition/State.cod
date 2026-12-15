@@ -1,0 +1,87 @@
+using "./../transfer-manifest/authoring/reject/Reject.cod" complete
+using "pcl" {
+    Diagnostic, Expectation, ParseOutcome, ParseRun, ParseSession, SourceBytes,
+    attempt, ordered_choice, expect_chunk, fresh_run,
+}
+using "std:exceptions" AssertionFailedError
+using symbol "std:io" @print
+here symbol @reject() -> ⊥;
+
+view Context[owner S, owner P] {
+    const ref source:const SourceBytes in S,
+    const ref run:ParseSession in P,
+    const ref issue:Diagnostic in P,
+    val cleanups:UInt64,
+}
+func context(text:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P)
+    -> Context[S,P] where [const owner S, const owner P] {
+    return { text -> source, run -> run, issue -> issue, 0:UInt64 -> cleanups }
+}
+view symbol @input:Context[S,P] where [const owner S, owner P];
+
+proc token(text:const String in T) -> void where [const owner T] {
+    if (!expect_chunk(@input.run, @input.source, @input.issue, text)) { behave @reject() }
+}
+proc guard(here parser() -> void) -> bool {
+    effect @reject = () => { return false };
+    parser();
+    return true
+}
+proc left(fault:bool) -> void {
+    defer { (@input.cleanups <- @input.cleanups + 1:UInt64):void };
+    token("a");
+    assert !fault;
+    token("!")
+}
+proc rewind(fault:bool) -> void {
+    attempt(() => {{
+        val start <- @input.run.state.offset;
+        complete(@input.run, start, guard(() => {{ left(fault) }})):void
+    }}, @input.run)
+}
+
+proc fallback() -> void { guard(() => {{ token("?") }}):void }
+
+# The first error must still be available after the second write.
+# This is a retention test. The public choice decides what to report.
+proc exercise(width:UInt64, nested:bool) -> void {
+    own region p:ParseRun <- fresh_run(width);
+    const ref bytes = make SourceBytes(2:UInt64, 97:UInt8);
+    bytes[1:UInt64] <- 98:UInt8;
+    view state := context(bytes, p.session, p.issue);
+    effect @input = state;
+    rewind(false);
+    assert p.session.outcome == (EmptyFailure:ParseOutcome) && p.session.state.offset == 0:UInt64;
+    assert state.cleanups == 1:UInt64;
+    const ref first = p.issue.snapshot_failure();
+    if (nested) { exercise(32:UInt64, false) };
+    assert !guard(() => {{ token("?") }});
+    assert p.issue.offset == 0:UInt64 && p.issue.expects_only(Token:Expectation, "?");
+    p.issue.copy_failure(first);
+    assert p.issue.offset == 1:UInt64 && p.issue.unexpected_past == 2:UInt64;
+    assert p.issue.expects_only(Token:Expectation, "!");
+    assert p.session.state.registered == 0:UInt64;
+    assert case p.session.history of { null -> true; _ -> false };
+    val caught <- false;
+    try { rewind(true) }
+    catch (bad:const AssertionFailedError) { (caught <- true):void };
+    assert caught && state.cleanups == 2:UInt64;
+    assert p.session.state.offset == 1:UInt64;
+    assert guard(() => {{ token("b") }});
+    assert p.session.state.offset == 2:UInt64;
+    behave @print(p.issue.offset);
+    p.session.restore_choice_entry(0:UInt64);
+    ordered_choice(
+        () => {{ rewind(false) }},
+        () => {{ fallback() }},
+        p.session, p.issue);
+    assert p.session.outcome == (EmptyFailure:ParseOutcome) && p.session.state.offset == 0:UInt64;
+    assert p.issue.offset == 0:UInt64 && p.issue.expects_only(Token:Expectation, "?");
+    assert p.session.state.registered == 0:UInt64 && state.cleanups == 3:UInt64
+}
+proc trial() -> UInt64 {
+    effect @reject = () => { return 41:UInt64 };
+    exercise(64:UInt64, true);
+    behave @reject()
+}
+behave @print(trial());
