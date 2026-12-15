@@ -60,11 +60,12 @@ Keep the source revision alive to interpret byte spans after the run closes.
 
 For a new expression grammar, use one empty `ExpressionDrafts` per live invocation. The grammar supplies typed construction and decides when to publish. Use `expression_phrase` when tooling needs the expected set before finishing a line. The ordinary recursive `infix_phrase` and `expression_arguments` entries remain available. See the [authoring and measurement review](level-3/fixity-expressions/Evaluation.md) and [prebuilt reader](level-3/fixity-expressions/reader/README.md).
 
-Three short comparisons exercise the public entry points.
+These comparisons exercise the public entry points.
 
 - [Fixity](level-3/authored-operators/README.md#indexed-cod-formulas). For `1 <+> 2 <+> 3`, where `a <+> b` means `10*a+b`, the left and right trees yield 123 and 33. A nonassociative declaration rejects the second token at `[8,11)`. Explicit right grouping yields 33 in all four baseline vocabularies.
 - [Syntax errors](level-3/fixity-expressions/README.md). The three errors in `recover.cost` occur at bytes 16, 36 and 54. Both parsers retain the declaration at `[55,73)` with tree `+(*(a,b),c)`.
 - [Declarative choices](level-3/declarative/README.md). Compare a reusable manifest action, closed type-literal inputs and Megaparsec on the same edits, recovery and grouping.
+- [Executable choices and rejection](level-3/composition/README.md). Change just the five-rule expression to change the parse. Compare protected diagnostics and complaint IDs through bind and map.
 - [Rewind](level-3/transfer-manifest/README.md). An attempted parse returns to byte 0. Recovery registers the error at byte 47 once, resumes at byte 23 and leaves the alias at `[23,46)` for the next parse.
 
 The [stored expression rule](level-3/stored-expression-rule/README.md) exercises a separate image-based caller.
