@@ -2000,7 +2000,9 @@ class Parser {
     const bool long_receiver = is("(") && close < tokens_.size() && is(".", close + 1 - cursor_);
     if (readonly && !short_view_receiver())
       fail(peek().at, "const func or const proc requires a short instance receiver");
-    if (is("const")) fail(peek().at, "write const before func or proc on a short instance method");
+    if (is("const"))
+      fail(peek().at, function ? "write 'const func' on a readonly instance method"
+                               : "write 'const proc' on a readonly instance method");
     if (!expression_form && !inline_effect && (long_receiver || short_view_receiver())) {
       const auto at = peek().at;
       if (long_receiver) expect("(");
@@ -3978,7 +3980,13 @@ private:
     cursor_ = first;
     if (is("effect") && is("proc", 1) && tokens_[first + 2].kind == TokenKind::symbol) cursor_ += 2;
     const size_t definition = is("default") && is("export", 1) ? 2 : is("export") ? 1 : 0;
-    if (value_symbol_head(definition) || here_symbol_head(definition)) cursor_ += definition + 2;
+    // A recognized callable keyword belongs to the current declaration,
+    // even when its publication prefix spans several tokens.
+    if (value_symbol_head(definition) || here_symbol_head(definition) || readonly_member_head(definition))
+      cursor_ += definition + 2;
+    else if (is("func", definition) || is("function", definition) ||
+             is("proc", definition) || is("procedure", definition))
+      cursor_ += definition + 1;
     while (peek().kind != TokenKind::end) {
       if (cursor_ != first && (module_doclet_target(0) || default_mark_head() || is("export") || is("using") ||
           is("import") || is("mixin"))) return;
