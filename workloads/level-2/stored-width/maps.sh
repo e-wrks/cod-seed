@@ -54,3 +54,13 @@ EOF
         echo "$map $client passed"
     done
 done
+
+# Keep the two construction contexts distinct with the narrow prices too.
+cp workloads/level-2/bin-keys/{Bin,AsciiKeys,FirstFolded,FirstExact,ForwardTable,ExactWorld,FoldedWorld,Exact,FaultEqual}.cod "$tmp/"
+sed -i 's/UInt64/UInt32/g' "$tmp/ForwardTable.cod"
+sed -i 's/Bin,UInt64/Bin,UInt32/;s/3:UInt64);/3:UInt32);/;s/37:UInt64):void/37:UInt32):void/;s/UInt64 in bins/UInt32 in bins/;s/slot + 0:UInt64/slot:UInt64/' "$tmp"/{Exact,Folded}World.cod
+for name in FirstExact FirstFolded; do
+    "$compiler" --check-declarations "$tmp/$name.cod"
+    "$compiler" --run "$tmp/$name.cod" > "$tmp/output"
+    diff -u <(printf '41\n%.0s' 1 2 3 4) "$tmp/output"
+done
