@@ -3458,9 +3458,10 @@ class Parser {
           expect("in");
           typed->owner_name = ordinary_name().text;
         } else {
-          const bool reference = take("ref");
+          const bool pointer = take("ptr");
+          const bool reference = pointer || take("ref");
           if (reference) {
-            typed->declaration_kind = "ref";
+            typed->declaration_kind = pointer ? "ptr" : "ref";
             typed->read_only = take("const");
           }
           typed->annotation = parse_type(nullptr, reference ? nullptr : typed.get());

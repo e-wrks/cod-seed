@@ -10,7 +10,7 @@ The old loan still works after growth fails. After a successful retry
 the client changes the first byte to 31 and reads the second byte
 through the new storage. Both that byte and the saved value must be 19.
 
-Use the source as the command module at 32 and 64 pointer bits. Emit
+Use the default compiler width. The observer varies the owner width. Emit
 its C provider and object or bitcode with the same compiler. Link them
 with [the observer](vector-append-observer.c), libcod-runtime.a and
 `-Wl,--wrap=cod_lang_region_reserve`. Include the provider directory,

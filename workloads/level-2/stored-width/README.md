@@ -35,6 +35,8 @@ scope, forced growth and a failed rebind. A second key to the left of F
 retains its maximum UInt32 price after removing F. The script checks both
 regional widths, a readonly write and incompatible values, including a
 UInt64 amount small enough to fit in UInt32.
+The one-row relay must give 1. Both orders of the exact and folded
+key comparisons must also pass with UInt32 prices.
 
 ## Packing slip
 
@@ -50,3 +52,28 @@ The separate synchronous Line visitor lends a readonly count of 17.
 The callback can return the outer 73 loan. Replacing that return with
 the shorter lived count, or writing through the offer, must fail.
 The zip driver itself uses independent items.
+
+## Vector cells
+
+Run `bash workloads/level-2/stored-width/vectors.sh` with the booter path.
+Use the [append observer](../vector-append-observer.c) for both regional
+link widths. The original byte loan, its explicit readonly annotation
+in work and the UInt64 variant each retain 19 after a refused growth.
+The retry appends the old first value and then overwrites the new first
+cell with 31. A request for a writable loan or a different owner fails.
+
+The [pointer edit](pointers.diff) starts with F and null. The public
+indexed read must distinguish 17 and absence after the refused append.
+After B and F are appended, the second slot is still absent and B has
+29 units. Updating the original F makes both occurrences sum to 82.
+The controls include a named null, a local holding and rebinding the
+result, and rejection of wrong-owner null and readonly target writes.
+The [catalog](../catalog-vector-prefix.cod) continues to reserve its
+own space before publishing the prefix.
+
+The CoD compiler checks the nullable readiness assertion on raw cells
+inside the generic indexed read and prefix copy. It requires the same
+element type, access and owner. Only initialized slots may be asserted.
+The trusted seed can load this library and run the byte, word and
+reference probes. Reaching the nullable path is outside its execution
+profile. See [vector slot loans](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/libraries/Collections.md#detached-deque-items-and-vector-slot-loans).

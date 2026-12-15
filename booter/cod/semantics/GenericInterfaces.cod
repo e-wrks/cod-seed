@@ -48,7 +48,7 @@ using "./../syntax/ParserStorage.cod" {
     HereSites, inspect_here_actual, inspect_here_invocation, HereSyntax { HereReady },
     CaseSites, CaseArmSites, inspect_case, inspect_case_arm, inspect_reference_case, case_pattern,
     CasePatternSyntax { NullCaseTarget, RawExtentCaseTarget, AnyCaseTarget }, is_scope_block, inspect_case_receiver,
-    AssertionSites, inspect_type_assertion, inspect_bounded_erasure, ReadinessAssertionSites, inspect_ref_readiness_assertion,
+    AssertionSites, inspect_type_assertion, inspect_bounded_erasure, ReadinessAssertionSites, inspect_ref_readiness_assertion, inspect_place_assertion,
     BinarySites, inspect_binary, BinarySyntax { ArithmeticBinary, ComparisonBinary }, LogicalSites, inspect_logical,
     LogicalSyntax { LogicalNot, LogicalAnd, LogicalOr }, RhsEvaluation { ConditionalRhs },
     ArithmeticOperation { Addition }, ComparisonRelation { Equal },
@@ -1671,7 +1671,8 @@ func append_body_offer(source:const SourceBytes in S, nodes:const ExprNodes in N
 func body_index_site(nodes:const ExprNodes in N, writer:const RecipeWriter in W, at:UInt64) -> UInt64
     where [const owner N, const owner W] {
     ref ready = make ReadinessAssertionSites { operand <- no_node(); annotation <- no_node(); readonly <- false };
-    if (!inspect_ref_readiness_assertion(nodes, writer.revision, writer.used, at, ready)) return at;
+    if (!inspect_ref_readiness_assertion(nodes, writer.revision, writer.used, at, ready) &&
+        !inspect_place_assertion(nodes, writer.revision, writer.used, at, ready, true)) return at;
     return ungrouped(nodes, writer.revision, writer.used, ready.operand)
 }
 
@@ -1690,7 +1691,8 @@ func append_body_index(source:const SourceBytes in S, nodes:const ExprNodes in N
     ref annotation = make BindingSites {
         name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
     };
-    val readiness <- inspect_ref_readiness_assertion(nodes, writer.revision, writer.used, at, ready);
+    val pointer <- inspect_place_assertion(nodes, writer.revision, writer.used, at, ready, true);
+    val readiness <- pointer || inspect_ref_readiness_assertion(nodes, writer.revision, writer.used, at, ready);
     val ready_owner <- no_node();
     if (readiness) {
         if (!inspect_type_annotation(nodes, writer.revision, writer.used, ready.annotation, annotation)) return false;
@@ -1704,7 +1706,7 @@ func append_body_index(source:const SourceBytes in S, nodes:const ExprNodes in N
         binding <- place.binding; field <- place.field;
         source_offset <- syntax_first(nodes, writer.used, indexed);
         cast_offset <- if (asserted) { syntax_first(nodes, writer.used, select) } else { no_node() };
-        has_readiness_assertion <- readiness; ready_owner <- ready_owner; ready_readonly <- ready.readonly
+        has_readiness_assertion <- readiness; ready_pointer <- pointer; ready_owner <- ready_owner; ready_readonly <- ready.readonly
     })) return false;
     if (!append_body_word(source, nodes, names, interfaces, writer,
         if (asserted) { cast.operand } else { select })) return false;
@@ -4275,10 +4277,11 @@ func map_access_signature(rows:const ModuleInterfaces in I, header:InterfaceRow,
         }) && map_term(rows, value, result + 1:UInt64)
 }
 
-# Keep one name link on the product. Disjoint vector modes and map
-# slot or visitor access pairs are independent cases of a two-method family.
+# One name link per product. Map access pairs are separate from the
+# disjoint val, ref and ptr element modes on a vector procedure.
 func link_product_modes(rows:ModuleInterfaces in I, head:InterfaceRow, sibling:InterfaceRow) -> bool
     where [owner I] {
+    val tail <- head;
     val function_pair <- false;
     val arity <- case rows[sibling].payload of {
         GenericCallable { val parameters <-, val function_form <-, val next_method <-, } | next_method == no_node() -> {
@@ -4299,11 +4302,27 @@ func link_product_modes(rows:ModuleInterfaces in I, head:InterfaceRow, sibling:I
             !map_access_signature(rows, sibling, arity, other, second, other_slot) || slot != other_slot ||
             readonly == other || reversed != second) return false
     } else {
-        val left <- first_element_modes(rows, head);
         val right <- first_element_modes(rows, sibling);
-        if (!((left == 1:UInt8 && right == 2:UInt8) || (left == 2:UInt8 && right == 1:UInt8))) return false
+        if (right != 1:UInt8 && right != 2:UInt8 && right != 4:UInt8) return false;
+        val next <- rows[head].declaration;
+        val left <- 0:UInt8;
+        val linked <- head;
+        while (next != no_node()) {
+            left <- first_element_modes(rows, tail);
+            if (left == right || (left != 1:UInt8 && left != 2:UInt8 && left != 4:UInt8)) return false;
+            next <- case rows[tail].payload of {
+                GenericCallable { val parameters <-, val function_form <-, val next_method <-, }
+                    | !function_form && parameters == arity -> next_method;
+                _ -> { return false }
+            };
+            if (next != no_node()) {
+                linked <- find_interface(rows, sibling:UInt64, rows[head].defining_module, next);
+                if (linked <= tail || linked >= sibling) return false;
+                (tail <- linked):void
+            }
+        }
     };
-    return case rows[head].payload of {
+    return case rows[tail].payload of {
         GenericCallable {
             val parameters <-, val constructor_of <-, val function_form <-, val field_initialization <-,
             val method_exit <-, val source_bytes <-, val calls_member <-, val dependency_sites <-,
@@ -4315,7 +4334,7 @@ func link_product_modes(rows:ModuleInterfaces in I, head:InterfaceRow, sibling:I
                 rows[head].target_readonly <- if (readonly) { 1:UInt8 } else { 0:UInt8 };
                 (rows[sibling].target_readonly <- 1:UInt8 - rows[head].target_readonly):void
             };
-            rows[head].payload <- make GenericCallable {
+            rows[tail].payload <- make GenericCallable {
                 parameters <- parameters; constructor_of <- constructor_of; function_form <- function_form;
                 field_initialization <- field_initialization; method_exit <- method_exit; source_bytes <- source_bytes;
                 calls_member <- calls_member; dependency_sites <- dependency_sites;

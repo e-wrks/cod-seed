@@ -901,8 +901,9 @@ class ModuleBinder {
                              !source.owner_parameters.front().read_only;
         const auto modes = declared_mode_domain(method, 0);
         const bool copy = modes == element_mode_bit(ElementMode::value) && mode == ArgumentMode::value;
-        const bool bind = modes == element_mode_bit(ElementMode::reference) && mode == ArgumentMode::borrowed_ref &&
-                          !input.read_only && input.owner == self.owner;
+        const bool bind = !input.read_only && input.owner == self.owner &&
+                          ((modes == element_mode_bit(ElementMode::reference) && mode == ArgumentMode::borrowed_ref) ||
+                           (modes == element_mode_bit(ElementMode::pointer) && mode == ArgumentMode::borrowed_ptr));
         if (!count && !(element && (copy || bind)))
           implementation_gap(input.at, "product procedure needs a count or a matching element input");
       }

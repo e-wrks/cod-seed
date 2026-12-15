@@ -314,7 +314,7 @@ using "./NameResolution.cod" {
     rebinds_local_selection, needs_regional_array_initializer, closed_product_binding,
     indexed_write_destination, indexed_binding_destination,
 };
-using "./../syntax/ParserStorage.cod" { ReadinessAssertionSites, inspect_ref_readiness_assertion };
+using "./../syntax/ParserStorage.cod" { ReadinessAssertionSites, inspect_ref_readiness_assertion, inspect_place_assertion };
 using "./../syntax/ParserStorage.cod" ExprPayload { PrecedingArithmetic, PrecedingNamedMethod };
 using "./../syntax/ParserStorage.cod" ExprPayload {
     AnnotatedBinding, ArgumentItem, BlockSyntax, Conditional, LocalBinding, Formal, ValueResult,
@@ -4122,10 +4122,12 @@ func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, sele
                  region_placement_access(nodes, required_owner) != NotRegionHolder ||
                  region_placement_access(nodes, facts[initializer].owner) != NotRegionHolder)))) {
             val problem <- check_aggregate_pointer(nodes, facts, at, initializer, required_owner, readonly, type);
-            if (problem == 0:UInt8 && formal_region && type.kind == record_type() &&
-                facts[at].reception == nullable_ptr()) {
-                require_owner(facts, required_owner, OwnerPlacement:OwnerRequirement);
-                require_regional_owner(facts, required_owner);
+            if (problem == 0:UInt8 && type.kind == record_type() && facts[at].reception == nullable_ptr() &&
+                (formal_region || (required_owner < at && region_placement_access(nodes, required_owner) != NotRegionHolder))) {
+                if (formal_region) {
+                    require_owner(facts, required_owner, OwnerPlacement:OwnerRequirement);
+                    require_regional_owner(facts, required_owner)
+                };
                 mark_storage_locator_operand(facts, at);
                 if (!local.declaration_const) {
                     facts[at].target_presence <- unknown_target();
@@ -18400,9 +18402,9 @@ func prepare_case_arm(nodes:const ExprNodes in N, names:const NameBindings in B,
 
 func local_regional_record_pointer(names:const NameBindings in B, facts:const OperandFacts in F, subject:UInt64)
     -> bool where [const owner B, const owner F] {
-    return names[subject].kind == local_binding() && names[subject].declaration < subject &&
-        facts[subject].kind == source_product_loan() && facts[subject].reception == nullable_ptr() &&
-        storage_locator_operand(facts, names[subject].declaration)
+    return facts[subject].kind == source_product_loan() && facts[subject].reception == nullable_ptr() &&
+        (storage_locator_operand(facts, subject) || (names[subject].kind == local_binding() &&
+            names[subject].declaration < subject && storage_locator_operand(facts, names[subject].declaration)))
 }
 
 func prepare_reference_case(nodes:const ExprNodes in N, names:const NameBindings in B,
@@ -25670,6 +25672,7 @@ func check_generic_actual(nodes:const ExprNodes in N, facts:OperandFacts in F, i
     val readonly <- false;
     val by_value <- false;
     val raw <- false;
+    val pointer <- false;
     case interfaces[formal:InterfaceRow].payload of {
         RecipeFormal { val mode <-, val owner <- owner_role, val access <- readonly, val raw_target <-, } -> {
             if (mode == ViewFormal) {
@@ -25678,10 +25681,11 @@ func check_generic_actual(nodes:const ExprNodes in N, facts:OperandFacts in F, i
                 return 0:UInt8
             };
             if (if (raw_target) { mode != PointerFormal || !access } else {
-                mode != ValueFormal && mode != ReferenceFormal && mode != ExplicitValueFormal
+                mode != ValueFormal && mode != ReferenceFormal && mode != ExplicitValueFormal && mode != PointerFormal
             })
                 return unsupported_generic_type();
             raw <- raw_target;
+            pointer <- mode == PointerFormal && !raw_target;
             role <- owner;
             readonly <- access;
             (by_value <- mode == ExplicitValueFormal || (mode == ValueFormal && owner == no_node())):void
@@ -25690,7 +25694,25 @@ func check_generic_actual(nodes:const ExprNodes in N, facts:OperandFacts in F, i
     };
     val term <- formal + 1:UInt64;
     if (term >= past) return invalid_operand_tree();
-    if (raw) {
+    if (pointer) {
+        # A ptr element accepts the absence or the existing target in
+        # the receiver's owner. A null cannot establish that owner.
+        ref element = make TypeKey { category <- ScalarType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
+        if (!scalar_generic_term(interfaces, first, past, term, arguments, argument_first, arity, element) ||
+            element.mode != 4:UInt8 || element.type_kind != record_type() || role == no_node()) return unsupported_generic_type();
+        if (facts[operand].kind == null_literal()) {
+            val row <- generic_owner_row(interfaces, first, past, role);
+            if (row == no_node() || owners[row - first].site == no_node()) return unproved_owner();
+            val actual <- facts[operand].owner;
+            if (actual != no_node() && actual != owners[row - first].site)
+                return owner_conflict(nodes, actual, owners[row - first].site);
+            return 0:UInt8
+        };
+        val origin <- facts[operand].identity_module;
+        if (facts[operand].kind != source_product_loan() || facts[operand].identity != element.identity ||
+            (origin != element.module && !(origin == 0:UInt64 && element.module == current_module)) ||
+            (facts[operand].reception != nullable_ptr() && facts[operand].reception != borrowed_ref())) return wrong_operand_type()
+    } else { if (raw) {
         if (!(case interfaces[term:InterfaceRow].payload of {
             RecipeBuiltin { val kind <-, } -> kind == builtin_void(); _ -> false
         })) return unsupported_generic_type();
@@ -25756,8 +25778,8 @@ func check_generic_actual(nodes:const ExprNodes in N, facts:OperandFacts in F, i
         } } } };
         if (by_value && key.category == NonBitsNominal &&
             (key.type_kind == builtin_string() || key.type_kind == string_brand_type() || key.type_kind == record_type())) return unsupported_generic_type()
-    } } };
-    if ((!raw && facts[operand].target_presence != present_target()) || facts[operand].reservation != no_node())
+    } } } };
+    if ((!raw && !pointer && facts[operand].target_presence != present_target()) || facts[operand].reservation != no_node())
         return unproved_nonnull_borrow();
     if (by_value) {
         return if (role == no_node() && facts[operand].kind != generic_member_loan()) { 0:UInt8 } else { unsupported_generic_type() }
@@ -25795,6 +25817,11 @@ func prepare_generic_argument(facts:OperandFacts in F, interfaces:const ModuleIn
     ref receipt = make bool { false };
     case interfaces[formal:InterfaceRow].payload of {
         RecipeFormal { val mode <-, val owner_role <-, } -> {
+            if (mode == PointerFormal) {
+                facts[argument].kind <- source_product_loan();
+                facts[argument].reception <- nullable_ptr();
+                return 0:UInt8
+            };
             (receipt <- mode == ExplicitValueFormal || (mode == ValueFormal && owner_role == no_node())):void
         };
         _ -> { return invalid_operand_tree() }
@@ -25949,7 +25976,7 @@ func apply_generic_result(nodes:const ExprNodes in N, names:const NameBindings i
     val borrowed <- mode == ReferenceRecipe;
     if ((!borrowed && mode != PointerRecipe) || (borrowed && signature.exit != FieldOperationsBody))
         return unsupported_generic_type();
-    val reference_item <- borrowed && key.mode == 2:UInt8 && key.type_kind == record_type() &&
+    val reference_item <- ((borrowed && key.mode == 2:UInt8) || (!borrowed && key.mode == 4:UInt8)) && key.type_kind == record_type() &&
         (key.category == BitsNominal || key.category == NonBitsNominal);
     val kind <- if (reference_item) { source_product_loan() } else {
         if (key.category == ScalarType) { declared_scalar(key.type_kind) } else {
@@ -25979,7 +26006,7 @@ func apply_generic_result(nodes:const ExprNodes in N, names:const NameBindings i
     set_fact(facts, at, kind, if (borrowed) { borrowed_ref() } else { nullable_ptr() },
         owners[owner - first].site, key.identity, 0:UInt8);
     if (borrowed) { (presence <- present_target()):void };
-    if (borrowed || kind == scalar_u64() || kind == scalar_u32()) { mark_storage_locator_operand(facts, at) };
+    if (borrowed || reference_item || kind == scalar_u64() || kind == scalar_u32()) { mark_storage_locator_operand(facts, at) };
     if (kind == scalar_u32()) { set_region_scalar_bytes(facts, at, 4:UInt64) };
     if (scalar_cell && kind == scalar_u8()) {
         set_byte_place(facts, at, true);
@@ -35404,6 +35431,7 @@ func check_operand(source:const SourceBytes in S,
     ref readiness = make ReadinessAssertionSites { operand <- no_node(); annotation <- no_node(); readonly <- false };
     if (inspect_ref_readiness_assertion(nodes, revision, used, at, readiness))
         return check_ref_readiness_assertion(nodes, names, selected, facts, at, used, revision, readiness);
+    if (inspect_place_assertion(nodes, revision, used, at, readiness, true)) return unproved_operand();
     ref membership = make MembershipSites { operand <- no_node(); target <- no_node() };
     if (inspect_type_membership(nodes, revision, used, at, membership))
         return check_type_membership(nodes, names, links, selected, facts, interfaces, published,
