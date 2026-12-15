@@ -1,3 +1,4 @@
+using "./../syntax/Lexer.cod" { indexed_operator, IndexedOperator { IndexedReadOperator } };
 using "./ArgumentReceiving.cod" { InputSteps, CheckedInput { ConstantInput, SymbolInput, CallerSlot, WriteCallerSlot, ReceivedSlot, ReadInputElement, ComputeInput, SaveInput } };
 using "./../graph/ModuleExportStorage.cod" InputOperation;
 using "./ArgumentReceiving.cod" { input_expression, published_input, reserve_steps };
@@ -137,7 +138,7 @@ using "./GenericTypes.cod" { retain_type_arguments, retain_intrinsic_array_membe
 using "./GenericTypes.cod" packed_input_words;
 using "./NativeDeclarations.cod" completed_array_index;
 using "./NameResolution.cod" { source_aggregate_formal, source_call_scalar, source_place_scalar, declares_fixed_loan, named_override, generic_extension,
-    checked_direct_invocation, inspect_checked_invocation, selected_indexed_call, selected_indexed_transfer, selected_index_destination,
+    checked_direct_invocation, inspect_checked_invocation, mark_accessor, has_accessor, has_index_method, selected_indexed_call, selected_indexed_transfer, selected_index_destination,
     invocation_argument_order, first_written_argument, next_written_argument,
     ArgumentOrder, ArgumentOrder { FormalArgumentOrder, MembershipArgumentOrder, IndexedTransferArgumentOrder } };
 using "./NameResolution.cod" { named_value_method, named_value_export };
@@ -250,7 +251,7 @@ using "./../syntax/ParserStorage.cod" GroupSyntax { ParenthesizedExpression };
 using "./../syntax/ParserStorage.cod" AssignmentSyntax {
     PlaceTransfer, PlaceRebind, FieldTransfer, FieldRebind, InvalidAssignment
 };
-using "./../syntax/ParserStorage.cod" NameSyntax { OrdinaryName };
+using "./../syntax/ParserStorage.cod" NameSyntax { OrdinaryName, SymbolicName };
 using "./../syntax/ParserStorage.cod" name_syntax;
 using "./../syntax/ParserStorage.cod" LiteralRange { EmptyLiteralRange, NonemptyLiteralRange, InvalidRange, DynamicRange };
 using "./../syntax/ParserInput.cod" ParseResult;
@@ -6261,7 +6262,16 @@ func check_argument_operand(nodes:const ExprNodes in N, facts:OperandFacts in F,
     kind:UInt8, wanted:UInt8, identity:UInt64, module:UInt64, readonly:UInt8, stable_text_loan:bool,
     used:UInt64, revision:UInt64) -> UInt8
     where {const owner N, owner F} {
-    val actual <- ordinary_argument_value(nodes, used, revision, argument);
+    return check_argument_value(nodes, facts, argument, ordinary_argument_value(nodes, used, revision, argument),
+        kind, wanted, identity, module, readonly, stable_text_loan, used, revision)
+}
+
+# A dotted call already selected its receiver. A written argument
+# and an implicit receiver use the same checks on the selected value.
+func check_argument_value(nodes:const ExprNodes in N, facts:OperandFacts in F, argument:UInt64, actual:UInt64,
+    kind:UInt8, wanted:UInt8, identity:UInt64, module:UInt64, readonly:UInt8, stable_text_loan:bool,
+    used:UInt64, revision:UInt64) -> UInt8
+    where {const owner N, owner F} {
     if (actual == no_node()) return invalid_operand_tree();
     if (checked_ref_argument(nodes, argument) && wanted != borrowed_ref())
         return checked_selection_requires_ref();
@@ -7013,7 +7023,7 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
         (kind == source_builder_loan() || scalar_kind(kind)) &&
         (facts[operand].target_presence != present_target() || facts[operand].reservation != no_node()))
         return unproved_nonnull_borrow();
-    val diagnostic <- check_argument_operand(nodes, facts, argument, kind, wanted,
+    val diagnostic <- check_argument_value(nodes, facts, argument, operand, kind, wanted,
                                              facts[formal].identity, facts[formal].identity_module,
                                              facts[formal].target_readonly, storage_locator_operand(facts, formal), used, revision);
     if (diagnostic != 0:UInt8 || wanted == local_place()) return diagnostic;
@@ -9494,6 +9504,70 @@ func check_imported_ordinary_here_call(nodes:const ExprNodes in N, links:const N
     return invalid_operand_tree()
 }
 
+# The same receiver can provide a named query, an accessor and an
+# indexed read. Their written operations never compete with one another.
+enum RecordRead:UInt8 { NamedQuery, AccessorRead, IndexedRead, }
+
+func select_record_read(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, facts:const OperandFacts in F, receiver:UInt64, spelling:UInt64, operation:RecordRead,
+    used:UInt64, revision:UInt64, method:UInt64 in R) -> UInt8
+    where {const owner S, const owner N, const owner B, const owner L, const owner F, owner R} {
+    val candidate <- links[used - 1:UInt64].first_receiver_method;
+    ref input = make UInt64 { no_node() };
+    val name <- no_node();
+    val formal <- no_node();
+    for (unused in 0:UInt64 .. used) {
+        if (candidate == no_node()) return 0:UInt8;
+        if (candidate >= used) return invalid_operand_tree();
+        formal <- links[candidate].receiver_parameter;
+        if (names[candidate].kind == named_member_binding() && formal < used &&
+            facts[formal].kind == source_product_loan() && facts[formal].identity == facts[receiver].identity &&
+            facts[formal].identity_module == facts[receiver].identity_module) {
+            name <- definition_name(nodes, revision, used, candidate);
+            if (name >= used || !callable_formals(nodes, revision, used, candidate, input)) return invalid_operand_tree();
+            if (variadic_method_formal(nodes, revision, used, candidate) == no_node() &&
+                (case operation of {
+                    IndexedRead -> input < used && links[input].next == no_node() &&
+                        indexed_operator(source, syntax_first(nodes, used, name), syntax_past(nodes, used, name)) == IndexedReadOperator;
+                    AccessorRead -> input == no_node() && name_syntax(nodes, used, name) == SymbolicName &&
+                        same_bytes(source, syntax_first(nodes, used, name) + 1:UInt64, syntax_past(nodes, used, name),
+                            source, syntax_first(nodes, used, spelling), syntax_past(nodes, used, spelling));
+                    NamedQuery -> input == no_node() && name_syntax(nodes, used, name) == OrdinaryName &&
+                        same_name(source, nodes, spelling, name)
+                })) {
+                if (method != no_node()) return ambiguous_value_call();
+                (method <- candidate):void
+            }
+        };
+        (candidate <- links[candidate].first_receiver_method):void
+    };
+    return invalid_operand_tree()
+}
+
+func prepare_record_read(nodes:const ExprNodes in N, links:NameWork in L, facts:OperandFacts in F,
+    method:UInt64, receiver:UInt64, argument:UInt64, at:UInt64, used:UInt64) -> UInt8
+    where {const owner N, owner L, owner F} {
+    val formal <- links[method].receiver_parameter;
+    if (!record_loan_operand(facts, receiver) || facts[receiver].target_presence != present_target() ||
+        facts[receiver].reservation != no_node()) return unproved_nonnull_borrow();
+    if (uses_c_record_storage(facts, receiver) || !is_function(nodes, method) ||
+        !named_receiver_header(nodes, used, facts[formal].owner) || facts[formal].target_readonly == 0:UInt8 ||
+        operand_has_omitted_result(facts, method) || !scalar_kind(facts[method].kind) ||
+        facts[method].reception != independent_value()) return unproved_call_target();
+    val actual_owner <- facts[receiver].owner;
+    if (actual_owner >= used) return unproved_owner();
+    copy_fact(facts, argument, receiver);
+    facts[argument].selection <- receiver;
+    facts[argument].kind <- source_product_loan();
+    facts[argument].target_readonly <- 1:UInt8;
+    require_owner(facts, actual_owner, OwnerPlacement:OwnerRequirement);
+    require_owner(facts, argument, OwnerPlacement:OwnerRequirement);
+    mark_storage_locator_operand(facts, argument);
+    copy_fact(facts, at, method);
+    facts[at].call_definition <- method;
+    return 0:UInt8
+}
+
 func select_receiver_member(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
     links:const NameWork in L, selected:const SelectedExports in E, facts:const OperandFacts in F,
     owners:CallOwners in O, callee:UInt64, spelling:UInt64, arguments:UInt64, labelled:bool,
@@ -10634,7 +10708,7 @@ export func local_dotted_recipe(facts:const OperandFacts in F, at:UInt64) -> UIn
 
 # A renamed product still denotes its original checked visit. Look only
 # at that visit's public rows. The public name may itself be a re-export.
-func defining_product_function(source:const SourceBytes in S, first:UInt64, past:UInt64,
+func defining_free_function(source:const SourceBytes in S, first:UInt64, past:UInt64,
     visits:const vector[VisitSlot, VisitId] in I, visit_count:UInt64,
     catalog:const ModuleExports in I, export_count:UInt64, default_count:UInt64,
     spellings:const SourceBytes in I, interfaces:const ModuleInterfaces in I, published:UInt64,
@@ -10648,7 +10722,8 @@ func defining_product_function(source:const SourceBytes in S, first:UInt64, past
     val winner <- no_node();
     val candidate <- no_node():InterfaceRow;
     for (index in ranges.exports_first .. ranges.exports_past) {
-        if (catalog[index:ExportRow].publishing_module == module && catalog[index:ExportRow].kind == generic_callable_export() &&
+        if (catalog[index:ExportRow].publishing_module == module &&
+            (catalog[index:ExportRow].kind == generic_callable_export() || catalog[index:ExportRow].kind == callable_export()) &&
             catalog[index:ExportRow].name_first < catalog[index:ExportRow].name_past && catalog[index:ExportRow].name_past <= spellings.size &&
             same_bytes(source, first, past, spellings, catalog[index:ExportRow].name_first, catalog[index:ExportRow].name_past)) {
             candidate <- find_interface(interfaces, published, catalog[index:ExportRow].origin_module, catalog[index:ExportRow].identity);
@@ -10764,7 +10839,7 @@ func check_direct_call(source:const SourceBytes in S,
             if (tier == 2:UInt64) {
                 if (dotted_home == generic.module) return dotted_problem;
                 dotted_local <- false;
-                (dotted_recipe <- defining_product_function(source, syntax_first(nodes, used, dotted_projection.field),
+                (dotted_recipe <- defining_free_function(source, syntax_first(nodes, used, dotted_projection.field),
                     syntax_past(nodes, used, dotted_projection.field), visits, visit_count, catalog, export_count, default_count,
                     spellings, interfaces, published, dotted_home)):void
             };
@@ -11106,7 +11181,65 @@ func check_direct_call(source:const SourceBytes in S,
         if (!inspect_field_selection(nodes, revision, used, member_head, free_projection) ||
             facts[member_head].selection != free_projection.receiver) return unproved_call_target();
         call_name <- free_projection.field;
+        if (arguments == no_node() && facts[member_head].identity_module == 0:UInt64) {
+            ref query_method = make UInt64 { no_node() };
+            val query_issue <- select_record_read(source, nodes, names, links, facts, free_projection.receiver,
+                call_name, (NamedQuery:RecordRead), used, revision, query_method);
+            if (query_issue != 0:UInt8) return query_issue;
+            if (query_method < used) {
+                return prepare_record_read(nodes, links, facts, query_method, free_projection.receiver, member_head, at, used)
+            }
+        };
         val free_method <- names[call_name].declaration;
+        # A unary public operation has a checked parameter row for
+        # self. Keep its own declaration, completion and object entry.
+        if (arguments == no_node() && facts[member_head].identity_module != 0:UInt64 &&
+            (free_method >= used || names[free_method].kind != callable_binding())) {
+            val public_method <- no_node():InterfaceRow;
+            if (free_method < used && names[free_method].kind == ordinary_selection() &&
+                selected[free_method:AstRow].kind == callable_export()) {
+                public_method <- find_interface(interfaces, published, selected[free_method:AstRow].origin_module,
+                    selected[free_method:AstRow].identity);
+                if (public_method:UInt64 >= published) return unproved_call_target();
+                if (interfaces[public_method].independent_signature) { (public_method <- no_node():InterfaceRow):void }
+            };
+            if (public_method:UInt64 == no_node()) {
+                (public_method <- defining_free_function(source, syntax_first(nodes, used, call_name),
+                    syntax_past(nodes, used, call_name), visits, visit_count, catalog, export_count, default_count,
+                    spellings, interfaces, published, facts[member_head].identity_module):InterfaceRow):void
+            };
+            if (public_method:UInt64 == no_node()) return unknown_product_field();
+            if (public_method:UInt64 >= published || public_method:UInt64 + 1:UInt64 >= published) return unproved_call_target();
+            const ref routine = interfaces[public_method];
+            const ref input_row = interfaces[public_method + 1:UInt64];
+            ref query_loan = make bool { false };
+            val declared_reader <- source_only && routine.result_kind == builtin_u64() &&
+                checked_readonly_query_past(interfaces, published, public_method:UInt64, query_loan) ==
+                    public_method:UInt64 + 2:UInt64 && query_loan;
+            if (routine.interface_kind != callable_binding() || routine.membership != FixedMethods ||
+                routine.entry_count != 1:UInt64 || routine.has_here != 0:UInt8 || routine.failure_identity != no_node() ||
+                routine.callable_kind != CheckedFunction ||
+                !contains_checked_interface(visits, visit_count, routine.defining_module, public_method:UInt64, published) ||
+                !contains_checked_interface(visits, visit_count, routine.defining_module, public_method:UInt64 + 1:UInt64, published) ||
+                (!source_only && !contains_checked_object_function(visits, visit_count, routine.defining_module,
+                    routine.declaration, routine.native_function)) ||
+                !(declared_reader || (routine.result_kind == scalar_u64() &&
+                    checked_placement_result(interfaces, public_method) && checked_readonly_product_parameter(input_row, source_only) &&
+                    input_row.value_kind == source_product_loan())) ||
+                input_row.type_module != facts[member_head].identity_module || input_row.type_identity != facts[member_head].identity)
+                return unproved_call_target();
+            val loan_issue <- check_record_receiver(nodes, names, links, facts, interfaces,
+                public_method + 1:UInt64, member_head, at, used, revision, report);
+            if (loan_issue != 0:UInt8) return loan_issue;
+            links[at].imported_owner_argument <- no_node();
+            remember_imported_call(links, interfaces, at, public_method, declared_reader);
+            remember_independent_exit(links, interfaces, at, public_method);
+            links[at].imported_numeric_fault <- routine.source_numeric_fault;
+            links[at].imported_array_read_completion <- routine.array_read_completion;
+            if (routine.symbol_needs_count != 0:UInt64) { (report.invocation_symbol_needs <- true):void };
+            return check_imported_call(nodes, names, selected, links, facts, cases, views, interfaces, published,
+                members, report, module, at, no_node(), used, revision, source_only, false)
+        };
         if (free_method >= used || names[free_method].kind != callable_binding() || links[free_method].next_method != no_node() ||
             links[free_method].mirrored_formals || !scalar_kind(facts[free_method].kind)) return unproved_call_target();
         (free_receiver <- free_projection.receiver):void
@@ -11300,12 +11433,13 @@ func check_direct_call(source:const SourceBytes in S,
     # retain their own slots, evaluation order and diagnostic locations.
     if (free_receiver != no_node()) {
         if (ordinary_here || order != FormalArgumentOrder || formal >= used ||
-            facts[formal].kind != source_product_loan() || facts[formal].target_readonly == 0:UInt8 ||
-            facts[free_receiver].kind != source_product_loan()) return unproved_call_target();
+            !record_loan_operand(facts, formal) || facts[formal].target_readonly == 0:UInt8 ||
+            !record_loan_operand(facts, free_receiver)) return unproved_call_target();
         diagnostic <- check_argument(nodes, names, selected, links, facts, types, owners, cases, views, member_head,
             formal, at, used, revision, permits_scoped_loan, definition, first_formal, source_only,
             checks_scoped_call, checks_slot_call, checked_mixed_loan);
         if (diagnostic != 0:UInt8) { report.node <- free_receiver; report.diagnostic <- diagnostic; return diagnostic };
+        facts[member_head].kind <- source_product_loan();
         facts[member_head].selection <- free_receiver;
         loans_scoped_aggregate <- has_scoped_aggregate_loan(facts, member_head);
         (formal <- links[formal].next):void
@@ -33666,6 +33800,33 @@ func check_operand(source:const SourceBytes in S,
             _ -> {}
         }
     };
+    # Resolve a fixed read before entering any prepared free recipe.
+    # A selected indexed transfer has its own argument order.
+    if (selected_indexed_call(links, at) && !selected_indexed_transfer(links, at) && has_index_method(links, used - 1:UInt64)) {
+        ref index_syntax = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+        if (!checked_direct_invocation(nodes, links, revision, used, at, index_syntax)) return invalid_operand_tree();
+        ref first_indexed = make UInt64 { no_node() };
+        if (first_sequence_entry(nodes, revision, used, index_syntax.arguments, ArgumentSequence, first_indexed) &&
+            first_indexed < at && links[first_indexed].next < at && links[links[first_indexed].next].next == no_node()) {
+            val collection <- ordinary_argument_value(nodes, used, revision, first_indexed);
+            if (collection < at && record_loan_operand(facts, collection)) {
+                ref index_method = make UInt64 { no_node() };
+                val selected_issue <- select_record_read(source, nodes, names, links, facts, collection, no_node(), (IndexedRead:RecordRead), used, revision, index_method);
+                if (selected_issue != 0:UInt8) return selected_issue;
+                if (index_method < used) {
+                    ref selector_formal = make UInt64 { no_node() };
+                    if (!callable_formals(nodes, revision, used, index_method, selector_formal) ||
+                        selector_formal >= used || links[selector_formal].next != no_node() ||
+                        facts[selector_formal].kind != scalar_u64()) return unproved_call_target();
+                    val selector_issue <- check_argument(nodes, names, selected, links, facts, members.arguments, owners,
+                        cases, views, links[first_indexed].next, selector_formal, at, used, revision, false,
+                        index_method, selector_formal, source_only, false, false, false);
+                    if (selector_issue != 0:UInt8) return selector_issue;
+                    return prepare_record_read(nodes, links, facts, index_method, collection, first_indexed, at, used)
+                }
+            }
+        };
+    };
     val forwarding <- 0:UInt8;
     val recipe_header <- no_node();
     if (at < views.size) {
@@ -34754,6 +34915,22 @@ func check_operand(source:const SourceBytes in S,
     if (inspect_field_selection(nodes, revision, used, at, field)) {
         val receiver <- field.receiver;
         if (names[at].kind == named_member_call_head() && record_loan_operand(facts, receiver) &&
+            facts[receiver].identity_module == 0:UInt64 && !shallow_spare_selector(links, at)) {
+            copy_fact(facts, at, receiver);
+            facts[at].selection <- receiver;
+            return 0:UInt8
+        };
+        if (names[at].kind != named_member_call_head() && record_loan_operand(facts, receiver) &&
+            facts[receiver].identity_module == 0:UInt64 && has_accessor(links, used - 1:UInt64)) {
+            ref reader = make UInt64 { no_node() };
+            val read_issue <- select_record_read(source, nodes, names, links, facts, receiver, field.field, (AccessorRead:RecordRead), used, revision, reader);
+            if (read_issue != 0:UInt8) return read_issue;
+            if (reader < used) {
+                mark_accessor(links, at);
+                return prepare_record_read(nodes, links, facts, reader, receiver, field.field, at, used)
+            }
+        };
+        if (names[at].kind == named_member_call_head() && record_loan_operand(facts, receiver) &&
             facts[receiver].identity_module != 0:UInt64 && !shallow_spare_selector(links, at)) {
             ref record_method = make UInt64 { no_node() };
             if (links[at].imported_interface:UInt64 < published) {
@@ -34773,18 +34950,12 @@ func check_operand(source:const SourceBytes in S,
                 links[at].imported_interface <- record_method:InterfaceRow;
                 return 0:UInt8
             };
-            # A projected field keeps its ordinary meaning. Only an absent
-            # member with a visible local family can lend the receiver as
-            # the first argument of a free call.
-            val free <- names[field.field].declaration;
-            if (free < used && names[free].kind == callable_binding()) {
-                val base <- find_interface(interfaces, published, facts[receiver].identity_module, facts[receiver].identity);
-                if (base:UInt64 < published && published_named_field(source, nodes, spellings, spelling_used,
-                    interfaces, published, base:UInt64, field.field, used) == no_node()) {
-                    copy_fact(facts, at, receiver);
-                    facts[at].selection <- receiver;
-                    return 0:UInt8
-                }
+            val base <- find_interface(interfaces, published, facts[receiver].identity_module, facts[receiver].identity);
+            if (base:UInt64 < published && published_named_field(source, nodes, spellings, spelling_used,
+                interfaces, published, base:UInt64, field.field, used) == no_node()) {
+                copy_fact(facts, at, receiver);
+                facts[at].selection <- receiver;
+                return 0:UInt8
             }
         };
         if (names[at].kind == named_member_call_head() &&

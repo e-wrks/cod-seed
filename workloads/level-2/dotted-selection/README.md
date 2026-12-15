@@ -17,3 +17,21 @@ samples through a procedural relay, and distinguish two dictionary
 entries from free counts of 96 and 97. Once counts evaluations of the
 grouped receiver while joining and resolving a path. The two regional
 widths come from the original callers.
+
+The series relay still needs the nominal relation even when the method
+is present. `LocalScore` has no imports and checks both lexical and regional
+receivers. The plain Node variant reads 37 from its receiver and adds
+56 or 60 to distinguish the two free functions.
+
+[Fee](Fee.cod) declares a readonly field accessor. Reading
+`rate.minimum_fee` gives 19. The ordinary method variant needs parentheses.
+[Readings](Readings.cod) uses a fixed reference to an array of two samples.
+The indexed member reads 11 and 19. Reading position two raises
+`IndexOutOfBoundsError` and leaves the destination at 41 in both regions.
+
+The [indexed priority checks](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/libraries/Collections.md#bounds-and-indexed-destinations)
+put a fixed member ahead of a fixed free function and a variadic free
+function. With a variadic member and a fixed free function, the free
+function gives 97. Repeating a fixed member is ambiguous. These cases
+exercise local readonly reads with one UInt64 selector. They do not
+exercise a variadic winner or any indexed write method.

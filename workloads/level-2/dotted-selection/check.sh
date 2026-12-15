@@ -16,7 +16,11 @@ done
 accept() {
     "$booter" --check-declarations "$1.cod"
     "$booter" --run "$1.cod" > result
-    diff -u <(printf '%s\n' "$2" | tr ' ' '\n') result
+    if [[ -n $2 ]]; then
+        diff -u <(printf '%s\n' "$2" | tr ' ' '\n') result
+    else
+        test ! -s result
+    fi
     "$booter" --emit-c-provider "$1.cod" provider
     test -s provider/cod_providers.h && test -s provider/cod_providers.c
     rm provider/cod_providers.{h,c}
@@ -47,6 +51,8 @@ sed -i 's/const func Samples/const proc Samples/' container-counts/Samples.cod
 reject container-counts/CheckSeries 'CheckSeries.cod:7:'
 sed -i 's/export func samples/export proc samples/' container-counts/CountSeries.cod
 accept container-counts/CheckSeries 3
+sed -i 's/ <: series//' container-counts/Samples.cod
+reject container-counts/CheckSeries 'required type series'
 
 accept bin-keys/CountMember '2 2'
 sed 's/Decoy.cod" len/Decoy.cod" len as measure/;s/len(stock)/measure(stock)/;s/(selected).len()/selected.measure()/' \
@@ -56,6 +62,7 @@ sed '/CountDecoy/d; /region Store/i func measure(table:const dict[K,V] in O) -> 
 s/97:UInt64/96:UInt64/g' bin-keys/Measure.cod > bin-keys/Local.cod
 accept bin-keys/Local '96 96'
 
+accept LocalScore ''
 accept Model 93
 sed 's/Node.cod" Node/Forward.cod" Alias/' Model.cod > Alias.cod
 accept Alias 93
@@ -88,3 +95,43 @@ for name in Join CheckPolicy; do
     accept "path-resolution/$name" '41 41'
 done
 accept Once '41 41'
+
+# The same precedence for a concrete record with a readonly query.
+mkdir plain
+for name in Model Node Alternative Integer UseAlternative UseInteger; do
+    sed -e '/const func Node/d' -e 's/Node\[T\]/Node/g; s/value:T/value:UInt64/; s/{T, const owner O}/{const owner O}/; s/Ticket\[UInt64\]/Ticket/' \
+        -e 's/return 93:UInt64/return node.value + 56:UInt64/; s/return 97:UInt64/return node.value + 60:UInt64/' \
+        "$name.cod" > "plain/$name.cod"
+done
+accept plain/Model 93
+accept plain/UseInteger 93
+accept plain/UseAlternative 97
+
+accept Fee 19
+sed 's/return rate.minimum_fee/return rate.minimum_fee()/' Fee.cod > Called.cod
+reject Called 'Called.cod:8:'
+sed 's/\.@minimum_fee/.minimum_fee/' Called.cod > Named.cod
+accept Named 19
+sed 's/\.@minimum_fee/.minimum_fee/' Fee.cod > WithoutCall.cod
+reject WithoutCall 'WithoutCall.cod:8:'
+sed '/^const func ShippingRate/p' Fee.cod > Duplicate.cod
+reject Duplicate 'ambiguous ordinary method selection'
+
+accept Readings '41 41'
+sed '/^const func Dense/p' Readings.cod > Ambiguous.cod
+reject Ambiguous 'ambiguous ordinary method selection'
+sed '/^const func Dense/a func ([])(table:const Dense in O, index:UInt64) -> UInt64 where {const owner O} { return 97:UInt64 }' \
+    Readings.cod > Fixed.cod
+accept Fixed '41 41'
+sed 's/in O, index:UInt64)/in O, index:UInt64...)/' Fixed.cod > FreePack.cod
+accept FreePack '41 41'
+sed '/^const func Dense/c const func Dense.([])(index:UInt64...) -> UInt64 { return 31:UInt64 }
+    /    if (dense/,$d' Fixed.cod > FixedFirst.cod
+cat >> FixedFirst.cod <<'COD'
+    return dense[1:UInt64]
+}
+behave @print(check(64:UInt64));
+COD
+accept FixedFirst 97
+sed '1iusing "containers/vector" ([])' Readings.cod > Selected.cod
+accept Selected '41 41'

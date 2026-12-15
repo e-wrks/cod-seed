@@ -600,9 +600,37 @@ export func mark_indexed_call(nodes:const ExprNodes in N, work:NameWork in W,
     if (!selected_indexed_call(work, at)) { (work[at].array_use <- work[at].array_use + 4096:UInt64):void }
 }
 
+# At the module root these two bits indicate which implicit calls can
+# occur. Ordinary indexing need not consider methods in all other modules.
+export func has_index_method(work:const NameWork in W, root:UInt64) -> bool where {const owner W} {
+    return work[root].array_use / 524288:UInt64 % 2:UInt64 != 0:UInt64
+}
+
+export func has_accessor(work:const NameWork in W, root:UInt64) -> bool where {const owner W} {
+    return work[root].array_use / 1048576:UInt64 % 2:UInt64 != 0:UInt64
+}
+
+export func selected_accessor(work:const NameWork in W, at:UInt64) -> bool where {const owner W} {
+    return work[at].array_use / 262144:UInt64 % 2:UInt64 != 0:UInt64
+}
+
+export func mark_accessor(work:NameWork in W, at:UInt64) -> void where {owner W} {
+    if (!selected_accessor(work, at)) { (work[at].array_use <- work[at].array_use + 262144:UInt64):void }
+}
+
+func accessor_invocation(nodes:const ExprNodes in N, revision:UInt64, used:UInt64, at:UInt64,
+    call:DirectCallSites in R) -> bool where {const owner N, owner R} {
+    ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
+    if (!inspect_field_selection(nodes, revision, used, at, field)) return false;
+    call.callee <- field.field;
+    call.arguments <- no_node();
+    return true
+}
+
 export func checked_direct_invocation(nodes:const ExprNodes in N, work:const NameWork in W,
     revision:UInt64, used:UInt64, at:UInt64, call:DirectCallSites in R)
     -> bool where {const owner N, const owner W, owner R} {
+    if (at < work.size && selected_accessor(work, at)) return accessor_invocation(nodes, revision, used, at, call);
     if (at < work.size && selected_indexed_call(work, at))
         return inspect_index_call(nodes, revision, used, at, call);
     return direct_invocation(nodes, revision, used, at, call) == DirectInvocationReady
@@ -611,6 +639,8 @@ export func checked_direct_invocation(nodes:const ExprNodes in N, work:const Nam
 export func inspect_checked_invocation(nodes:const ExprNodes in N, work:const NameWork in W,
     revision:UInt64, used:UInt64, at:UInt64, call:DirectCallSites in R)
     -> InvocationSyntax where {const owner N, const owner W, owner R} {
+    if (at < work.size && selected_accessor(work, at) && accessor_invocation(nodes, revision, used, at, call))
+        return OrdinaryInvocation:InvocationSyntax;
     if (at < work.size && selected_indexed_call(work, at) && inspect_index_call(nodes, revision, used, at, call))
         return OrdinaryInvocation:InvocationSyntax;
     return inspect_invocation(nodes, revision, used, at, call)
@@ -3526,8 +3556,14 @@ func resolve_indexed_name(source:const SourceBytes in S, nodes:const ExprNodes i
         (state.indexed_names_resolved <- true):void
     };
     val binding <- if (operation == IndexedReadOperator) { (state.indexed_read_binding) } else { (state.indexed_transfer_binding) };
-    if (binding == no_node())
-        return select_on_lexical_miss(bindings, work, state, at, SelectedValue:ModuleNameUse, false);
+    if (binding == no_node()) {
+        if (select_on_lexical_miss(bindings, work, state, at, SelectedValue:ModuleNameUse, false)) return true;
+        if (operation != IndexedReadOperator || !has_index_method(work, state.syntax_used - 1:UInt64)) return false;
+        # The selector sequence already contains the receiver as its
+        # first argument. Keep the free name absent for a member-only use.
+        remember(bindings, at, state.syntax_used - 1:UInt64, named_member_call_head());
+        return true
+    };
     remember(bindings, at, bindings[binding].declaration, bindings[binding].kind);
     return true
 }
@@ -5576,10 +5612,12 @@ func bind_named_member_call_head(source:const SourceBytes in S, nodes:const Expr
         rune_array_source(nodes, bindings, state.syntax_revision, state.syntax_used, field.receiver)) {
         (state.rune_traversal <- field.field):void
     };
-    if (work[module].first_receiver_method == no_node() && !state.module_candidates && state.rune_traversal == no_node()) return;
-    remember(bindings, projection, module, named_member_call_head());
     val free <- lookup(source, nodes, work, field.field, 0:UInt64, state.used);
-    if ((free == no_node() || bindings[free].kind == ordinary_selection()) && work[field.field].module_kind == generic_callable_export()) {
+    if (work[module].first_receiver_method == no_node() && !state.module_candidates && state.rune_traversal == no_node() &&
+        (free == no_node() || (bindings[free].kind != callable_binding() && bindings[free].kind != generic_method_binding()))) return;
+    remember(bindings, projection, module, named_member_call_head());
+    if ((free == no_node() || bindings[free].kind == ordinary_selection()) &&
+        (work[field.field].module_kind == generic_callable_export() || work[field.field].module_kind == callable_export())) {
         select_on_lexical_miss(bindings, work, state, field.field, SelectedValue:ModuleNameUse, false):void
     } else { if (free != no_node() && (bindings[free].kind == callable_binding() ||
         bindings[free].kind == generic_method_binding() || bindings[free].kind == ordinary_selection())) {
@@ -7556,9 +7594,8 @@ func register_receiver_method(source:const SourceBytes in S, nodes:const ExprNod
     } else { receiver_method_binding() })
 }
 
-# Keep accessors and indexed operators out of the ordinary named
-# method list until their own selection paths are available.
-func unsupported_member_name(source:const SourceBytes in S, nodes:const ExprNodes in N,
+# Accessors and indexed operators have separate selection rules.
+func special_member_name(source:const SourceBytes in S, nodes:const ExprNodes in N,
     used:UInt64, name:UInt64) -> bool where {const owner S, const owner N} {
     val first <- syntax_first(nodes, used, name);
     return name_syntax(nodes, used, name) == SymbolicName || first >= source.size || source[first] == LEFT_BRACKET
@@ -7632,6 +7669,7 @@ func register_callables(source:const SourceBytes in S, nodes:const ExprNodes in 
     ref header = make SignatureSites {
         previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
     };
+    val indexed <- false;
     val item <- first;
     val form <- no_node();
     val mode <- OtherCallableSyntax;
@@ -7676,7 +7714,7 @@ func register_callables(source:const SourceBytes in S, nodes:const ExprNodes in 
                 remember(bindings, header.name, form, qualified_requirement_binding())
             };
             if (named_receiver_header(nodes, state.syntax_used, head)) {
-                if (unsupported_member_name(source, nodes, state.syntax_used, header.name)) {
+                if (special_member_name(source, nodes, state.syntax_used, header.name)) {
                     reject_name(state, header.name, unsupported_named_dotted_method());
                     return
                 };
@@ -7707,9 +7745,27 @@ func register_callables(source:const SourceBytes in S, nodes:const ExprNodes in 
                 found <- lookup(source, nodes, work, name, 0:UInt64, state.used);
                 if (header.annotation != no_node()) {
                     if (named_receiver_header(nodes, state.syntax_used, head)) {
-                        if (unsupported_member_name(source, nodes, state.syntax_used, name)) {
-                            reject_name(state, name, unsupported_named_dotted_method());
-                            return
+                        if (special_member_name(source, nodes, state.syntax_used, name)) {
+                            # Accessors and indexed reads retain distinct name forms.
+                            # This local profile consumes only fixed, readonly functions.
+                            indexed <- indexed_operator(source, syntax_first(nodes, state.syntax_used, name),
+                                syntax_past(nodes, state.syntax_used, name)) == IndexedReadOperator;
+                            if (!header.readonly || !sites.function_form || module_item_publication(nodes, state.syntax_used, item) ||
+                                (if (indexed) { header.parameter_tail == no_node() } else {
+                                    name_syntax(nodes, state.syntax_used, name) != SymbolicName || header.parameter_tail != no_node()
+                                })) {
+                                reject_name(state, name, unsupported_named_dotted_method());
+                                return
+                            };
+                            if (indexed) {
+                                if (!has_index_method(work, state.scope_node)) {
+                                    (work[state.scope_node].array_use <- work[state.scope_node].array_use + 524288:UInt64):void
+                                }
+                            } else {
+                                if (!has_accessor(work, state.scope_node)) {
+                                    (work[state.scope_node].array_use <- work[state.scope_node].array_use + 1048576:UInt64):void
+                                }
+                            }
                         };
                         register_named_member(nodes, bindings, work, state, header, form);
                         (work[form].named_member_public <- module_item_publication(nodes, state.syntax_used, item)):void
