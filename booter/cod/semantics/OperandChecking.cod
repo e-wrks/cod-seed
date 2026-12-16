@@ -229,7 +229,7 @@ using "./../syntax/ParserStorage.cod" {
     CallableSites, inspect_callable, SignatureSites, inspect_signature, signature_formals, find_signature_clause, omits_callable_result,
     ScopedProcedureSites, inspect_scoped_procedure, ProcedureSymbolSites, inspect_procedure_symbol,
     ProcedureTypeSites, inspect_procedure_type,
-    DeclarationSites, inspect_declaration, FormalSites, inspect_formal, formal_binding_is_fixed, BindingSites, inspect_binding, inspect_type_annotation,
+    DeclarationSites, inspect_declaration, storage_parent_site, FormalSites, inspect_formal, formal_binding_is_fixed, BindingSites, inspect_binding, inspect_type_annotation,
     LocalBindingSites, inspect_local_binding, text_literal_syntax, DirectCallSites,
         direct_invocation, inspect_invocation,
     FieldSelectionSites, inspect_field_selection, ConditionalSites, inspect_conditional, BinarySites, inspect_binary,
@@ -1688,7 +1688,10 @@ func prepare_product_layout(nodes:const ExprNodes in N, names:const NameBindings
                             facts:OperandFacts in F, record:UInt64, revision:UInt64, used:UInt64, tail:UInt64,
                             parent:UInt64) -> void
     where [const owner N, const owner B, const owner L, owner F] {
-    if (has_exception_parent(nodes, names, record, revision, used)) return;
+    # A derived product uses the complete aggregate schema. Its own
+    # declarations alone cannot supply word offsets or the full extent.
+    if (has_exception_parent(nodes, names, record, revision, used) ||
+        storage_parent_site(nodes, revision, used, record) < used) return;
     ref field = make UInt64 { no_node() };
     if (!first_sequence_entry(nodes, revision, used, tail, FormalSequence, field)) return;
     ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal; };
@@ -4034,9 +4037,10 @@ func inherits_constructor(views:const SuppliedViews in V, scope:UInt64, construc
 }
 
 func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
-    facts:OperandFacts in F, views:const SuppliedViews in V, members:const ConcreteMembers in M, at:UInt64, used:UInt64, revision:UInt64,
+    facts:OperandFacts in F, views:const SuppliedViews in V, members:const ConcreteMembers in M,
+    interfaces:const ModuleInterfaces in I, published:UInt64, at:UInt64, used:UInt64, revision:UInt64,
     source_only:bool, root_projection:UInt64, local:const LocalBindingSites in L) -> UInt8
-    where [const owner N, const owner B, const owner E, owner F, const owner V, const owner M, const owner L] {
+    where [const owner N, const owner B, const owner E, owner F, const owner V, const owner I, const owner M, const owner L] {
     ref binding = make BindingSites {
         name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false;
     };
@@ -4089,16 +4093,18 @@ func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, sele
         if (binding.owner_name == no_node()) { no_node() } else { (names[binding.owner_name].declaration) }
     };
     if (local.mode == ReferenceLocal && local.declaration_const && type_name < used &&
-        names[type_name].kind == record_type() && facts[initializer].kind == source_product_loan() &&
-        facts[initializer].identity_module == 0:UInt64 &&
-        storage_ancestor(nodes, names, facts[initializer].identity, names[type_name].declaration, revision, used)) {
+        facts[initializer].kind == source_product_loan() &&
+        (names[type_name].kind == record_type() || names[type_name].kind == ordinary_selection()) &&
+        type_module(names, selected, type_name, 0:UInt64) == facts[initializer].identity_module &&
+        storage_ancestor(nodes, names, interfaces, published, facts[initializer].identity_module,
+            facts[initializer].identity, type_identity(names, selected, type_name), revision, used)) {
         if (facts[initializer].reception != borrowed_ref() || facts[initializer].reservation != no_node())
             return unproved_nonnull_borrow();
         if (required_owner != no_node() && required_owner != facts[initializer].owner)
             return owner_conflict(nodes, facts[initializer].owner, required_owner);
         if (readonly == 0:UInt8 && facts[initializer].target_readonly != 0:UInt8) return expected_writable_place();
         copy_fact(facts, at, initializer);
-        facts[at].identity <- names[type_name].declaration;
+        facts[at].identity <- type_identity(names, selected, type_name);
         facts[at].target_readonly <- readonly;
         return 0:UInt8
     };
@@ -6860,13 +6866,40 @@ func checked_here_record(names:const NameBindings in B, facts:const OperandFacts
         facts[value].target_presence == present_target() && facts[value].reservation == no_node()
 }
 
+# A completed ordinary construction selects its lexical destination. A
+# fixed ancestor alias retains this selection but restricts type and access.
+func constructed_record_target(names:const NameBindings in B, facts:const OperandFacts in F,
+    views:const SuppliedViews in V, value:UInt64) -> bool where [const owner B, const owner F, const owner V] {
+    val target <- facts[value].selection;
+    if (target > value || target >= views.size || facts[value].reservation != no_node() ||
+        facts[value].target_presence != present_target() || facts[value].reception != borrowed_ref() ||
+        facts[target].kind != source_product_loan() || facts[target].selection != target) return false;
+    return case views[target] of {
+        PreparedOrdinaryConstruction { val owner_site <-, val parent_site <-, } ->
+            parent_site == no_node() && owner_site == names[target].scope && owner_site == facts[value].owner;
+        _ -> false
+    }
+}
+
+# Match only the current view. The argument keeps the whole borrowed target
+# and the callee selects fields through its declared parameter.
+func accepts_record_loan(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+    interfaces:const ModuleInterfaces in I, published:UInt64, actual:UInt64, formal:UInt64,
+    revision:UInt64, used:UInt64) -> bool where [const owner N, const owner B, const owner F, const owner I] {
+    val module <- facts[actual].identity_module;
+    if (module != facts[formal].identity_module) return false;
+    val child <- facts[actual].identity;
+    val parent <- facts[formal].identity;
+    return child == parent || storage_ancestor(nodes, names, interfaces, published, module, child, parent, revision, used)
+}
+
 func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, links:const NameWork in L,
     facts:OperandFacts in F, arguments:const TypeKeys in T, owners:CallOwners in O, cases:const ConstructorCaseFacts in C,
-    views:const SuppliedViews in V, argument:UInt64, formal:UInt64,
+    views:const SuppliedViews in V, interfaces:const ModuleInterfaces in I, published:UInt64, argument:UInt64, formal:UInt64,
     invocation:UInt64, used:UInt64, revision:UInt64, permits_scoped_loan:bool,
     definition:UInt64, first:UInt64, source_only:bool, scoped_aggregate_call:bool, slot_call:bool, mixed_aggregate_loan:bool) -> UInt8
-    where [const owner N, const owner B, const owner E, const owner L, owner F, const owner T, owner O, const owner C, const owner V] {
+    where [const owner N, const owner B, const owner E, const owner L, owner F, const owner T, owner O, const owner C, const owner V, const owner I] {
     if (has_writable_text_place(facts, formal)) return unsupported_text_operation();
     val kind <- facts[formal].kind;
     val operand <- if (names[argument].kind == named_member_call_head()) {
@@ -6983,8 +7016,8 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
     })) {
         if (operand >= used || checked_ref_argument(nodes, argument) ||
             !record_loan_operand(facts, operand) ||
-            facts[operand].target_presence != present_target() || facts[operand].identity != facts[formal].identity ||
-            facts[operand].identity_module != facts[formal].identity_module) return wrong_operand_type();
+            facts[operand].target_presence != present_target() ||
+            !accepts_record_loan(nodes, names, facts, interfaces, published, operand, formal, revision, used)) return wrong_operand_type();
         if (facts[operand].target_readonly != 0:UInt8 && facts[formal].target_readonly == 0:UInt8)
             return expected_writable_place();
         if ((case cases[formal] of { ArrayFieldRecordFormal { val stores_extent <-, } -> stores_extent; _ -> false }) &&
@@ -7068,6 +7101,7 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
             facts[formal].target_readonly != 0:UInt8 &&
             facts[formal].owner == facts[definition].owner &&
             (region_root || forwarded_record);
+        val constructed <- permits_scoped_loan && constructed_record_target(names, facts, views, operand);
         val record_formal <- formal < cases.size &&
             (case cases[formal] of { ArrayFieldRecordFormal -> true; _ -> false });
         if (source_only) {
@@ -7088,13 +7122,13 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
                     _ -> false
                 });
             # An indexed loan already names this argument's original typed place.
-            if (!placed_call && !action_receiver && !case_loan && !supplied_record && !root_with_text_result && !placed_record &&
+            if (!constructed && !placed_call && !action_receiver && !case_loan && !supplied_record && !root_with_text_result && !placed_record &&
                 !(permits_scoped_loan && (slot_call || region_root || forwarded_record || indexed || action_loan || returned_loan)) &&
                 !receipt_loan_signature(nodes, links, facts, definition, first, used, revision,
                     allow_writable_array, scoped_aggregate_call, mixed_aggregate_loan))
                 return unproved_owner()
         } else {
-            if (!placed_call && !formal_loan && !supplied_record) {
+            if (!constructed && !placed_call && !formal_loan && !supplied_record) {
                 if (!permits_scoped_loan && !action_receiver && !case_loan) return unproved_owner();
                 if (facts[operand].case_receipt == no_node()) {
                     val declaration <- names[operand].declaration;
@@ -7118,8 +7152,7 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
         };
         if ((kind != source_product_loan() && kind != product_kind()) ||
             facts[formal].reception != borrowed_ref() ||
-            facts[operand].identity != facts[formal].identity ||
-            facts[operand].identity_module != facts[formal].identity_module ||
+            !accepts_record_loan(nodes, names, facts, interfaces, published, operand, formal, revision, used) ||
             facts[operand].reception != borrowed_ref() || facts[operand].owner == no_node() ||
             facts[operand].target_presence != present_target()) return wrong_operand_type();
         if (facts[formal].target_readonly == 0:UInt8) {
@@ -7137,7 +7170,7 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
             # The signature has checked either the inline schema or the
             # exact flat bits layout. Both describe the same borrowed place.
             if ((facts[operand].target_readonly != 0:UInt8 && !inline_output) ||
-                (!formal_loan && !lexical && !projected_output && !supplied_record) ||
+                (!formal_loan && !constructed && !lexical && !projected_output && !supplied_record) ||
                 (!record_formal && owner_constraint_syntax(nodes, facts[formal].owner) != WritableOwnerConstraint))
                 return expected_writable_place()
         };
@@ -11849,7 +11882,7 @@ func check_direct_call(source:const SourceBytes in S,
         if (ordinary_here || order != FormalArgumentOrder || formal >= used ||
             !record_loan_operand(facts, formal) || facts[formal].target_readonly == 0:UInt8 ||
             !record_loan_operand(facts, free_receiver)) return unproved_call_target();
-        diagnostic <- check_argument(nodes, names, selected, links, facts, types, owners, cases, views, member_head,
+        diagnostic <- check_argument(nodes, names, selected, links, facts, types, owners, cases, views, interfaces, published, member_head,
             formal, at, used, revision, permits_scoped_loan, definition, first_formal, source_only,
             checks_scoped_call, checks_slot_call, checked_mixed_loan);
         if (diagnostic != 0:UInt8) { report.node <- free_receiver; report.diagnostic <- diagnostic; return diagnostic };
@@ -11989,7 +12022,7 @@ func check_direct_call(source:const SourceBytes in S,
                     (diagnostic <- record_owner_argument(nodes, facts, owners, formal, facts[input].owner, argument, at)):void
                 }
             } else {
-                (diagnostic <- check_argument(nodes, names, selected, links, facts, types, owners, cases, views, argument,
+                (diagnostic <- check_argument(nodes, names, selected, links, facts, types, owners, cases, views, interfaces, published, argument,
                     formal, at, used, revision, permits_scoped_loan, definition, first_formal, source_only,
                     checks_scoped_call, checks_slot_call, checked_mixed_loan)):void
             } };
@@ -12806,7 +12839,10 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
                     facts[value].reception != borrowed_ref() ||
                 (source_aggregate_loan && facts[value].target_presence != present_target()) ||
                 facts[value].identity_module != links[argument].imported_type_module ||
-                facts[value].identity != links[argument].imported_type_identity)
+                (facts[value].identity != links[argument].imported_type_identity &&
+                 !(expected == source_product_loan() && facts[value].identity_module != 0:UInt64 &&
+                   storage_ancestor(nodes, names, interfaces, published, facts[value].identity_module,
+                       facts[value].identity, links[argument].imported_type_identity, revision, used))))
                 return wrong_operand_type();
             if (expected == source_array_loan()) {
                 if (links[argument].imported_named_array) {
@@ -12830,6 +12866,7 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
                 (scoped_call <- true):void
             };
             if (source_only && expected == source_product_loan() && value != argument && names[value].kind != formal_binding() &&
+                !(result_owner == no_node() && constructed_record_target(names, facts, views, value)) &&
                 !scoped_imported_product_actual(nodes, names, links, facts, cases, at, value, argument,
                     links[argument].imported_target_readonly == 0:UInt8, case_field_loan, inline_output,
                     slot_call || (!readonly_product && (links[argument].imported_regional_owner || links[argument].imported_storage_locator)),
@@ -22602,8 +22639,9 @@ func check_indexed_aggregate_element(facts:OperandFacts in F, at:UInt64, array:U
 
 func check_stored_array_element_reference(nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, facts:OperandFacts in F, views:const SuppliedViews in V, members:const ConcreteMembers in M,
+    interfaces:const ModuleInterfaces in I, published:UInt64,
     at:UInt64, input:UInt64, readonly:bool, used:UInt64, revision:UInt64, source_only:bool) -> UInt8
-    where [const owner N, const owner B, const owner E, owner F, const owner V, const owner M] {
+    where [const owner N, const owner B, const owner E, owner F, const owner V, const owner I, const owner M] {
     if (input >= at || (!source_only && uses_c_record_storage(facts, input))) return unsupported_product_layout();
     ref assertion = make ReadinessAssertionSites { operand <- no_node(); annotation <- no_node(); readonly <- false };
     if (inspect_ref_readiness_assertion(nodes, revision, used, input, assertion)) {
@@ -22612,7 +22650,7 @@ func check_stored_array_element_reference(nodes:const ExprNodes in N, names:cons
         };
         if (!inspect_local_binding(nodes, revision, used, at, binding) || binding.initializer != input)
             return invalid_operand_tree();
-        return check_local(nodes, names, selected, facts, views, members, at, used, revision, source_only, no_node(), binding)
+        return check_local(nodes, names, selected, facts, views, members, interfaces, published, at, used, revision, source_only, no_node(), binding)
     };
     if (facts[input].kind == never_result()) { copy_fact(facts, at, input); return 0:UInt8 };
     if (facts[input].kind != source_product_loan() || !array_bounds_checked(facts, input) ||
@@ -35030,7 +35068,7 @@ func check_operand(source:const SourceBytes in S,
                         selector_formal >= used || links[selector_formal].next != no_node() ||
                         facts[selector_formal].kind != scalar_u64()) return unproved_call_target();
                     val selector_issue <- check_argument(nodes, names, selected, links, facts, members.arguments, owners,
-                        cases, views, links[first_indexed].next, selector_formal, at, used, revision, false,
+                        cases, views, interfaces, published, links[first_indexed].next, selector_formal, at, used, revision, false,
                         index_method, selector_formal, source_only, false, false, false);
                     if (selector_issue != 0:UInt8) return selector_issue;
                     return prepare_record_read(nodes, links, facts, index_method, collection, first_indexed, at, used)
@@ -35274,7 +35312,7 @@ func check_operand(source:const SourceBytes in S,
                     receiver, field, receipt, arm, record, sum)
             };
             StoredArrayElementReference { val input <-, val readonly <-, } -> {
-                return check_stored_array_element_reference(nodes, names, selected, facts, views, members, at, input,
+                return check_stored_array_element_reference(nodes, names, selected, facts, views, members, interfaces, published, at, input,
                     readonly, used, revision, source_only)
             };
             BitsPlaceTransfer { val destination <-, val input <-, val type <- value_type, } -> {
@@ -36121,7 +36159,7 @@ func check_operand(source:const SourceBytes in S,
         val root_projection <- if (at < cases.size) {
             case cases[at] of { RegionalRootBorrow { val projection <-, } -> projection; _ -> no_node() }
         } else { no_node() };
-        return check_local(nodes, names, selected, facts, views, members, at, used, revision, source_only, root_projection, local)
+        return check_local(nodes, names, selected, facts, views, members, interfaces, published, at, used, revision, source_only, root_projection, local)
     };
     ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node(); };
     if (inspect_field_selection(nodes, revision, used, at, field)) {

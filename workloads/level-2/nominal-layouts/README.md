@@ -41,3 +41,27 @@ products use the booter's internal word layout.
 
 [CoD v0.4.0 Storage § Nominal declarations and construction](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Storage.md#nominal-declarations-and-construction)
 and [Modules § Visibility and family identity](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Modules.md#visibility-and-family-identity)
+
+## Borrowing a constructed product
+
+Run `bash workloads/level-2/nominal-layouts/arguments.sh` from the repository
+root to check declarations, provider emission and execution on both installed
+booters. An optional booter path selects a single generation.
+
+- Passing a constructed Key to a function gives 7, just like field initialization.
+  In [Shadow](Shadow.cod) the Key view reads 7 and the TaggedKey view reads 11.
+  Passing the child or the alias to a Key parameter gives 711. Passing the child
+  to a TaggedKey parameter gives 1111.
+- In [Branch](Branch.cod), updating the second Key field through a writable
+  parameter changes the original Label. The child, intermediate and parent views
+  agree on the new id. Local and imported calls give 673, 783 and 893.
+- The renamed [Issued](Issued.cod) trial prints the original id 7 once at entry
+  and observes 89 after the update. The two failed constructions preserve 41
+  and skip entry. A separately constructed target retains its own id.
+- A parent view cannot regain the child type or discarded write access. The
+  suite also checks conflicting owners, departure from the owning scope,
+  unrelated records and identical declarations from a second module.
+
+The tests bind the constructed target to a lexical reference before the call.
+Direct construction inside an argument and explicit regional placement of an
+ordinary product constructor remain outside this profile.
