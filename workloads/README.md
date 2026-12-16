@@ -18,6 +18,8 @@ The [dotted selection checks](level-2/dotted-selection/README.md) distinguish a 
 
 The [diagnostic checks](level-2/diagnostics/README.md) compare rejected arguments, returns, selected procedures, checked departures and custody across commands. They also check recovery in both readers under a two-error limit.
 
+The [bound report actions](level-2/nominal-action-arguments/README.md) retain nominal results through partial application, invocation after a desk move and a change of incoming bindings.
+
 The [saved report actions](level-2/saved-report-actions/README.md) reopen two regional images. They distinguish repeated selections with independent receiver values, compatible report actions and separate batch actions.
 
 The [argument sending and receiving clients](level-2/argument-defaults/README.md) exercise labelled selection, caller and entry defaults, transfer cleanup, failure destinations and retained targets. CheckMode distinguishes the two times a default can read the active installation.
