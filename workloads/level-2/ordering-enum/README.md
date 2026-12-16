@@ -17,6 +17,23 @@ Run `bash workloads/level-2/ordering-enum/check.sh` from the repository root aft
 | [Decode](Decode.cod) | Reading −1, 0, 1 and 255 as Int64 gives `1 2 3 71`. The successful first case and the catch each observe one read. Check both local and imported readers, a local result, and Int8 with 4 as the miss. |
 | [Advance](Advance.cod) | For UInt32 and UInt64 inputs, 3 succeeds. Both 4 and 259 leave 41 intact. A full scope runs cleanup once before the handler. Discarding the result still checks membership. Output is `3 41 41 41 71`. |
 | [Words](Words.cod) | The local and imported Int32 domains accept both endpoints, the −1 alias and the automatic zero. The same low bits on positive 4294967295 fail. Int32 −1 passes through Ordering. Positive 255 and both directions of the signed −1 versus unsigned all-ones test fail. Output is `40 41 42 43 71 1 72 73 74`. |
-| [Provider](Provider.cod) | The seed and both booters must emit identical C and headers. Link the seed command with the generated wrapper for `41`. A [C observer](roundtrip.c) separately tests both endpoints, invalid input before entry and invalid output before publication. Direct booter calls returning an enum through C remain outside this check. |
+| [Provider](Provider.cod) | The seed and both booters must emit identical C and headers. Link the seed command with the generated wrapper for `41`. A [C observer](roundtrip.c) separately tests both endpoints, invalid input before entry and invalid output before publication. See [Native calls and entries](#native-calls-and-entries) for linked booter objects. |
 
 The original seven negative files cover out-of-range declarations, overflow, literal truncation, signedness and nominal identity. Additional variants check typed constants before narrowing, the Int32 limits, an unrelated equal-code domain and a Boolean operand.
+
+## Native calls and entries
+
+Run `bash workloads/level-2/ordering-enum/native.sh` from the repository root after `./build.sh selfcheck`. The [driver](native.sh) checks [v0.4.0 typed enum domains](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Source.md#typed-enum-domains) and [native declarations and scalar results](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/NativeInterop.md#declarations-and-scalar-results). It compares both generated provider files byte for byte, links each seed translation and each booter object with the C implementation, and repeats each command with `--run`.
+
+| Path | Required observation |
+| --- | --- |
+| One enum parameter, UInt64 result | C reads −1 and returns 41. Int32 and Int64 raw inputs give the same result. |
+| No parameters, one enum result | A CoD wrapper returns the original domain. The caller recognizes Negative and prints 41. |
+| [Roundtrip](Provider.cod) | Again and Negative name one value. Sending either signed endpoint also preserves the code. Local and imported domains and a renamed operation from another module all give 41. |
+| Wrong domain | An unrelated enum with identical codes fails as an argument or a return type. No object or provider is produced. |
+| [Signed and unsigned bytes](Bytes.cod) | Before is LT. The [C implementation](bytes.c) receives −1 and 255 from the same eight bits. Its reply selects LT and prints 41. |
+| [C entry](Entry.cod) | The [C caller](entry.c) sends the two bytes in the other direction. It receives −1 for marker 255 and 1 for marker 0. Input 9 leaves the destination at 41. |
+
+The Mark trials use Int8, Int32 and Int64 backings. The [C observer](roundtrip.c) calls the generated adapter directly. Input 9 misses the domain before provider entry. Input zero makes the provider return 9. On a separate invocation the provider writes a valid temporary and reports transport failure. Both failures leave the output at 41. The linked CoD commands also exercise both departures, requiring status 70 and no ordinary output. The adapter owns membership checks and publishes a reply only after successful transport and validation.
+
+The signed byte carries its extension at each C argument. Its successful reply is sign-extended when read into the compiler's word representation. The adjacent UInt8 is zero-extended. These tests cover enums and ordinary scalar controls. They leave the separate raw Int8 and Int64 result profiles unchanged.

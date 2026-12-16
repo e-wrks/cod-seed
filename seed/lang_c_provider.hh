@@ -69,6 +69,7 @@ using NativeEnumNames = std::map<size_t, std::unique_ptr<char, decltype(&std::fr
 inline cod_provider_scalar enum_backing(const Type &type) {
   switch (type.kind) {
   case Type::uint8: return cod_provider_u8;
+  case Type::int8_backing: return cod_provider_i8;
   case Type::uint32: return cod_provider_u32;
   case Type::uint64: return cod_provider_u64;
   case Type::integer: return cod_provider_i64;

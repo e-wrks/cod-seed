@@ -2634,6 +2634,15 @@ class LLVMEmission {
                         builder.CreateStructGEP(native_text_view_, descriptor, 2));
     return descriptor;
   }
+  static llvm::Attribute::AttrKind native_byte_extension(const Type &type) {
+    return type.kind == Type::enumeration && type.scalar_backing == Type::int8_backing
+        ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
+  }
+  static void extend_native_byte(llvm::CallInst *call, unsigned position, const Type &type) {
+    const auto extension = native_byte_extension(type);
+    call->getCalledFunction()->addParamAttr(position, extension);
+    call->addParamAttr(position, extension);
+  }
   llvm::CallInst *call_native_provider(llvm::IRBuilder<> &builder, const CheckedNativeOperation &native,
                                        std::vector<llvm::Value *> arguments) {
     for (size_t i = 0; i < native.inputs.size(); ++i) {
@@ -2644,7 +2653,7 @@ class LLVMEmission {
     const auto types = argument_types(arguments);
     auto *status = builder.CreateCall(runtime(native_operation_name(native) + "_call", builder.getInt32Ty(), types), arguments);
     for (size_t i = 0; i < native.inputs.size(); ++i)
-      if (types[i] == builder.getInt8Ty()) status->addParamAttr(i, llvm::Attribute::ZExt);
+      if (types[i] == builder.getInt8Ty()) extend_native_byte(status, i, native.inputs[i].type);
     return status;
   }
   llvm::Value *invoke_native_provider(const Expression &expr, std::vector<llvm::Value *> arguments, bool discard = false) {
@@ -4333,8 +4342,11 @@ class LLVMEmission {
     }
     const auto types = argument_types(arguments);
     auto *status = b_.CreateCall(runtime(native_construct_name(constructor.handle), b_.getInt32Ty(), types), arguments);
-    for (size_t i = parent ? 1 : 0, end = i + constructor.inputs.size(); i < end; ++i)
-      if (types[i] == b_.getInt8Ty()) status->addParamAttr(i, llvm::Attribute::ZExt);
+    for (size_t i = 0; i < constructor.inputs.size(); ++i) {
+      const auto position = i + (parent ? 1 : 0);
+      if (types[position] == b_.getInt8Ty())
+        extend_native_byte(status, position, constructor.inputs[i].type);
+    }
     auto *ready = block("native.acquired"), *invalid = block("native.invalid");
     auto *select = b_.CreateSwitch(status, invalid, 1 + bool(failure));
     select->addCase(b_.getInt32(static_cast<unsigned>(NativeStatus::ok)), ready);
@@ -8861,7 +8873,7 @@ class LLVMEmission {
         llvm::GlobalValue::ExternalLinkage, native_entry_body_name(form), module_);
     for (size_t i = 0; i < entry.inputs.size(); ++i)
       if (types[i]->isIntegerTy(8))
-        bridge->addParamAttr(i, llvm::Attribute::ZExt);
+        bridge->addParamAttr(i, native_byte_extension(entry.inputs[i].type));
     begin(bridge, {}, {}, {});
     auto *nested = b_.CreateLoad(b_.getInt1Ty(), active);
     b_.CreateStore(b_.getTrue(), active);

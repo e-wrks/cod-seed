@@ -15,7 +15,7 @@ enum { cod_provider_native_ok, cod_provider_native_failure, cod_provider_native_
 
 typedef enum {
     cod_provider_u8, cod_provider_u32, cod_provider_u64, cod_provider_i64, cod_provider_f32, cod_provider_f64,
-    cod_provider_i32,
+    cod_provider_i32, cod_provider_i8,
 } cod_provider_scalar;
 
 static inline const char *cod_provider_scalar_spelling(cod_provider_scalar scalar) {
@@ -25,6 +25,7 @@ static inline const char *cod_provider_scalar_spelling(cod_provider_scalar scala
     case cod_provider_u64: return "uint64_t";
     case cod_provider_i64: return "int64_t";
     case cod_provider_i32: return "int32_t";
+    case cod_provider_i8: return "int8_t";
     case cod_provider_f32: return "float";
     case cod_provider_f64: return "double";
     }

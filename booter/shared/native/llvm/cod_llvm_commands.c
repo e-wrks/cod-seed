@@ -1095,7 +1095,17 @@ static bool cod_llvm_invoke_words(cod_llvm_construction *state, cod_llvm_command
   return true;
 }
 
+/* Byte widths are also the unsigned shape tags. Signed enum bytes need
+   signext at each C argument and a signed word after a successful load. */
+enum { cod_native_signed_byte = 9 };
+
+static LLVMAttributeRef cod_llvm_byte_extension(LLVMContextRef context, uint64_t shape) {
+  const char *name = shape == cod_native_signed_byte ? "signext" : "zeroext";
+  return LLVMCreateEnumAttribute(context, LLVMGetEnumAttributeKindForName(name, strlen(name)), 0);
+}
+
 static LLVMTypeRef cod_llvm_native_scalar(cod_llvm_construction *state, uint64_t width) {
+  if (width == cod_native_signed_byte) width = 1;
   if (width != 1 && width != 4 && width != 8) return NULL;
   return LLVMIntTypeInContext(state->session->context, (unsigned)width * CHAR_BIT);
 }
@@ -1136,7 +1146,7 @@ static bool cod_llvm_entry_signature(const cod_llvm_command_unit *unit, size_t s
     cod_llvm_command entry, cod_llvm_entry_shape *shape) {
   const uint64_t width = entry.d % 16, owners = entry.d / 16;
   if (entry.c > unit->count - start - 1 || entry.c > UINT_MAX || owners > UINT_MAX - entry.c ||
-      (width && (entry.c + owners == UINT_MAX || (width != 1 && width != 4 && width != 8)))) return false;
+      (width && (entry.c + owners == UINT_MAX || (width != 1 && width != 4 && width != 8 && width != cod_native_signed_byte)))) return false;
   *shape = (cod_llvm_entry_shape){
     .inputs = (unsigned)entry.c, .arity = (unsigned)(entry.c + owners + (width != 0)), .result_width = width
   };
@@ -1199,7 +1209,6 @@ static bool cod_llvm_build_entry(cod_llvm_construction *state, size_t start, cod
   LLVMValueRef bridge = cod_llvm_native_adapter(state, entry.a, "_entry_body", LLVMVoidTypeInContext(context),
       state->native_parameters, shape.arity);
   if (!bridge || LLVMCountBasicBlocks(bridge)) return false;
-  const unsigned zext = LLVMGetEnumAttributeKindForName("zeroext", sizeof("zeroext") - 1);
   LLVMValueRef failure = cod_llvm_entry_failure(state);
   LLVMBasicBlockRef start_block = LLVMAppendBasicBlockInContext(context, bridge, "entry");
   LLVMBasicBlockRef completed = LLVMAppendBasicBlockInContext(context, bridge, "completed");
@@ -1213,8 +1222,13 @@ static bool cod_llvm_build_entry(cod_llvm_construction *state, size_t start, cod
   for (unsigned i = 0; i < shape.inputs; ++i) {
     LLVMValueRef input = LLVMGetParam(bridge, i);
     LLVMTypeRef type = state->native_parameters[i];
-    if (type == LLVMInt8TypeInContext(context))
-      LLVMAddAttributeAtIndex(bridge, i + 1, LLVMCreateEnumAttribute(context, zext, 0));
+    if (type == LLVMInt8TypeInContext(context)) {
+      const uint64_t shape_code = cod_llvm_word_record(unit->records, start + 1 + i).a;
+      LLVMAddAttributeAtIndex(bridge, i + 1, cod_llvm_byte_extension(context, shape_code));
+      state->arguments[i] = shape_code == cod_native_signed_byte ? LLVMBuildSExt(builder, input, state->word, "")
+                                                                 : LLVMBuildZExt(builder, input, state->word, "");
+      continue;
+    }
     const bool binary32 = type == LLVMFloatTypeInContext(context);
     if (binary32 || type == LLVMDoubleTypeInContext(context))
       state->arguments[i] = cod_llvm_float_word(state, input, binary32);
@@ -1281,7 +1295,7 @@ static bool cod_llvm_native_argument(cod_llvm_construction *state, cod_llvm_comm
   return true;
 }
 
-static bool cod_llvm_invoke_native(cod_llvm_construction *state, cod_llvm_command command) {
+static bool cod_llvm_invoke_native(cod_llvm_construction *state, cod_llvm_command command, size_t index) {
   const size_t slots = state->units[state->unit_index].slots;
   const bool construct = command.opcode == COD_LLVM_NATIVE_CONSTRUCT;
   if (command.c >= slots || (construct && (command.b || command.d)) ||
@@ -1303,10 +1317,16 @@ static bool cod_llvm_invoke_native(cod_llvm_construction *state, cod_llvm_comman
       status_type, state->native_parameters, count);
   if (!adapter) return false;
   LLVMValueRef status = LLVMBuildCall2(builder, LLVMGlobalGetValueType(adapter), adapter, state->arguments, count, "");
-  for (unsigned i = 0; i < count; ++i)
+  /* The contiguous argument records retain the distinction erased by LLVM i8. */
+  if (state->argument_count > index) return false;
+  for (unsigned i = 0; i < state->argument_count; ++i)
     if (state->native_parameters[i] == LLVMInt8TypeInContext(context)) {
-      const unsigned kind = LLVMGetEnumAttributeKindForName("zeroext", sizeof("zeroext") - 1);
-      LLVMAddCallSiteAttribute(status, i + 1, LLVMCreateEnumAttribute(context, kind, 0));
+      const cod_llvm_command input = cod_llvm_word_record(state->units[state->unit_index].records,
+          index - state->argument_count + i);
+      if (input.opcode != COD_LLVM_NATIVE_ARGUMENT) return false;
+      LLVMAttributeRef extension = cod_llvm_byte_extension(context, input.b);
+      LLVMAddAttributeAtIndex(adapter, i + 1, extension);
+      LLVMAddCallSiteAttribute(status, i + 1, extension);
     }
   state->argument_count = 0;
   state->native_arguments = false;
@@ -1317,7 +1337,8 @@ static bool cod_llvm_invoke_native(cod_llvm_construction *state, cod_llvm_comman
     LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntEQ, status, LLVMConstNull(status_type), ""), success, done);
     LLVMPositionBuilderAtEnd(builder, success);
     LLVMValueRef value = LLVMBuildLoad2(builder, output_type, output, "");
-    if (command.d != 8) value = LLVMBuildZExt(builder, value, state->word, "");
+    if (command.d == cod_native_signed_byte) value = LLVMBuildSExt(builder, value, state->word, "");
+    else if (command.d != 8) value = LLVMBuildZExt(builder, value, state->word, "");
     cod_llvm_write_word(state, command.b, value);
     LLVMBuildBr(builder, done);
     LLVMPositionBuilderAtEnd(builder, done);
@@ -1857,7 +1878,7 @@ static LLVMValueRef cod_llvm_dbmr_select(cod_llvm_construction *state, uint64_t 
   return LLVMBuildSelect(builder, selected, descriptors->narrow, descriptors->wide, "");
 }
 
-static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_llvm_command command) {
+static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_llvm_command command, size_t index) {
   LLVMBuilderRef builder = state->session->builder;
   const uint64_t a = command.a, b = command.b, c = command.c, d = command.d;
   const cod_llvm_command_unit *unit = &state->units[state->unit_index];
@@ -2500,7 +2521,7 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
       return cod_llvm_native_argument(state, command);
     case COD_LLVM_NATIVE_CALL:
     case COD_LLVM_NATIVE_CONSTRUCT:
-      return cod_llvm_invoke_native(state, command);
+      return cod_llvm_invoke_native(state, command, index);
     case COD_LLVM_NATIVE_HERE_CALL:
       return cod_llvm_invoke_native_here(state, command);
     case COD_LLVM_NATIVE_DESTROY: {
@@ -3037,7 +3058,7 @@ static bool cod_llvm_build_unit(cod_llvm_construction *state) {
     } else if (command.opcode == COD_LLVM_ARRAY_LITERAL) {
       if (!cod_llvm_array_literal(state, unit, i + 1, command)) return false;
       i += (size_t)(command.d / 4);
-    } else if (!cod_llvm_construct_command(state, command)) return false;
+    } else if (!cod_llvm_construct_command(state, command, i)) return false;
   }
   return state->argument_count == 0;
 }

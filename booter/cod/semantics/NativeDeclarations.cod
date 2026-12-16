@@ -3180,7 +3180,8 @@ export data SuppliedView =
         call_site:UInt64, } |
     PreparedNativeOperation { definition:UInt64, actual_owner:UInt64, } |
     PreparedNativeLoanCall { module:UInt64, definition:UInt64, revision:UInt64,
-        activation:UInt64, arity:UInt64, first:UInt64, object_header:UInt64, object_result:UInt8,
+        activation:UInt64, arity:UInt64, first:UInt64, object_header:UInt64,
+        result_width:UInt64, result_module:UInt64, result_identity:UInt64, object_result:UInt8,
         requires_body:bool, function_form:bool, scalars_only:bool, } |
     PreparedNativeOperand { call_site:UInt64, revision:UInt64, position:UInt64, input:UInt64,
         kind:UInt8, owner_role:UInt64, owner_site:UInt64, type_module:UInt64, type_identity:UInt64,
@@ -9783,7 +9784,7 @@ enum OrdinaryNativeInputs:UInt8 {
 }
 
 func fixed_scalar_native_signature(function_form:bool, result:UInt8) -> bool {
-    return if (function_form) { result == builtin_void() } else { source_call_scalar(result) }
+    return (function_form && result == builtin_void()) || native_loan_scalar_result(result)
 }
 
 func ordinary_native_inputs(nodes:const ExprNodes in N, names:const NameBindings in B,
@@ -9801,6 +9802,7 @@ func ordinary_native_inputs(nodes:const ExprNodes in N, names:const NameBindings
     };
     val parameter <- first;
     val inputs <- (ScalarNativeInputs:OrdinaryNativeInputs);
+    val kind <- 0:UInt8;
     for (unused in 0:UInt64 .. used) {
         if (parameter == no_node()) return inputs;
         if (!typed_formal(nodes, revision, used, parameter, formal, binding)) return (UnsupportedNativeInputs:OrdinaryNativeInputs);
@@ -9819,10 +9821,10 @@ func ordinary_native_inputs(nodes:const ExprNodes in N, names:const NameBindings
                 (inputs <- (CStringNativeInputs:OrdinaryNativeInputs)):void
             }
         } else {
+            kind <- native_value_kind(names, selected, binding.target_type);
             if ((formal.mode != ValueFormal && formal.mode != ExplicitValueFormal) ||
-                binding.owner_name != no_node() ||
-                !source_call_scalar(native_value_kind(names, selected,
-                    binding.target_type))) return (UnsupportedNativeInputs:OrdinaryNativeInputs)
+                binding.owner_name != no_node() || (!source_call_scalar(kind) && kind != enum_type()))
+                return (UnsupportedNativeInputs:OrdinaryNativeInputs)
         };
         parameter <- work[parameter].next
     };
@@ -9900,7 +9902,8 @@ func checked_native_loan_result(contracts:const ModuleInterfaces in C, published
         contracts[result:InterfaceRow].entry_count == 0:UInt64) return false;
     val representation <- contracts[result:InterfaceRow].element_kind;
     if (representation != builtin_u8() && representation != builtin_u32() &&
-        representation != builtin_u64() && representation != builtin_i64()) return false;
+        representation != builtin_u64() && representation != builtin_i64() &&
+        representation != builtin_i32() && representation != builtin_i8()) return false;
     for (member in result + 1:UInt64 .. result + 1:UInt64 + contracts[result:InterfaceRow].entry_count) {
         if (contracts[member:InterfaceRow].interface_kind != 0:UInt8 || contracts[member:InterfaceRow].value_kind != enum_type())
             return false
@@ -9948,7 +9951,7 @@ func remember_native_operand(views:SuppliedViews in V, argument:UInt64, call:UIn
     views[argument] <- make PreparedNativeOperand {
         call_site <- call; revision <- revision; position <- position; input <- input;
         kind <- row.value_kind; owner_role <- row.owner_role; owner_site <- owner_site;
-        type_module <- if ((row.value_kind == array_type() || row.field_mode == RetainedHandleFormal) &&
+        type_module <- if ((row.value_kind == array_type() || row.value_kind == enum_type() || row.field_mode == RetainedHandleFormal) &&
             row.type_module == module) { 0:UInt64 } else { (row.type_module) };
         type_identity <- row.type_identity;
         target_readonly <- row.target_readonly != 0:UInt8; owner_readonly <- row.owner_readonly != 0:UInt8;
@@ -10008,10 +10011,12 @@ func prepare_ambient_handle_read(nodes:const ExprNodes in N, names:const NameBin
 }
 
 func prepare_imported_native_loans(nodes:const ExprNodes in N, names:const NameBindings in B,
-    selected:const SelectedExports in E, contracts:const ModuleInterfaces in C,
+    selected:const SelectedExports in E, interfaces:const ModuleInterfaces in I, prefix:UInt64,
+    contracts:const ModuleInterfaces in C,
     work:const NameWork in W, views:SuppliedViews in V, published:UInt64, head:UInt64, at:UInt64, first:UInt64,
-    used:UInt64, revision:UInt64, object_header:UInt64, scope_module:UInt64, parent:UInt64, marker:UInt64, report:NativeDeclarationResult in R)
-    -> bool where [const owner N, const owner B, const owner E, const owner C, const owner W,
+    used:UInt64, revision:UInt64, object_header:UInt64, result_width:UInt64, scope_module:UInt64,
+    parent:UInt64, marker:UInt64, report:NativeDeclarationResult in R)
+    -> bool where [const owner N, const owner B, const owner E, const owner I, const owner C, const owner W,
                    owner V, owner R] {
     val roles <- contracts[head:InterfaceRow].owner_count;
     val arity <- contracts[head:InterfaceRow].entry_count;
@@ -10093,7 +10098,10 @@ func prepare_imported_native_loans(nodes:const ExprNodes in N, names:const NameB
             (requires_body <- true):void
         };
         if (object_header != no_node() && kind != array_type() && kind != record_type()) {
-            object_width <- object_native_operand_width(contracts, published, row);
+            object_width <- if (text_type(kind)) { 0:UInt64 } else {
+                native_scalar_shape(interfaces, prefix, contracts, published, scope_module, kind,
+                    contracts[row:InterfaceRow].type_module, contracts[row:InterfaceRow].type_identity)
+            };
             if (object_width == no_node()) {
                 reject_declaration(report, entry.item, invalid_native_parameter());
                 return false
@@ -10126,8 +10134,12 @@ func prepare_imported_native_loans(nodes:const ExprNodes in N, names:const NameB
     views[at] <- make PreparedNativeLoanCall {
         module <- if (contracts[head:InterfaceRow].defining_module == scope_module) { 0:UInt64 } else { (contracts[head:InterfaceRow].defining_module) }; definition <- contracts[head:InterfaceRow].declaration;
         revision <- revision; activation <- enclosing_callable(nodes, names, names[at].scope);
-        arity <- arity; first <- first; object_header <- object_header;
-        object_result <- if (object_header == no_node()) { 0:UInt8 } else { (contracts[head:InterfaceRow].result_kind) };
+        arity <- arity; first <- first; object_header <- object_header; result_width <- result_width;
+        object_result <- contracts[head:InterfaceRow].result_kind;
+        result_module <- if (contracts[head:InterfaceRow].type_module == scope_module) {
+            0:UInt64
+        } else { (contracts[head:InterfaceRow].type_module) };
+        result_identity <- contracts[head:InterfaceRow].type_identity;
         requires_body <- requires_body || source_scalar_call; function_form <- function_form;
         scalars_only <- source_scalar_call || (roles == 0:UInt64 && contracts[head:InterfaceRow].defining_module == scope_module &&
             fixed_scalar_native_signature(function_form, contracts[head:InterfaceRow].result_kind));
@@ -10186,7 +10198,10 @@ func prepare_local_native_loans(nodes:const ExprNodes in N, names:const NameBind
         if (argument == no_node() && parameter == no_node()) {
             views[at] <- make PreparedNativeLoanCall {
                 module <- 0:UInt64; definition <- definition; revision <- revision;
-                activation <- enclosing_callable(nodes, names, names[at].scope); arity <- position; first <- no_node(); object_header <- no_node(); object_result <- 0:UInt8; requires_body <- true; function_form <- function_form; scalars_only <- false;
+                activation <- enclosing_callable(nodes, names, names[at].scope); arity <- position; first <- no_node();
+                object_header <- no_node(); object_result <- 0:UInt8;
+                result_width <- no_node(); result_module <- 0:UInt64; result_identity <- no_node();
+                requires_body <- true; function_form <- function_form; scalars_only <- false;
             };
             return true
         };
@@ -10402,8 +10417,9 @@ func check_native_operation_call(nodes:const ExprNodes in N, names:const NameBin
             parameter_tail <- no_node(); readonly <- false;
         };
         val result <- work[at].value_kind;
-        val scalar_function <- callable.function_form && native_loan_scalar_result(result) &&
-            parameter < used && work[parameter].next < used;
+        # A scalar result needs a prepared call in a checked body even
+        # when the signature has no input or only one value parameter.
+        val scalar_function <- callable.function_form && native_loan_scalar_result(result);
         val inputs <- if (!callable.function_form || scalar_function || result == builtin_void()) {
             ordinary_native_inputs(nodes, names, selected, work, callable.signature, parameter, used, revision)
         } else { (UnsupportedNativeInputs:OrdinaryNativeInputs) };
@@ -10415,7 +10431,8 @@ func check_native_operation_call(nodes:const ExprNodes in N, names:const NameBin
         val checked_proc <- !callable.function_form && inputs == (HandleNativeInputs:OrdinaryNativeInputs);
         val checked_local <- callable.function_form || checked_proc || scalars_only || checked_c_string;
         val ordered <- scalars_only || checked_c_string ||
-            (scalar_function && inputs == (HandleNativeInputs:OrdinaryNativeInputs));
+            (scalar_function && parameter < used && work[parameter].next < used &&
+             inputs == (HandleNativeInputs:OrdinaryNativeInputs));
         val expected <- 0:UInt8;
         val owner <- no_node();
         val actual_owner <- no_node();
@@ -10441,6 +10458,7 @@ func check_native_operation_call(nodes:const ExprNodes in N, names:const NameBin
                         module <- 0:UInt64; definition <- definition; revision <- revision;
                         activation <- enclosing_callable(nodes, names, names[at].scope);
                         arity <- position; first <- no_node(); object_header <- no_node(); object_result <- 0:UInt8;
+                        result_width <- no_node(); result_module <- 0:UInt64; result_identity <- no_node();
                         requires_body <- requires_body;
                         function_form <- callable.function_form; scalars_only <- scalars_only
                     }
@@ -10458,7 +10476,8 @@ func check_native_operation_call(nodes:const ExprNodes in N, names:const NameBin
                     reject_declaration(report, argument, invalid_native_parameter());
                     return false
                 };
-                check_body <- scalar_procedure || checked_c_string;
+                check_body <- scalar_procedure || checked_c_string || (ordered && row.value_kind == enum_type());
+                if (check_body) { (requires_body <- true):void };
                 if (ordered && !check_body && checked_native_value_row(row)) {
                     value <- ungrouped(nodes, revision, used, entry.item);
                     if (value < used && scalar_operand_kind(nodes, names, work, value, used, revision) == 0:UInt8) {
@@ -10508,8 +10527,8 @@ func check_native_operation_call(nodes:const ExprNodes in N, names:const NameBin
     val head <- selected_call_interface(names, selected, contracts, interface_count, callee);
     if (head == no_node() || contracts[head:InterfaceRow].interface_kind != c_operation() || contracts[head:InterfaceRow].has_here != 0:UInt8) return true;
     if (ordered_imported_native_signature(contracts, interface_count, head))
-        return prepare_imported_native_loans(nodes, names, selected, contracts, work, views,
-                                           interface_count, head, at, argument, used, revision, no_node(), 0:UInt64, no_node(), no_node(), report);
+        return prepare_imported_native_loans(nodes, names, selected, contracts, interface_count, contracts, work, views,
+            interface_count, head, at, argument, used, revision, no_node(), no_node(), 0:UInt64, no_node(), no_node(), report);
     val first <- argument;
     val checked <- contracts[head:InterfaceRow].callable_kind == CheckedFunction;
     for (row in head + 1:UInt64 .. head + 1:UInt64 + contracts[head:InterfaceRow].entry_count) {
@@ -12338,7 +12357,7 @@ export func stage_object_native_interfaces(nodes:const ExprNodes in N, names:con
     return count
 }
 
-export func object_native_width(kind:UInt8) -> UInt64 {
+func object_native_width(kind:UInt8) -> UInt64 {
     if (kind == builtin_u8() || kind == builtin_bool()) return 1:UInt64;
     if (kind == builtin_u32() || kind == builtin_i32()) return 4:UInt64;
     if (kind == builtin_u64() || kind == builtin_i64()) return 8:UInt64;
@@ -12346,25 +12365,39 @@ export func object_native_width(kind:UInt8) -> UInt64 {
     return no_node()
 }
 
-func object_native_operand_width(contracts:const ModuleInterfaces in I, prefix:UInt64, row:UInt64)
+# Native scalar commands use byte widths except for signed Int8 (9).
+# Keep the sign extension on each enum argument and reply independently.
+func native_enum_shape(rows:const ModuleInterfaces in I, count:UInt64, module:UInt64, identity:UInt64)
     -> UInt64 where [const owner I] {
-    val kind <- contracts[row:InterfaceRow].value_kind;
-    if (text_type(kind)) return 0:UInt64;
+    val head <- (find_interface(rows, count, module, identity)):UInt64;
+    if (head == no_node() || rows[head:InterfaceRow].interface_kind != enum_type()) return no_node();
+    val backing <- rows[head:InterfaceRow].element_kind;
+    return if (backing == builtin_i8()) { 9:UInt64 } else { object_native_width(backing) }
+}
+
+# A local signature can mention a domain defined in an earlier visit.
+export func native_scalar_shape(interfaces:const ModuleInterfaces in I, published:UInt64,
+    local_types:const ModuleInterfaces in L, local_count:UInt64, module:UInt64,
+    kind:UInt8, defining_module:UInt64, identity:UInt64) -> UInt64
+    where [const owner I, const owner L] {
     if (kind != enum_type()) return object_native_width(kind);
-    val head <- (find_interface(contracts, prefix, contracts[row:InterfaceRow].type_module, contracts[row:InterfaceRow].type_identity)):UInt64;
-    if (head == no_node() || contracts[head:InterfaceRow].interface_kind != enum_type()) return no_node();
-    val backing <- contracts[head:InterfaceRow].element_kind;
-    return if (backing == builtin_i64()) { 8:UInt64 } else { object_native_width(backing) }
+    if (defining_module == module) return native_enum_shape(local_types, local_count, module, identity);
+    return native_enum_shape(interfaces, published, defining_module, identity)
 }
 
 func prepare_object_native_call(nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, work:const NameWork in W, views:SuppliedViews in V,
+    interfaces:const ModuleInterfaces in I, prefix:UInt64,
     contracts:const ModuleInterfaces in C, count:UInt64, head:UInt64, absolute:UInt64, at:UInt64,
     tail:UInt64, scope_module:UInt64, parent:UInt64, marker:UInt64, used:UInt64, revision:UInt64, report:NativeDeclarationResult in R) -> bool
-    where [const owner N, const owner B, const owner E, const owner W, owner V, const owner C, owner R] {
+    where [const owner N, const owner B, const owner E, const owner W, owner V, const owner I, const owner C, owner R] {
     if (head >= count || contracts[head:InterfaceRow].entry_count >= count - head ||
-        contracts[head:InterfaceRow].has_here != 0:UInt8 ||
-        (marker == no_node() && object_native_width(contracts[head:InterfaceRow].result_kind) == no_node())) return true;
+        contracts[head:InterfaceRow].has_here != 0:UInt8) return true;
+    val result_width <- if (marker != no_node()) { 0:UInt64 } else {
+        native_scalar_shape(interfaces, prefix, contracts, count, scope_module, contracts[head:InterfaceRow].result_kind,
+            contracts[head:InterfaceRow].type_module, contracts[head:InterfaceRow].type_identity)
+    };
+    if (result_width == no_node()) return true;
     if (!check_callable_permissions(nodes, names, at, contracts[head:InterfaceRow].callable_kind, report)) return false;
     val width <- no_node();
     for (row in head + 1:UInt64 .. head + 1:UInt64 + contracts[head:InterfaceRow].entry_count) {
@@ -12384,8 +12417,8 @@ func prepare_object_native_call(nodes:const ExprNodes in N, names:const NameBind
         reject_declaration(report, at, invalid_native_parameter());
         return false
     };
-    return prepare_imported_native_loans(nodes, names, selected, contracts, work, views,
-        count, head, at, first, used, revision, absolute, scope_module, parent, marker, report)
+    return prepare_imported_native_loans(nodes, names, selected, interfaces, prefix, contracts, work, views,
+        count, head, at, first, used, revision, absolute, result_width, scope_module, parent, marker, report)
 }
 
 func object_native_here_width(nodes:const ExprNodes in N, names:const NameBindings in B,
@@ -12468,13 +12501,13 @@ export func prepare_object_native_calls(nodes:const ExprNodes in N, names:const 
             if (origin == module) {
                 head <- (find_interface(local_types, local_count, module, identity)):UInt64;
                 if (head != no_node() && local_types[head:InterfaceRow].interface_kind == c_constructor() &&
-                    (prefix >= no_node() - head || !prepare_object_native_call(nodes, names, selected, work, views,
+                    (prefix >= no_node() - head || !prepare_object_native_call(nodes, names, selected, work, views, interfaces, prefix,
                         local_types, local_count, head, prefix + head, at, acquisition.arguments, module,
                         acquisition.actual_owner, acquisition.marker, used, revision, report))) return false
             } else {
                 head <- (find_interface(interfaces, prefix, origin, identity)):UInt64;
                 if (head != no_node() && interfaces[head:InterfaceRow].interface_kind == c_constructor() &&
-                    !prepare_object_native_call(nodes, names, selected, work, views, interfaces, prefix,
+                    !prepare_object_native_call(nodes, names, selected, work, views, interfaces, prefix, interfaces, prefix,
                         head, head, at, acquisition.arguments, module, acquisition.actual_owner,
                         acquisition.marker, used, revision, report)) return false
             }
@@ -12541,12 +12574,12 @@ export func prepare_object_native_calls(nodes:const ExprNodes in N, names:const 
                 if (names[call.callee].kind == c_operation()) {
                     head <- (find_interface(local_types, local_count, module, names[call.callee].declaration)):UInt64;
                     if (head != no_node() && (prefix >= no_node() - head ||
-                        !prepare_object_native_call(nodes, names, selected, work, views, local_types, local_count,
+                        !prepare_object_native_call(nodes, names, selected, work, views, interfaces, prefix, local_types, local_count,
                             head, prefix + head, at, call.arguments, module, no_node(), no_node(), used, revision, report))) return false
                 } else {
                     head <- selected_call_interface(names, selected, interfaces, prefix, call.callee);
                     if (head != no_node() && interfaces[head:InterfaceRow].interface_kind == c_operation() &&
-                        !prepare_object_native_call(nodes, names, selected, work, views, interfaces, prefix,
+                        !prepare_object_native_call(nodes, names, selected, work, views, interfaces, prefix, interfaces, prefix,
                             head, head, at, call.arguments, module, no_node(), no_node(), used, revision, report)) return false
                 }
             }

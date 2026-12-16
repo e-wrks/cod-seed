@@ -10,7 +10,7 @@ An observer or helper stays with the source it serves. A hosted command starts a
 
 The [stock label factory](level-2/keyed-factory/README.md) checks structural owner requirements and follows the chosen manager and key operations through growth and forwarding.
 
-The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion.
+The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
 The [call-clause checks](level-2/call-clauses/README.md) cover type literals, competing candidates, the 230-cent price card and lexical placement through cleanup.
 

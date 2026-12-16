@@ -55,7 +55,11 @@ static inline char *cod_provider_enum_name(const char *entry, const char *module
 }
 
 static inline void cod_provider_enum_code(cod_provider_text *out, cod_provider_scalar backing, uint64_t code) {
-    if (backing == cod_provider_i32) {
+    if (backing == cod_provider_i8) {
+        if (code == UINT64_C(0) - 128) cod_provider_print(out, "INT8_MIN");
+        else if (code > INT8_MAX) cod_provider_print(out, "(-INT8_C(%" PRIu64 "))", UINT64_C(0) - code);
+        else cod_provider_print(out, "INT8_C(%" PRIu64 ")", code);
+    } else if (backing == cod_provider_i32) {
         if (code == (UINT64_C(1) << 31)) cod_provider_print(out, "INT32_MIN");
         else if (code > INT32_MAX) cod_provider_print(out, "(-INT32_C(%" PRIu64 "))", (UINT64_C(1) << 32) - code);
         else cod_provider_print(out, "INT32_C(%" PRIu64 ")", code);

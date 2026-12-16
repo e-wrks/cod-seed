@@ -2061,8 +2061,6 @@ class ModuleBinder {
   }
   static void check_native_enum(const Type &type, const Location &at) {
     if (type == Type::int8_backing) implementation_gap(at, "Int8 at a C boundary");
-    if (type.kind == Type::enumeration && type.scalar_backing == Type::int8_backing)
-      implementation_gap(at, "an Int8-backed enum at a C boundary");
   }
 
   std::vector<CheckedNativeInput> checked_native_inputs(const Form &form, const std::string &boundary,
