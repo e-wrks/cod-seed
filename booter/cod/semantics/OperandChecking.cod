@@ -36581,15 +36581,19 @@ func complete_nominal_scalar_backing(links:const NameWork in L, interfaces:const
     };
 }
 
-# After a fixed explicit return mismatch, the declared scalar signature
-# remains usable. The remainder of the rejected body cannot supply facts.
-# A rejected call or borrowed result can block the rest of an explicitly
-# declared body. Resume at the next declaration, with coverage still open.
+# Only a fixed signature survives this rejection. A lexical scope can
+# enclose the bad comparison without being the declaration that owns it.
 func rejected_comparison_body(nodes:const ExprNodes in N, names:const NameBindings in B,
     facts:const OperandFacts in F, at:UInt64, past:UInt64, used:UInt64, revision:UInt64,
     diagnostic:UInt8, callable:CallableSites in S) -> UInt64
     where [const owner N, const owner B, const owner F, owner S] {
     val scope <- names[at].scope;
+    val outer <- no_node();
+    while (scope > at && scope < past && is_scope_block(nodes, scope)) {
+        outer <- names[scope].scope;
+        if (outer <= scope) return no_node();
+        (scope <- outer):void
+    };
     if (scope <= at || scope >= past || operand_has_omitted_result(facts, scope)) return no_node();
     if (!(case facts[at].callable of {
         RejectedInput -> diagnostic == wrong_operand_type();
@@ -36648,6 +36652,7 @@ func total_return_operand(nodes:const ExprNodes in N, at:UInt64, used:UInt64, re
 
 data ReturnRecoverySite =
     UnplannedReturn {} |
+    StatementBoundary { item:UInt64, next:UInt64, } |
     TerminalReturn {} |
     ReturnResultWrapper { input:UInt64, } |
     ReturnConditionalJoin { test:UInt64, consequent:UInt64, alternative:UInt64, };
@@ -36658,6 +36663,45 @@ proc reserve_return_recovery_sites(ref var rows:ReturnRecoverySites in S, used:U
     where [owner S] {
     rows = make ReturnRecoverySites(used, make UnplannedReturn {}) in S;
     return
+}
+
+# The postorder block list separates complete statements. Reverse only
+# the links from the tail through the failed statement, in recovery storage.
+# Do not treat an inner block or its last value as a completed outer item.
+func remaining_statements(nodes:const ExprNodes in N, sites:ReturnRecoverySites in S,
+    body:UInt64, failed:UInt64, used:UInt64, revision:UInt64) -> UInt64 where [const owner N, owner S] {
+    ref tail = make UInt64 { no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    if (body >= sites.size || !block_tail(nodes, revision, used, body, tail)) return no_node();
+    val cursor <- tail;
+    val next <- no_node();
+    while (cursor > failed && cursor < body) {
+        if (inspect_sequence_entry(nodes, revision, used, cursor, entry) != BlockSequence ||
+            entry.item < failed || entry.item >= cursor) return no_node();
+        sites[cursor] <- make StatementBoundary { item <- entry.item; next <- next };
+        if (entry.previous == no_node() || entry.previous < failed) return cursor;
+        if (entry.previous >= entry.item) return no_node();
+        next <- cursor;
+        (cursor <- entry.previous):void
+    };
+    return no_node()
+}
+
+# A statement can finish normally, fail, or require an unavailable local.
+# In the latter two cases its declaration cannot provide an operand to a
+# subsequent statement. Leave the actual rejection intact for reporting.
+func resume_after_statement(sites:const ReturnRecoverySites in S, facts:OperandFacts in F,
+    cursor:UInt64 in C, at:UInt64, definition:UInt64) -> UInt64 where [const owner S, owner F, owner C] {
+    val boundary <- cursor;
+    case sites[boundary] of {
+        StatementBoundary { val item <-, val next <-, } -> {
+            if (at < item) { (facts[item].kind <- blocked_return_result()):void };
+            cursor <- next;
+            if (next != no_node()) return boundary + 1:UInt64
+        };
+        _ -> { (cursor <- no_node()):void }
+    };
+    return definition + 1:UInt64
 }
 
 # A recovery plan follows only the terminal structure of this body.
@@ -37218,6 +37262,10 @@ proc check_operand_range(source:const SourceBytes in S,
     ref guard = make UInt64 { no_node() };
     ref outstanding = make bool { false };
     ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    ref statement = make UInt64 { no_node() };
+    val statement_owner <- no_node();
+    val scalar_failure <- false;
+    val sole <- no_node();
     ref recovery_sites = make ReturnRecoverySites(0:UInt64, make UnplannedReturn {});
     const ref deferred_here = generic.deferred_here;
     ref argument = make UInt64 { no_node() };
@@ -37237,7 +37285,12 @@ proc check_operand_range(source:const SourceBytes in S,
             at <- deferred_here[at].supplier + 1:UInt64;
             if (at == past) return true
         };
-        if (!names[at].object_body_deferred && needs_body_check(demand, at)) {
+        if (statement != no_node() && (at == statement ||
+            (names[at].kind == local_binding() && names[at].declaration < at &&
+             unavailable_return_result(facts[names[at].declaration].kind)))) {
+            (resume <- resume_after_statement(recovery_sites, facts, statement, at, statement_owner)):void
+        };
+        if (resume == no_node() && !names[at].object_body_deferred && needs_body_check(demand, at)) {
             full <- recovery.maximum != 0:UInt64 && recovery.rejected >= recovery.maximum;
             blocked <- rejected_definition != no_node() &&
                 blocked_return_operand(recovery_sites, facts, at, guard);
@@ -37327,35 +37380,44 @@ proc check_operand_range(source:const SourceBytes in S,
                             diagnostic == wrong_return_type()) {
                             failed_return_body(nodes, names, facts, at, past, used, revision, callable)
                         } else { no_node() };
-                        if (failed_body == no_node() && recovery.maximum != 0:UInt64 && context == no_node() &&
+                        scalar_failure <- failed_body != no_node();
+                        if (!scalar_failure && recovery.maximum != 0:UInt64 && context == no_node() &&
                             rejected_definition == no_node()) {
-                            failed_body <- rejected_comparison_body(nodes, names, facts, at, past, used, revision, diagnostic, callable);
-                            if (failed_body != no_node()) {
-                                recovery.outstanding <- true;
-                                (resume <- failed_body + 1:UInt64):void
-                            }
+                            (failed_body <- rejected_comparison_body(nodes, names, facts, at, past, used, revision,
+                                diagnostic, callable)):void
                         };
-                        if (failed_body == no_node()) return operand_problem(report,
-                            if (report.diagnostic == diagnostic && report.node < at) { (report.node) } else { at }, diagnostic);
+                        if (failed_body == no_node() || (statement != no_node() && failed_body != statement_owner))
+                            return operand_problem(report, if (report.diagnostic == diagnostic && report.node < at) {
+                                (report.node)
+                            } else { at }, diagnostic);
                         facts[at].kind <- rejected_operand_result();
                         recovery.rejected <- recovery.rejected + 1:UInt64;
-                        if (resume == no_node() && (rejected_definition == no_node() || !planned_return(recovery_sites, at))) {
+                        report.node <- no_node();
+                        report.diagnostic <- 0:UInt8;
+                        if (statement == no_node() && (rejected_definition == no_node() || !planned_return(recovery_sites, at))) {
                             resume <- failed_body + 1:UInt64;
                             outstanding <- true;
-                            if (sole_block_item(nodes, callable.body, used, revision) == at) {
+                            sole <- sole_block_item(nodes, callable.body, used, revision);
+                            if (scalar_failure && sole == at) {
                                 (outstanding <- !total_return_operand(nodes, at, used, revision)):void
                             } else {
-                                if (rejected_definition == no_node()) {
-                                    outstanding <- false;
+                                if (rejected_definition == no_node() && (scalar_failure || sole == no_node())) {
                                     try {
                                         if (recovery_sites.size == 0:UInt64) {
                                             reserve_return_recovery_sites(recovery_sites, used)
                                         };
-                                        if (plan_terminal_returns(nodes, facts, recovery_sites, callable.signature + 1:UInt64,
-                                            callable.body, at, used, revision, outstanding)) {
-                                            rejected_definition <- failed_body;
-                                            (resume <- no_node()):void
-                                        } else { (outstanding <- true):void }
+                                        if (sole == no_node()) {
+                                            statement_owner <- failed_body;
+                                            (statement <- remaining_statements(nodes, recovery_sites, callable.body,
+                                                at, used, revision)):void
+                                        } else {
+                                            outstanding <- false;
+                                            if (plan_terminal_returns(nodes, facts, recovery_sites, callable.signature + 1:UInt64,
+                                                callable.body, at, used, revision, outstanding)) {
+                                                rejected_definition <- failed_body;
+                                                (resume <- no_node()):void
+                                            } else { (outstanding <- true):void }
+                                        }
                                     } catch (error:const OutOfMemoryError) {
                                         # The existing finding survives an unavailable plan.
                                         (outstanding <- true):void
@@ -37363,6 +37425,9 @@ proc check_operand_range(source:const SourceBytes in S,
                                 } else { (rejected_definition <- no_node()):void }
                             };
                             (recovery.outstanding <- recovery.outstanding || outstanding):void
+                        };
+                        if (statement != no_node()) {
+                            (resume <- resume_after_statement(recovery_sites, facts, statement, at, statement_owner)):void
                         }
                     } else {
                         if (rejected_definition != no_node() && guard != no_node() &&

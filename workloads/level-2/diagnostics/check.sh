@@ -102,4 +102,100 @@ check container-membership/Visibility 10:23 'a function cannot invoke a procedur
 check modules/CheckAmounts 12:35 'return expects UInt64, got Int64' 1
 check path-resolution/Join 15:30 'catch IOException or declare it' 8
 check argument-defaults/Expired 16:27 'region custody is unproved at this use after consuming call entry' 8
-echo 'Caller sites, declaration identities, kind, failures, custody and independent later errors matched'
+# A single rejection must not hide the next independent statement.
+head -3 bin-keys/Mixed.cod > bin-keys/Four.cod
+cat >> bin-keys/Four.cod <<'COD'
+func mixed(text:const String in O) -> bool where [const owner O] {
+    matches(text:Bin, text:Other):void;
+    matches(text:Other, text:Bin):void;
+    return (2:Int64)
+}
+func later() -> UInt64 { return (2:Int64) }
+COD
+sed '5s/:Other/:Bin/' bin-keys/Four.cod > bin-keys/OneFixed.cod
+sed '6s/:Other/:Bin/' bin-keys/OneFixed.cod > bin-keys/TwoFixed.cod
+sed '5c\    val ok <- matches(text:Bin, text:Other);\n    if (ok) return true;' bin-keys/Four.cod > bin-keys/Dependent.cod
+sed '6c\    val flag <- ok;\n    if (flag) return false;' bin-keys/Dependent.cod > bin-keys/Chain.cod
+sed '6c\    {{ val ok <- true; if (ok) { matches(text:Bin, text:Other):void } }};' bin-keys/Dependent.cod > bin-keys/Shadow.cod
+sed '5,6c\    {{ matches(text:Other, text:Bin):void }};\n    matches(text:Bin, text:Other):void;' bin-keys/Four.cod > bin-keys/Scope.cod
+sed '5s/{{/{/;5s/}}/}/' bin-keys/Scope.cod > bin-keys/Block.cod
+sed '5c\    if (false) return (2:Int64);' bin-keys/Four.cod > bin-keys/Earlier.cod
+cat > bin-keys/Terminal.cod <<'COD'
+func result(ok:bool) -> UInt64 {
+    if (ok) { return (2:Int64) }
+    else { return (3:Int64) }
+}
+COD
+
+sites() {
+    local file=bin-keys/$1 limit=$2 coverage=$3 mode status expected
+    shift 3
+    local -a cmd
+    for mode in --check-declarations --emit-c-provider --run; do
+        status=0
+        expected=$coverage
+        cmd=("$booter" "$mode" "$file.cod")
+        if [[ $mode == --emit-c-provider ]]; then cmd+=(provider); fi
+        if ((limit)); then cmd+=(--max-diagnostics "$limit"); fi
+        if [[ $mode == --run ]]; then expected=1; set -- "$1"; fi
+        "${cmd[@]}" > result 2>&1 || status=$?
+        [[ $status == "$expected" && ! -e provider/cod_providers.h && ! -e provider/cod_providers.c ]] || fail
+        diff -u <(printf '%s\n' "$@") <(sed -nE 's|^.*\.cod:([0-9]+:[0-9]+): error:.*|\1|p' result) || fail
+        if ((expected == 8)); then
+            grep -Fq 'coverage incomplete' result || fail
+        elif grep -Fq 'coverage incomplete' result; then fail; fi
+    done
+}
+sites Four 0 8 5:23 6:13 7:12 9:33
+sites Four 1 8 5:23
+sites Four 2 8 5:23 6:13
+sites OneFixed 0 8 6:13 7:12 9:33
+sites TwoFixed 0 8 7:12 9:33
+sites Dependent 0 8 5:33 7:13 8:12 10:33
+sites Chain 0 8 5:33 8:13 9:12 11:33
+sites Shadow 0 8 5:33 6:52 7:13 8:12 10:33
+sites Scope 0 8 5:16 6:23 7:12 9:33
+sites Block 0 8 5:15 6:23 7:12 9:33
+sites Earlier 0 8 5:23 6:13 7:12 9:33
+sites Terminal 1 8 2:22
+sites Terminal 2 1 2:22 3:19
+for source in Four Chain Scope; do
+    sed 's/:Other/:Bin/g; s/return (2:Int64)/return false/; $s/return false/return 2:UInt64/' \
+        "bin-keys/$source.cod" > bin-keys/Fixed.cod
+    cat >> bin-keys/Fixed.cod <<'COD'
+using symbol "std:io" @print;
+if (!mixed("abc")) { behave @print(later()) };
+COD
+    accept bin-keys/Fixed 2
+done
+
+# The return type and the assertion have their own written names.
+cat > bin-keys/Aliases.cod <<'COD'
+using "./Bin.cod" { AsciiBinCode as Bin, AsciiBinCode as SKU }
+using "./Replica.cod" { AsciiBinCode as Other, AsciiBinCode as AlsoOther }
+using "./Stock.cod" matches
+func scan(text:const String in O) -> ref const SKU in O where [const owner O] {
+    return text:AlsoOther
+}
+COD
+sed '1h;1d;2G' bin-keys/Aliases.cod > bin-keys/Swapped.cod
+sed '4s/SKU/Bin/;5s/text:AlsoOther/((text:Other))/' bin-keys/Aliases.cod > bin-keys/Grouped.cod
+sed '1,2cusing "./Route.cod" { Chosen as SKU, Chosen as Bin, Different as AlsoOther, Different as Other }' \
+    bin-keys/Aliases.cod > bin-keys/Facade.cod
+sed '4s/ref const SKU in O/bool/;5c\    return matches(text:AlsoOther -> b, text:SKU -> a)' \
+    bin-keys/Aliases.cod > bin-keys/Reverse.cod
+aliases='SKU \(.*/Bin.cod::AsciiBinCode\), got AlsoOther \(.*/Replica.cod::AsciiBinCode\)'
+for source in Aliases Swapped; do
+    check "bin-keys/$source" 5:12 "return expects $aliases" 8
+    sed '5s/AlsoOther/Bin/' "bin-keys/$source.cod" > bin-keys/Fixed.cod
+    cat >> bin-keys/Fixed.cod <<'COD'
+using symbol "std:io" @print;
+if (matches(scan("A1"), "A1":Bin)) { behave @print(41:UInt64) };
+COD
+    accept bin-keys/Fixed 41
+done
+check bin-keys/Grouped 5:12 "return expects $brands" 8
+check bin-keys/Facade 4:12 "return expects $aliases" 8
+# No expected alias can be inferred from the second written argument.
+check bin-keys/Reverse 5:20 'parameter 2 expects /.*/Bin.cod::AsciiBinCode, got AlsoOther \(.*/Replica.cod::AsciiBinCode\)' 8
+echo 'Caller sites, aliases, kind, failures, custody, independent statements and later errors matched'
