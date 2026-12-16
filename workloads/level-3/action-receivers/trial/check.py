@@ -107,6 +107,73 @@ proc change(item:const Cell in G, action leaf:[-> bool] on Accepted from (@print
 """, "error: operand checking failed (code 7)"
 
 
+def factories(folder):
+    # Export the same factories together, then change just their names.
+    library = base[:base.index("proc compare")].replace("data ", "export data ").replace("proc choose", "export proc choose")
+    first = library.index("export proc choose")
+    second = library.index("export proc choose", first + 1)
+    parser, predicate = library[first:second], library[second:]
+    client = """using "./Library.cod" { Predicate, Accepted, choose }
+using symbol "std:io" @print
+region Grammar {}
+""" + base[base.index("proc compare"):]
+    (folder / "Library.cod").write_text(library)
+    (folder / "ReverseLibrary.cod").write_text(library[:first] + predicate + parser)
+    yield "Together", client, wrong
+    yield "TogetherReverse", client.replace("Library.cod", "ReverseLibrary.cod"), wrong
+    (folder / "Stored.cod").write_text(library[:first] + parser.replace("proc choose", "proc parsing") +
+                                      predicate.replace("proc choose", "proc testing"))
+    separate = client.replace("Library.cod", "Stored.cod").replace("Accepted, choose", "Accepted, Pair, Retry, parsing, testing")
+    yield "Direct", separate.replace("choose(left", "parsing(left").replace("choose(deny", "testing(deny"), ok
+
+    def wrapper(src, target):
+        return src[len("export "):src.index("    const ref pair")] + "    return " + target + "(a,b)\n}\n"
+    yield "BridgeLimit", separate.replace("proc compare()", wrapper(parser, "parsing") +
+                                         wrapper(predicate, "testing") + "proc compare()"), "error: operand checking failed (code 5)"
+
+    # Name the published receiver of the inner parser and consume it in
+    # the same ordinary local family that serves the unrelated predicate.
+    sub = 'using "./Stored.cod" { Predicate, Accepted, Pair as Subrule, parsing }\n'
+    nested = base.replace(part(base, "data Predicate", "region Grammar"), sub)
+    nested = nested.replace("a:[-> bool] on Accepted", "a:[-> bool] on Subrule")
+    for name, use in [
+        ("CrossInline", "action selected = choose(parsing(left,right), right);"),
+        ("CrossNamed", "action came = parsing(left,right);\n    action selected = choose(came, right);"),
+        ("CrossTyped", "action came:[-> bool] from (@print) in g = parsing(left,right);\n    action selected = choose(came, right);"),
+    ]:
+        yield name, nested.replace("action selected = choose(left, right);", use), ok
+    yield "WrongOutput", base.replace("on Pair from", "on Retry from"), wrong
+    yield "Forged", base.replace("-> action[-> bool] from", "-> action[-> bool] on Accepted from"), wrong
+    limit = "error: generic call instantiation is outside the supported compiler profile"
+    yield "Broad", base.replace("on Predicate from", "from"), limit
+    yield "NoSupply", base.replace("from (@print) in G where [owner G]", "in G where [owner G]"), limit
+    mapper = 'using "monad" (<&>)\nfunc keep(answer:bool) -> bool { return answer }\n'
+    yield "BoolMapLimit", mapper + base.replace("choose(left, right)", "left <&> keep"), limit
+
+
+def contracts():
+    typed = base.replace("action selected =", "action selected:[-> bool] on Pair from (@print) in g =")
+    yield "Complete", typed, ok
+    yield "Incorrect", typed.replace("on Pair from (@print) in g", "on Retry from (@print) in g"), wrong
+    yield "ResultSelection", typed.replace("choose(left, right)", "choose(deny, allow)"), wrong
+    yield "WrongResult", typed.replace("[-> bool] on Pair from (@print) in g", "[-> UInt64] on Pair from (@print) in g"), wrong
+    yield "ReceiverOnly", base.replace("action selected =", "action selected on Pair ="), "error: source read failed (code 12)"
+    yield "ProcAsFunc", base.replace("action left:[-> bool] from (@print) in g = zero;",
+                                     "func val left:()->bool on Accepted from (@print) in g <- zero;"), wrong
+    fault = 'using "std:exceptions" IndexOutOfBoundsError\narray Bytes[UInt64]:UInt8;\n' + base
+    signature = "const proc Accepted.(())() -> bool from (@print) {"
+    fault = fault.replace(signature, signature + """
+    defer { behave @print(31:UInt64) }
+    const ref bytes = make Bytes(1:UInt64, 19:UInt8);
+    if (!self.bit) { assert bytes[1:UInt64] == 19:UInt8 };""")
+    fault = fault.replace("    assert !selected()", """    try {
+        selected():void;
+        behave @print(999:UInt64)
+    } catch (error:const IndexOutOfBoundsError) { behave @print(41:UInt64) };
+    assert right()""")
+    yield "Exceptional", fault, "10 20 31 41 20 31"
+
+
 def trials(folder):
     yield "Automatic", base, ok
     first = part(base, "proc choose(", "proc choose(action a:[-> bool] on Predicate")
@@ -136,6 +203,8 @@ def trials(folder):
     yield from publication(folder)
     yield from storage()
     yield from preparation()
+    yield from contracts()
+    yield from factories(folder)
     yield from groups()
 
 
@@ -151,11 +220,13 @@ def force_move(src):
 
 def run(folder):
     failed = []
+    missing = set(sys.argv[2:])
     for name, source, expected in trials(folder):
         path = folder / (name + ".cod")
         path.write_text(source)
         if sys.argv[2:] and name not in sys.argv[2:]:
             continue
+        missing.discard(name)
         for mode in ["--check-declarations", "--run"]:
             r = subprocess.run([tool, mode, path], capture_output=True, text=True)
             if expected.startswith("error:"):
@@ -169,9 +240,17 @@ def run(folder):
             force_move(path)
         if name not in failed:
             print(name, expected, flush=True)
+    if missing:
+        sys.exit("unknown cases " + str(sorted(missing)))
     if failed:
         sys.exit("unexpected outcomes in " + str(sorted(set(failed))))
 
 
-with tempfile.TemporaryDirectory() as output:
-    run(Path(output))
+if sys.argv[1] == "--sources":
+    folder = Path(sys.argv[2])
+    folder.mkdir()
+    for name, source, expected in trials(folder):
+        (folder / (name + ".cod")).write_text(source)
+else:
+    with tempfile.TemporaryDirectory() as output:
+        run(Path(output))

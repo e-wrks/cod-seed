@@ -78,7 +78,7 @@ bash "$d/policy/check.sh" build/checked/bin/cod-booter
 ```
 
 [Automatic](trial/Automatic.cod.in) contains both definitions of choose
-in one CoD program. The two pairs have equal arguments, result, owner and
+in one CoD program. The two pairs have equal argument modes, result type, owner and
 incoming symbol. Only the actual receiver types distinguish the signatures.
 The first prints 10 then 20, the second only 10. Reversing declarations
 preserves that result. The compiler associates a defining module and type
@@ -133,3 +133,102 @@ The two independently bounded inputs in Conditional.cod.in and the two
 Parser requirements in Two.cod.in stop at the second constraint. The
 fallback here takes an already established binary decision. It cannot
 prove two unary requirements. No test uses symbol sets as knowhow arguments.
+
+## What authors still pay
+
+The private suite has 64 declaration and hosted pairs. 28 execute and
+36 stop, including the profile limits below. To inspect the complete
+inputs without rebuilding the compiler, use a new output directory.
+
+```sh
+d=workloads/level-3/action-receivers
+python3 -B "$d/trial/check.py" --sources "$out/sources"
+wc -l "$out/sources"/{Automatic,RightInline,RightNamed,RightTyped,Both,Mapped,Library,Stored,Direct,CrossNamed}.cod
+python3 "$d/model.py"
+```
+
+The counts include blank lines. In Grouping, lines 1–80 supply the
+session, diagnostics, nested run and leaves. Lines 81–94 are Choice,
+its read helper and call operator. The ordinary factory adds six lines.
+Lines 118–125 set up the grammar owner, three records and three action
+bindings. Only the following one or two bindings express the composition.
+The rest exercises it. The generated tests add outcome assertions.
+
+| Input | Application expression | Factory lines | Whole file |
+| --- | --- | ---: | ---: |
+| RightInline | choose(first, choose(second, last)) | 18 | 176 |
+| RightNamed | bind pair, then choose(first, pair) | 18 | 177 |
+| RightTyped | also spell out the invocation contract | 18 | 177 |
+| Both | two pairs, then choose(lhs, pair) | 24 | 180 |
+| Mapped | wrap first, then form the left tree | 18 | 191 |
+
+Both runs only the four-visit case. MissingBoth stops at the outer call.
+The fourth six-line copy adds Choice,Choice beside Step,Step, Choice,Step
+and Step,Choice. On ab, both completed pairs together give only r at 1
+at cursor 1 twice. Mapped substitutes Mapped,Step for Step,Step. Keeping
+both would cost another six lines. Its wrapper costs 12 lines and the
+client adds two bindings. Only the two successful first-leaf invocations
+reach marker 77. They return false after inversion. Reentrant empty success
+retains the earlier m hint. Quiet removes logging. MixedCeilings narrows
+the leaf contract alone and reaches code 186. A separate BoolMapLimit
+using the bundled <&> on the Boolean leaf stops at generic instantiation.
+
+Automatic costs 83 lines including setup, a four-line forwarding control,
+two factories and two policies. The single-policy current-language
+Explicit costs 52. In the split test a 67-line provider and a 19-line
+client give 10,20,10 with distinct exported names. Exporting the two
+factories together under choose stops at the predicate call in either
+declaration order. Two five-line local forwarding wrappers reach code 5
+on the first call. The working CrossNamed client has 73 lines including
+its own two overloads. It imports parsing and its result receiver under
+the name Subrule. That receiver feeds the next choice even with the
+intermediate invocation annotation or an inline expression. The public
+boundary works for a single promised receiver. The family itself still
+needs a published candidate set with receiver matching before selection.
+
+The type variable in GenericLimit stops at 40:27. The trial accepts only
+known receiver identities here. A reusable factory would need substitution
+of the receiver term through the generic parameter, field, result and
+outer demand. It would also need the two distinct capability proofs and
+a way to retain the selected operation at invocation. ReceiverOnly stops
+in the reader. Complete checks both contracts. A requested Pair result
+cannot turn the Predicate inputs into parser inputs. Duplicate local
+signatures diagnose ambiguity at the call in checking and a duplicate
+at the declaration in hosting. Exceptional observes 31 on unwinding,
+41 at the handler and 20,31 only on a subsequent independent invocation.
+
+[The model](model.py) counts occurrences in a written receiver type,
+excluding the signature and effects. A binary family with 32 leaves has
+63 occurrences in its expanded result. A public Rule bound has one at
+the interface **if** all admitted receivers have visible proof. A plain
+callable has insufficient evidence. These are model counts. Neither
+unexpanded runtime size nor generic compilation speed follows from them.
+The model emits no CoD. The compiler tests have no per-expression policy
+generator. The separate installed policy comparison uses 17 lines for
+the disposition and heads, 21 for receivers and evidence, eight per
+override or conditional, five for the relay and ten for the driver.
+
+## Independent controls
+
+With Megaparsec 9.8.3 available to GHC, run from the root after the private build.
+
+```sh
+bash workloads/level-3/composition/rejection.sh "$out/trial/bin/cod-booter"
+mkdir "$out/paper"
+git -C ../cod-effects archive 51729d5 applications/monad | tar -xC "$out/paper"
+ship="$out/paper/applications/monad/shipment.cod"
+for tool in build/checked/bin/cod-booter "$out/trial/bin/cod-booter"; do
+    "$tool" --check-declarations "$ship"
+    "$tool" --run "$ship" > "$out/actual"
+    if test -f "$out/reference"; then cmp "$out/reference" "$out/actual"
+    else cp "$out/actual" "$out/reference"
+    fi
+done
+```
+
+The 31-line shipment matched byte for byte. Both real count >>= body
+comparisons invoked the mapper on 2, 0 and 4 only. The ordinary sequencing
+path remains useful. The receiver experiment changes how a library can
+choose an alternative. A separate checkpoint in each parser invocation
+is still necessary for the diagnostic. Neither the syntax nor a public
+library design has been adopted.
