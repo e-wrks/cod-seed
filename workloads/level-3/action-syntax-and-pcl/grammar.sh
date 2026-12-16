@@ -37,6 +37,7 @@ compare_hs() {
 }
 link_reader() {
     "$tool" --check-declarations "$src/Edits.cod"
+    "$tool" --emit-c-provider "$src/Edits.cod" "$stage"
     "$tool" "$src/Edits.cod" "$stage/reader.o"
     .deps/llvm/bin/clang -O1 -Wl,--wrap=cod_lang_graph_region_acquire,--wrap=cod_lang_region_release,--wrap=cod_lang_region_reserve \
         "$prior/observe_storage.c" -Wl,--gc-sections -ffunction-sections -fdata-sections \
