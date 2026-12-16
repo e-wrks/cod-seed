@@ -291,7 +291,30 @@ one additional entry per eligible cooperative method. A receiving
 module supplies its checked successor through local functions for the
 demanded order. The temporary step table is bounded by the size of
 the composed orders. An unproved private step or an order exceeding
-that space stops at the use. The tests cover `finally` with arithmetic
-and a lexical `defer` with a forwarding method. Standalone checking
-still rejects the combination of an active user defer and a possible
-fatal arithmetic exit in the imported method.
+that space stops at the use.
+
+## A numerical exit during a protected assignment
+
+Run `bash workloads/level-2/type-qualified/arithmetic-defer.sh build/checked/bin/cod-booter`
+from the repository root. The [driver](arithmetic-defer.sh) keeps the
+addition in Handling and checks both the selected provider and a receiving
+Parcel order. Compare an imported amount that adds 30 to fee with adding
+30 in the caller. The checks include declaration checking, C provider
+generation and hosting. See [v0.4.0 deferred registration and execution](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/ResultsAndCleanup.md#deferred-registration-and-execution).
+
+| Fee | Block defer trace | Nested trace | Finally trace |
+| --- | --- | --- | --- |
+| 200 | 1 231 | 4 1 3 231 | 1 231 |
+| Index out of bounds | 1 2 52 | 4 1 3 2 52 | 2 1 52 |
+| UInt64 maximum | 1 | 4 1 3 | 1 |
+
+The forwarder prints 4 at exit. The caller drains its blocks in reverse
+registration order, printing 1 then 3. Only the handler prints 2. It adds
+10 to the retained 41, and cleanup contributes one. Overflow exits with
+status 70 and identifies the original plus in the file doing the addition.
+
+The booter checks each active registration. A fixed lexical block with a
+checked path to normal completion can suspend and restore this exit.
+A saved call still reaches the separate code 21 profile limit here,
+including behind a supported block. With the addition removed the same
+saved call and block both run during the bounds failure.
