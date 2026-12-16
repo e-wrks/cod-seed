@@ -8,7 +8,6 @@ here = Path(__file__).resolve().parent
 trace = ('Policy', 'trace')
 other = ('Replica', 'trace')
 input_rule = ('Session','input_rule')
-build = ('Factory','build')
 monad = ('Monad','Monad')
 alternative = ('Monad','Alternative')
 parser = ('Reader','Parser')
@@ -142,8 +141,8 @@ def compare():
     print('Model: alias, overlap, cycle, independent prerequisites, unused superset and fallback controls passed')
 
 
-def environment(case):
-    # Legacy syntax emitted for just the tested scalar environment. The
+def environment(w, case):
+    # Legacy syntax for just the tested scalar environment. The
     # single outgoing invocation reaches observe. Construction reads build.
     src = here/'native'
     incoming = 'symbol supply is unproved'
@@ -151,10 +150,24 @@ def environment(case):
     case('Omitted',raw,error=incoming,blame='Omitted.cod:8:')
     scoped = (src/'Scope.cod').read_text()
     case('Scoped',scoped,'41 90 42 41 90 41')
+    (w/'Signals.cod').write_text('export symbol @trace:UInt64;\n')
+    alias = scoped.replace('@trace','@renamed').replace('val symbol @renamed:UInt64;',
+        'using "./Signals.cod" var @trace as @renamed;\nval symbol @trace:UInt64;')
+    case('Alias',alias,'41 90 42 41 90 41')
+    case('Homonym',alias.replace('effect @renamed <- 1','effect @trace <- 1'),error=incoming)
     case('Factory',scoped.split('    effect @trace <- 1')[0]+'}\ntest();')
     for symbol in ['trace','build']:
         case('Missing'+symbol,re.sub('    effect @'+symbol+r' <- [0-9]+:UInt64;', '', scoped),
              error=incoming,blame=':39:1:')
+    from commitment import under_view
+    visits = '100201 100300 100201 100201301 100201300'
+    # Concrete scalar and view requirements are carried in legacy action
+    # signatures. The extra use is transitive via note(), after construction.
+    case('OuterInner',under_view(),visits)
+    case('LocalTrace',under_view(add_trace=True,local=True),visits)
+    case('PublishedTrace',under_view(add_trace=True,publish=True,supply=True),visits)
+    case('LateSupply',under_view(add_trace=True,publish=True),error=incoming,blame=':168:15:')
+    case('ShortSignature',under_view(add_trace=True,supply=True),error=incoming,blame=':43:1:')
     visible = (src/'Family.cod').read_text()
     case('Union', visible, error=incoming)
     case('Alone', re.sub(r'proc pick\(value:bool\).*\n','',visible),'41 42')
@@ -163,6 +176,41 @@ def environment(case):
     case('Restored',tail,'21')
     case('Lost',tail.replace('    effect @mode <- 1:UInt64',''),error=incoming)
     case('StandaloneProc',(src/'Proc.cod').read_text(),error='operand checking failed (code 1)',blame='StandaloneProc.cod:2:23:')
+
+
+
+def ranking(w, case):
+    """Emit both requirements lists, never the selected overload."""
+    for name in ['Heads', 'Rules', 'Trace']:
+        (w/(name+'.cod')).write_text((here/'rank'/(name+'.cod')).read_text())
+    rules = (w/'Rules.cod').read_text()
+    case('WithList',rules.replace('Parser[Policy] {','Parser[Policy] with (@trace) {'),
+         error='source read failed (code 30)',blame=':10:31:')
+    client = (here/'rank/Caller.cod').read_text()
+    source = (here/'rank/Select.cod').read_text()
+    imports, ordinary, specific = source.split('export proc ')
+    missing = client.replace('effect @trace <- 30:UInt64;', '')
+    # These native calls use a fixed Policy with two loans. The full
+    # operation-level action signatures remain independent compiler probes.
+    for i in (0,1):
+        def emit(method):
+            bodies = [ordinary,method]
+            (w/'Select.cod').write_text(imports+''.join('export proc '+b for b in bodies[i:]+bodies[:i]))
+        emit(specific)
+        case('Literal'+str(i),client,error='ambiguous ordinary',blame=':7:12:')
+        case('NoTieBreak'+str(i),missing,error='ambiguous ordinary',blame=':7:12:')
+        expanded = ', '.join(name+'[M]' for _,name in sorted(close(parser,heads)))
+        emit(specific.replace('Parser[M]',expanded))
+        case('Closure'+str(i),client,'71')
+        case('Alternate'+str(i),client.replace('30:UInt64','1:UInt64'),'42')
+        case('NeedsTrace'+str(i),missing,error='symbol supply is unproved',blame=':10:15:')
+        case('OnlyParents'+str(i),missing.replace(', Parser }',' }'),'41')
+    # Keep the one-input limit distinct.
+    for name in ['Heads','Rules','Select']:
+        f = w/(name+'.cod')
+        unary = re.sub(r', b:const (?:Policy|M) in R|, const owner R','',f.read_text())
+        f.write_text(unary.replace('(a,b)','(a)'))
+    case('Unary',client.replace('inspect(p,p)','inspect(p)'),error='generic call instantiation')
 
 
 if __name__ == '__main__':

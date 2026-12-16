@@ -5,7 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 from commitment import program
-from closed import prepare, prior
+from closed import prepare, prior, silent
 
 here = Path(__file__).resolve().parent
 native = here / 'native'
@@ -121,6 +121,7 @@ data Slot''' + rest.replace('supply(', 'get(')
 
 def actions():
     trace = '10 20 30 10 10 20 20 30 10 10 30 10 20 30 10'
+    case('Silent',silent(w),'41')
     case('Direct',prepare(w,direct=True),error='code 5)',blame='Relay.cod:6:')
     case('ReverseMethods',prepare(w,reverse=True),trace)
     app = prepare(w)
@@ -156,7 +157,8 @@ with tempfile.TemporaryDirectory() as temp:
     grouping.trials(w,case)
     import world
     world.compare()
-    world.environment(case)
+    world.environment(w,case)
+    world.ranking(w,case)
     storage()
     actions()
     if failed or wanted-ran:

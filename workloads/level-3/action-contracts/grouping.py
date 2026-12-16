@@ -124,6 +124,28 @@ def trials(w, case):
             print(order,name,list(view.parents),len(groups),'groups',len(view.methods),'methods')
             (w/(name+'.cod')).write_text(view.lower(representation))
             case(name+order,client.read_text(),'41 41' if name == 'Price' else '41')
+    # Exercise the compiler's ordinary receiving view and actual permissions
+    # independently of the bounded front end.
+    price = (w/'Price.cod').read_text()
+    base = 'export data Price { cents:UInt64 }'
+    (w/'Core.cod').write_text(base+'\n')
+    foreign = price.replace(base,'export import "./Core.cod" Price')
+    (w/'Offer.cod').write_text(foreign)
+    price_use = (level2/'knowhow/rendering/CheckPrice.cod').read_text()
+    case('Foreign',price_use.replace('Price.cod','Offer.cod'),'41 41')
+    case('Permission',foreign.replace('export import','import'))
+    case('WithoutPermission',foreign.replace('export import','using'),error='this module declaration')
+    text = (w/'Tray.cod').read_text()
+    (w/'Private.cod').write_text(text.replace('export ',''))
+    case('Peek','using "./Private.cod" Tray\n',error='module selection failed')
+    duplicate = text+'export const func Tray.size() -> UInt64 { return self.used + 1:UInt64 }\n'
+    case('Dup',duplicate)  # Losing control. The ungrouped backend defers the conflict.
+    use = (native/'CheckTray.cod').read_text()
+    case('TwiceSize',use.replace('Tray.cod','Dup.cod'),error='ambiguous ordinary')
+    (w/'Part.cod').write_text(''.join(row for row in text.splitlines(True) if 'Tray.is_empty' not in row))
+    use = use.replace('Tray.cod','Part.cod')
+    case('Missing',use,error='no such field')
+    case('Partial',''.join(row for row in use.splitlines(True) if 't.is_empty' not in row),'41')
     (w/'Counted.cod').write_text((native/'Counted.cod').read_text()+'export const proc Counted.is_empty() -> bool;\n')
     case('BoolRequirement',(native/'CheckTray.cod').read_text(),error='named dotted method definition')
     tariff = (level2/'type-qualified/Tariff.cod').read_text()

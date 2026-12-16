@@ -22,3 +22,19 @@ def program():
 
 if __name__ == '__main__':
     print(program())
+
+
+def under_view(add_trace=False, local=False, publish=False, supply=False):
+    text = program().replace('    if (mode == 1)',(here/'native/Nested.cod').read_text()+'    if (mode == 1)')
+    if add_trace:
+        use = 'proc note() -> UInt64 { return @trace }\nproc read_a(n:UInt64) -> bool {\n'
+        if local:
+            use += '    effect @trace <- 41:UInt64;\n'
+        use += '    assert note() == 41:UInt64;'
+        text = text.replace('proc read_a(n:UInt64) -> bool {',use)
+        text = text.replace('view Input[','val symbol @trace:UInt64;\nview Input[')
+    if publish:
+        text = text.replace('from (@input_rule)', 'from (@input_rule, @trace)')
+    if supply:
+        text = text.replace('    effect @input_rule = outer;', '    effect @input_rule = outer;\n    effect @trace <- 41:UInt64;')
+    return text

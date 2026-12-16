@@ -31,5 +31,20 @@ def prepare(w, reverse=False, direct=False):
     return client
 
 
+def silent(w):
+    # Remove leaf tracing, leaving the same result assertions. This tests
+    # the new suffix without smuggling a legacy incoming clause through it.
+    prepare(w)
+    for path in [w/'Relay.cod',w/'Use.cod',w/'lib/cod/monad/__modu__.cod']:
+        text = path.read_text().replace('behave @print(self.mark); return 7:UInt64', 'return 7:UInt64')
+        text = ''.join(line for line in text.splitlines(True) if 'behave @print' not in line)
+        text = text.replace(' from (@print)','').replace(' on ',' with ')
+        assert ' on ' not in text and ' from ' not in text
+        if path.name == 'Use.cod':
+            text += 'behave @print(41:UInt64);\n'
+        path.write_text(text)
+    return (w/'Use.cod').read_text()
+
+
 if __name__ == '__main__':
     prepare(Path(sys.argv[1]))
