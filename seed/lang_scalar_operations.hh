@@ -72,7 +72,8 @@ inline EagerTypes eager_types(std::string_view name, const std::vector<Type> &ar
       brand = value;
       value = brand_backing(value);
     }
-    if (equality && (values.front() == Type::boolean || values.front() == Type::int32 || values.front() == Type::rune ||
+    if (equality && (values.front() == Type::boolean || values.front() == Type::int32 ||
+                     values.front() == Type::int8_backing || values.front() == Type::rune ||
                      values.front().kind == Type::enumeration) &&
         std::ranges::all_of(values, [&](const auto &type) { return type == values.front(); })) types.operand = values.front();
     else if (!brand && comparison && values.size() == 2 && supplies_enum_code(values[0], values[1])) types.operand = values[1];
@@ -117,9 +118,17 @@ inline std::optional<std::uint64_t> integer_literal_bits(IntegerNumeral numeral,
   return type == Type::int32 ? static_cast<std::uint32_t>(bits) : bits;
 }
 
+// Re-express a member in the input domain for a switch, or a known
+// input in the domain of the enum. Int32 scalar words hold the low bits.
+inline std::optional<std::uint64_t> exact_enum_integer(std::uint64_t bits, const Type &from, const Type &to) {
+  if (from == Type::int32 && bits > INT32_MAX) bits |= UINT64_MAX << 32;
+  const bool negative = signed_enum_integer(from) && bits > INT64_MAX;
+  return integer_literal_bits({negative ? std::uint64_t{0} - bits : bits, negative}, to);
+}
+
 inline std::optional<std::uint64_t> contextual_integer_match(IntegerNumeral numeral, const Type &formal) {
   if (!numeric_literal_type(formal) || formal.kind == Type::numeric_brand) return {};
-  if (fixed_integer(formal)) return integer_literal_bits(numeral, formal);
+  if (enum_integer(formal)) return integer_literal_bits(numeral, formal);
   llvm::APFloat value(formal == Type::float32 ? llvm::APFloat::IEEEsingle() : llvm::APFloat::IEEEdouble());
   if (value.convertFromAPInt(llvm::APInt(64, numeral.magnitude), false, llvm::APFloat::rmNearestTiesToEven) !=
       llvm::APFloat::opOK) return {};

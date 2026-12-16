@@ -400,11 +400,12 @@ class LLVMEmission {
     if (type.kind == Type::string) return text_base;
     if (type.kind == Type::c_string) return text_base + 1;
     if (type.kind == Type::rune) return text_base + 2;
+    if (type.kind == Type::int8_backing) return text_base + 3;
     if (type.kind == Type::procedure) {
       const auto found = std::find(callable_types_.begin(), callable_types_.end(), type);
       const auto id = std::distance(callable_types_.begin(), found);
       if (found == callable_types_.end()) callable_types_.push_back(type);
-      return text_base + 3 + id;
+      return text_base + 4 + id;
     }
     switch (type.kind) {
     case Type::integer: return 1; case Type::uint8: return 2; case Type::uint32: return 3;
@@ -1511,8 +1512,8 @@ class LLVMEmission {
     const auto backing = brand_backing(type);
     if (floating(backing)) value = builder.CreateBitCast(value, builder.getIntNTy(backing == Type::float32 ? 32 : 64));
     // StorageFormat retains the domain identity, including on a reload.
-    const bool signed_byte = type.kind == Type::enumeration &&
-        program_->enums.at(type.identity).backing == Type::int8_backing;
+    const bool signed_byte = type == Type::int8_backing ||
+        (type.kind == Type::enumeration && program_->enums.at(type.identity).backing == Type::int8_backing);
     value = signed_byte ? builder.CreateSExtOrTrunc(value, builder.getInt64Ty())
                         : builder.CreateZExtOrTrunc(value, builder.getInt64Ty());
     auto *result = builder.CreateInsertValue(empty_scalar(), value, 0);
@@ -7066,18 +7067,21 @@ class LLVMEmission {
       auto *value = emit_expression(*expr.children.front());
       if (!reachable()) return nullptr;
       const auto &domain = program_->enums.at(fact.type.identity);
-      auto *code = unpack(value, domain.backing);
+      const auto &input = checked_.at(expr.children.front().get()).type;
+      auto *code = unpack(value, input);
       auto *valid = block("enum.code.valid"), *invalid = block("enum.code.invalid");
       auto *match = b_.CreateSwitch(code, invalid);
       for (size_t i = 0; i < domain.members.size(); ++i) {
         const auto &member = domain.members[i];
-        if (member.canonical == i)
-          match->addCase(llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(code->getType()), member.code), valid);
+        if (member.canonical != i) continue;
+        if (const auto key = exact_enum_integer(member.code, domain.backing, input))
+          match->addCase(llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(code->getType()), *key), valid);
       }
       b_.SetInsertPoint(invalid);
       fail_path(ExceptionCategory::type_assertion_failed, expr.at);
       b_.SetInsertPoint(valid);
-      return discard ? empty_scalar() : pack(code, fact.type);
+      if (discard) return empty_scalar();
+      return pack(b_.CreateIntCast(code, native_type(fact.type), signed_enum_integer(input)), fact.type);
     }
     if (fact.enum_assertion) return emit_expression(*expr.children.front(), projection, discard);
     if (fact.scalar_literal) return discard ? empty_scalar() : emit_scalar_literal(fact.integer, fact.type);

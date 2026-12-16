@@ -1333,12 +1333,13 @@ class ModuleBinder {
   }
 
   Type register_enum(const Form &form, const Type &backing) {
-    if (!integral(backing) && backing != Type::int8_backing) fail(form.at, "enum backing type must be a fixed-width integer");
+    if (!enum_integer(backing)) fail(form.at, "enum backing type must be a fixed-width integer");
     auto type = Type{Type::enumeration, form.name, program_.enums.size()};
     type.scalar_backing = backing.kind;
     auto &domain = program_.enums.emplace_back(CheckedEnum{&form, backing, {}, {}});
-    const bool signed_backing = backing == Type::integer || backing == Type::int8_backing;
+    const bool signed_backing = signed_enum_integer(backing);
     const auto maximum = backing == Type::int8_backing ? std::uint64_t{INT8_MAX}
+        : backing == Type::int32 ? std::uint64_t{INT32_MAX}
         : backing == Type::uint8 ? std::uint64_t{UINT8_MAX}
         : backing == Type::uint32 ? std::uint64_t{UINT32_MAX}
         : signed_backing ? std::uint64_t{INT64_MAX} : std::uint64_t{UINT64_MAX};
@@ -1366,6 +1367,7 @@ class ModuleBinder {
           if (*previous == maximum) fail(name.at, "automatic enum member code overflows '" + type_name(backing) + "'");
           member.code = *previous + 1;
         }
+        if (backing == Type::int32) member.code = static_cast<std::uint32_t>(member.code);
         if (!codes.insert(member.code).second) fail(name.at, "duplicate enum member code");
         previous = member.code;
       }
@@ -2058,6 +2060,7 @@ class ModuleBinder {
            program_.schemas.at(known->second).source->name + "' and '" + program_.schemas.at(owner).source->name + "'");
   }
   static void check_native_enum(const Type &type, const Location &at) {
+    if (type == Type::int8_backing) implementation_gap(at, "Int8 at a C boundary");
     if (type.kind == Type::enumeration && type.scalar_backing == Type::int8_backing)
       implementation_gap(at, "an Int8-backed enum at a C boundary");
   }

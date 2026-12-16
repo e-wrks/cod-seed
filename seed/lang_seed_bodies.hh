@@ -10117,11 +10117,12 @@ class BodyExtraction {
         return checked_enum_literal(declarations(), enum_literal_from_code(declarations(), type, code, literal.at, name));
       }
       const auto &source = operand(expr, 0);
-      if (supplies_enum_code(type, source.type)) {
+      if (enum_integer(source.type)) {
         const auto &value = body_.instance.operations.at(&literal);
         if (value.scalar_literal)
           return checked_enum_literal(declarations(),
-              enum_literal_from_code(declarations(), type, value.integer, written.at, name));
+              enum_literal_from_code(declarations(), type,
+                  exact_enum_integer(value.integer, source.type, Type{type.scalar_backing}), written.at, name));
         CheckedOperation op;
         op.type = type;
         op.enum_decode = true;

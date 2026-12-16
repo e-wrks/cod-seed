@@ -72,6 +72,7 @@ inline cod_provider_scalar enum_backing(const Type &type) {
   case Type::uint32: return cod_provider_u32;
   case Type::uint64: return cod_provider_u64;
   case Type::integer: return cod_provider_i64;
+  case Type::int32: return cod_provider_i32;
   default: throw std::logic_error("unchecked enum backing in a generated C provider");
   }
 }

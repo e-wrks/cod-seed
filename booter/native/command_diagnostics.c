@@ -579,8 +579,6 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: this type assertion is outside the supported compiler profile\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 85)
         fputs(": error: no such member of the asserted enum type\n", stderr);
-    else if (diagnostic->stage == 3 && diagnostic->code == 86)
-        fputs(": error: operand does not have the asserted enum type\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 87)
         fputs(": error: the enum assertion operand's type remains unproved\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 88)

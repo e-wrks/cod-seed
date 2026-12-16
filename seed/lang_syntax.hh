@@ -329,10 +329,14 @@ inline bool integral(Type type) {
   return type == Type::integer || type == Type::uint8 || type == Type::uint32 || type == Type::uint64;
 }
 inline bool fixed_integer(const Type &type) { return integral(type) || type == Type::int32; }
+inline bool enum_integer(const Type &type) { return fixed_integer(type) || type == Type::int8_backing; }
+inline bool signed_enum_integer(const Type &type) {
+  return type == Type::integer || type == Type::int32 || type == Type::int8_backing;
+}
 inline bool branded(const Type &type) { return type.kind == Type::numeric_brand || type.kind == Type::opaque_brand; }
 inline Type brand_backing(const Type &type) { return branded(type) ? Type{type.scalar_backing} : type; }
 inline bool numeric(const Type &type) { return integral(type) || floating(type) || type.kind == Type::numeric_brand; }
-inline bool numeric_literal_type(const Type &type) { return numeric(type) || type == Type::int32; }
+inline bool numeric_literal_type(const Type &type) { return numeric(type) || type == Type::int32 || type == Type::int8_backing; }
 inline bool supplies_enum_code(const Type &source, const Type &target) {
   return source.kind == Type::enumeration && source.scalar_backing != Type::void_type &&
       target == Type{source.scalar_backing};
@@ -840,6 +844,7 @@ inline std::string_view infix_spelling(const Token &token) {
 inline std::optional<Type::Kind> builtin_numeric_type(std::string_view name) {
   if (name == "Int64") return Type::integer;
   if (name == "Int32") return Type::int32;
+  if (name == "Int8") return Type::int8_backing;
   if (name == "UInt8") return Type::uint8;
   if (name == "UInt32") return Type::uint32;
   if (name == "UInt64") return Type::uint64;
@@ -849,7 +854,7 @@ inline std::optional<Type::Kind> builtin_numeric_type(std::string_view name) {
 }
 
 inline bool intrinsic_name(std::string_view name) {
-  return name == "region" || name == "deref" || name == "scalar" || name == "Int8" ||
+  return name == "region" || name == "deref" || name == "scalar" ||
          builtin_numeric_type(name).has_value();
 }
 
@@ -4369,8 +4374,7 @@ public:
         form->kind = Form::Kind::enumeration;
         form->name = ordinary_name().text;
         type_separator();
-        // Signed-byte storage is supported for enums only.
-        form->result_type = take("Int8") ? Type{Type::int8_backing} : parse_type();
+        form->result_type = parse_type();
         expect("{");
         while (!take("}")) {
           skip_member_doclet();

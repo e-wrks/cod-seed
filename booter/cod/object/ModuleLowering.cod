@@ -1,3 +1,4 @@
+using "./../semantics/DeclarationTypes.cod" exact_enum_integer;
 using "./../syntax/ParserStorage.cod" { DeclarationSites, inspect_declaration, DeclarationSyntax { ViewSymbolDeclaration } };
 using "./../semantics/NameResolution.cod" ParameterReception { EnterInputs };
 using "./../semantics/ArgumentReceiving.cod" { InputSteps, CheckedInput { NoInputStep, ConstantInput, SymbolInput, CallerSlot, WriteCallerSlot, ReceivedSlot, ReadInputElement, ComputeInput, SaveInput } };
@@ -32,7 +33,7 @@ using "./../syntax/ParserStorage.cod" scope_pointer_width;
 using "./../syntax/ParserStorage.cod" { SelectorSites, inspect_selector, ExprPayload { BoundedRangeExpression, SliceExpression } };
 using "./../semantics/OperandChecking.cod" {
     selector_value, bounded_range_value, slice_value, matched_slice_field, slice_product,
-    prepared_slice_product_argument, signed_integer_kind, scalar_i32, declared_scalar,
+    prepared_slice_product_argument, signed_integer_kind, scalar_i32, declared_scalar, interface_scalar,
 };
 using "./../semantics/NameResolution.cod" { brand_type, selector_abstraction, slice_selector_type };
 using "./../graph/ModuleExports.cod" { invalid_slice_step_identity, record_export };
@@ -212,7 +213,7 @@ using "./ExceptionObjectLayout.cod" {
 };
 using "./../semantics/NameResolution.cod" LocalRuntimeState { GuardsInitialization, ObservesReturn, ObservesReturnValue };
 using "./../semantics/NameResolution.cod" {
-    NameBindings, NameWork, activation_header, type_witness, witness_application, exception_binding, formal_binding, local_binding, builtin_void, builtin_string, builtin_c_string, builtin_i64,
+    NameBindings, NameWork, activation_header, type_witness, witness_application, exception_binding, formal_binding, local_binding, builtin_void, builtin_string, builtin_c_string, builtin_i64, builtin_i32,
     c_entry, c_handle_type, array_type, record_type, builtin_u8, builtin_rune, return_pattern_binding, return_owner_pattern, function_value_reference
 };
 using "./../semantics/NativeDeclarations.cod" { QualifiedContexts, first_context, SuppliedViews, object_native_width, has_object_native_call,
@@ -11678,42 +11679,61 @@ func lower_block_expression(nodes:const ExprNodes in N, names:const NameBindings
     lower_list(nodes, names, links, interfaces, facts, sites, code, plan, state, at, BlockSequence, destination, read_result);
 }
 
-func lower_local_enum_tests(links:const NameWork in L, code:NativeCommands in C, plan:NativePlan in P,
-                           state:LoweringState in R, member_head:UInt64, word:UInt64, ready:UInt64) -> void
-    where [const owner L, owner C, owner P, owner R] {
-    val member <- member_head;
+func lower_local_enum_tests(names:const NameBindings in B, links:const NameWork in L,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, head:UInt64,
+    backing:UInt8, input:UInt8, operand:UInt64, ready:UInt64) -> void
+    where [const owner B, const owner L, owner C, owner P, owner R] {
     val next <- no_node();
+    ref test = make UInt64 { 0:UInt64 };
+    val member <- head;
     for (unused in 0:UInt64 .. state.syntax_used) {
         if (member == no_node() || plan.diagnostic != 0:UInt8) return;
-        next <- new_block(plan);
-        command(code, plan, branch_equal(), word, links[member].enum_code, ready, next);
-        position(code, plan, state, next);
+        if (names[member].declaration == member &&
+            exact_enum_integer(links[member].enum_code, backing, input, test)) {
+            next <- new_block(plan);
+            command(code, plan, branch_equal(), slot(operand), test, ready, next);
+            position(code, plan, state, next)
+        };
         (member <- links[member].next):void
     };
-    if (member != no_node()) { (plan.diagnostic <- invalid_native_module()):void };
+    if (member != no_node()) { (plan.diagnostic <- invalid_native_module()):void; return }
 }
 
-func lower_enum_membership(interfaces:const ModuleInterfaces in I, links:const NameWork in L,
+func lower_enum_membership(names:const NameBindings in B, interfaces:const ModuleInterfaces in I, links:const NameWork in L,
                           facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
                           state:LoweringState in R, at:UInt64, operand:UInt64, colon:UInt64) -> void
-    where [const owner I, const owner L, const owner F, owner C, owner P, owner R] {
+    where [const owner B, const owner I, const owner L, const owner F, owner C, owner P, owner R] {
     val head <- links[at].enum_members;
+    val backing <- links[at].scalar_backing;
+    val input <- interface_scalar(facts[operand].kind);
     val ready <- new_block(plan);
     val next <- no_node();
+    ref test = make UInt64 { 0:UInt64 };
     if (facts[at].identity_module != 0:UInt64) {
         val count <- interfaces[head:InterfaceRow].entry_count;
         for (row in head + 1:UInt64 .. head + 1:UInt64 + count) {
             if (plan.diagnostic != 0:UInt8) return;
-            next <- new_block(plan);
-            command(code, plan, branch_equal(), slot(operand), interfaces[row:InterfaceRow].enum_code, ready, next);
-            position(code, plan, state, next);
-        };
+            if (interfaces[row:InterfaceRow].declaration == interfaces[row:InterfaceRow].type_identity &&
+                exact_enum_integer(interfaces[row:InterfaceRow].enum_code, backing, input, test)) {
+                next <- new_block(plan);
+                command(code, plan, branch_equal(), slot(operand), test, ready, next);
+                position(code, plan, state, next)
+            }
+        }
     } else {
-        lower_local_enum_tests(links, code, plan, state, head, slot(operand), ready)
+        lower_local_enum_tests(names, links, code, plan, state, head, backing, input, operand, ready)
     };
     source_failure(code, plan, type_assertion_failed_identity(), colon);
     finish_block(code, plan, state, state.exception_target);
     position(code, plan, state, ready);
+    if (backing == builtin_i32() && input != builtin_i32()) {
+        val mask <- new_slot(plan);
+        emit(code, plan, word_constant(), mask, 4294967295:UInt64);
+        command(code, plan, word_and(), slot(at), slot(operand), mask, 0:UInt64)
+    } else {
+        val operation <- if (input == builtin_i32() && backing != builtin_i32()) { sign_extend_i32() } else { copy_word() };
+        emit(code, plan, operation, slot(at), slot(operand))
+    }
 }
 
 # The first word uses the actual owner's graph width, including in a local
@@ -11879,8 +11899,7 @@ func lower_assertion(nodes:const ExprNodes in N, names:const NameBindings in B, 
     if (enum_assertion_check(facts, at)) {
         lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, operand);
         if (state.live) {
-            lower_enum_membership(interfaces, links, facts, code, plan, state, at, operand, colon);
-            emit(code, plan, copy_word(), slot(at), slot(operand));
+            lower_enum_membership(names, interfaces, links, facts, code, plan, state, at, operand, colon)
         };
         return
     };

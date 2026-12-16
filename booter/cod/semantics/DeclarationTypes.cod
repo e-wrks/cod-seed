@@ -126,7 +126,6 @@ export data DeclaredExpressionResult {
 export func unproved_type_assertion() -> UInt8 { return 84:UInt8; }
 func invalid_rune_literal() -> UInt8 { return 241:UInt8 }
 func missing_enum_member() -> UInt8 { return 85:UInt8; }
-func incompatible_enum_assertion() -> UInt8 { return 86:UInt8; }
 func invalid_signed_enum_operand() -> UInt8 { return 145:UInt8 }
 func unproved_enum_operand() -> UInt8 { return 87:UInt8; }
 func unproved_case_subject() -> UInt8 { return 93:UInt8; }
@@ -749,21 +748,29 @@ func read_enum_operand(nodes:const ExprNodes in N, used:UInt64, revision:UInt64,
 func enum_code_bits(literal:const EnumIntegerSyntax in L, backing:UInt8, code:UInt64 in C) -> UInt8
     where [const owner L, owner C] {
     val magnitude <- literal.magnitude;
-    # Compare in the source domain. The largest UInt64 and signed -1
-    # share an internal call word, but only one is a signed byte.
-    if (backing == builtin_i8() && !integer_literal_fits(magnitude, literal.negative, backing))
-        return missing_enum_member();
-    val signed <- backing == builtin_i64() || backing == builtin_i8();
-    if (literal.negative) {
-        if (magnitude > 9223372036854775808:UInt64)
-            return invalid_signed_enum_operand();
-        if (magnitude != 0:UInt64 && !signed) return missing_enum_member();
-        (code <- if (magnitude == 0:UInt64) { 0:UInt64 } else { 18446744073709551615:UInt64 - (magnitude - 1:UInt64) }):void
-    } else {
-        if (signed && magnitude > 9223372036854775807:UInt64) return missing_enum_member();
-        (code <- magnitude):void
-    };
+    if (literal.negative && magnitude > 9223372036854775808:UInt64)
+        return invalid_signed_enum_operand();
+    val negative <- literal.negative && magnitude != 0:UInt64;
+    if (!integer_literal_fits(magnitude, negative, backing)) return missing_enum_member();
+    code <- integer_literal_bits(magnitude, negative, backing);
     return 0:UInt8
+}
+
+# Convert a known integer exactly. For a constant assertion this is the
+# written input. For a dynamic assertion it is the member being tested,
+# expressed in the input representation before emitting the comparison.
+export func exact_enum_integer(bits:UInt64, source:UInt8, target:UInt8, code:UInt64 in C)
+    -> bool where [owner C] {
+    val narrow <- source == builtin_i32();
+    val negative <- if (narrow) { bits > 2147483647:UInt64 } else {
+        (source == builtin_i64() || source == builtin_i8()) && bits > 9223372036854775807:UInt64
+    };
+    val magnitude <- if (!negative) { bits } else {
+        if (narrow) { 4294967296:UInt64 - bits } else { no_node() - bits + 1:UInt64 }
+    };
+    if (!integer_literal_fits(magnitude, negative, target)) return false;
+    code <- integer_literal_bits(magnitude, negative, target);
+    return true
 }
 
 func bind_enum_code(nodes:const ExprNodes in N, names:NameBindings in B, work:NameWork in W,
@@ -1143,7 +1150,7 @@ export func prepare_type_uses(source:const SourceBytes in S, nodes:const ExprNod
                     numeric <- direct || read_enum_operand(nodes, used, revision, operand, literal);
                     backing_site <- if (numeric) { no_node() } else { ungrouped(nodes, revision, used, operand) };
                     prepared_backing <- backing_site < at && work[backing_site].type_selection == ConstantNumericAssertion &&
-                        work[backing_site].value_kind == work[at].scalar_backing;
+                        integer_scalar(work[backing_site].value_kind);
                     if (numeric || prepared_backing ||
                         (name_syntax(nodes, used, operand) == OrdinaryName && names[operand].kind == 0:UInt8)) {
                         if (numeric || prepared_backing) {
@@ -1151,7 +1158,9 @@ export func prepare_type_uses(source:const SourceBytes in S, nodes:const ExprNod
                                 problem <- enum_code_bits(literal, work[at].scalar_backing, code);
                                 if (problem != 0:UInt8) return declared_expression_failure(report, problem, operand)
                             } else {
-                                (code <- work[backing_site].enum_code):void
+                                if (!exact_enum_integer(work[backing_site].enum_code, work[backing_site].value_kind,
+                                    work[at].scalar_backing, code))
+                                    return declared_expression_failure(report, missing_enum_member(), operand)
                             };
                             (problem <- bind_enum_code(nodes, names, work, interfaces, interface_count,
                                 code, at, wanted, revision, used)):void
@@ -1164,7 +1173,16 @@ export func prepare_type_uses(source:const SourceBytes in S, nodes:const ExprNod
                         if (!direct && !prepared_backing) { mark_folded_assertion_operand(nodes, work, operand, used, revision) };
                         (work[at].type_selection <- ConstantEnumAssertion):void
                     } else {
-                        (work[at].type_selection <- ValueEnumAssertion):void
+                        # A selected spelling already has a checked domain and
+                        # canonical code. A matching annotation needs no body.
+                        if (backing_site < at && names[backing_site].kind == enum_value() &&
+                            work[backing_site].value_module == wanted.defining_module &&
+                            work[backing_site].value_identity == wanted.identity) {
+                            work[at].enum_code <- work[backing_site].enum_code;
+                            (work[at].type_selection <- ConstantEnumAssertion):void
+                        } else {
+                            (work[at].type_selection <- ValueEnumAssertion):void
+                        }
                     };
                     remember_type(work, at, wanted);
                 };
@@ -1195,21 +1213,13 @@ func check_type_assertion(source:const SourceBytes in S, nodes:const ExprNodes i
         (names[assertion.annotation].kind == type_parameter_binding() ||
          names[assertion.annotation].kind == applied_product_binding())) return true;
     ref actual = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- 0:UInt64; };
-    # Operand checking establishes that a fit candidate has a bounded extent.
+    # A dynamic decode needs the checked operand of the selected call.
+    # In particular a published operand kind is not a declaration kind.
+    # Operand checking also establishes the extent of a fit candidate.
     if (work[at].type_selection == FittedArrayHead || work[at].type_selection == FixedAggregateFit ||
-        work[at].type_selection == ConstantEnumAssertion ||
+        work[at].type_selection == ConstantEnumAssertion || work[at].type_selection == ValueEnumAssertion ||
         work[at].type_selection == ConstantNumericAssertion || work[at].type_selection == ConstantRuneAssertion ||
         work[at].type_selection == ScalarValueAssertion || work[at].type_selection == TextBrandAssertion) return true;
-    if (work[at].type_selection == ValueEnumAssertion) {
-        if (!trace_type(source, nodes, names, selected, work, spellings, interfaces, interface_count,
-                        operand, used, revision, actual))
-            return declared_expression_failure(report, unproved_enum_operand(), operand);
-        if (actual.kind != work[at].scalar_backing &&
-            (actual.kind != enum_type() || actual.defining_module != work[at].value_module ||
-             actual.identity != work[at].value_identity))
-            return declared_expression_failure(report, incompatible_enum_assertion(), operand);
-        return true
-    };
     ref wanted = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- 0:UInt64; };
     val annotation <- assertion.annotation;
     if (!describe_type(nodes, names, selected, annotation, 0:UInt64, revision, used, wanted))
@@ -1326,7 +1336,8 @@ export func check_declared_expressions(source:const SourceBytes in S, nodes:cons
         if (!dormant_parameter_default(nodes, names, at)) {
             if (required_site == no_node() && (names[at].kind == builtin_rune() || work[at].integer_context != NoIntegerContext ||
                 work[at].type_selection == FittedArrayHead || work[at].type_selection == FixedAggregateFit ||
-                work[at].type_selection == TextBrandAssertion || uses_scalar_brand(names, selected, work, at))) {
+                work[at].type_selection == ValueEnumAssertion || work[at].type_selection == TextBrandAssertion ||
+                uses_scalar_brand(names, selected, work, at))) {
                 (required_site <- at):void
             };
             if (inspect_local_binding(nodes, revision, used, at, local) && local.mode != ExceptionLocal &&
@@ -1652,6 +1663,9 @@ func stage_enum(nodes:const ExprNodes in N, names:const NameBindings in B, work:
         if (names[member].declaration == member) { (distinct <- distinct + 1:UInt64):void };
         write_interface_header(interfaces[row:InterfaceRow], 0:UInt64, names[member].declaration, 0:UInt8, 0:UInt8, 0:UInt64);
         interfaces[row:InterfaceRow].value_kind <- enum_type();
+        # The spelling's own declaration equals the canonical declaration
+        # only for the first spelling of this code.
+        interfaces[row:InterfaceRow].type_identity <- member;
         interfaces[row:InterfaceRow].enum_code <- work[member].enum_code;
         interfaces[row:InterfaceRow].name_first <- syntax_first(nodes, used, entry.name);
         interfaces[row:InterfaceRow].name_past <- syntax_past(nodes, used, entry.name);
