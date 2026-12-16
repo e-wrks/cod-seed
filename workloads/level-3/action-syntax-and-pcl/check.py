@@ -38,6 +38,12 @@ with tempfile.TemporaryDirectory() as root:
     test(build/'lib/cod/monad/__modu__.cod',modes=all_modes)
     test(root/'Environment.cod','41 90 42 41 90 41')
     test(root/'Local.cod','41')
+    test(root/'Ordinary.cod','41',modes=all_modes)
+    test(root/'Receiver.cod',modes=all_modes)
+    p = root/'Invalid.cod'
+    for clause in ('from F','from (@print)'):
+        p.write_text((root/'Receiver.cod').read_text().replace('UInt64 { return','UInt64 '+clause+' { return'))
+        test(p,fail=r'Invalid.cod:3:',modes=all_modes)
     test(root/'Family.cod',fail='unproved')
     p = root/'Missing.cod'
     for sym in ['build','trace']:

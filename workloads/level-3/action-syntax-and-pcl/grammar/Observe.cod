@@ -1,0 +1,150 @@
+using "pcl" {
+    ByteSpan, Diagnostic, ParseOutcome, ParseRun, ParseSession, SourceBytes, SourceLine, SourceLines,
+    attempt, continue_with, expect_chunk, fresh_run, observing, ordered_choice,
+};
+using "./InlineFrame.cod" { InlineFrame, InlineFrameRule, parse_inline_frame, parse_note };
+using "./ManifestTokens.cod" read_frame_name;
+using "./FrameReference.cod" { ReferenceRule, FrameReference };
+using "./Route.cod" { RouteRule, Route };
+using "./Leaves.cod" { Plan, prepare, parse_declaration };
+using "std:text-storage" { utf8_size, utf8_byte };
+using symbol "std:io" @print;
+
+enum Test:UInt8 { ShortHead, Frame, Wide, Note, Statement }
+region Revision { ref bytes:SourceBytes, ref lines:SourceLines }
+region FrameGrammar { ref frame:InlineFrameRule, ref alias:ReferenceRule, ref route:RouteRule }
+region DeclarationArena { ref frame:InlineFrame, ref alias:FrameReference, ref route:Route }
+func fresh_declarations(width:UInt64) -> own region :DeclarationArena {
+    return make region(width -> ptr_bits) {
+        frame = make InlineFrame {
+            declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            payload <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        }
+        alias = make FrameReference {
+            declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            target <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        }
+        route = make Route {
+            declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            target <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        }
+    }
+}
+
+proc candidate(test:Test, inline:const InlineFrameRule in G, plan:const Plan in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N)
+    -> void where [const owner G, const owner S, owner P, const owner N] {
+    case test of {
+        ShortHead -> {
+            attempt(() => {{ read_frame_name(source, run, issue, frame.name):void }}, run);
+            continue_with(() => {{ expect_chunk(run, source, issue, "["):void }}, run, issue):void
+        };
+        Frame -> { parse_inline_frame(inline, source, lines, run, issue, frame):void };
+        Wide -> { attempt(() => {{ parse_inline_frame(inline, source, lines, run, issue, frame):void }}, run) };
+        Note -> { parse_note(source, lines, run, issue, frame):void };
+        Statement -> { parse_declaration(plan, source, lines, run, issue, frame, reference, route) }
+    }
+}
+
+proc inspect(test:Test, inline:const InlineFrameRule in G, plan:const Plan in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N)
+    -> bool where [const owner G, const owner S, owner P, const owner N] {
+    val fell_back <- false;
+    ptr problem:const Diagnostic in P = observing(() => {{
+        ordered_choice(
+            () => {{ candidate(test, inline, plan, source, lines, run, issue, frame, reference, route) }},
+            () => {{
+                fell_back <- true;
+                (run.outcome <- EmptySuccess:ParseOutcome):void
+            }},
+            run, issue)
+    }}, run, issue);
+    behave @print(run.state.offset);
+    case problem of {
+        ref saved:const Diagnostic in P -> {
+            assert run.outcome == (ConsumedSuccess:ParseOutcome) && !fell_back;
+            assert run.state.published == 0:UInt64 && frame.payload.past == 17:UInt64;
+            behave @print(1:UInt64);
+            behave @print(saved.offset);
+            return false
+        };
+        null -> {}
+    };
+    if (fell_back) {
+        assert run.outcome == (EmptySuccess:ParseOutcome) && run.state.published == 0:UInt64;
+        assert frame.payload.past == 17:UInt64;
+        behave @print(0:UInt64);
+        return false
+    };
+    assert run.outcome == (ConsumedSuccess:ParseOutcome);
+    if (test == (Statement:Test)) {
+        assert run.state.published == 1:UInt64;
+        behave @print(2:UInt64);
+        return false
+    };
+    assert run.state.published == 0:UInt64;
+    behave @print(3:UInt64);
+    return true
+}
+
+proc consume(test:Test, inline:const InlineFrameRule in G, plan:const Plan in G,
+    bytes:const SourceBytes in S, lines:const SourceLines in S, size:UInt64) -> void where [const owner G, const owner S] {
+    own region output:DeclarationArena <- fresh_declarations(32:UInt64);
+    output.frame.payload.past <- 17:UInt64;
+    {
+        own region run:ParseRun <- fresh_run(64:UInt64);
+        if (!inspect(test, inline, plan, bytes, lines, run.session, run.issue,
+            output.frame, output.alias, output.route)) return
+    };
+    # The name and payload live in the output after the session closes.
+    val name <- output.frame.name.first;
+    assert name == (if (test == (Note:Test)) { 5:UInt64 } else { 6:UInt64 });
+    val end_name <- output.frame.name.past;
+    assert name < end_name && end_name < size && bytes[end_name] == 32:UInt8;
+    val first <- output.frame.payload.first;
+    val past <- output.frame.payload.past;
+    behave @print(first);
+    behave @print(past);
+    for (i in first .. past) { behave @print(bytes[i]:UInt64) }
+}
+
+proc outer(test:Test, inline:InlineFrameRule in G, alias:const ReferenceRule in G, routing:const RouteRule in G,
+    bytes:const SourceBytes in S, lines:const SourceLines in S, size:UInt64) -> void where [owner G, const owner S] {
+    prepare((plan) => {{ consume(test, inline, plan, bytes, lines, size) }}, inline, alias, routing)
+}
+
+proc probe(test:Test, text:const String in T) -> void where [const owner T] {
+    val size <- utf8_size(text);
+    own region input:Revision <- make region() {
+        bytes = make SourceBytes(size, 0:UInt8)
+        lines = make SourceLines(1:UInt64, make SourceLine { first <- 0:UInt64; past <- size })
+    };
+    for (i in 0:UInt64 .. size) { (input.bytes[i] <- utf8_byte(text, i)):void };
+    own region grammar:FrameGrammar <- make region() {
+        frame = make InlineFrameRule { maximum <- 65535:UInt64 }
+        alias = make ReferenceRule { separator <- 61:UInt8 }
+        route = make RouteRule { arrow <- 45:UInt8 }
+    };
+    outer(test, grammar.frame, grammar.alias, grammar.route, input.bytes, input.lines, size)
+}
+
+probe(ShortHead:Test, "frame dispatch = notice");
+probe(Frame:Test, "frame dispatch = notice");
+probe(Statement:Test, "frame dispatch = notice");
+probe(Frame:Test, "frame bad [x] = notice");
+probe(Wide:Test, "frame bad [x] = notice");
+probe(Frame:Test, "frame p [2]:a");
+probe(Wide:Test, "frame p [2]:a");
+probe(Frame:Test, "frame p [1]:a");
+probe(Wide:Test, "frame p [1]:a");
+probe(Note:Test, "note z 0:");
+probe(Note:Test, "note leading 2 : x");
+probe(Note:Test, "note a 3:界");
+probe(Note:Test, "note n 4:ABCD");
+probe(Note:Test, "note n 1:xy");
+probe(Statement:Test, "note n 1:xy");

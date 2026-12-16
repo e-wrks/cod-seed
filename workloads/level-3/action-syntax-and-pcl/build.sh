@@ -20,6 +20,7 @@ done
 for part in seed compiler library; do
     patch -s -d "$d" --batch --fuzz=0 -p1 < "$n/$part.patch"
 done
+cp "$n"/pcl/{Alternative,Boundary}.cod "$d/booter/library/pcl/"
 ln -s "$d/booter/library" "$w/build/lib/cod"
 cd "$d"
 "$sdk/bin/clang++" -std=c++20 -O0 -Iseed/shared -Iseed/shared/include -I"$sdk/include" seed/main.cc -L"$sdk/lib" -Wl,-rpath,"$sdk/lib" -lclang-cpp -lLLVM-23 -o "$z"

@@ -1,0 +1,157 @@
+using "pcl" { ParseRun, ParseOutcome, ParseSession, Expectation, ExpectedItem, CustomMessage, Diagnostic, SourceBytes, SourceLines, repeat_to_end, fresh_run, with_line_recovery };
+using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
+using "./../../../booter/cod/NativeSource.cod" {
+    Path, PathOwner, PathNotReadyException, PathStorageException, SourceOpenException, SourceRevision,
+    prepare_written_path,
+};
+using "./../../../booter/cod/NativeSourceUse.cod" { prepare_source_revision, with_source };
+using "./ManifestTokens.cod" ByteSpan;
+using "./InlineFrame.cod" { InlineFrame, InlineFrameRule };
+using "./FrameReference.cod" { FrameReference, ReferenceRule };
+using "./Route.cod" { Route, RouteRule };
+using "./Leaves.cod" { Plan, prepare, parse_declaration };
+using symbol "std:io" @print;
+region FrameGrammar { ref frame:InlineFrameRule, ref alias:ReferenceRule, ref route:RouteRule }
+region DeclarationArena { ref frame:InlineFrame, ref alias:FrameReference, ref route:Route }
+func fresh_declarations(width:UInt64) -> own region :DeclarationArena {
+    return make region(width -> ptr_bits) {
+        frame = make InlineFrame {
+            declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            payload <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        }
+        alias = make FrameReference {
+            declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            target <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        }
+        route = make Route {
+            declaration <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+            target <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        }
+    }
+}
+
+
+proc trace(tag:UInt64, ref span:const ByteSpan in N, ref name:const ByteSpan in N, ref value:const ByteSpan in N)
+    -> void where [const owner N] {
+    behave @print(tag);
+    behave @print(span.first);
+    behave @print(span.past);
+    behave @print(name.first);
+    behave @print(name.past);
+    behave @print(value.first);
+    behave @print(value.past)
+}
+
+proc diagnostic(ref issue:const Diagnostic in P) -> void where [const owner P] {
+    behave @print(issue.offset);
+    case issue.custom of {
+        null -> {};
+        ref message:const CustomMessage in P -> {
+            assert case message.next of { null -> true; _ -> false };
+            behave @print(3:UInt64);
+            behave @print(message.bytes.size);
+            for (i in 0:UInt64 .. message.bytes.size) { behave @print(message.bytes[i]:UInt64) }
+        }
+    };
+    ptr current:const ExpectedItem in P = issue.expected;
+    while (true) {
+        case current of {
+            null -> { behave @print(0:UInt64); return };
+            ref item:const ExpectedItem in P -> {
+                behave @print(if (item.kind == (Label:Expectation)) { 2:UInt64 } else { 1:UInt64 });
+                behave @print(item.bytes.size);
+                for (i in 0:UInt64 .. item.bytes.size) { behave @print(item.bytes[i]:UInt64) };
+                (current = item.next):void
+            }
+        }
+    }
+}
+
+proc one(plan:const Plan in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N)
+    -> void where [const owner G, const owner S, owner P, const owner N] {
+    val start <- run.state.offset;
+    val saved <- run.state.published;
+    val errors <- run.state.registered;
+    val name_first <- frame.name.first;
+    val name_past <- frame.name.past;
+    val body <- frame.payload.past;
+    val target <- reference.target.past;
+    val address <- route.target.past;
+    val outcome <- EmptySuccess:ParseOutcome;
+    with_line_recovery(() => {{
+        parse_declaration(plan, source, lines, run, issue, frame, reference, route);
+        (outcome <- run.outcome):void
+    }}, source, lines, run, issue);
+    if (run.state.registered != errors) {
+        if (issue.offset != start) { assert outcome == (ConsumedFailure:ParseOutcome) };
+        assert run.state.published == saved && run.state.registered == errors + 1:UInt64;
+        assert frame.name.first == name_first && frame.name.past == name_past;
+        assert frame.payload.past == body && reference.target.past == target && route.target.past == address;
+        behave @print(0:UInt64);
+        diagnostic(issue);
+        return
+    };
+    assert run.state.published == saved + 1:UInt64;
+    if (frame.declaration.past > start) { trace(1:UInt64, frame.declaration, frame.name, frame.payload); return };
+    if (reference.declaration.past > start) {
+        trace(2:UInt64, reference.declaration, reference.name, reference.target);
+        return
+    };
+    assert route.declaration.past > start;
+    trace(3:UInt64, route.declaration, route.name, route.target)
+}
+
+proc walk(plan:const Plan in G,
+    source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P,
+    frame:InlineFrame in N, reference:FrameReference in N, route:Route in N)
+    -> void where [const owner G, const owner S, owner P, const owner N] {
+    repeat_to_end(() => {{
+        one(plan, source, lines, run, issue, frame, reference, route)
+    }}, source, run, issue)
+}
+
+proc consume(plan:const Plan in G, source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64)
+    -> void where [const owner G, const owner S] {
+    own region result:DeclarationArena <- fresh_declarations(width);
+    {
+        own region run:ParseRun <- fresh_run(width);
+        walk(plan, source, lines, run.session, run.issue, result.frame, result.alias, result.route);
+        assert run.session.state.offset == source.size
+    };
+    assert result.frame.payload.past <= source.size && result.alias.target.past <= source.size && result.route.target.past <= source.size
+}
+
+proc inspect(ref source:const SourceBytes in S, ref lines:const SourceLines in S) -> void where [const owner S] {
+    own region grammar:FrameGrammar <- make region() {
+        frame = make InlineFrameRule { maximum <- 65535:UInt64 }
+        alias = make ReferenceRule { separator <- 61:UInt8 }
+        route = make RouteRule { arrow <- 45:UInt8 }
+    };
+    prepare((plan) => {{
+        consume(plan, source, lines, 32:UInt64);
+        consume(plan, source, lines, 64:UInt64)
+    }}, grammar.frame, grammar.alias, grammar.route)
+}
+
+proc check(path:const CString in I) -> void where [const owner I] {
+    try {
+        own handle paths:PathOwner <- make own handle PathOwner();
+        assert prepare_written_path(paths, path);
+        handle input:Path = make handle Path() in paths;
+        own handle revision:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(revision, input);
+        val status <- with_source(revision) (source, lines) => {
+            inspect(source, lines);
+            continue Complete
+        };
+        assert status == Complete
+    } catch (failure:const SourceOpenException) { behave @print(9999999:UInt64) }
+      catch (failure:const PathStorageException) { behave @print(9999999:UInt64) }
+      catch (failure:const PathNotReadyException) { behave @print(9999999:UInt64) }
+}
+check("changes.manifest":CString);
