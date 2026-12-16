@@ -1,0 +1,142 @@
+--- a/booter/shared/native/llvm/cod_llvm_commands.c
++++ b/booter/shared/native/llvm/cod_llvm_commands.c
+@@ -22,7 +22,7 @@
+   LLVMValueRef value;
+   size_t unit;
+   uint64_t action_tag;
+-  uint32_t action_ordinal;
++  uint32_t action_ordinal, lexical_tag;
+   bool begun;
+   bool here_entry;
+ } cod_llvm_function;
+@@ -57,7 +57,7 @@
+   LLVMBasicBlockRef *blocks;
+   LLVMValueRef current, print, format, program, entry_active, entry_failure;
+   LLVMValueRef host_arguments, actor_pending, actor_called;
+-  LLVMValueRef action_table, action_lookup;
++  LLVMValueRef action_table, action_lookup, lexical_table;
+   LLVMTypeRef action_table_type;
+   LLVMBasicBlockRef entry;
+   const cod_llvm_command_unit *units;
+@@ -1037,6 +1037,18 @@
+   return LLVMBuildLoad2(builder, state->result, destination, "");
+ }
+
++/* The executable owns native addresses. A lexical value or the first
++   word of a synchronous descriptor holds a nonzero, image-local tag.
++   Only selected constructors can create one. These never enter DBMRs. */
++static LLVMValueRef cod_llvm_lexical_target(cod_llvm_construction *state, LLVMValueRef tag) {
++  LLVMBuilderRef builder = state->session->builder;
++  if (!state->lexical_table) return LLVMConstNull(state->pointer);
++  LLVMValueRef indices[] = {cod_llvm_word(state, 0), tag};
++  LLVMValueRef cell = LLVMBuildGEP2(builder, LLVMGlobalGetValueType(state->lexical_table),
++                                  state->lexical_table, indices, 2, "");
++  return LLVMBuildLoad2(builder, state->pointer, cell, "lexical.entry");
++}
++
+ static bool cod_llvm_invoke_words(cod_llvm_construction *state, cod_llvm_command command) {
+   const size_t slots = state->units[state->unit_index].slots;
+   const bool transfer = command.opcode == COD_LLVM_TRANSFER || command.opcode == COD_LLVM_TRANSFER_HERE;
+@@ -1054,13 +1066,13 @@
+     LLVMValueRef descriptor = cod_llvm_read_word(state, command.a);
+     LLVMValueRef address = LLVMBuildIntToPtr(builder, descriptor, state->pointer, "");
+     LLVMValueRef entry = LLVMBuildLoad2(builder, state->word, address, "");
+-    function = LLVMBuildIntToPtr(builder, entry, state->pointer, "");
++    function = cod_llvm_lexical_target(state, entry);
+     memmove(state->arguments + 1, state->arguments, count * sizeof(*state->arguments));
+     state->arguments[0] = descriptor;
+     ++count;
+   } else if (command.opcode == COD_LLVM_INVOKE_FUNCTION_VALUE) {
+     if (command.a >= slots || count > 1) return false;
+-    function = cod_llvm_read_address(state, command.a);
++    function = cod_llvm_lexical_target(state, cod_llvm_read_word(state, command.a));
+   } else if (command.opcode == COD_LLVM_INVOKE_ACTION) {
+     if (command.a >= slots || !state->action_table || count < 2) return false;
+     LLVMValueRef tag = cod_llvm_read_word(state, command.a);
+@@ -1403,7 +1415,7 @@
+     }
+   }
+   LLVMValueRef destination = state->transfers ? LLVMBuildAlloca(builder, state->result, "here.outcome") : NULL;
+-  LLVMValueRef result = cod_llvm_call_internal(state, LLVMBuildIntToPtr(builder, entry, pointer, ""),
++  LLVMValueRef result = cod_llvm_call_internal(state, cod_llvm_lexical_target(state, entry),
+       arguments, offers + 1, destination, false);
+   free(arguments);
+   LLVMValueRef category = LLVMBuildExtractValue(builder, result, 1, "");
+@@ -2492,7 +2504,7 @@
+       if (a >= slots || b >= state->function_count || c || d) return false;
+       const cod_llvm_function *function = &state->functions[b];
+       if (!function->here_entry || function->unit != state->unit_index) return false;
+-      cod_llvm_write_word(state, a, LLVMBuildPtrToInt(builder, function->value, state->word, ""));
++      cod_llvm_write_word(state, a, cod_llvm_word(state, function->lexical_tag));
+       return true;
+     }
+     case COD_LLVM_FUNCTION_VALUE_ENTRY: {
+@@ -2501,7 +2513,7 @@
+       if (!function->value || function->here_entry || (c == 0 && function->unit != state->unit_index) ||
+           !cod_llvm_internal_entry(state, function->value, c))
+         return false;
+-      cod_llvm_write_word(state, a, LLVMBuildPtrToInt(builder, function->value, state->word, ""));
++      cod_llvm_write_word(state, a, cod_llvm_word(state, function->lexical_tag));
+       return true;
+     }
+     case COD_LLVM_ACTION_TAG: {
+@@ -2832,7 +2844,7 @@
+ static bool cod_llvm_declare_functions(cod_llvm_construction *state, const cod_llvm_limits *limits) {
+   cod_llvm_session *session = state->session;
+   bool entry_declared = false;
+-  uint32_t actions = 0;
++  uint32_t actions = 0, lexical = 0;
+   uint64_t site_base = state->site_base;
+   for (size_t u = 0; u < state->unit_count; ++u) {
+     const cod_llvm_command_unit *unit = &state->units[u];
+@@ -2840,6 +2852,14 @@
+       const cod_llvm_command command = cod_llvm_word_record(unit->records, i);
+       if (command.opcode == COD_LLVM_EXCEPTION_NAME &&
+           !cod_llvm_collect_exception_name(state, unit, site_base, command)) return false;
++      if (command.opcode == COD_LLVM_FUNCTION_VALUE_ENTRY || command.opcode == COD_LLVM_HERE_ENTRY) {
++        if (command.b >= state->function_count) return false;
++        cod_llvm_function *target = &state->functions[command.b];
++        if (!target->lexical_tag) {
++          if (lexical == UINT32_MAX) return false;
++          target->lexical_tag = ++lexical;
++        }
++      }
+       if (command.opcode != COD_LLVM_DECLARE) continue;
+       if (command.a >= state->function_count || state->functions[command.a].value || command.c > 1)
+         return false;
+@@ -2862,13 +2882,34 @@
+       const uint32_t action_ordinal = action_entry ? ++actions : 0;
+       state->functions[command.a] = (cod_llvm_function){
+           .value = function, .unit = u, .here_entry = here_entry,
+-          .action_tag = action_ordinal, .action_ordinal = action_ordinal};
++          .action_tag = action_ordinal, .action_ordinal = action_ordinal,
++          .lexical_tag = state->functions[command.a].lexical_tag};
+       ++state->functions_to_begin;
+       entry_declared = entry_declared || entry;
+     }
+     if (state->unit_count > 1) site_base += unit->source_size + UINT64_C(1);
+   }
+   if (!cod_llvm_finish_action_selections(state)) return false;
++  if (lexical) {
++    const uint64_t count = (uint64_t)lexical + 1;
++    if (count > PTRDIFF_MAX / sizeof(LLVMValueRef)) return false;
++    LLVMValueRef *entries = malloc((size_t)count * sizeof(*entries));
++    if (!entries) return false;
++    entries[0] = LLVMConstNull(state->pointer);
++    for (size_t index = 0; index < state->function_count; ++index) {
++      const cod_llvm_function *function = &state->functions[index];
++      if (function->lexical_tag) {
++        if (!function->value) { free(entries); return false; }
++        entries[function->lexical_tag] = function->value;
++      }
++    }
++    LLVMTypeRef table = LLVMArrayType2(state->pointer, count);
++    state->lexical_table = LLVMAddGlobal(session->module, table, "cod.lexical.entries");
++    LLVMSetLinkage(state->lexical_table, LLVMInternalLinkage);
++    LLVMSetGlobalConstant(state->lexical_table, true);
++    LLVMSetInitializer(state->lexical_table, LLVMConstArray2(state->pointer, entries, count));
++    free(entries);
++  }
+   /* A typed DBMR reader can contain a checked action invocation even when
+      its executable offers no entries. The open validator refuses every tag. */
+   if (actions || limits->action_calls) {

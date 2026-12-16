@@ -13,7 +13,12 @@ inspect() {
     "$tool" --check-declarations "$1"
     "$tool" --emit-c-provider "$1" "$tmp"
     "$tool" "$1" "$tmp/main.o"
-    nm -S "$tmp/main.o" | grep ' cod.lexical.entries$'
+    nm -S "$tmp/main.o" > "$tmp/names"
+    if grep -q 'cod_llvm_lexical_target' "$shared/native/llvm/cod_llvm_commands.c"; then
+        grep ' cod.lexical.entries$' "$tmp/names"
+    else
+        ! grep -q ' cod.lexical.entries$' "$tmp/names" || exit 1
+    fi
 }
 
 inspect "$expr/CheckPredicateArguments.cod"
@@ -53,6 +58,7 @@ for path in region lexical-array; do
         -o "$tmp/observe"
     if [[ $path == region ]]; then "$tmp/observe"; else "$tmp/observe" lexical; fi
 done
+bash "$here/placement.sh" "$tool"
 python3 -B "$here/saved.py" "$tool"
 "$clang" -std=c11 -O1 -I"$shared/native/llvm" -I"$shared" -I"$shared/include" -I.deps/llvm/include \
     -ffunction-sections -fdata-sections -Wl,--gc-sections "$here/collision.c" \

@@ -12,6 +12,10 @@ for change in action-receivers/trial capability-selection action-capabilities ac
               native-action-bind generic-action-architecture fused-action-evidence; do
     (cd "$s/exp" && patch --batch --fuzz=0 -p1 < "$here/../$change/compiler.patch")
 done
+# Independent cost/control variant for non-graph activation records.
+if [[ ${TAG_ACTIVATIONS:-0} == 1 ]]; then
+    (cd "$s/exp" && patch --batch --fuzz=0 -p1 < "$here/activation.patch")
+fi
 ln -s "$s/exp/booter/library" "$s/lib/cod"
 ln -s "$PWD"/build/lib/libcod-runtime.a "$s/lib/"
 ln -s "$PWD/.deps/llvm/bin/clang" "$s/bin/clang"
