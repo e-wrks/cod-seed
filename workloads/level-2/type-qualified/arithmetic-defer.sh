@@ -90,6 +90,20 @@ run_cases() {
     esac
 }
 
+# Preparation prints 7. At drain time the block prints 1, then log must
+# see the saved 8 even though the source binding now contains 9.
+saved() {
+    local name=$1 provider=$2
+    sed -e '/^proc check/i proc log(n:UInt64) -> void { behave @print(n) }\nproc take(n:UInt64) -> UInt64 { behave @print(7:UInt64); return n }' \
+        -e '/^        defer/i\        val tag <- 8:UInt64;\n        defer log(take(tag));\n        (tag <- 9:UInt64):void;' \
+        "$parcel/$name.cod" >"$parcel/Saved$name.cod"
+    case $scenario in
+        success) check "Saved$name" 7 1 8 231 ;;
+        bounds) check "Saved$name" 7 1 8 2 52 ;;
+        overflow) check "Saved$name" "$provider" 7 1 8 ;;
+    esac
+}
+
 for scenario in success overflow bounds; do
     case $scenario in
         success) body='return 200:UInt64' ;;
@@ -105,29 +119,87 @@ COD
     run_cases Deferred 'Packed::minimum()' "$co/Rates.cod"
     run_cases Imported 'amount()' "$parcel/Fees.cod"
     run_cases Caller 'fee() + 30:UInt64' "$parcel/Caller.cod"
+    sed -e '1,2c using "./../cooperative/Rates.cod" HolidayParcel' \
+        -e 's/Packed::minimum()/HolidayParcel::minimum()/' "$parcel/Deferred.cod" >"$parcel/Provider.cod"
+    saved Imported "$parcel/Fees.cod"
+    saved Provider "$co/Rates.cod"
+    saved Deferred "$co/Rates.cod"
+    saved Caller "$parcel/SavedCaller.cod"
+
+    # With the order reversed the block runs after log. A second saved
+    # invocation must keep its own argument and run before both of them.
+    sed -e '/^        val tag/i\        defer { behave @print(1:UInt64); (cleanup <- cleanup + 1:UInt64):void };' \
+        -e '/^        defer {/c\        defer log(tag);' "$parcel/SavedDeferred.cod" >"$parcel/Reverse.cod"
+
+    # The inner saved argument must not share the outer registration.
+    sed -e '/^proc check/i proc forward() -> UInt64 { defer log(4:UInt64); return Packed::minimum() }' \
+        -e 's/(total <- Packed::minimum()):void/(total <- forward()):void/' \
+        "$parcel/SavedDeferred.cod" >"$parcel/Forward.cod"
+
+    # The amount itself can depart while preparing a later registration.
+    # Only the earlier log(6) is active on that edge.
+    sed -e '/^        val tag/i\        defer log(6:UInt64);' \
+        -e 's/log(take(tag))/log(take(amount()))/' "$parcel/SavedImported.cod" >"$parcel/AmountInput.cod"
+
+    # A failure in log itself reaches the deferred failure queue. Only the
+    # successful assignment has installed 230 when this handler runs.
+    sed -e '1i using "std:text-storage" utf8_byte' \
+        -e 's/IndexOutOfBoundsError/UnhandledDeferError/g' \
+        -e '/^proc log/s/behave @print(n)/behave @print(n); utf8_byte("x", 1:UInt64):void/' \
+        "$parcel/SavedDeferred.cod" >"$parcel/Queued.cod"
+    case $scenario in
+        success)
+            check Reverse 7 9 8 1 231
+            check Forward 7 4 1 8 231
+            check Queued 7 1 8 2 241
+            check AmountInput 7 1 230 6 231 ;;
+        bounds)
+            check Reverse 7 9 8 1 2 52
+            check Forward 7 4 1 8 2 52
+            check Queued 7 1 8 2 52
+            check AmountInput 6 2 51 ;;
+        overflow)
+            check Reverse "$co/Rates.cod" 7 9 8 1
+            check Forward "$co/Rates.cod" 7 4 1 8
+            check Queued "$co/Rates.cod" 7 1 8
+            check AmountInput "$parcel/Fees.cod" 6 ;;
+    esac
 done
 
-# A saved invocation uses a different drain. Retain the located profile
-# limit even when there is a proved block between it and the call.
-sed -e '1,2c using "./../cooperative/Rates.cod" HolidayParcel' \
-    -e 's/Packed::minimum()/HolidayParcel::minimum()/' "$parcel/Deferred.cod" >"$parcel/Provider.cod"
+# The second preparation fails before registration. Both earlier actions
+# remain live. The body must never reach either the update or the tariff.
+sed -e '1i using "std:text-storage" utf8_byte' \
+    -e '/^proc take/s/return n/utf8_byte("x", 1:UInt64):void; return n/' \
+    -e '/^        val tag/i\        defer log(6:UInt64);' \
+    -e '/^        defer log(tag)/c\        behave @print(99:UInt64);' \
+    "$parcel/Reverse.cod" >"$parcel/FailedPreparation.cod"
+check FailedPreparation 7 6 1 2 52
+
+# Preserve the original niladic cases with the addition in place.
 for name in Imported Provider Deferred; do
     sed -e '/^proc check/i proc log() -> void { behave @print(8:UInt64) }' \
         -e '/^        defer/i\        defer log();' "$parcel/$name.cod" >"$parcel/Saved.cod"
+    check Saved 1 8 2 52
+done
+
+# A supported suffix cannot hide an earlier unproved drain.
+for action in 'for (i in 0:UInt64 .. 2:UInt64) { defer log(i) }' \
+              'defer catch (err:const IndexOutOfBoundsError) { behave @print(3:UInt64) }'; do
+    sed "/^        val tag/i\\        $action;" "$parcel/SavedDeferred.cod" >"$parcel/Unsupported.cod"
     for mode in --check-declarations --emit-c-provider --run; do
-        args=("$mode" "$parcel/Saved.cod")
+        args=("$mode" "$parcel/Unsupported.cod")
         if [[ $mode == --emit-c-provider ]]; then args+=("$tmp/out"); fi
         status=0
         "$tool" "${args[@]}" >"$tmp/log" 2>&1 || status=$?
         [[ $status == 1 || $status == 8 ]]
-        grep -Eq 'Saved.cod:[0-9]+:19: error: completion checking failed \(code 21\)' "$tmp/log" ||
+        grep -Fq 'Unsupported.cod:16:19: error: completion checking failed (code 21)' "$tmp/log" ||
             { cat "$tmp/log"; exit 1; }
         checks=$((checks + 1))
     done
 done
 
-# Change only the forwarding method. No arithmetic remains on this path.
+# The no-addition control still takes the same bounds route.
 sed -i 's/ + 30//' "$co/Rates.cod"
 check Deferred 1 2 52
-check Saved 1 8 2 52
+check SavedDeferred 7 1 8 2 52
 printf '%s arithmetic cleanup checks passed\n' "$checks"

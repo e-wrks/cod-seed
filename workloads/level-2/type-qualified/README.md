@@ -313,8 +313,29 @@ registration order, printing 1 then 3. Only the handler prints 2. It adds
 10 to the retained 41, and cleanup contributes one. Overflow exits with
 status 70 and identifies the original plus in the file doing the addition.
 
-The booter checks each active registration. A fixed lexical block with a
-checked path to normal completion can suspend and restore this exit.
-A saved call still reaches the separate code 21 profile limit here,
-including behind a supported block. With the addition removed the same
-saved call and block both run during the bounds failure.
+### Saving an invocation before the assignment
+
+The driver registers `defer log(take(tag))` with tag 8, changes tag to 9,
+then registers the block. Preparation prints 7 once. At exit the block
+prints 1 before log prints the saved 8. The same traces apply to
+Packed and HolidayParcel, an imported amount and the caller's own addition.
+
+| Fee | Saved call and block | Two calls after the block | Saved call in forwarder too |
+| --- | --- | --- | --- |
+| 200 | 7 1 8 231 | 7 9 8 1 231 | 7 4 1 8 231 |
+| Index out of bounds | 7 1 8 2 52 | 7 9 8 1 2 52 | 7 4 1 8 2 52 |
+| UInt64 maximum | 7 1 8 | 7 9 8 1 | 7 4 1 8 |
+
+If take fails after printing 7, only the earlier log(6) and block run.
+The trace is `7 6 1 2 52`. If amount fails before take starts, only log(6)
+has registered. A bounds failure gives `6 2 51` and overflow prints just 6.
+
+A failure inside log reaches the deferred failure queue. A handler for
+UnhandledDeferError observes the assigned 230 on success or the original
+41 on a bounds failure. With the handler and cleanup increments the
+results are 241 and 52. Overflow still exits at the original addition.
+
+The booter checks every active registration on the numeric exit path.
+This covers fixed blocks that can finish normally and fixed saved calls
+with a checked invocation and failure queue. The repeated registration
+and deferred catch controls still diagnose code 21 at the affected call.
