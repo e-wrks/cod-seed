@@ -7,7 +7,8 @@ using "./../graph/ModuleExportStorage.cod" RecordMethodRows;
 using "./../graph/ModuleExportStorage.cod" { named_member_interface, InterfacePayload { NamedMember } };
 using "./NameResolution.cod" { slice_selector_type, dormant_parameter_default, qualified_requirement_binding };
 using "./../syntax/ParserStorage.cod" { CallableSites, inspect_callable, find_signature_clause, SignatureSyntax { SignatureHead },
-    CallableSyntax { ModuleCallable, ModuleCallablePromise } };
+    CallableSyntax { ModuleCallable, ModuleCallablePromise, LexicalCallable, CProvider, CEntry },
+    SignatureSyntax { ValueResultClause, BorrowedResultClause } };
 using "./../graph/ModuleExportStorage.cod" { record_relation_interface, qualified_member_interface, qualified_activation_interface, interface_u64_word, InterfaceCallableKind { CheckedFunction },
     InterfacePayload { QualifiedMember, QualifiedActivation, ExhaustedStart, RecordRelation } };
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { SliceConformance, StorageProduct };
@@ -67,7 +68,7 @@ using "./../syntax/ParserStorage.cod" {
 using "./NameResolution.cod" {
     builtin_i32, IntegerContext { NoIntegerContext, DeclaredIntegerResult, AnnotatedIntegerContext, DestinationIntegerContext },
     NameBindings, NameWork, locate_record_field, formal_binding, local_binding,
-    ordinary_selection, callable_binding, record_type, array_type, native_scalar, enum_value, find_enum_member, find_enum_code,
+    ordinary_selection, callable_binding, c_operation, c_entry, builtin_bottom, record_type, array_type, native_scalar, enum_value, find_enum_member, find_enum_code,
     is_lexical_builder, lexical_builder_record, lexical_builder_type, abstract_type_binding,
     builtin_i64, builtin_u64, builtin_u32, builtin_u8, builtin_bool, builtin_string, builtin_c_string, text_type, owner_binding,
     brand_type, numeric_brand_type, opaque_brand_type, string_brand_type,
@@ -427,6 +428,57 @@ export func fixed_enum_result(rows:const ModuleInterfaces in R, result:UInt64, p
     return if (domain < published && types[domain].interface_kind == enum_type()) { domain } else { absent }
 }
 
+export func native_value_kind(names:const NameBindings in B, selected:const SelectedExports in E, annotation:UInt64) -> UInt8
+    where [const owner B, const owner E] {
+    if (names[annotation].kind == ordinary_selection() &&
+        selected[names[annotation].declaration:AstRow].kind == enum_export()) return enum_type();
+    return names[annotation].kind;
+}
+
+export func declared_call_result(nodes:const ExprNodes in N, names:const NameBindings in B,
+                          work:const NameWork in W, selected:const SelectedExports in E, definition:UInt64,
+                          used:UInt64, revision:UInt64, result_marker:UInt64 in M) -> UInt8
+    where [const owner N, const owner B, const owner W, const owner E, owner M] {
+    result_marker <- no_node();
+    val binding <- names[definition].kind;
+    if (binding == callable_binding()) {
+        if (work[definition].active != no_node()) return 0:UInt8;
+    } else {
+        if (binding != c_operation() && binding != c_entry()) return 0:UInt8;
+    };
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false; };
+    val form <- inspect_callable(nodes, revision, used, definition, callable);
+    if (form != ModuleCallable && form != ModuleCallablePromise && form != LexicalCallable &&
+        form != CProvider && form != CEntry) return 0:UInt8;
+    ref result = make UInt64 { no_node() };
+    ref clause = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false;
+    };
+    if (!find_signature_clause(nodes, revision, used, callable.signature, ValueResultClause, result)) return 0:UInt8;
+    if (result == no_node()) {
+        if (!find_signature_clause(nodes, revision, used, callable.signature, BorrowedResultClause, result)) return 0:UInt8;
+        if (result == no_node()) {
+            return if (callable.function_form && form != CProvider && form != CEntry) { 0:UInt8 } else { builtin_void() }
+        };
+        ref target = make BindingSites {
+            name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false;
+        };
+        if (inspect_signature(nodes, revision, used, result, clause) == BorrowedResultClause &&
+            inspect_type_annotation(nodes, revision, used, clause.annotation, target) &&
+            binding == callable_binding() && text_type(names[target.target_type].kind)) return names[target.target_type].kind;
+        return 0:UInt8;
+    };
+    if (inspect_signature(nodes, revision, used, result, clause) != ValueResultClause) return 0:UInt8;
+    val kind <- native_value_kind(names, selected, clause.annotation);
+    val brand <- if (binding == callable_binding()) {
+        selected_brand_kind(names, selected, clause.annotation)
+    } else { 0:UInt8 };
+    if (brand == 0:UInt8 && !native_scalar(kind) && kind != builtin_void() && kind != enum_type() &&
+        !(binding == callable_binding() && (kind == builtin_bottom() || kind == builtin_i8()))) return 0:UInt8;
+    result_marker <- clause.annotation;
+    return if (brand != 0:UInt8) { brand } else { kind }
+}
+
 func trace_imported_result(names:const NameBindings in B, selected:const SelectedExports in E,
     interfaces:const ModuleInterfaces in I, published:UInt64, callee:UInt64, result:DeclaredType in R)
     -> bool where [const owner B, const owner E, const owner I, owner R] {
@@ -468,7 +520,7 @@ func trace_imported_result(names:const NameBindings in B, selected:const Selecte
     } else {
         if (interfaces[header:InterfaceRow].interface_kind != callable_binding() ||
             interfaces[header:InterfaceRow].membership != FixedMethods || interfaces[header:InterfaceRow].has_here != 0:UInt8 ||
-            interfaces[header:InterfaceRow].native_function == no_node() || interfaces[header:InterfaceRow].owner_role != no_node() ||
+            interfaces[header:InterfaceRow].owner_role != no_node() ||
             module == 0:UInt64 || identity == no_node()) return false;
         domain <- find_interface(interfaces, published, module, identity);
         if (domain >= published || interfaces[domain].interface_kind != enum_type()) return false
@@ -561,7 +613,20 @@ func trace_type(source:const SourceBytes in S, nodes:const ExprNodes in N, names
     if (direct || inspect_here_invocation(nodes, revision, used, at, here_sites) == HereReady ||
         inspect_type_assertion(nodes, revision, used, at, assertion)) {
         if (work[at].value_kind == 0:UInt8) {
-            return direct && trace_imported_result(names, selected, interfaces, interface_count, call.callee, result)
+            if (!direct) return false;
+            if (names[call.callee].kind != callable_binding())
+                return trace_imported_result(names, selected, interfaces, interface_count, call.callee, result);
+            # Simple object modules can reach a case before any local call
+            # plan. Only a single declared result establishes its domain.
+            val definition <- names[call.callee].declaration;
+            ref marker = make UInt64 { no_node() };
+            if (definition >= used || work[definition].next_method != no_node() ||
+                declared_call_result(nodes, names, work, selected, definition, used, revision, marker) != enum_type())
+                return false;
+            result.kind <- enum_type();
+            result.defining_module <- type_module(names, selected, marker, 0:UInt64);
+            result.identity <- type_identity(names, selected, marker);
+            return true
         };
         result.kind <- work[at].value_kind;
         result.defining_module <- work[at].value_module;
