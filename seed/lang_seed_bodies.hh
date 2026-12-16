@@ -5611,13 +5611,16 @@ class BodyExtraction {
       }
       const auto *lexical = lexical_method();
       const auto *selected = member ? member : family(expr.text);
-      const auto &ordering = declarations().ordering_evidence;
-      bool derived = false;
-      if (!member && selected && ordering && selected->origin == ordering->equality) {
-        selected = selected_knowhow(expr.at, ordering->equality, selected);
-        if (selected->methods.empty()) {
-          selected = selected_knowhow(expr.at, ordering->comparison, nullptr);
-          derived = true;
+      const CheckedProgram::ComparisonPredicate *predicate = nullptr;
+      const bool diagonal = !member && selected && declarations().diagonal_reductions.contains(selected->origin);
+      if (!member && selected) {
+        const auto &predicates = declarations().comparison_predicates;
+        if (const auto rule = predicates.find(selected->origin); rule != predicates.end()) {
+          selected = selected_knowhow(expr.at, selected->origin, selected);
+          if (selected->methods.empty()) {
+            predicate = &rule->second;
+            selected = selected_knowhow(expr.at, predicate->prerequisite, nullptr);
+          }
         }
       }
       if (expr.preceding_operator) {
@@ -5893,9 +5896,11 @@ class BodyExtraction {
             CheckedOperation::SelectorDispatch{selector_overload->argument, alternative});
       }
       bind_ordinary_result(declarations(), target, loans, expr.at, op);
-      if (derived) {
-        expect(op.type == ordering->ordering && !deferred, expr.at, "an immediate comparison returning Ordering");
-        op.derived_equality = true;
+      if (diagonal && (op.arguments.size() != 2 || op.arguments[0].type == op.arguments[1].type))
+        implementation_gap(expr.at, "same-type knowhow reduction in seed translation");
+      if (predicate) {
+        expect(op.type == predicate->domain && !deferred, expr.at, "an immediate comparison returning the declared enum");
+        op.comparison_test.emplace(predicate->domain, predicate->code);
         op.type = Type::boolean;
       }
       prepare_here_arguments(expr, target, here_actuals, loans.owners, op, deferred);

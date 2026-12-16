@@ -95,6 +95,48 @@ It has no relationship to the bundled comparison head.
   Both records have nullable links. The implementation exports the operation
   inside the block and keeps the enriched head private.
 
+## Author-declared relations
+
+Run `bash workloads/level-2/knowhow/relations/check.sh build/bin/cod-booter`
+and repeat with `build/checked/bin/cod-booter`. The drivers exercise
+[Calls § Knowhow relations](https://github.com/e-wrks/cod-lang/blob/f5ef0d1/spec/Calls.md#knowhow-relations)
+and [Modules § Publishing knowhow relations](https://github.com/e-wrks/cod-lang/blob/f5ef0d1/spec/Modules.md#publishing-knowhow-relations).
+
+Two plants scan serial 17. [Vendor](relations/Vendor.cod) reduces a
+same-type match to SameSeal. Without a plant policy it compares the two
+serials. [Direct](relations/Direct.cod) and the constrained
+[Scans](relations/Scans.cod) print the plants 3 and 7 once each and then 41.
+[Override](relations/Override.cod) selects the plant policy and prints
+just 0. The test removes each relation in turn, renames the operations
+through a façade and checks the two loans in different owners.
+[Failure](relations/Failure.cod) keeps its pending result on a failed
+read. A 23 records cleanup of each entered read.
+
+[Paired](relations/Paired.cod) maps two operations in reverse declaration
+order. Swapping just the targets changes [Map](relations/Map.cod) from 41
+to 0. A missing target, a [cycle](relations/Loop.cod) and an
+[implementation wholly covered by a reduction](relations/Covered.cod)
+must reject without a call. The separate [Flag](relations/Flag.cod)
+uses the selected comparison in a predicate with no Eq dependency.
+Changing LT to GT changes 11 and 41 to 11 and 0. The test also moves
+an incoming scalar requirement from the comparison to its caller.
+
+The bundled [ordering rules](https://github.com/e-wrks/cod-lang/blob/f5ef0d1/spec/libraries/Ordering.md#relations-between-the-four-heads)
+cover both coincident and distinct inputs to the same generic helper.
+[Same](relations/Same.cod) expects exact String comparison and
+[Folded](relations/Folded.cod) expects the explicitly selected nominal
+key policy. The independent [CrossEq](../nominal-brands/Relation.cod)
+has no such relation.
+
+The booter profile covers one or two type binders in order, including
+a repeated pair reduced to one binder. It checks complete maps of
+readonly binary operations, a predicate comparing a selected result
+with an imported enum member, and equality of two UInt64 projections.
+Other body shapes and patterns remain compiler limits. The trusted
+seed reads the declarations and translates the comparison predicate
+needed for bootstrap. Reached diagonal reductions and vendor projection
+bodies remain outside its translation profile.
+
 ## Equality from a selected comparison
 
 `seals/Ordered.cod` requires the bundled ordering vocabulary with `CrossEq`.

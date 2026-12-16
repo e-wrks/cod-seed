@@ -2447,6 +2447,7 @@ class ModuleBinder {
       if (source.dependencies.contains(form.get())) continue;
       if (form->kind == Form::Kind::compiler_default) continue;
       if (form->kind == Form::Kind::knowhow) {
+        if (form->knowhow->rule != Form::Knowhow::Rule::none) continue;
         register_knowhow(*form, implementations);
         const auto *operation = form->knowhow->operations.front().get();
         if (operation->body) definitions.push_back(operation);
@@ -3340,29 +3341,47 @@ class ModuleBinder {
     program_.host_command.emplace(CheckedProgram::HostCommand{std::move(command), entry_method});
   }
 
-  // Bind the two origins while the original requirements are available.
-  // Only this checked vocabulary gives EQ its meaning for derived calls.
-  void bind_ordering_evidence(size_t module) {
+  // The trusted compiler consumes one template shape on the command line.
+  // Keep the written prerequisite and enum member, including through aliases.
+  void bind_comparison_predicates(const SourceModule &input, size_t module) {
     const auto &names = modules_.at(module);
-    const auto equality = names.knowhow_heads.find("CrossEq");
-    const auto comparison = names.knowhow_heads.find("CrossComparable");
-    const auto order = names.types.find("Ordering");
-    if (equality == names.knowhow_heads.end() || comparison == names.knowhow_heads.end() ||
-        order == names.types.end() || order->second.kind != Type::enumeration) return;
-    const auto &domain = program_.enums.at(order->second.identity);
-    const auto eq = domain.spellings.find("EQ");
-    if (domain.backing != Type::int8_backing || eq == domain.spellings.end() ||
-        domain.members.at(eq->second).code != 0) return;
-    const auto matches = [&](size_t id, std::string_view name, const Type &result) {
-      const auto found = knowhow_requirements_.find(id);
-      if (found == knowhow_requirements_.end() || program_.families.at(id).module != module) return false;
-      const auto &contract = found->second;
-      return contract.operation->kind == Form::Kind::procedure && contract.operation->name == name &&
-          contract.arity == 2 && contract.input_binders == std::vector<size_t>{0, 1} && contract.result == result;
-    };
-    if (matches(equality->second, "cross_eq", Type::boolean) &&
-        matches(comparison->second, "cross_cmp", order->second))
-      program_.ordering_evidence = CheckedProgram::OrderingEvidence{equality->second, comparison->second, order->second};
+    using Rule = Form::Knowhow::Rule;
+    using Kind = Expression::Kind;
+    for (const auto &form : input.forms()) {
+      if (!form->knowhow || form->knowhow->rule == Rule::none) continue;
+      const auto &rule = *form->knowhow;
+      const auto left = names.knowhow_heads.find(form->name);
+      const auto right = names.knowhow_heads.find(rule.prerequisite->name);
+      if (left == names.knowhow_heads.end() || right == names.knowhow_heads.end()) continue;
+      const auto demand = program_.families.at(left->second).origin;
+      const auto supplier = program_.families.at(right->second).origin;
+      if (rule.rule == Rule::reduction) {
+        if (rule.arguments.size() == 2 && rule.arguments.front() == rule.arguments.back())
+          program_.diagonal_reductions.insert(demand);
+        continue;
+      }
+      const auto &contract = knowhow_requirements_.at(supplier);
+      if (rule.operations.size() != 1 || contract.result.kind != Type::enumeration ||
+          rule.arguments != rule.prerequisite->parameters || contract.input_binders != std::vector<size_t>{0, 1}) continue;
+      const auto &method = *rule.operations.front();
+      if (!method.body || method.parameters.size() != 2 || method.body->kind != Kind::block ||
+          method.body->children.size() != 1) continue;
+      const auto &statement = *method.body->children.front();
+      if (statement.kind != Kind::return_value || statement.children.size() != 1) continue;
+      const auto &test = *statement.children.front();
+      if (test.kind != Kind::binary || test.text != "==" || test.children.size() != 2) continue;
+      const auto &call = *test.children[0];
+      const auto &member = *test.children[1];
+      if (call.kind != Kind::call || call.text != contract.operation->name || call.children.size() != 2 ||
+          call.children[0]->kind != Kind::name || call.children[0]->text != method.parameters[0].name ||
+          call.children[1]->kind != Kind::name || call.children[1]->text != method.parameters[1].name ||
+          member.kind != Kind::name) continue;
+      const auto constant = names.enum_members.find(member.text);
+      if (constant == names.enum_members.end() || constant->second.type != contract.result) continue;
+      const auto &domain = program_.enums.at(contract.result.identity);
+      const auto code = domain.members.at(constant->second.member).code;
+      program_.comparison_predicates.emplace(demand, CheckedProgram::ComparisonPredicate{supplier, contract.result, code});
+    }
   }
 
   bool register_source_modules(const SourceProgram &source, CompilationDiagnostics &diagnostics) {
@@ -3408,7 +3427,7 @@ class ModuleBinder {
     }
     if (!registered || diagnostics.has_error() || !diagnostics.continue_work()) return false;
     check_native_type_names();
-    if (source.bundled_ordering) bind_ordering_evidence(*source.bundled_ordering);
+    for (const auto module : source.construction_order) bind_comparison_predicates(source.modules[module], module);
     if (source.bundled_cod_lang) {
       const auto &types = modules_.at(*source.bundled_cod_lang).types;
       if (const auto reuse = types.find("Reuse"); reuse != types.end() && reuse->second.kind == Type::abstract_type) {

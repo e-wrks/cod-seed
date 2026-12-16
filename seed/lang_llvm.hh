@@ -5991,9 +5991,10 @@ class LLVMEmission {
     auto *result = invoke(expr, arguments, &here_sites, owners);
     if (!here_sites.empty()) result = consume_here_transfer(result, here_sites, &checked_.at(&expr));
     auto *value = propagate(result, call.type != Type::never);
-    if (!call.derived_equality) return value;
-    auto *order = unpack(value, program_->ordering_evidence->ordering);
-    return pack(b_.CreateIsNull(order), Type::boolean);
+    if (!call.comparison_test) return value;
+    const auto &[domain, code] = *call.comparison_test;
+    auto *order = unpack(value, domain);
+    return pack(b_.CreateICmpEQ(order, llvm::ConstantInt::get(order->getType(), code)), Type::boolean);
   }
   llvm::Value *emit_reference_identity(const Expression &expr, bool discard) {
     const auto &fact = checked_.at(&expr);

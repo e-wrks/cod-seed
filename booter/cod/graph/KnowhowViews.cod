@@ -59,50 +59,116 @@ export func implements_head(rows:const ModuleInterfaces in I, row:InterfaceRow, 
     })
 }
 
-export func comparison_for_head(rows:const ModuleInterfaces in I, published:UInt64, origin:UInt64, identity:UInt64)
-    -> InterfaceRow where [const owner I] {
-    val head <- find_interface(rows, published, origin, identity);
-    if (head >= published) return no_node():InterfaceRow;
-    return case rows[head].payload of {
-        KnowhowHead { val comparison <-, } -> comparison;
-        _ -> no_node():InterfaceRow
-    }
-}
-
 export func operation_head(rows:const ModuleInterfaces in I, family:InterfaceRow) -> UInt64 where [const owner I] {
     return case rows[family].payload of { KnowhowSignature { val head <-, } -> head; _ -> no_node() }
 }
 
-# A resolved equality backed by comparison still grants only equality.
-# The parent's written head limits the operations its child can request.
+export func head_arity(rows:const ModuleInterfaces in I, head:InterfaceRow) -> UInt64 where [const owner I] {
+    return case rows[head].payload of { KnowhowHead { val parameters <-, } -> parameters; _ -> no_node() }
+}
+
+# In the supported patterns only a pair-to-singleton edge tests
+# coincidence. Perform that test with the completed argument tuple.
+export func relation_target(rows:const ModuleInterfaces in I, published:UInt64, head:InterfaceRow,
+    reduction:bool, coincident:bool) -> InterfaceRow where [const owner I] {
+    val absent <- no_node():InterfaceRow;
+    if (head >= published) return absent;
+    val target <- case rows[head].payload of {
+        KnowhowHead { val home <- reduction_home, val before <- reduction, val module <- derivation_home, val after <- derivation, }
+            -> if (reduction) {
+                if (before == no_node()) { absent } else { find_interface(rows, published, home, before) }
+            } else { if (after == no_node()) { absent } else { find_interface(rows, published, module, after) } };
+        _ -> absent
+    };
+    if (target >= published || (!coincident && head_arity(rows, target) != head_arity(rows, head))) return absent;
+    return target
+}
+
+export func related_operation(rows:const ModuleInterfaces in I, published:UInt64, family:InterfaceRow,
+    reduction:bool, coincident:bool) -> InterfaceRow where [const owner I] {
+    val absent <- no_node():InterfaceRow;
+    if (family >= published) return absent;
+    val head <- find_interface(rows, published, rows[family].defining_module, operation_head(rows, family));
+    val target <- relation_target(rows, published, head, reduction, coincident);
+    if (target >= published) return absent;
+    val mapped <- case rows[family].payload of {
+        KnowhowSignature { val before <- reduction, val after <- derivation, } -> if (reduction) { before } else { after };
+        _ -> no_node()
+    };
+    val method <- find_interface(rows, published, rows[target].defining_module, mapped);
+    if (method >= published || operation_head(rows, method) != rows[target].declaration) return absent;
+    return method
+}
+
+# A parent can forward the same obligation or the prerequisite of
+# a declared rule. Never grant the inverse implication.
 export func supplies_head(rows:const ModuleInterfaces in I, published:UInt64,
     recipe:const ModuleInterfaces in J, requirement:UInt64, origin:UInt64, requested:UInt64)
     -> bool where [const owner I, const owner J] {
     if (requirement >= recipe.size) return false;
-    val comparison <- no_node():InterfaceRow;
+    val start <- find_interface(rows, published, origin, requested);
+    val target <- no_node():InterfaceRow;
     return case recipe[requirement:InterfaceRow].payload of {
         RecipeKnowhow { val home <- origin, val head <-, } -> {
             if (home == origin && head == requested) return true;
-            comparison <- comparison_for_head(rows, published, origin, requested);
-            comparison < published && rows[comparison].defining_module == home && operation_head(rows, comparison) == head
+            target <- relation_target(rows, published, start, false, true);
+            if (target < published && rows[target].defining_module == home && rows[target].declaration == head) return true;
+            target <- relation_target(rows, published, start, true, true);
+            target < published && rows[target].defining_module == home && rows[target].declaration == head
         };
         _ -> false
     }
 }
 
-# Return the operation to execute, leaving the written family untouched.
+# Resolve the operation map against the actual selected block. Unary
+# endpoints witness a repeated parameter on a binary-to-unary reduction.
+export func reduced_operation(rows:const ModuleInterfaces in I, published:UInt64,
+    family:InterfaceRow, same:bool) -> InterfaceRow where [const owner I] {
+    val at <- family;
+    val next <- no_node():InterfaceRow;
+    for (unused in 0:UInt64 .. published) {
+        next <- related_operation(rows, published, at, true, same);
+        if (next >= published) return at;
+        at <- next
+    };
+    return no_node():InterfaceRow
+}
+
+export func supplied_requirement(rows:const ModuleInterfaces in I, published:UInt64,
+    block:InterfaceRow, family:InterfaceRow) -> InterfaceRow where [const owner I] {
+    if (block >= published) return no_node():InterfaceRow;
+    val same <- case rows[block].payload of {
+        KnowhowImplementationHead { val arguments <-, } -> arguments == 1:UInt64;
+        _ -> false
+    };
+    return reduced_operation(rows, published, family, same)
+}
+
 export func supplied_operation(rows:const ModuleInterfaces in I, published:UInt64,
     recipe:const ModuleInterfaces in J, requirement:UInt64, block:InterfaceRow, family:InterfaceRow)
     -> InterfaceRow where [const owner I, const owner J] {
     val absent <- no_node():InterfaceRow;
-    if (family >= published || block >= published || rows[family].interface_kind != knowhow_operation_interface()) return absent;
-    val origin <- rows[family].defining_module;
-    val head <- operation_head(rows, family);
-    if (!supplies_head(rows, published, recipe, requirement, origin, head)) return absent;
-    if (implements_head(rows, block, origin, head)) return family;
-    val comparison <- comparison_for_head(rows, published, origin, head);
-    if (comparison >= published || !implements_head(rows, block, rows[comparison].defining_module, operation_head(rows, comparison))) return absent;
-    return comparison
+    if (family >= published || block >= published || rows[family].interface_kind != knowhow_operation_interface() ||
+        !supplies_head(rows, published, recipe, requirement, rows[family].defining_module, operation_head(rows, family)))
+        return absent;
+    val mapped <- supplied_requirement(rows, published, block, family);
+    if (mapped >= published) return absent;
+    if (implements_head(rows, block, rows[mapped].defining_module, operation_head(rows, mapped))) return mapped;
+    val target <- related_operation(rows, published, mapped, false, true);
+    if (target >= published || !implements_head(rows, block, rows[target].defining_module, operation_head(rows, target))) return absent;
+    return target
+}
+
+export func predicate_constant(rows:const ModuleInterfaces in I, family:InterfaceRow) -> UInt64 where [const owner I] {
+    return case rows[family].payload of { KnowhowSignature { val test <-, } -> test; _ -> no_node() }
+}
+
+export func compares_projections(rows:const ModuleInterfaces in I, family:InterfaceRow) -> bool where [const owner I] {
+    return case rows[family].payload of { KnowhowSignature { val projections <-, } -> projections; _ -> false }
+}
+
+export func requires_function(rows:const ModuleInterfaces in I, family:InterfaceRow) -> bool where [const owner I] {
+    return case rows[family].payload of { KnowhowSignature { val function_only <-, } -> function_only; _ -> false }
 }
 
 # Both direct and constrained calls use the original family's entry

@@ -769,6 +769,9 @@ struct Form {
   std::optional<Type> index_type;
   std::optional<Type> parent_type;
   struct Knowhow {
+    enum class Rule { none, reduction, derivation } rule = Rule::none;
+    std::optional<Type> prerequisite;
+    std::vector<std::pair<Token, Token>> mappings;
     std::vector<Type> arguments;
     std::vector<std::unique_ptr<Form>> operations;
   };
@@ -4327,10 +4330,29 @@ public:
         expect("[");
         do form->knowhow->arguments.push_back(parse_type()); while (take(","));
         expect("]");
+        auto &head = *form->knowhow;
+        using Rule = Form::Knowhow::Rule;
+        if (is("reduces") || is("derives")) {
+          if (form->exporting || form->default_exporting) fail(form->at, "a relation belongs to its left head");
+          head.rule = take("reduces") ? Rule::reduction : Rule::derivation;
+          if (head.rule == Rule::derivation) expect("derives");
+          expect(head.rule == Rule::reduction ? "to" : "from");
+          head.prerequisite = parse_type();
+          if (head.prerequisite->parameters.empty()) fail(form->at, "expected a knowhow application");
+        }
         if (take("where")) generic_clause(*form);
         expect("{");
         while (!take("}")) {
           skip_member_doclet();
+          if (head.rule == Rule::reduction) {
+            auto left = lexical_name();
+            expect("=");
+            head.mappings.emplace_back(std::move(left), lexical_name());
+            if (!is("}")) expect(",");
+            continue;
+          }
+          if (head.rule == Rule::derivation && (is("export") || is("default")))
+            fail(peek().at, "a derivation cannot publish a separate operation");
           auto operation = std::make_unique<Form>();
           operation->at = peek().at;
           operation->default_exporting = take("default");
