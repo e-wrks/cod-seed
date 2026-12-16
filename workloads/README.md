@@ -8,6 +8,8 @@
 
 An observer or helper stays with the source it serves. A hosted command starts at its entry module. Some component workloads expose functions or C providers and are exercised by their associated caller.
 
+The [stock label factory](level-2/keyed-factory/README.md) checks structural owner requirements and follows the chosen manager and key operations through growth and forwarding.
+
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion.
 
 The [call-clause checks](level-2/call-clauses/README.md) cover type literals, competing candidates, the 230-cent price card and lexical placement through cleanup.

@@ -5029,6 +5029,61 @@ func same_named_required_root(source:const SourceBytes in S, nodes:const ExprNod
         syntax_first(nodes, used, binding.name), syntax_past(nodes, used, binding.name), used, revision)
 }
 
+func required_root_field(source:const SourceBytes in S, nodes:const ExprNodes in N, work:const NameWork in W,
+    facts:const ConstructorCaseFacts in F, spellings:const SourceBytes in G, spelling_used:UInt64,
+    interfaces:const ModuleInterfaces in G, published:UInt64, owner_site:UInt64, schema_module:UInt64,
+    required_schema:UInt64, required_field:UInt64, module:UInt64, explicit_root:UInt64, used:UInt64, revision:UInt64)
+    -> UInt64 where [const owner S, const owner N, const owner W, const owner F, const owner G] {
+    if (owner_site >= facts.size) return no_node();
+    val actual_schema <- case facts[owner_site] of {
+        RegionLocalAcquisition { val schema <-, val schema_module <-, } | schema_module == 0:UInt64 -> schema;
+        ConstructionRegionOwner { val schema <-, val schema_module <-, } | schema_module == 0:UInt64 -> schema;
+        _ -> no_node()
+    };
+    ref schema = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    if (inspect_declaration(nodes, revision, used, actual_schema, schema) != NamedRegion)
+        return no_node();
+    val actual <- if (explicit_root != no_node()) { (find_named_field(source, nodes, work, schema.entries, explicit_root, revision, used)) } else {
+        same_named_required_root(source, nodes, work, spellings, spelling_used, interfaces, published, schema.entries,
+            schema_module, required_schema, required_field, module, used, revision)
+    };
+    return actual
+}
+
+# A constraint belongs to the signature, even when the body never reads the root.
+export func supplied_region_root(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:const NameBindings in B, selected:const SelectedExports in E, work:const NameWork in W,
+    facts:const ConstructorCaseFacts in F, spellings:const SourceBytes in G, spelling_used:UInt64,
+    interfaces:const ModuleInterfaces in G, published:UInt64, owner_site:UInt64,
+    schema_module:UInt64, required_schema:UInt64, module:UInt64, used:UInt64, revision:UInt64,
+    target:DeclaredType in T) -> UInt64
+    where [const owner S, const owner N, const owner B, const owner E, const owner W, const owner F, const owner G, owner T] {
+    val root <- published_region_root(interfaces, published, schema_module, required_schema);
+    if (root >= published) return no_node();
+    val actual <- required_root_field(source, nodes, work, facts, spellings, spelling_used, interfaces, published,
+        owner_site, schema_module, required_schema, interfaces[root:InterfaceRow].declaration, module, no_node(), used, revision);
+    ref constant = make bool { false };
+    if (actual == no_node() || !read_region_reference_type(nodes, names, selected, actual, used, revision, target, constant))
+        return no_node();
+    val origin <- if (target.defining_module == 0:UInt64) { module } else { (target.defining_module) };
+    ref required = make DeclaredType { kind <- abstract_type_binding(); defining_module <- 0:UInt64; identity <- no_node() };
+    case interfaces[root:InterfaceRow].payload of {
+        RecipeRequiredRoot { val target_module <-, val target_declaration <-, val readonly <-, }
+            | readonly || !constant -> {
+            if (origin == target_module && target.identity == target_declaration) return actual;
+            required.defining_module <- target_module;
+            required.identity <- target_declaration;
+            if (target.kind == record_type() && direct_record_conformance(nodes, names, selected,
+                interfaces, published, target, required, used, revision)) return actual
+        };
+        _ -> {}
+    };
+    return no_node()
+}
+
 func prepare_product_root(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, work:const NameWork in W, facts:ConstructorCaseFacts in F,
     spellings:const SourceBytes in G, spelling_used:UInt64, interfaces:const ModuleInterfaces in G, published:UInt64,
@@ -5063,21 +5118,9 @@ func prepare_product_root(source:const SourceBytes in S, nodes:const ExprNodes i
         facts[placement] <- make FreshRegionalRoot;
         return true
     };
-    val actual_schema <- case facts[owner_site] of {
-        RegionLocalAcquisition { val schema <-, val schema_module <-, } | schema_module == 0:UInt64 -> schema;
-        ConstructionRegionOwner { val schema <-, val schema_module <-, } | schema_module == 0:UInt64 -> schema;
-        _ -> no_node()
-    };
-    ref schema = make DeclarationSites {
-        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
-        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
-    };
-    if (inspect_declaration(nodes, revision, used, actual_schema, schema) != NamedRegion)
-        return case_problem(report, placement, unsupported_bits_construction());
-    val actual <- if (adapted) { (find_named_field(source, nodes, work, schema.entries, view.actual_root, revision, used)) } else {
-        same_named_required_root(source, nodes, work, spellings, spelling_used, interfaces, published, schema.entries,
-            schema_module, required_schema, member_fields[root_field].declaration, module, used, revision)
-    };
+    val actual <- required_root_field(source, nodes, work, facts, spellings, spelling_used, interfaces, published,
+        owner_site, schema_module, required_schema, member_fields[root_field].declaration, module,
+        if (adapted) { view.actual_root } else { no_node() }, used, revision);
     val root_site <- if (adapted) { (view.actual_root) } else { placement };
     if (actual == no_node()) return case_problem(report, root_site, unknown_region_root());
     ref actual_type = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
@@ -6402,9 +6445,15 @@ export func prepare_constructor_cases(source:const SourceBytes in S, nodes:const
         if (prepare_native_here_record_index(nodes, names, selected, interfaces, published,
             views, facts, at, used, revision) && first == no_node()) { (first <- at):void };
         if (names[at].kind == owner_binding() && names[at].declaration == at &&
-            inspect_structural_owner(nodes, revision, used, at, required) &&
-            !(case facts[at] of { ProductRootInput { val compatible <-, } -> compatible; _ -> false }))
-            return case_problem(report, required.name, unsupported_structural_owner());
+            inspect_structural_owner(nodes, revision, used, at, required)) {
+            if (!(case facts[at] of {
+                ProductRootInput { val compatible <-, } -> compatible;
+                _ -> published_region_root(interfaces, published,
+                    type_module(names, selected, required.schema, module),
+                    type_identity(names, selected, required.schema)) != no_node()
+            })) return case_problem(report, required.name, unsupported_structural_owner());
+            if (first == no_node()) { (first <- at):void }
+        };
         if (prepare_asserted_aggregate_index(nodes, names, facts, at, used, revision) && first == no_node()) {
             (first <- at):void
         };
