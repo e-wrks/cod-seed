@@ -1,0 +1,119 @@
+# The shipment factory connects freight, booking and reporting.
+using "monad" { (·), (<$>), (>>=), (<&>), either, pure, join, both };
+using symbol "std:io" @print;
+using "./shipping_types.cod" { Quote, BookingOutcome, ReportId, FilingBatch, ArchiveShelf };
+using "./freight.cod" { QuoteUnavailable, var @tariff, var @stock, var @approval };
+using "./audit.cod" { filing_batch, shelf_for_batch, var @report_base, var @on_duty };
+using "./surface/freight.cod" { QuoteRequest, BookingLimit, StockCheck, Preapproval };
+using "./surface/audit.cod" { ReportRequest, Supervisor };
+
+proc shipment(request:const QuoteRequest in O, limit:const BookingLimit in O, report:const ReportRequest in O)
+    -> action[-> ReportId] throwing QuoteUnavailable in O
+    where [owner O] {
+    action book:[Quote -> BookingOutcome] in O = limit
+    action workflow = request >>= book >>= report
+    return workflow
+}
+
+# A low quote can use the already issued report. A higher quote needs a new filing.
+data FilingForQuote[owner O] {
+    ceiling:Quote,
+    action issued:[-> ReportId] in O,
+    action issue:[-> ReportId] in O,
+}
+
+proc (const FilingForQuote in O).(())(quote:Quote)
+    -> action[-> ReportId] in O where [const owner O] {
+    if (quote:UInt64 <= self.ceiling:UInt64) { return self.issued }
+    return self.issue
+}
+
+export proc filing_for_quote(request:const QuoteRequest in O, price_limit:Quote, issued_id:ReportId,
+                      action new_filing:[-> ReportId] in O)
+    -> action[-> ReportId] throwing QuoteUnavailable in O
+    where [owner O] {
+    ref policy = make FilingForQuote in O {
+        ceiling <- price_limit
+        issued = pure(issued_id)
+        issue = new_filing
+    }
+    action select = request >>= policy
+    return join(select)
+}
+
+# A correction applies to the report originally selected by the desk.
+data IssuedReport { number:ReportId }
+array CorrectionNotes[UInt64]:UInt8
+region ReportDesk { ref current:IssuedReport, ptr notes:CorrectionNotes }
+data ReadReportNumber {}
+
+const func ReadReportNumber.(())(ref report:const IssuedReport in O) -> ReportId
+    where [const owner O] {
+    return report.number
+}
+
+export proc check_report_correction(width:UInt64, note_bytes:UInt64) -> bool {
+    own region desk:ReportDesk <- make region(width -> ptr_bits, 4096:UInt64 -> capacity_hint) {
+        current = make IssuedReport { number <- 171080:ReportId }
+        notes = null
+    }
+    ref original = desk.current
+    action snapshot = make pure[ReportId](original.number) in desk
+    const ref holder:const pure[ref IssuedReport] in desk = make pure[ref IssuedReport](desk.current) in desk
+    action selected:[-> ref const IssuedReport in desk] in desk = holder
+    action read_number:[ref const IssuedReport in desk -> ReportId] in desk = make ReadReportNumber in desk {}
+    action follow_up = selected >>= read_number
+
+    desk.notes = make CorrectionNotes(note_bytes, 0:UInt8) in desk
+    desk.current = make IssuedReport in desk { number <- 180000:ReportId }
+    original.number <- 171081:ReportId
+    const ref retained:const IssuedReport in desk = selected()
+    return (retained is original) && snapshot() == 171080:ReportId &&
+           follow_up() == 171081:ReportId && desk.current.number == 180000:ReportId
+}
+
+proc revise_limit(limit:BookingLimit in O, amount:UInt64) where [const owner O] {
+    val var ceiling:UInt64 in O -> limit.ceiling
+    ceiling <- amount
+}
+
+# Mapping the report stage keeps its BookingOutcome argument.
+proc filing(report:const ReportRequest in O)
+    -> action[BookingOutcome -> FilingBatch] in O where [owner O] {
+    action reporting:[BookingOutcome -> ReportId] in O = report
+    return filing_batch · reporting
+}
+
+# The retrieval desk starts with an issued report number.
+export func locate_issued_report(id:ReportId) -> ArchiveShelf {
+    return shelf_for_batch(filing_batch(id))
+}
+
+export proc shelf_on_issue(report:const ReportRequest in O)
+    -> action[BookingOutcome -> ArchiveShelf] in O where [owner O] {
+    action reporting:[BookingOutcome -> ReportId] in O = report
+    return (shelf_for_batch · filing_batch) · reporting
+}
+
+# Mapping the completed sequence keeps its niladic call and checked quote failure.
+export proc filed_shipment(request:const QuoteRequest in O, limit:const BookingLimit in O, report:const ReportRequest in O)
+    -> action[-> ArchiveShelf] throwing QuoteUnavailable in O
+    where [owner O] {
+    return shipment(request, limit, report) <&> filing_batch <&> shelf_for_batch
+}
+
+proc eligibility(item:const StockCheck in O, customer:const Preapproval in O, supervisor:const Supervisor in O)
+    -> action[-> bool] in O
+    where [owner O] {
+    action rule = both(item, either(customer, supervisor))
+    return rule
+}
+
+proc charge(request:const QuoteRequest in O, limit:BookingLimit in O, report:const ReportRequest in O,
+            price_today:UInt64, destination:UInt64) -> ReportId throws QuoteUnavailable where [owner O] {
+    action job:[-> ReportId] throwing QuoteUnavailable in O
+        = shipment(request, limit, report)
+    effect @tariff <- price_today
+    effect @report_base <- destination
+    return job()
+}

@@ -1,0 +1,310 @@
+--- a/seed/lang_syntax.hh
++++ b/seed/lang_syntax.hh
+@@ -257,6 +257,10 @@
+   std::vector<Type> bounds;
+   std::vector<Type> owner_bounds;
+   std::vector<Type> throws_types;
++  // Trusted syntax only. An action has its own invocation and capability.
++  // Never lower this parsed contract as an ordinary procedure value.
++  std::shared_ptr<Type> action_capability;
++  std::string action_owner;
+   std::vector<size_t> owners;
+   std::vector<ArgumentMode> argument_modes;
+   std::vector<std::string> capture_owners; // Source names anchoring a callable environment's regional dependencies.
+@@ -775,11 +779,15 @@
+   struct Knowhow {
+     enum class Rule { none, reduction, derivation } rule = Rule::none;
+     std::optional<Type> prerequisite;
++    std::vector<Token> invocation_symbols;
+     std::vector<std::pair<Token, Token>> mappings;
+     std::vector<Type> arguments;
+     std::vector<std::unique_ptr<Form>> operations;
+   };
+   std::unique_ptr<Knowhow> knowhow;
++  std::vector<Token> incoming_symbols;
++  std::vector<Token> checked_departures;
++  std::vector<Token> pack_parameters, bits_parameters, action_modes;
+   std::vector<std::unique_ptr<Form>> grouped_methods;
+   Expr body;
+   SourceSpan span = {};
+@@ -1202,16 +1210,17 @@
+       if (is("region") || ownership_qualifier("region"))
+         fail(peek().at, "region handles cannot be stored in user data fields");
+       std::string mode;
+-      if (is("ref") || is("ptr") || is("val")) mode = tokens_[cursor_++].text;
++      if (action_binding() || is("ref") || is("ptr") || is("val")) mode = tokens_[cursor_++].text;
+       if (lexical && (mode.empty() || raw_target))
+         fail(peek().at, "a lexical record component requires val, ref or ptr");
+       auto field = name(TokenKind::identifier);
+       type_separator();
+       const bool read_only = take("const");
+-      auto type = parse_type();
++      auto type = mode == "action" ? action_type() : parse_type();
+       if (type == Type::void_type && !(raw_target && mode == "ptr"))
+         fail(field.at, "a product field must have a value type");
+       std::string owner;
++      if (!lexical && type.kind == Type::procedure && type.pure_callable && take("in")) owner = owner_binder_name().text;
+       if (lexical && mode != "val") {
+         expect("in");
+         owner = owner_binder_name().text;
+@@ -1417,6 +1426,8 @@
+   }
+
+   Type parse_nominal_argument() {
++    if ((is("func") || is("proc")) && is(",", 1))
++      return Type{Type::named, "$" + tokens_[cursor_++].text};
+     const auto mode = parse_element_mode();
+     auto type = parse_type();
+     type.element_mode = mode;
+@@ -1434,6 +1445,24 @@
+     std::set<std::string> names;
+     bool defaulted = false;
+     do {
++      if (allow_placement && is("owner") && is("]", 2)) {
++        expect("owner");
++        auto owner = owner_binder_name();
++        form.placement_owner = OwnerParameter{owner.text, {}, owner.at};
++        break;
++      }
++      if (allow_placement && is("(") && is("func", 1)) {
++        expect("(");
++        form.action_modes.push_back(expect("func"));
++        expect("|");
++        form.action_modes.push_back(expect("proc"));
++        expect(")");
++      }
++      if (allow_placement && (is("ref") || is("val") || is("proc") || is("func")))
++        {
++          form.action_modes.push_back(tokens_[cursor_++]);
++          if (is(",")) continue;
++        }
+       if (allow_placement && is("owner") && is(":", 2)) {
+         expect("owner");
+         const auto owner = owner_binder_name();
+@@ -1450,6 +1479,7 @@
+         fail(parameter.at, "duplicate type parameter '" + parameter.text + "'");
+       TypeParameter declaration{std::move(parameter.text), {}, parameter.at};
+       declaration.element_modes = modes;
++      if (take("...")) form.pack_parameters.push_back(parameter);
+       if (take("=")) {
+         declaration.default_type = parse_nominal_argument();
+         defaulted = true;
+@@ -1490,6 +1520,47 @@
+     }
+     return false;
+   }
++  bool action_binding() const {
++    return is("action") && tokens_[cursor_ + 1].kind == TokenKind::identifier;
++  }
++  Type action_type() {
++    const ParseEntry entry(recursion_, peek().at, "an action contract");
++    Type result{Type::named, "$action"};
++    expect("[");
++    auto slot = [&]() {
++      bool readonly = false;
++      std::string mode;
++      auto type = signature_type(readonly, mode);
++      if (type.name != "$action" && take("in")) type.action_owner = owner_binder_name().text;
++      result.argument_modes.push_back(mode == "ref" ? ArgumentMode::borrowed_ref :
++          mode == "ptr" ? ArgumentMode::borrowed_ptr : ArgumentMode::value);
++      result.const_views.push_back(readonly);
++      return type;
++    };
++    if (!is("->")) {
++      do {
++        result.parameters.push_back(slot());
++        result.variadic = take("...");
++        if (result.variadic) break;
++      } while (take(","));
++    }
++    expect("->");
++    result.target = std::make_shared<Type>(slot());
++    expect("]");
++    if (take("with")) result.action_capability = std::make_shared<Type>(parse_type());
++    if (take("throwing")) {
++      do result.throws_types.push_back(parse_type()); while (take("|"));
++    }
++    expect("in");
++    result.action_owner = owner_binder_name().text;
++    return result;
++  }
++  void incoming_symbols(std::vector<Token> &out) {
++    if (take("(")) {
++      do out.push_back(name(TokenKind::symbol)); while (take(","));
++      expect(")");
++    } else out.push_back(name(TokenKind::symbol));
++  }
+   Type callable_type(const Token &token) {
+     Type type{Type::procedure};
+     type.pure_callable = token.text == "func" || token.text == "function";
+@@ -1537,17 +1608,26 @@
+       } while (take(","));
+       expect("}");
+     }
++    if (take("throwing")) {
++      do type.throws_types.push_back(parse_type()); while (take("|"));
++    }
+     if (take("throws")) type.throws_types.push_back(parse_type());
+     return type;
+   }
+
+   Type parse_type_impl(Parameter *parameter, Expression *assertion) {
++    if (is("(") && operation_token(tokens_[cursor_ + 1]) && is(")",2)) {
++      auto type = simple_type(lexical_name());
++      parse_nominal_arguments(type);
++      return type;
++    }
+     if (take("(")) {
+       auto type = parse_type(parameter, assertion);
+       expect(")");
+       return type;
+     }
+     auto token = name(TokenKind::identifier);
++    if (token.text == "action" && is("[")) return action_type();
+     if (token.text == "region" || (token.text == "own" && is("region")))
+       fail(token.at, "region is a declaration keyword; use 'region name:Root' or 'own region name:Root'");
+     if (token.text == "proc" || token.text == "procedure" || token.text == "func" || token.text == "function") {
+@@ -1755,7 +1835,7 @@
+       expect("ptr");
+       mode = "ptr";
+     } else if (not_init_ref) mode = "ref";
+-    else if (!regional && !exception && (is("ptr") || is("ref") || is("val") ||
++    else if (!regional && !exception && (action_binding() || is("ptr") || is("ref") || is("val") ||
+         ((is("view") || (native_handles && is("handle"))) && !is(":", 1))))
+       mode = tokens_[cursor_++].text;
+     const bool place = !not_init_ref && caller_places && (mode == "val" || mode == "ref") &&
+@@ -1769,7 +1849,7 @@
+     else {
+       type_separator();
+       parameter.read_only = take("const");
+-      auto object = parse_type(&parameter);
++      auto object = mode == "action" ? action_type() : parse_type(&parameter);
+       if (raw && object != Type::void_type) fail(param.at, "seed raw pointer formals require a bounded void extent");
+       parameter.type = raw ? raw_extent_type() : exception ? exception_holder(std::move(object)) : std::move(object);
+     }
+@@ -1914,7 +1994,10 @@
+           continue;
+         }
+         const auto modes = parse_element_modes();
++        if (is("bits") && tokens_[cursor_ + 1].kind == TokenKind::identifier)
++          form.bits_parameters.push_back(tokens_[cursor_++]);
+         auto parameter = ordinary_name();
++        if (take("...")) form.pack_parameters.push_back(parameter);
+         for (const auto &previous : form.type_parameters)
+           if (previous.name == parameter.text) fail(parameter.at, "duplicate type parameter '" + parameter.text + "'");
+         TypeParameter type_parameter{parameter.text, {}, parameter.at};
+@@ -2004,6 +2087,10 @@
+   }
+
+   bool short_view_receiver() const {
++    if (is("(") && is(")",2) && is("[",3)) {
++      const auto close = closing_delimiter_[cursor_ + 3];
++      return close < tokens_.size() && is(".", close + 1 - cursor_);
++    }
+     if (peek().kind != TokenKind::identifier) return false;
+     if (is(".", 1)) return true;
+     if (!is("[", 1)) return false;
+@@ -2114,6 +2201,15 @@
+         fail(form.at, bottom_result_description);
+     }
+     result_kind(form.result_kind, form.result_owner, form.at);
++    if (take("throwing")) {
++      do form.checked_departures.push_back(ordinary_name()); while (take("|"));
++    }
++    if (take("from")) {
++      do {
++        if (peek().kind == TokenKind::identifier) form.incoming_symbols.push_back(ordinary_name());
++        else incoming_symbols(form.incoming_symbols);
++      } while (take("|"));
++    }
+     if (take("throws")) form.throws_types.push_back(parse_type());
+     if (take("where")) {
+       if (preceding_where) fail(form.at, "a callable declares its generic parameters in one where clause");
+@@ -2859,6 +2955,21 @@
+       binding->children.push_back(expression());
+       return binding;
+     }
++    if (action_binding()) {
++      expect("action");
++      auto local = make(Expression::Kind::pointer, value_name());
++      local->declaration_kind = "action";
++      if (take(":")) local->annotation = action_type();
++      else if (take("with")) {
++        Type required{Type::named, "$action"};
++        required.action_capability = std::make_shared<Type>(parse_type());
++        local->annotation = std::move(required);
++      } else if (take("in")) { local->annotation = Type{Type::named, "$action"}; local->annotation->action_owner = owner_binder_name().text; }
++      expect("=");
++      local->binding = "=";
++      local->children.push_back(expression());
++      return local;
++    }
+     if (callable_binding()) {
+       const bool fixed_binding = take("const");
+       const auto mode = tokens_[cursor_++].text;
+@@ -2952,9 +3063,8 @@
+         return expr;
+       }
+       const bool region_capacity_clause = is("(", 1) && is("capacity", 2) && is("=", 3);
+-      const auto constructed = peek();
+-      auto expr = make(region_capacity_clause ? Expression::Kind::make_region : Expression::Kind::make_object,
+-                       name(TokenKind::identifier));
++      const auto constructed = is("(") ? lexical_name() : name(TokenKind::identifier);
++      auto expr = make(region_capacity_clause ? Expression::Kind::make_region : Expression::Kind::make_object, constructed);
+       if (region_capacity_clause) {
+         expect("(");
+         expect("capacity");
+@@ -4157,7 +4267,7 @@
+           return;
+         }
+         const auto next = peek().kind == TokenKind::end ? TokenKind::end : tokens_[cursor_ + 1].kind;
+-        const bool named_type = native_handle_head() || (is("data") && (next == TokenKind::identifier || next == TokenKind::string)) ||
++        const bool named_type = native_handle_head() || (is("data") && (next == TokenKind::identifier || next == TokenKind::string || is("(", 1))) ||
+             (is("view") && next == TokenKind::identifier && (is("{", 2) || is("[", 2))) ||
+             ((is("type") || is("array") || is("enum")) && next == TokenKind::identifier);
+         const bool named_callable = readonly_member_head() ||
+@@ -4336,7 +4446,13 @@
+         do form->knowhow->arguments.push_back(parse_type()); while (take(","));
+         expect("]");
+         auto &head = *form->knowhow;
++        if (take("with")) {
++          if (!is("(")) fail(peek().at, "expected implementation symbol list");
++          incoming_symbols(head.invocation_symbols);
++        }
+         using Rule = Form::Knowhow::Rule;
++        if (!head.invocation_symbols.empty() && (is("reduces") || is("derives")))
++          fail(head.invocation_symbols.front().at, "a relation has no implementation symbol list");
+         if (is("reduces") || is("derives")) {
+           if (form->exporting || form->default_exporting) fail(form->at, "a relation belongs to its left head");
+           head.rule = take("reduces") ? Rule::reduction : Rule::derivation;
+@@ -4366,8 +4482,12 @@
+           operation->type_parameters = form->type_parameters;
+           callable(*operation, false, false, true);
+           operation->span = {operation->at.span.first, tokens_[cursor_ - 1].at.span.past};
++          if (!head.invocation_symbols.empty() && (!operation->body || head.rule != Rule::none))
++            fail(head.invocation_symbols.front().at, "only a knowhow implementation declares an environment");
+           form->knowhow->operations.push_back(std::move(operation));
+         }
++        if (!head.invocation_symbols.empty() && head.operations.empty())
++          fail(head.invocation_symbols.front().at, "missing implementation operation");
+         take(";");
+       } else if (is("enum") && tokens_[cursor_ + 1].kind == TokenKind::identifier) {
+         expect("enum");
+@@ -4420,7 +4540,7 @@
+         form->parameters = parse_data_fields(true);
+         take(";");
+       } else if (((is("type") || is("data")) && tokens_[cursor_ + 1].kind == TokenKind::identifier) ||
+-                 (is("data") && tokens_[cursor_ + 1].kind == TokenKind::string) ||
++                 (is("data") && (is("(",1) || tokens_[cursor_ + 1].kind == TokenKind::string)) ||
+                  (is("region") && tokens_[cursor_ + 1].kind == TokenKind::identifier && is("{", 2))) {
+         const bool region = take("region");
+         const bool data = region || take("data");
+@@ -4445,7 +4565,7 @@
+           append(std::move(form));
+           return;
+         }
+-        form->name = ordinary_name().text;
++        form->name = data ? lexical_name().text : ordinary_name().text;
+         if (!region && !form->c_data && take("=:")) {
+           form->kind = data ? Form::Kind::opaque_brand : Form::Kind::numeric_brand;
+           form->result_type = parse_type();
