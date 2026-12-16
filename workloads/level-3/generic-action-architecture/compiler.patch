@@ -1,3 +1,61 @@
+--- a/booter/cod/syntax/ParserStorage.cod
++++ b/booter/cod/syntax/ParserStorage.cod
+@@ -165,5 +165,5 @@
+     | FunctionValueType { input_types:NodeLink, result_type:NodeId, }
+     | ReceiverCallableType {
+-        input_types:NodeLink, result_type:NodeId, throwing:NodeLink, incoming:NodeLink, receiver_owner:NodeId, receiver_type:UInt64,
++        input_types:NodeLink, result_type:NodeId, throwing:NodeLink, incoming:NodeLink, receiver_owner:NodeId, receiver_type:UInt64, capability:UInt64,
+         function_only:bool,
+     }
+@@ -1757,4 +1757,15 @@
+ }
+
++export func requested_capability(nodes:const ExprNodes in N, at:UInt64) -> UInt64 where [const owner N] {
++    if (at >= nodes.size) return no_node();
++    return case nodes[at:AstRow] of {
++        Occupied { val syntax <- node, } -> case syntax.payload of {
++            ReceiverCallableType { val capability <-, } -> capability;
++            _ -> no_node()
++        };
++        _ -> no_node()
++    }
++}
++
+ export func requested_receiver(nodes:const ExprNodes in N, at:UInt64) -> UInt64 where [const owner N] {
+     if (at >= nodes.size) return no_node();
+--- a/booter/cod/syntax/ParserInput.cod
++++ b/booter/cod/syntax/ParserInput.cod
+@@ -434,4 +434,5 @@
+     ref effects = make InvocationEffectSites { throwing <- no_node(); incoming <- no_node() };
+     val required <- no_node();
++    val capability <- no_node();
+     # Private contract trial. Keep on for unchanged controls.
+     val indexed <- !function_only && result.next < past &&
+@@ -440,5 +441,16 @@
+         result.next <- result.next + 1:UInt64;
+         if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return false;
+-        (required <- result.root):void
++        required <- result.root;
++        if (indexed && result.next < past && source_spelling_is(source,tokens[result.next].first,tokens[result.next].past,"[")) {
++            capability <- required;
++            result.next <- result.next + 1:UInt64;
++            if (!parse_identifier(source,tokens,nodes,result,past,expected_name())) return false;
++            required <- result.root;
++            if (result.next >= past || !source_spelling_is(source,tokens[result.next].first,tokens[result.next].past,"]")) {
++                result.diagnostic <- expected_type();
++                return false
++            };
++            (result.next <- result.next + 1:UInt64):void
++        }
+     };
+     if (!parse_invocation_effects(source, tokens, nodes, result, past, effects)) return false;
+@@ -466,5 +478,5 @@
+         input_types <- inputs; result_type <- make NodeId { revision <- result.revision; index <- output };
+         throwing <- throwing; incoming <- incoming;
+-        receiver_owner <- make NodeId { revision <- result.revision; index <- receiver }; receiver_type <- required;
++        receiver_owner <- make NodeId { revision <- result.revision; index <- receiver }; receiver_type <- required; capability <- capability;
+         function_only <- function_only
+     });
 --- a/booter/cod/graph/ModuleExportStorage.cod
 +++ b/booter/cod/graph/ModuleExportStorage.cod
 @@ -332,4 +332,5 @@
@@ -6,6 +64,13 @@
 +    MandatoryHead { origin:UInt64, head:UInt64, } |
      RequiredFamily {} |
      KnowhowSignature {
+@@ -365,5 +366,5 @@
+     RecipeReceiverPackedArguments { captured_field:UInt64, formal:UInt64, binder:UInt64, } |
+     RecipeReceiverInvokeField { specialization:UInt64, } |
+-    RecipeActionType { receiver_module:UInt64, receiver_type:UInt64, entries:UInt64, inputs:UInt64, receiver_role:UInt64, function_only:bool, } |
++    RecipeActionType { capability:UInt64, witness:InterfaceRow, receiver_module:UInt64, receiver_type:UInt64, entries:UInt64, inputs:UInt64, receiver_role:UInt64, function_only:bool, } |
+     RecipeActionSlot { mode:FormalMode, readonly:bool, owner_role:UInt64, } |
+     RecipeActionPack { binder:UInt64, } |
 @@ -373,4 +374,6 @@
      } |
      RecipeActionEffectParameter { binder:UInt64, incoming:bool, } |
@@ -31,8 +96,22 @@
 +    };
      ref member_products = make Products(member_capacity, make Product {
          specialization <- no_node();
+@@ -6479,5 +6484,5 @@
+             generic_operand <- NoGenericOperand; may_use_incoming_policy <- true; generic_array_read <- NoArrayRead;
+             allocation_owner <- no_node(); product_constructor <- no_node(); constructor_field <- no_node();
+-            constructor_writes_first <- no_node(); constructor_writes_past <- no_node(); action_field <- no_node(); action_declaration <- no_node(); action_home <- 0:UInt64; action_head <- no_node(); action_input <- no_node(); action_throwing <- no_node(); action_symbols <- no_node(); action_function_only <- false;
++            constructor_writes_first <- no_node(); constructor_writes_past <- no_node(); action_field <- no_node(); action_declaration <- no_node(); action_home <- 0:UInt64; action_head <- no_node(); action_proof <- no_node():InterfaceRow; action_input <- no_node(); action_throwing <- no_node(); action_symbols <- no_node(); action_function_only <- false;
+             forwarding_method <- (no_node()):InterfaceRow; pending_forwarding <- false; has_pending_forwarding <- false; here_owner <- no_node();
+             owner_requirement <- NoOwnerRequirement; owner_chain <- no_node(); owner_use_next <- no_node();
 --- a/booter/cod/semantics/GenericInterfaces.cod
 +++ b/booter/cod/semantics/GenericInterfaces.cod
+@@ -15,5 +15,5 @@
+ using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeBodyConstructProduct };
+ using "./../syntax/ParserStorage.cod" {
+-    ReceiverSignatureSites, inspect_receiver_signature, requested_receiver, ActionSlotSites, inspect_action_slot, ReceiverLocalSites, inspect_receiver_local,
++    ReceiverSignatureSites, inspect_receiver_signature, requested_capability, requested_receiver, ActionSlotSites, inspect_action_slot, ReceiverLocalSites, inspect_receiver_local,
+     InvocationEffectSites, inspect_invocation_effects, SignatureSyntax { InvocationEffectClause },
+     SequenceSyntax { ActionInputSequence, ActionEffectSequence },
 @@ -102,7 +102,7 @@
      GenericMethodExit { UnprovedMethodBody, EmptyMethodBody, NullMethodResult, FieldOperationsBody },
      FamilyMembership { PromiseOnly }, InterfaceCallableKind { CheckedFunction, CheckedProcedure },
@@ -43,7 +122,13 @@
 +        RecipeActionType, RecipeActionSlot, RecipeActionTerm, RecipeActionStep, RecipeActionPack, RecipeActionException, RecipeActionSymbol,
          RecipeActionEffectParameter, CallablePromise, ClosedMemberTerm, RecipeParameter, RecipeOwner, RecipeUpperBound, RecipeKnowhow,
          RecipeRequiredRoot,
-@@ -777,4 +777,27 @@
+@@ -320,4 +320,5 @@
+                 !append_action_effects(nodes, names, selected, work, interfaces, writer, syntax.incoming, true)) return false;
+             (interfaces[header:InterfaceRow].payload <- make RecipeActionType {
++                capability <- requested_capability(nodes,site); witness <- no_node():InterfaceRow;
+                 receiver_module <- if (required < site) { type_module(names, selected, required, writer.module) } else { 0:UInt64 };
+                 receiver_type <- if (required < site) { type_identity(names, selected, required) } else { no_node() };
+@@ -777,4 +778,27 @@
          item <- work[item].next
      };
 +    # Unary prerequisites share the sole declaration binder. Publish
@@ -71,7 +156,7 @@
 +    if (!inspect_type_application(nodes, writer.revision, site, block.application, head)) return false;
      write_payload_row(interfaces, start, writer.module, site, knowhow_interface(), writer.next - start - 1:UInt64,
          syntax_first(nodes, site, head.name), syntax_past(nodes, site, head.name), make KnowhowHead { parameters <- count; standards <- no_node():InterfaceRow;
-@@ -4604,4 +4627,145 @@
+@@ -4604,4 +4628,145 @@
  }
 
 +# Keep the formal identity and each definition-bound operation in written order.
@@ -217,7 +302,7 @@
 +
  func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
      work:const NameWork in L,
-@@ -4718,4 +4882,9 @@
+@@ -4718,4 +4883,9 @@
              (method_exit <- append_method_exit(nodes, names, interfaces, writer, callable.body)):void
          };
 +        if (method_exit == UnprovedMethodBody && count > 0:UInt64 &&
@@ -227,7 +312,7 @@
 +        };
          if (method_exit == UnprovedMethodBody) {
              ref result = make UInt64 { no_node() };
-@@ -4995,5 +5164,5 @@
+@@ -4995,5 +5165,5 @@
          family <- names[site].declaration;
          if (kind == relation_binding()) { (last_relation <- site):void };
 -        if (kind == applied_knowhow_binding()) {
@@ -261,14 +346,38 @@
          no_node(), role, 0:UInt64)
 --- a/booter/cod/semantics/NameResolution.cod
 +++ b/booter/cod/semantics/NameResolution.cod
-@@ -9,5 +9,5 @@
+@@ -9,8 +9,8 @@
  using "./../graph/ModuleExports.cod" { knowhow_export, knowhow_operation_export };
  using "./../graph/ModuleExportStorage.cod" { knowhow_interface, knowhow_operation_interface,
 -    InterfacePayload { KnowhowHead, KnowhowSignature, RequiredFamily } };
 +    InterfacePayload { KnowhowHead, KnowhowSignature, MandatoryHead, RequiredFamily } };
  using "./../syntax/ParserStorage.cod" ExprPayload { AppliedType };
  using "./../syntax/ParserStorage.cod" {
-@@ -6888,4 +6888,7 @@
+-    ReceiverSignatureSites, inspect_receiver_signature, requested_receiver, ActionSlotSites, inspect_action_slot,
++    ReceiverSignatureSites, inspect_receiver_signature, requested_capability, requested_receiver, ActionSlotSites, inspect_action_slot,
+     ReceiverLocalSites, inspect_receiver_local, syntax_is_action_type, syntax_is_functor_type
+ };
+@@ -3324,4 +3324,19 @@
+         return
+     };
++    val capability <- requested_capability(nodes, annotation);
++    if (capability < annotation) {
++        val prior <- lookup(source,nodes,work,capability,0:UInt64,state.module_names);
++        if (prior != no_node()) {
++            remember(bindings,capability,bindings[prior].declaration,bindings[prior].kind)
++        } else { if (!select_on_lexical_miss(bindings,work,state,capability,SelectedPublication:ModuleNameUse,false)) {
++            reject_name(state,capability,unresolved_name());
++            return
++        } };
++        if (bindings[capability].kind != ordinary_selection() ||
++            work[bindings[capability].declaration].module_kind != knowhow_export()) {
++            reject_name(state,capability,228:UInt8);
++            return
++        }
++    };
+     val required <- requested_receiver(nodes, annotation);
+     if (required != no_node()) {
+@@ -6888,4 +6903,7 @@
      val first <- header:UInt64 + 1:UInt64 + parameters;
      if (first > past || past > published) { reject_name(state, head.name, unproved_module_binding()); return };
 +    while (past > first && (case interfaces[(past - 1:UInt64):InterfaceRow].payload of { MandatoryHead -> true; _ -> false })) {
@@ -276,14 +385,14 @@
 +    };
      remember(bindings, site, selection, knowhow_binding());
      work[site].imported_interface <- header;
-@@ -6998,5 +7001,5 @@
+@@ -6998,5 +7016,5 @@
          return
      };
 -    if (block.constraints != block.application) { reject_name(state, head.name, unsupported_module_declaration()); return };
 +
      if (prior != no_node() || builtin_type_name(source, nodes, head.name) != 0:UInt8) {
          reject_name(state, head.name, unsupported_module_declaration());
-@@ -8428,6 +8431,7 @@
+@@ -8428,6 +8446,7 @@
      };
      val selected <- bindings[head.name].declaration;
 -    if (bindings[head.name].kind != ordinary_selection() || selected >= state.syntax_used ||
@@ -293,7 +402,7 @@
 +        bindings[state.generic_method].kind == knowhow_binding() && selected < state.generic_method))) {
          reject_name(state, head.name, 228:UInt8);
          return
-@@ -11336,5 +11340,22 @@
+@@ -11336,5 +11355,22 @@
      val first <- state.first;
      if (bindings[site].declaration == site) {
 -        if (!bind_generic_parameters(source, nodes, bindings, work, state, site, head.arguments)) return
@@ -317,7 +426,7 @@
 +        }
      } else {
          # A fulfillment's outer clause introduces the binder. The head
-@@ -11400,5 +11421,5 @@
+@@ -11400,5 +11436,5 @@
          };
          state.used <- parameters;
 -        if (block.constraints != block.application) {
@@ -347,7 +456,27 @@
 +    GenericActionPlan { first:UInt64, invoke:bool, } |
      ProjectionComparison {} |
      DerivedEqualityInvocation { comparison:InterfaceRow, constant:UInt64, } |
-@@ -11503,4 +11505,13 @@
+@@ -528,5 +530,5 @@
+     action_field:UInt64,
+     action_declaration:UInt64,
+-    action_home:UInt64, action_head:UInt64,
++    action_home:UInt64, action_head:UInt64, action_proof:InterfaceRow,
+     action_input:UInt64,
+     action_throwing:UInt64,
+@@ -1424,5 +1426,5 @@
+     facts[at].scalar_backing <- 0:UInt8;
+     facts[at].action_input <- no_node();
+-    facts[at].action_home <- 0:UInt64; facts[at].action_head <- no_node();
++    facts[at].action_home <- 0:UInt64; facts[at].action_head <- no_node(); facts[at].action_proof <- no_node():InterfaceRow;
+     facts[at].action_throwing <- no_node();
+     facts[at].action_symbols <- no_node();
+@@ -1493,4 +1495,5 @@
+     facts[destination].action_home <- facts[source].action_home;
+     facts[destination].action_head <- facts[source].action_head;
++    facts[destination].action_proof <- facts[source].action_proof;
+     facts[destination].action_input <- facts[source].action_input;
+     facts[destination].action_throwing <- facts[source].action_throwing;
+@@ -11503,4 +11506,13 @@
          val site <- names[callee].declaration;
          if (selected[site:AstRow].kind == knowhow_operation_export()) {
 +            val action_start <- first_argument_site(nodes,arguments,used,revision);
@@ -361,7 +490,63 @@
 +            };
              ref comparison = make UInt64 { no_node() };
              call_problem <- bind_knowhow_call(nodes, links, facts, members, interfaces, published, module,
-@@ -25322,9 +25333,145 @@
+@@ -23057,4 +23069,8 @@
+     facts[site].action_throwing <- effects.throwing;
+     facts[site].action_symbols <- effects.symbols;
++    facts[site].action_proof <- case rows[recipe:InterfaceRow].payload of {
++        RecipeActionType { val witness <-, } -> witness;
++        _ -> no_node():InterfaceRow
++    };
+     facts[site].action_function_only <- shape.function_only;
+     return true
+@@ -23074,7 +23090,9 @@
+     facts:const OperandFacts in F, module:UInt64, actual:UInt64) -> bool where [const owner I, const owner F] {
+     return case rows[recipe:InterfaceRow].payload of {
+-        RecipeActionType { val receiver_module <-, val receiver_type <-, } ->
+-            receiver_type == no_node() || (receiver_type == facts[actual].action_head &&
+-                receiver_module == (if (facts[actual].action_home == 0:UInt64) { module } else { (facts[actual].action_home) }));
++        RecipeActionType { val receiver_module <-, val receiver_type <-, val witness <-, } ->
++            (witness == no_node():InterfaceRow || facts[actual].action_proof == no_node():InterfaceRow ||
++                witness == facts[actual].action_proof) &&
++            (receiver_type == no_node() || (receiver_type == facts[actual].action_head &&
++                receiver_module == (if (facts[actual].action_home == 0:UInt64) { module } else { (facts[actual].action_home) })));
+         _ -> false
+     }
+@@ -23237,5 +23255,6 @@
+     };
+     case rows[recipe:InterfaceRow].payload of {
+-        RecipeActionType { val receiver_module <-, val receiver_type <-, } -> {
++        RecipeActionType { val receiver_module <-, val receiver_type <-, val witness <-, } -> {
++            facts[site].action_proof <- witness;
+             facts[site].action_home <- if (receiver_module == module) { 0:UInt64 } else { receiver_module };
+             (facts[site].action_head <- receiver_type):void
+@@ -23271,4 +23290,7 @@
+         facts[expected].identity != facts[actual].identity ||
+         facts[expected].identity_module != facts[actual].identity_module) return wrong_operand_type();
++    if (facts[expected].action_proof != no_node():InterfaceRow &&
++        facts[actual].action_proof != no_node():InterfaceRow &&
++        facts[actual].action_proof != facts[expected].action_proof) return wrong_operand_type();
+     if (facts[expected].action_head != no_node() && (facts[expected].action_home != facts[actual].action_home ||
+         facts[expected].action_head != facts[actual].action_head)) return wrong_operand_type();
+@@ -23318,4 +23340,5 @@
+             if (receiver_type == no_node()) {
+                 (rows[recipe:InterfaceRow].payload <- make RecipeActionType {
++                    capability <- no_node(); witness <- facts[site].action_proof;
+                     receiver_module <- facts[site].action_home; receiver_type <- facts[site].action_head;
+                     entries <- entries; inputs <- inputs; receiver_role <- receiver_role; function_only <- function_only
+@@ -23439,4 +23462,5 @@
+     val throwing <- facts[annotation].action_throwing;
+     val symbols <- facts[annotation].action_symbols;
++    val proof <- facts[annotation].action_proof;
+     set_fact(facts, site, stored_action_loan(), borrowed_ref(), owner_site,
+         if (reference || kind == numeric_brand_type()) { result.identity } else { 0:UInt64 }, 0:UInt8);
+@@ -23447,4 +23471,5 @@
+     facts[site].action_throwing <- throwing;
+     facts[site].action_symbols <- symbols;
++    facts[site].action_proof <- proof;
+     val required <- requested_receiver(nodes, annotation);
+     if (required < used) {
+@@ -25322,9 +25347,188 @@
  }
 
 +# Direct conformance establishes an index. Only a selected operation
@@ -500,6 +685,49 @@
 +    return 0:UInt8
 +}
 +
++# Explicit single-head promise only. The private graph retains a
++# reference to the original implementation, never a persistent DBMR tag.
++func close_action_proof(local:ModuleInterfaces in L, row:InterfaceRow, names:const NameBindings in N,
++    selected:const SelectedExports in E, rows:const ModuleInterfaces in I, published:UInt64,
++    members:const ConcreteMembers in M, facts:OperandFacts in F, used:UInt64)
++    -> UInt8 where [owner L, const owner N, const owner E, const owner I, const owner M, owner F] {
++    val binding <- 0:UInt64:AstRow;
++    val chosen <- no_node():InterfaceRow;
++    val block <- no_node():InterfaceRow;
++    ref key = make TypeKey {
++        category <- NonBitsNominal; type_kind <- abstract_type_binding(); mode <- 0:UInt8;
++        module <- 0:UInt64; identity <- 0:UInt64
++    };
++    case local[row].payload of {
++        RecipeActionType { val capability <-, val receiver_module <-, val receiver_type <-, val entries <-,
++            val inputs <-, val receiver_role <-, val function_only <-, } -> {
++            if (capability >= used || names[capability].declaration >= used) return unsupported_generic_type();
++            binding <- names[capability].declaration:AstRow;
++            key.module <- receiver_module;
++            key.identity <- receiver_type;
++            for (i in 0:UInt64 .. members.knowhow_count) {
++                block <- members.knowhow_entries[i].implementation;
++                if (members.knowhow_entries[i].operation == no_node() && block < published &&
++                    implements_head(rows,block,selected[binding].origin_module,selected[binding].identity) &&
++                    (case rows[block].payload of { KnowhowImplementationHead { val arguments <-, } -> arguments == 1:UInt64; _ -> false }) &&
++                    matches_block_input(rows,published,block + 1:UInt64,members,key)) {
++                    if (chosen < published && chosen != block) return 229:UInt8;
++                    (chosen <- block):void
++                }
++            };
++            if (chosen >= published) return 228:UInt8;
++            if (local[row].declaration < used) { (facts[local[row].declaration].action_proof <- chosen):void };
++            (local[row].payload <- make RecipeActionType {
++                capability <- no_node(); witness <- chosen;
++                receiver_module <- receiver_module; receiver_type <- receiver_type;
++                entries <- entries; inputs <- inputs; receiver_role <- receiver_role; function_only <- function_only
++            }):void
++        };
++        _ -> { return invalid_operand_tree() }
++    };
++    return 0:UInt8
++}
++
  func bind_nominal_action(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
      links:NameWork in L, facts:OperandFacts in F, rows:const ModuleInterfaces in I, published:UInt64,
      imported:const ModuleInterfaces in D, public_count:UInt64, members:ConcreteMembers in M,
@@ -508,7 +736,7 @@
 +    signature:const ReceiverSignatureSites in A, used:UInt64, revision:UInt64, source_only:bool, required:UInt64, local:bool) -> UInt8
      where [const owner N, const owner B, const owner E, owner L, owner F, const owner I, const owner D, owner M, const owner A] {
      val home <- if (local) { current_module } else { (facts[input].identity_module) };
-@@ -25377,18 +25524,18 @@
+@@ -25377,18 +25581,18 @@
      facts[at].action_home <- if (local) { 0:UInt64 } else { home };
      facts[at].action_head <- receiver;
 -    # Marker control only. Collect local presentations before considering
@@ -539,7 +767,7 @@
 +            form <- inspect_declaration(nodes,revision,used,site,declared);
              if ((site == receiver && (form == NominalRecord || form == GenericProductDeclaration)) ||
                  (form == ConformanceDeclaration && names[declared.name].kind == record_type() &&
-@@ -25398,24 +25545,54 @@
+@@ -25398,24 +25602,54 @@
                      (names[parent].kind == ordinary_selection() && names[parent].declaration < used &&
                       names[names[parent].declaration].imported_kind == abstract_type_export()))) {
 -                    # The marker experiment uses empty heads. An independent
@@ -610,7 +838,7 @@
 +    };
      links[at].nominal_action_local <- local;
      links[at].nominal_action_procedure <- rows[header].callable_kind == CheckedProcedure;
-@@ -25487,8 +25664,8 @@
+@@ -25487,8 +25721,8 @@
          val problem <- if (local_receiver) {
              bind_nominal_action(nodes, names, selected, links, facts, local, local_count, imported, published, members, module,
 -                at, input, owner, signature, used, revision, source_only, true)
@@ -621,7 +849,15 @@
 +                at, input, owner, signature, used, revision, source_only, requested_receiver(nodes,binding.annotation), false)
          };
          if (problem != 0:UInt8) return problem;
-@@ -25601,8 +25778,8 @@
+@@ -25577,4 +25811,7 @@
+             val admitted <- compatible_action_view(nodes, facts, at, input, members.arguments);
+             if (admitted != 0:UInt8) return admitted;
++            if (facts[at].action_proof == no_node():InterfaceRow) {
++                (facts[at].action_proof <- facts[input].action_proof):void
++            };
+             facts[at].action_home <- facts[input].action_home;
+             (facts[at].action_head <- facts[input].action_head):void
+@@ -25601,8 +25838,8 @@
          val nominal_problem <- if (local) {
              bind_nominal_action(nodes, names, selected, links, facts, local_interfaces, local_count, interfaces, published, members, module,
 -                at, input, owner, signature, used, revision, source_only, true)
@@ -632,7 +868,7 @@
 +                at, input, owner, signature, used, revision, source_only, requested_receiver(nodes,binding.annotation), false)
          };
          if (nominal_problem != 0:UInt8) return nominal_problem;
-@@ -27544,15 +27721,12 @@
+@@ -27544,15 +27781,12 @@
      actual:PreparedActionActual in A) -> UInt8 where [const owner I, owner M, const owner C, owner A] {
      const ref product = members.products[member];
 -    # A prepared concrete product can carry one direct named parent.
@@ -656,7 +892,7 @@
 +        actual.family_type <- product.parent.identity
      };
      ref output = make TypeKey {
-@@ -27820,4 +27994,10 @@
+@@ -27820,4 +28054,10 @@
          if (operand >= call || checked_ref_argument(nodes, argument)) return unsupported_generic_type();
          actuals[count].owner_site <- facts[operand].owner;
 +        if (facts[operand].kind == stored_action_loan()) {
@@ -667,14 +903,14 @@
 +        };
          named <- named_action_family(nodes, names, selected, defining, published, operand, used, revision);
          if (named != (no_node()):InterfaceRow) {
-@@ -27856,5 +28036,5 @@
+@@ -27856,5 +28096,5 @@
                      store_type_key(actuals[count].result_type, ClosedActionType, 0:UInt8, 0:UInt8, 0:UInt64, result_action)
                  };
 -                actuals[count].family_module <- facts[declaration].action_home;
 +                actuals[count].family_module <- if (facts[declaration].action_home == 0:UInt64) { module } else { (facts[declaration].action_home) };
                  actuals[count].family_type <- facts[declaration].action_head;
                  actuals[count].recipe <- recipe:UInt64;
-@@ -28246,4 +28426,20 @@
+@@ -28246,4 +28486,20 @@
      diagnostic <- bind_action_effect_argument(rows, first, past, expected, CheckedExceptionSet, actual.throwing, members, types);
      if (diagnostic != 0:UInt8) return diagnostic;
 +    # Under the trial family contract the invocation needs are inferred.
@@ -695,7 +931,7 @@
 +    };
      return bind_action_effect_argument(rows, first, past, expected, IncomingSymbolSet, actual.incoming, members, types)
  }
-@@ -29912,4 +30108,52 @@
+@@ -29912,4 +30168,52 @@
  array ProofMethods[UInt64]:ProofMethod;
 
 +# Mandatory head edges use the same argument. No implication from
@@ -748,28 +984,28 @@
 +
  func includes_terms(proofs:const ProofTerms in P, larger:const ProofMethod in L, smaller:const ProofMethod in S)
      -> bool where [const owner P, const owner L, const owner S] {
-@@ -30005,5 +30249,5 @@
+@@ -30005,5 +30309,5 @@
      val header <- family;
      val next <- no_node();
 -    val size <- 0:UInt64;
 +    val size <- 0:UInt64; val start <- no_node();
      for (i in 0:UInt64 .. n) {
          methods[i].header <- header;
-@@ -30015,5 +30259,5 @@
+@@ -30015,5 +30319,5 @@
          if (next != no_node()) { (header <- (find_interface(rows, published, origin, next)):UInt64):void }
      };
 -    ref proofs = make ProofTerms(size, make ProofTerm { head <- no_node():InterfaceRow; a <- no_node(); b <- no_node();
 +    ref proofs = make ProofTerms(size * 16:UInt64, make ProofTerm { head <- no_node():InterfaceRow; a <- no_node(); b <- no_node();
          site <- no_node(); implementation <- no_node():InterfaceRow });
      ref sig = make GenericCallSignature {
-@@ -30035,5 +30279,5 @@
+@@ -30035,5 +30339,5 @@
          for (row in first .. past) {
              if (case rows[row:InterfaceRow].payload of { RecipeKnowhow -> true; _ -> false }) {
 -                if (!trial_term(rows, first, past, row, contracts, count, proofs[index])) return unsupported_generic_type();
 +                if (index >= proofs.size || !trial_term(rows, first, past, row, contracts, count, proofs[index])) return unsupported_generic_type();
                  sig.requirement <- row;
                  sig.implementation <- no_node():InterfaceRow;
-@@ -30042,5 +30286,9 @@
+@@ -30042,5 +30346,9 @@
                  else { if (issue != 0:UInt8) return issue };
                  proofs[index].implementation <- sig.implementation;
 -                (index <- index + 1:UInt64):void
@@ -780,7 +1016,7 @@
 +                else { if (issue != 0:UInt8) return issue }
              }
          };
-@@ -30104,4 +30352,365 @@
+@@ -30104,4 +30412,380 @@
  }
 
 +# Canonicalize a union without retaining a pointer into a growable collection.
@@ -977,6 +1213,12 @@
 +        }
 +    };
 +    if (chosen >= published) return 228:UInt8;
++    val evidence <- facts[ordinary_argument_value(nodes,used,revision,first)].action_proof;
++    if (evidence < published && fulfilled_entry(rows,published,evidence,family) < published &&
++        fulfilled_entry(rows,published,evidence,family) != chosen) return wrong_operand_type();
++    evidence <- facts[ordinary_argument_value(nodes,used,revision,links[first].next)].action_proof;
++    if (evidence < published && fulfilled_entry(rows,published,evidence,family) < published &&
++        fulfilled_entry(rows,published,evidence,family) != chosen) return wrong_operand_type();
 +    issue <- prepare_generic_action_arguments(nodes,names,links,facts,members,work,local,local_count,rows,published,
 +        actuals,demands,first,count,used,revision,object);
 +    if (issue != 0:UInt8) return issue;
@@ -987,6 +1229,7 @@
 +    set_fact(facts,site,stored_action_loan(),borrowed_ref(),answer.owner_site,0:UInt64,0:UInt8);
 +    facts[site].scalar_backing <- declared_scalar(answer.result_type.type_kind);
 +    facts[site].action_function_only <- false;
++    facts[site].action_proof <- facts[first].action_proof;
 +    facts[site].action_head <- answer.family_type;
 +    facts[site].action_home <- if (answer.family_module == work.module) { 0:UInt64 } else { (answer.family_module) };
 +    if (members.arguments[answer.incoming].identity > 0:UInt64) { (facts[site].action_symbols <- answer.incoming):void };
@@ -1010,6 +1253,7 @@
 +        !(case rows[sig.body:InterfaceRow].payload of { RecipeActionTerm { val invoke <-, } -> !invoke; _ -> false }))
 +        return unproved_generic_body();
 +    val argument <- first_argument;
++    val val_proof <- no_node():InterfaceRow;
 +    val binding <- no_node();
 +    val family <- no_node():InterfaceRow;
 +    val issue <- 0:UInt8;
@@ -1022,6 +1266,12 @@
 +            _ -> no_node():InterfaceRow
 +        };
 +        if (family >= published || argument == no_node()) return unproved_generic_body();
++        val_proof <- facts[first_argument].action_proof;
++        if (val_proof < published && fulfilled_entry(contracts,published,val_proof,family) < published &&
++            val_proof != sig.implementation) return wrong_operand_type();
++        val_proof <- facts[argument].action_proof;
++        if (val_proof < published && fulfilled_entry(contracts,published,val_proof,family) < published &&
++            val_proof != sig.implementation) return wrong_operand_type();
 +        issue <- specialize_action_step(nodes,names,links,contracts,published,local,local_count,
 +            fulfilled_entry(contracts,published,sig.implementation,family),actuals[0:UInt64],actuals[index],
 +            members,schemas,facts,work,argument,object);
@@ -1125,6 +1375,7 @@
 +        } else { (facts[site].scalar_backing <- declared_scalar(value.type_kind)):void };
 +        facts[site].action_function_only <- shape.function_only;
 +        facts[site].action_head <- head;
++        facts[site].action_proof <- facts[argument].action_proof;
 +        facts[site].action_home <- if (home == module) { 0:UInt64 } else { home };
 +        if (incoming != no_node() && members.arguments[incoming].identity > 0:UInt64) { (facts[site].action_symbols <- incoming):void };
 +        if (throwing != no_node() && members.arguments[throwing].identity > 0:UInt64) { (facts[site].action_throwing <- throwing):void };
@@ -1146,7 +1397,28 @@
 +
  func check_generic_call(source:const SourceBytes in X, spellings:const SourceBytes in Y, nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, views:const SuppliedViews in H,
      selected:const SelectedExports in E, facts:OperandFacts in F, interfaces:const ModuleInterfaces in I, contracts:const ModuleInterfaces in C,
-@@ -30221,7 +30830,15 @@
+@@ -30202,4 +30886,20 @@
+             val selected_proof <- select_knowhow_requirement(interfaces, action_first, action_past, selected_signature,
+                 members, selected_method.arguments, contracts, contract_count);
++            # A promised block is a proof for this exact unary head and
++            # index, even in a consumer with no separate head selection.
++            # It does not introduce a free name or resolve any ambiguity.
++            if (selected_proof == 228:UInt8 && facts[first_actual].action_proof < contract_count) {
++                val carried_block <- facts[first_actual].action_proof;
++                if (case interfaces[selected_signature.requirement:InterfaceRow].payload of {
++                    RecipeKnowhow { val origin <-, val head <-, val terms <-, } ->
++                        terms == 1:UInt64 && implements_head(contracts,carried_block,origin,head) &&
++                        matches_knowhow_terms(interfaces,action_first,action_past,selected_signature.requirement,
++                            members,selected_method.arguments,selected_signature.count,contracts,contract_count,carried_block);
++                    _ -> false
++                }) {
++                    selected_signature.implementation <- carried_block;
++                    (selected_proof <- 0:UInt8):void
++                }
++            };
+             if (selected_proof != 0:UInt8) return selected_proof
+         };
+@@ -30221,7 +30921,15 @@
          if (argument_issue != 0:UInt8) return argument_issue;
          if (object) { (facts[at].generic_operand <- (GenericInvocation:GenericOperand)):void };
 -        val prepared <- apply_generic_result(nodes, names, links, facts, interfaces, contracts, contract_count,
@@ -1165,7 +1437,7 @@
 +        };
          if (prepared != 0:UInt8) return prepared;
          return case interfaces[header:InterfaceRow].payload of {
-@@ -33003,4 +33620,12 @@
+@@ -33003,4 +33711,12 @@
                  }
              };
 +            case facts[site].callable of {
@@ -1178,7 +1450,7 @@
 +            };
              if (facts[site].text_method != no_node() && !links[site].possible_member_writer)
                  return operand_problem(report, site, unproved_text_receiver());
-@@ -35276,7 +35901,16 @@
+@@ -35276,7 +35992,16 @@
      if (names[at].kind == function_local_binding() && names[at].declaration == at)
          return check_function_local(nodes, names, selected, facts, interfaces, published, at, used, revision, source_only);
 -    if (names[at].kind == action_local_binding() && names[at].declaration == at)
@@ -1197,6 +1469,24 @@
 +    };
      val scope <- names[at].scope;
      if (scope < used && named_value_method(links, scope) && has_arithmetic_fixed_context(facts, scope) &&
+@@ -38921,5 +39646,5 @@
+         facts[at].action_field <- no_node();
+         facts[at].action_declaration <- no_node();
+-        facts[at].action_home <- 0:UInt64; facts[at].action_head <- no_node();
++        facts[at].action_home <- 0:UInt64; facts[at].action_head <- no_node(); facts[at].action_proof <- no_node():InterfaceRow;
+         facts[at].action_input <- no_node();
+         facts[at].action_throwing <- no_node();
+@@ -38955,5 +39680,10 @@
+     report.array_placement <- false;
+     val action_annotation <- no_node();
++    val evidence_problem <- 0:UInt8;
+     for (row in 0:UInt64 .. local_count) {
++        if (case local[row:InterfaceRow].payload of { RecipeActionType { val capability <-, } -> capability != no_node(); _ -> false }) {
++            evidence_problem <- close_action_proof(local,row:InterfaceRow,names,selected,interfaces,published,members,facts,tree.used);
++            if (evidence_problem != 0:UInt8) return operand_problem(report,local[row:InterfaceRow].declaration,evidence_problem)
++        };
+         if (local[row:InterfaceRow].interface_kind == action_signature_type()) {
+             action_annotation <- local[row:InterfaceRow].declaration;
 --- a/booter/cod/object/ModuleLowering.cod
 +++ b/booter/cod/object/ModuleLowering.cod
 @@ -11,5 +11,5 @@

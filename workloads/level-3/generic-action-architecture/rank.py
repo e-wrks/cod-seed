@@ -61,3 +61,11 @@ export knowhow Recover[Policy] {
             test(label+str(i),caller,'71')
         test('missing'+str(i),caller.replace('effect @trace <- 30:UInt64;', ''),'symbol supply is unproved')
         test('parents'+str(i),caller.replace(', Recover }',' }'),'41')
+        test('absentParent'+str(i),caller.replace('Alternative, Parser, Recover','Parser, Recover'),'41')
+        methods = [first,second]
+        (w/'Select.cod').write_text(header+''.join('export proc '+m for m in methods[i:]+methods[:i]))
+        test('parser'+str(i),caller,'71')
+        test('noParser'+str(i),caller.replace(', Parser, Recover }',' }'),'41')
+    complete=(w/'Heads.cod').read_text()
+    (w/'Heads.cod').write_text(complete.replace(' where [Monad[M], Alternative[M]]',''))
+    test('independent',caller,'ambiguous ordinary')
