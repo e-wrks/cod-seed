@@ -45,7 +45,7 @@ and [Modules § Visibility and family identity](https://github.com/e-wrks/cod-la
 ## Borrowing a constructed product
 
 Run `bash workloads/level-2/nominal-layouts/arguments.sh` from the repository
-root to check declarations, provider emission and execution on both installed
+root to check declarations, provider emission, object generation and execution on both installed
 booters. An optional booter path selects a single generation.
 
 - Passing a constructed Key to a function gives 7, just like field initialization.
@@ -62,6 +62,35 @@ booters. An optional booter path selects a single generation.
   suite also checks conflicting owners, departure from the owning scope,
   unrelated records and identical declarations from a second module.
 
-The tests bind the constructed target to a lexical reference before the call.
-Direct construction inside an argument and explicit regional placement of an
-ordinary product constructor remain outside this profile.
+## Constructor placement
+
+The same script passes a Key directly to `id` or first binds it to a reference.
+All eight combinations of these calls, lexical or regional placement, and
+`make Key(7)` or field initialization give 7. The four constructor calls on
+the renamed Ticket give 79, 41, 41. A separate imported Key consumer prints
+7 only on successful completion, including the parent’s cleanup.
+
+[Prepare](Prepare.cod) names the last parameter first. A refused reservation
+prints only the capacity marker 1 before returning 41. An assertion in the
+first written operand gives 0, 2, 41. A failing constructor gives 8, 3, 2, 41.
+Success gives 7, 3, 9, 37. Only the consumer prints 9.
+
+[Move](Move.cod) forces growth during argument preparation and again between
+the completed Key and its use. The linked observer forces two moves per
+owner width (32 and 64), and the result stays 77. The script also moves a
+Label after borrowing its parent and moves a Ticket before reading both fields.
+
+The current regional constructor path requires a writable region holder and
+the same full-word field layout through the entire parent chain. The entry
+takes independent scalar arguments and has no explicit destination owner role.
+It can pass an initialized field to a reader. Allocating through that field
+while the entry or a parent’s cleanup still holds field addresses remains
+outside the profile. The same allocation after publication observes the
+owner’s capacity and returns 41 on refusal. The script also checks that a
+narrow field in a private parent blocks regional construction even when
+padding preserves the overall extent. A general owner parameter as the
+destination of these constructors remains outside this path.
+
+See CoD v0.4.0 Storage
+[Nominal declarations and construction](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Storage.md#nominal-declarations-and-construction)
+and [Member type inference in make by ctor](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Storage.md#member-type-inference-in-make-by-ctor).

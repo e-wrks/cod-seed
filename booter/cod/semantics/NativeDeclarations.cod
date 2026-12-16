@@ -3148,7 +3148,7 @@ export data SuppliedView =
     PreparedArgumentLabel { operand:UInt64, } |
     DefaultRequest {} |
     PreparedOrdinaryConstructor {
-        subject:UInt64, product:bool, parent_site:UInt64, parent_definition:UInt64,
+        subject:UInt64, product:bool, regional_words:bool, parent_site:UInt64, parent_definition:UInt64,
         first_parameter:UInt64, first_field:UInt64, owner_role:UInt64, words:UInt64,
     } |
     PreparedConstructorField { definition:UInt64, kind:UInt8, offset:UInt64, readonly:bool, initialization:UInt64, } |
@@ -7408,17 +7408,32 @@ func prepare_ordinary_constructor_signature(nodes:const ExprNodes in N, names:co
         };
         (owner_role <- names[type.owner_name].declaration):void
     };
+    # The ordinary entry writes complete words at lexical offsets. Scalar
+    # parameters cannot expose the implicit destination owner to the body.
+    ref regional_words = make bool {
+        product && owner_role == no_node() && !aggregates[nominal].declared_c &&
+        aggregates[nominal].words <= 1152921504606846975:UInt64 &&
+        aggregates[nominal].backed.size32 == aggregates[nominal].words * 8:UInt64 &&
+        aggregates[nominal].backed.size64 == aggregates[nominal].words * 8:UInt64
+    };
     val parameter <- first_parameter;
     val embedded <- storage_parent_site(nodes, revision, used, arm);
     val parent_definition <- if (embedded < used) { work[names[embedded].declaration].next_method } else { no_node() };
+    if (embedded < used && regional_words) {
+        (regional_words <- parent_definition < definition && (case views[parent_definition] of {
+            PreparedOrdinaryConstructor { val compatible <- regional_words, } -> compatible;
+            _ -> false
+        })):void
+    };
     for (unused in 0:UInt64 .. used) {
         if (parameter == no_node()) {
             if (!prepare_ordinary_constructor_fields(nodes, names, work, aggregates, views, definition, arm,
-                    first_field, used, revision, report) ||
+                    first_field, used, revision, regional_words, report) ||
                 !prepare_constructor_initializers(nodes, names, work, views, definition, body, used, revision, report))
                 return false;
             views[definition] <- make PreparedOrdinaryConstructor {
-                subject <- arm; product <- product; parent_site <- embedded; parent_definition <- parent_definition;
+                subject <- arm; product <- product; regional_words <- regional_words;
+                parent_site <- embedded; parent_definition <- parent_definition;
                 first_parameter <- first_parameter; first_field <- first_field;
                 owner_role <- owner_role; words <- aggregates[nominal].words
             };
@@ -7436,8 +7451,9 @@ func prepare_ordinary_constructor_signature(nodes:const ExprNodes in N, names:co
 
 func prepare_ordinary_constructor_fields(nodes:const ExprNodes in N, names:const NameBindings in B,
     work:const NameWork in W, aggregates:const AggregateFacts in A, views:SuppliedViews in V,
-    definition:UInt64, arm:UInt64, first_field:UInt64, used:UInt64, revision:UInt64, report:NativeDeclarationResult in R)
-    -> bool where [const owner N, const owner B, const owner W, const owner A, owner V, owner R] {
+    definition:UInt64, arm:UInt64, first_field:UInt64, used:UInt64, revision:UInt64,
+    regional_words:bool in G, report:NativeDeclarationResult in R)
+    -> bool where [const owner N, const owner B, const owner W, const owner A, owner V, owner G, owner R] {
     ref field = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal };
     ref type = make BindingSites {
         name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
@@ -7457,6 +7473,12 @@ func prepare_ordinary_constructor_fields(nodes:const ExprNodes in N, names:const
         if (!native_scalar(kind)) {
             reject_declaration(report, type.target_type, unsupported_ordinary_construction());
             return false
+        };
+        if (regional_words && (aggregates[member].backed.size32 != 8:UInt64 ||
+            aggregates[member].backed.size64 != 8:UInt64 ||
+            aggregates[member].backed.offset32 != aggregates[member].offset * 8:UInt64 ||
+            aggregates[member].backed.offset64 != aggregates[member].offset * 8:UInt64)) {
+            (regional_words <- false):void
         };
         views[member] <- make PreparedConstructorField {
             definition <- definition; kind <- kind; offset <- aggregates[member].offset;
@@ -7618,8 +7640,11 @@ func prepare_imported_constructor(nodes:const ExprNodes in N, names:const NameBi
         type_identity(names, selected, type));
     if (head:UInt64 >= published || rows[head].interface_kind != record_type() ||
         (native && (rows[head].object_words == 0:UInt64 || rows[head].native_function == no_node()))) return false;
+    val owner_site <- if (construction.placement == no_node()) { (names[site].scope) }
+        else { (names[construction.placement].declaration) };
     val count <- case rows[head].payload of {
-        StorageProduct { val arity <-, } -> arity;
+        StorageProduct { val arity <-, val regional_words <-, }
+            | owner_site == names[site].scope || regional_words -> arity;
         _ -> no_node()
     };
     ref first = make UInt64 { no_node() };
@@ -7644,7 +7669,7 @@ func prepare_imported_constructor(nodes:const ExprNodes in N, names:const NameBi
     work[site].imported_numeric_fault <- rows[head].source_numeric_fault;
     views[site] <- make PreparedOrdinaryConstruction {
         definition <- no_node(); parent_site <- no_node(); first_argument <- first;
-        first_formal_argument <- first; owner_site <- names[site].scope; tag <- no_node()
+        first_formal_argument <- first; owner_site <- owner_site; tag <- no_node()
     };
     return true
 }
@@ -7713,10 +7738,12 @@ func prepare_ordinary_constructor_calls(source:const SourceBytes in S, nodes:con
             };
             if (!check_callable_permissions(nodes, names, site,
                 checked_callable_kind(is_function(nodes, definition)), report)) return false;
+            owner_site <- if (construction.placement == no_node()) { (names[site].scope) }
+                else { (names[construction.placement].declaration) };
             case views[definition] of {
-                PreparedOrdinaryConstructor { val first_parameter <-, val arm <- subject, val product <-, } -> {
+                PreparedOrdinaryConstructor { val first_parameter <-, val arm <- subject, val product <-, val regional_words <-, } -> {
                     if (arm != names[construction.requested].declaration ||
-                        (product && construction.placement != no_node()) ||
+                        (product && owner_site != names[site].scope && !regional_words) ||
                         (!product && local_sum_constructor(nodes, names, work, work[arm].declaring_sum,
                             construction.requested, used, revision, position) != arm) ||
                         !bind_ordinary_constructor_arguments(source, nodes, names, work, views, slots, site, first_parameter,
@@ -7726,8 +7753,6 @@ func prepare_ordinary_constructor_calls(source:const SourceBytes in S, nodes:con
                         };
                         return false
                     };
-                    owner_site <- if (construction.placement == no_node()) { (names[site].scope) }
-                        else { (names[construction.placement].declaration) };
                     (views[site] <- make PreparedOrdinaryConstruction {
                         definition <- definition; parent_site <- no_node();
                         first_argument <- argument; first_formal_argument <- first_ordered;
