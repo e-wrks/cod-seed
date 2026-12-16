@@ -34,6 +34,20 @@ reject() {
 }
 
 run_case "$d/Map" 41
+mkdir "$k/composed"
+cp "$d"/{Map,Paired,Checks,Models,Vendor}.cod "$k/composed/"
+cat >> "$k/composed/Paired.cod" <<'EOF'
+
+export knowhow Inspect[T] {
+    export proc inspect(a:const T in L, b:const T in R) -> bool where [const owner L, const owner R]
+    export proc reject(a:const T in L, b:const T in R) -> bool where [const owner L, const owner R]
+}
+knowhow Within[T] reduces to Inspect[T] where [T] { one = reject, two = inspect }
+EOF
+sed -i 's/Within/Inspect/g;s/func one/func reject/;s/func two/func inspect/' "$k/composed"/{Checks,Map}.cod
+run_case "$k/composed/Map" 41
+sed -i 's/one = reject, two = inspect/one = inspect, two = reject/' "$k/composed/Paired.cod"
+run_case "$k/composed/Map" 0
 sed -i 's/forward = two, back = one/forward = one, back = two/' "$d/Paired.cod"
 run_case "$d/Map" 0
 sed -i 's/, back = two//' "$d/Paired.cod"
@@ -60,6 +74,9 @@ sed 's/Inspect.cod/FacadeRead.cod/' "$d/Scans.cod" > "$d/ScansVia.cod"
 run_case "$d/ScansVia" '3 7 41'
 sed 's|./Vendor.cod" accepts|./Facade.cod" check_scan|;s/accepts(/check_scan(/' "$d/Direct.cod" > "$d/Renamed.cod"
 run_case "$d/Renamed" '3 7 41'
+sed -e '1iusing "./Facade.cod" { Acceptance, check_scan };' \
+    -e 's/!accepts(x, y)/!accepts(x, y) || !check_scan(y, x)/' "$d/Direct.cod" > "$d/BothPaths.cod"
+run_case "$d/BothPaths" '3 7 7 3 41'
 
 # The same inputs in independent controllers still supply distinct roles.
 for client in Direct Scans; do
@@ -98,6 +115,15 @@ sed 's|"./Bytes.cod" { CrossEq, cross_eq }|"./Relation.cod" CrossEq|' "$b/MixedC
 run_case "$b/Local" 0
 sed 's/b:const Code/b:const String/;s/"B":Code/"B"/;s/"ab":Code/"ab"/' "$b/Local.cod" > "$b/Written.cod"
 run_case "$b/Written" 0
+# In the bundled family, the repeated Code demand reduces to exact Eq.
+# The mixed implementation still serves the written Code,String demand.
+sed -e 's|"./Relation.cod" CrossEq|"ordering" CrossEq;\nusing "cod/operators" Eq;|' \
+    -e 's/"B":Code/"A":Code/' "$b/Local.cod" > "$b/Reduced.cod"
+run_case "$b/Reduced" 0
+sed 's/b:const Code/b:const String/;s/"A":Code/"A"/;s/"ab":Code/"ab"/' "$b/Reduced.cod" > "$b/Mixed.cod"
+run_case "$b/Mixed" 41
+sed '/cod\/operators/d' "$b/Reduced.cod" > "$b/NoRight.cod"
+reject "$b/NoRight"
 { cat "$b/Folded.cod"; tail -n +2 "$b/Direct.cod"; } > "$b/Equal.cod"
 run_case "$b/Equal" 41
 sed 's/(==)/Eq/' "$b/Direct.cod" > "$b/OnlyHead.cod"

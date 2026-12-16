@@ -114,7 +114,8 @@ read. A 23 records cleanup of each entered read.
 
 [Paired](relations/Paired.cod) maps two operations in reverse declaration
 order. Swapping just the targets changes [Map](relations/Map.cod) from 41
-to 0. A missing target, a [cycle](relations/Loop.cod) and an
+to 0. The same edit on the second of two reductions tests composition.
+A missing target, a [cycle](relations/Loop.cod) and an
 [implementation wholly covered by a reduction](relations/Covered.cod)
 must reject without a call. The separate [Flag](relations/Flag.cod)
 uses the selected comparison in a predicate with no Eq dependency.
@@ -126,7 +127,14 @@ cover both coincident and distinct inputs to the same generic helper.
 [Same](relations/Same.cod) expects exact String comparison and
 [Folded](relations/Folded.cod) expects the explicitly selected nominal
 key policy. The independent [CrossEq](../nominal-brands/Relation.cod)
-has no such relation.
+has no such relation. In the bundled family a mixed Code,String
+implementation still serves that call, but Code,Code goes to Eq first.
+
+Run `bash workloads/level-2/knowhow/relations/seed.sh` for seed coverage.
+It supplies separators in private copies of older inputs and isolates
+the direct call in Ordered. With the bundled predicate it prints
+41, 42 and 43. Changing only EQ to GT in a private copy of the library
+changes the last two answers to 91 and 92.
 
 The booter profile covers one or two type binders in order, including
 a repeated pair reduced to one binder. It checks complete maps of
