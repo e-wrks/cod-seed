@@ -31,6 +31,14 @@ The script first runs the opaque key. It then changes the stock declaration to `
 
 [Pair](Pair.cod) uses [a length comparison](Bytes.cod) with two explicit String positions. Substitution replaces both positions together. Raw text paired with a brand, two different brands and an opaque key all fail. The procedure variant prints 17 twice and the caller prints 41. The failing variant reaches the original bounds error. [Bounded](Bounded.cod) exercises a separate conditional block whose second input still requires Iterable[Rune]. [Deriving knowhow](https://github.com/e-wrks/cod-lang/blob/12ee1ca/spec/Calls.md#deriving-knowhow-for-a-nominal-brand)
 
+## Local implementations
+
+[Folded](Folded.cod) deliberately gives every key the same hash, 97. [Direct](Direct.cod) compares A1 with a1, then with B2. The script runs the same operations with private and exported implementations in the client, including through the constrained helpers. In FirstSpelling it calls `stock.put` directly to keep a single Code identity. The stock still has two entries after the update. The script also replaces 97 with the hash from [AsciiKeys](../bin-keys/AsciiKeys.cod) and checks both the short receiver and the explicit readonly owner. [Methods of a nominal brand](https://github.com/e-wrks/cod-lang/blob/12ee1ca/spec/Calls.md#methods-of-a-nominal-brand)
+
+A provider can export a public check using private operations. When the provider exports Code alone as well, a client selecting Code and the check still gets the backing operations. The comparison inside the check folds case. The importing client keeps A1 and a1 distinct.
+
+[MixedComparison](MixedComparison.cod) deliberately has two answers for Code,Code. The length comparison derives from String,String and the folded comparison derives from Code,String. Changing selection order cannot break the tie. An explicit Code,Code wins. Changing the second type of the folded comparison to an opaque Badge leaves length as the sole answer, so a and B match. With the folded block alone, the script checks its written mixed call and its derived call.
+
 ## Amounts
 
 [CoD v0.4.0 numeric inference](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Source.md#numeric-inference-and-text-literals) applies to both the substituted V in `stock.put` and the fixed UInt64 in `ForwardTable.post`. The script removes the amount annotations in FirstSpelling and runs both paths. Both must still print 41 twice. A negative amount and an explicitly signed amount fail independently.
@@ -41,4 +49,4 @@ ExactStock writes A1, a1 and A1 again. It checks that A1 now holds 3 and prints 
 
 The tests cover builtin views with checked entries, local and imported nominal String brands, numeric word receivers and unary or binary knowhow heads. The C++ translator bootstraps the compiler. These commands require the CoD booter for execution.
 
-The local explicit hash control returns 97 directly. A constrained use of that local override and a local Eq implementation consumed in the same module currently reach compiler limits. The probes require a diagnostic at the demand because the local body has no published entry there. These are coverage limits. The intended behavior is to call the explicit implementation. An unrelated method leaves the derived hash available. The imported folded stock exercises execution of both published overrides.
+These local controls use niladic readonly hash methods and concrete comparison blocks with two borrowed text inputs. A numeric Row still derives its selected UInt64 hash. Declaring a method directly on the numeric brand and carrying an incoming scalar requirement on a comparison remain separate compiler limits.

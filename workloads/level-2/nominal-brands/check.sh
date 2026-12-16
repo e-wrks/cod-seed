@@ -193,35 +193,179 @@ run_case "$d/PrivateClient.cod" 41
 sed '1s/ compare/ { Code, compare }/' "$d/PrivateClient.cod" >"$d/TryExpose.cod"
 reject "$d/TryExpose.cod" "module selection failed (code 2)"
 
-# A local explicit body must never be replaced by a derived one.
-# The direct call runs. Constrained local overrides currently stop at
-# a compiler limit until their entries can be used before publication.
+# A single policy supplies the public and declaring-module variants.
+# Do not import the old relay here. Its key is the separate opaque Bin.
+sed '/^default/d;s/export //g' "$d/Folded.cod" >"$d/local.part"
+sed '/^default/d' "$d/Folded.cod" >"$d/public.part"
+sed '/^using .*Bin.cod/d;/ForwardTable/d;s/post(stock, /stock.put(/g;s/\bBin\b/Code/g' "$stock/FirstSpelling.cod" >"$d/stock.part"
+sed '1d;s/a == b \&\& !(a != b)/!different(a,b)/;2iusing "./../knowhow/equality/Diff.cod" different' "$d/Direct.cod" >"$d/diff.part"
+sed '1d;/using "containers\/interfaces"/d;s/ == hash_of(code)/ == 97:UInt64 \&\& hash_of(code) == 97:UInt64/' "$d/Hash.cod" >"$d/hash.part"
+for visibility in local public; do
+    for name in hash diff stock; do
+        cat "$d/$visibility.part" "$d/$name.part" >"$d/Here$name.cod"
+    done
+    {
+        cat "$d/$visibility.part"
+        echo 'using "cod/operators" (==)'
+        tail -n+2 "$d/Direct.cod"
+    } >"$d/HereDirect.cod"
+    run_case "$d/Herehash.cod" 41
+    run_case "$d/HereDirect.cod" 41
+    run_case "$d/Herediff.cod" 41
+    run_case "$d/Herestock.cod" '41 41'
+done
+for name in hash diff stock; do
+    { echo 'using "./Folded.cod" { Code, Eq }'; cat "$d/$name.part"; } >"$d/Head$name.cod"
+done
+run_case "$d/Headhash.cod" 41
+run_case "$d/Headdiff.cod" 41
+run_case "$d/Headstock.cod" '41 41'
+cat >"$d/NoBare.cod" <<'END'
+using "./Folded.cod" { Code, Eq }
+using symbol "std:io" @print;
+behave @print(if ("A":Code == "a":Code) { 41:UInt64 } else { 0:UInt64 });
+END
+reject "$d/NoBare.cod" "operand checking failed (code 2)"
+run_case "$d/Direct.cod" 41
+for name in diff stock; do
+    sed '1s/Code, Eq/Code, (==)/' "$d/Head$name.cod" >"$d/Operation$name.cod"
+done
+run_case "$d/Operationdiff.cod" 0
+run_case "$d/Operationstock.cod" '2 2'
+# Use the actual receiver and compare the two ways of lending its
+# spelling. The checksum is the result of AsciiKeys on A1.
+for name in hash stock; do
+    sed 's/AsciiKeys.cod" equal_codes/AsciiKeys.cod" { code_hash, equal_codes }/
+        s/return 97:UInt64/return code_hash(self:String)/;s/== 97:UInt64/== 12888:UInt64/g' \
+        "$d/Here$name.cod" >"$d/Fold$name.cod"
+done
+run_case "$d/Foldhash.cod" 41
+run_case "$d/Foldstock.cod" '41 41'
+sed 's/const func Code.hash() -> UInt64/func (const Code in S).hash() -> UInt64 where [const owner S]/' \
+    "$d/Foldhash.cod" >"$d/Loan.cod"
+run_case "$d/Loan.cod" 41
+sed 's/(const Code in S)/(Code in S)/' "$d/Loan.cod" >"$d/WriteHash.cod"
+reject "$d/WriteHash.cod" "named dotted method definition is outside"
+sed '1iusing "std:text-storage" utf8_byte\nusing "std:exceptions" IndexOutOfBoundsError
+    s/return 97:UInt64/return utf8_byte(self:String, 9:UInt64):UInt64/
+    s/return code.hash() .*/try { return hash_of(code) == 97:UInt64 } catch (error:const IndexOutOfBoundsError) { return true }/' \
+    "$d/Herehash.cod" >"$d/FailHash.cod"
+run_case "$d/FailHash.cod" 41
+sed 's/return hash_of(code)/return code.hash()/' "$d/FailHash.cod" >"$d/FailDirect.cod"
+run_case "$d/FailDirect.cod" 41
+
+# Independent overrides. Only exact equality is lawful for this control
+# without a corresponding folded hash.
 sed '1ctype Code =: String;\nconst func Code.hash() -> UInt64 { return 97:UInt64 }
 s/ == hash_of(code)/ == 97:UInt64/' "$d/Hash.cod" >"$d/Override.cod"
 run_case "$d/Override.cod" 41
 sed 's/code.hash()/hash_of(code)/' "$d/Override.cod" >"$d/OverrideBound.cod"
-reject "$d/OverrideBound.cod" "could not prove the generic method"
+run_case "$d/OverrideBound.cod" 41
 sed 's/Code.hash/Code.other/;s/ == 97:UInt64/ == hash_of(code:String)/' "$d/OverrideBound.cod" >"$d/OtherMethod.cod"
 run_case "$d/OtherMethod.cod" 41
+sed 's/Code.other() -> UInt64 { return 97:UInt64 }/Code.other() -> bool { return true }/' "$d/OtherMethod.cod" >"$d/OtherBool.cod"
+run_case "$d/OtherBool.cod" 41
+sed 's/Code.other/Code.hash/' "$d/OtherBool.cod" >"$d/BadResult.cod"
+reject "$d/BadResult.cod" "could not prove the generic method"
 sed '1ctype Code =: String;\nconst func Code.hash() -> UInt64 { return 97:UInt64 }' "$d/ExactStock.cod" >"$d/OverrideKey.cod"
-reject "$d/OverrideKey.cod" "selected callable has no supported native import signature"
-for client in Standard ExactStock; do
-    {
-        cat <<'END'
-import "cod/operators" Eq
-type Code =: String;
-knowhow Eq[Code] {
-    func (==)(a:const Code in L, b:const Code in R) -> bool where [const owner L, const owner R] {
-        return false
-    }
+run_case "$d/OverrideKey.cod" 2
+sed '/Code.hash/d' "$d/Herediff.cod" >"$d/EqOnly.cod"
+run_case "$d/EqOnly.cod" 41
+{
+    cat "$d/local.part"
+    cat <<'END'
+using "cod/operators" (==)
+using "./../knowhow/capabilities/HashOf.cod" hash_of
+export func agree() -> bool {
+    const ref a = "A1":Code
+    const ref b = "a1":Code
+    return hash_of(a) == 97:UInt64 && a == b
 }
 END
-        tail -n +2 "$d/$client.cod"
-    } >"$d/Override$client.cod"
-    reject "$d/Override$client.cod" "generic call instantiation is outside"
+} >"$d/Secret.cod"
+cat >"$d/Client.cod" <<'END'
+using "./Secret.cod" agree
+using symbol "std:io" @print;
+behave @print(if (agree()) { 41:UInt64 } else { 0:UInt64 });
+END
+run_case "$d/Client.cod" 41
+sed '1s/ agree/ { agree, Code }/' "$d/Client.cod" >"$d/Expose.cod"
+reject "$d/Expose.cod" "module selection failed (code 2)"
+
+# Warm up the local specializations before the importer uses the very
+# same Code. Publishing the type alone contributes no private method.
+sed 's/^type Code/export type Code/; /using ".\/..\/knowhow\/capabilities/ausing "./../knowhow/equality/Diff.cod" different
+s/\&\& a == b/\&\& a == b \&\& !different(a,b)/' "$d/Secret.cod" >"$d/Observer.cod"
+cat >"$d/Customer.cod" <<'END'
+using "./Observer.cod" { Code, agree }
+using "cod/operators" (==)
+using "./../knowhow/capabilities/HashOf.cod" hash_of
+using "./../knowhow/equality/Diff.cod" different
+using symbol "std:io" @print;
+func test() -> bool {
+    const ref first = "A1":Code
+    const ref last = "a1":Code
+    return agree() && hash_of(first) == hash_of(first:String) && first != last && different(first, last)
+}
+behave @print(if (test()) { 41:UInt64 } else { 0:UInt64 });
+END
+run_case "$d/Customer.cod" 41
+for selection in Eq '(==)'; do
+    sed "1s/Code, agree/Code, agree, $selection/" "$d/Customer.cod" >"$d/TryPrivate.cod"
+    reject "$d/TryPrivate.cod" "module selection failed (code 2)"
 done
-sed 's/a == b && !different(a, b)/!different(a, b)/' "$d/OverrideStandard.cod" >"$d/OverrideDiff.cod"
-reject "$d/OverrideDiff.cod" "generic call instantiation is outside"
+
+# An explicit procedure is terminal even if the derivation is a function.
+sed 's/func (==)/proc (==)/' "$d/HereDirect.cod" >"$d/Kind.cod"
+reject "$d/Kind.cod" "a function cannot invoke a procedure"
+sed 's/func (==)/proc (==)/' "$d/Herestock.cod" >"$d/ProcKey.cod"
+reject "$d/ProcKey.cod" "selected callable has no supported native import signature"
+sed 's/func same/proc same/;/return equal_codes/i\        behave @print(17:UInt64);
+' "$d/Kind.cod" >"$d/Entered.cod"
+run_case "$d/Entered.cod" '17 17 17 41'
+sed '1iusing "./../knowhow/Threshold.cod" var @threshold
+s/behave @print(17:UInt64);/if (@threshold == 0:UInt64) return false;/' "$d/Entered.cod" >"$d/Need.cod"
+reject "$d/Need.cod" "this scalar symbol supply is unproved"
+{
+    sed -n '/^import/,$p' "$stock/FaultEq.cod" | sed 's/export //g;s/data Key/type Key/;s/Key/Bin/g'
+    echo 'using "cod/operators" (==)'
+    tail -n+2 "$stock/CatchEq.cod"
+} >"$d/Failed.cod"
+run_case "$d/Failed.cod" '41 41'
+sed 's/key == key/key != key/' "$d/Failed.cod" >"$d/FailedNot.cod"
+run_case "$d/FailedNot.cod" '41 41'
+sed 's/key == key/different(key,key)/;1iusing "./../knowhow/equality/Diff.cod" different' "$d/Failed.cod" >"$d/FailedDiff.cod"
+run_case "$d/FailedDiff.cod" '41 41'
+
+# Count substitutions per implementation, never per argument. Both
+# derivations of Code,Code tie. A written Code,Code wins over both.
+sed -i 's/^    proc cross_eq/    export proc cross_eq/' "$d/Relation.cod"
+sed 's/Bytes/Relation/' "$d/MixedComparison.cod" >"$d/OneSource.cod"
+run_case "$d/OneSource.cod" 0
+sed 's/b:const Code/b:const String/;s/"B":Code/"B"/;s/"ab":Code/"ab"/' "$d/OneSource.cod" >"$d/Written.cod"
+run_case "$d/Written.cod" 0
+sed '1a data Badge =: String;
+s/Code,String/Code,Badge/;s/b:const String/b:const Badge/;s/a:String, b)/a:String, b:String)/' "$d/MixedComparison.cod" >"$d/Unrelated.cod"
+run_case "$d/Unrelated.cod" 41
+sed 's/Code,String/Code,Code/;s/b:const String/b:const Code/;s/a:String, b)/a:String, b:String)/' "$d/MixedComparison.cod" >"$d/ExactChoice.cod"
+run_case "$d/ExactChoice.cod" 0
+sed -n '/^knowhow/,/^}/p' "$d/ExactChoice.cod" >"$d/written.part"
+sed "/^using symbol/r $d/written.part" "$d/MixedComparison.cod" >"$d/All.cod"
+run_case "$d/All.cod" 0
+reject "$d/MixedComparison.cod" "multiple selected knowhow"
+sed -e 's/^type Code/export type Code/' -e 's/^knowhow/export knowhow/' \
+    -e 's/    func cross_eq/    export func cross_eq/' -e '/^using symbol/d' \
+    -e '/^func same/,$d' "$d/OneSource.cod" >"$d/MixedProvider.cod"
+for order in first last; do
+    {
+        if [[ $order == first ]]; then echo 'using "./Bytes.cod" cross_eq'; fi
+        echo 'using "./MixedProvider.cod" { Code, cross_eq }'
+        if [[ $order == last ]]; then echo 'using "./Bytes.cod" cross_eq'; fi
+        echo 'using symbol "std:io" @print;'
+        sed -n '/^func same/,$p' "$d/OneSource.cod"
+    } >"$d/Tie.cod"
+    reject "$d/Tie.cod" "multiple selected knowhow"
+done
 
 # Repeat the stock caller first with the opaque key, then exactly the
 # nominal declaration and selected backing from the guide.
