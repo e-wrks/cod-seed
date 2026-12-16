@@ -18,6 +18,7 @@ inspect() {
 
 inspect "$expr/CheckPredicateArguments.cod"
 diff -u <(printf '%s\n' 1 0 0 1) <("$tool" --run "$expr/CheckPredicateArguments.cod")
+diff -u <(printf '%s\n' 1 0 0 1) <("$tool" --ptr-bits 32 --run "$expr/CheckPredicateArguments.cod")
 diff -u <(printf '%s\n' 1 1) <("$tool" --run "$expr/CheckTermChoice.cod")
 
 # Isolate the outward return from the old void C observers and two-offer intake.
@@ -39,7 +40,13 @@ sed -e 's/cod_lang_region_acquire_growable/cod_lang_graph_region_acquire/g' \
     -e 's/hint, limit, minimum, out/hint, limit, width, extent, align, workspace, out/' \
     "$l2/native-region-roundtrip-observer.c" > "$tmp/observe.c"
 for path in region lexical-array; do
-    inspect "$l2/native-$path-roundtrip.cod"
+    if [[ -n ${2:-} ]]; then
+        "$2" --translate "$l2/native-$path-roundtrip.cod" --emit-llvm "$tmp/probe.ll" --emit-c-provider "$tmp"
+        grep -F '@cod.lexical.entries = internal constant [3 x ptr]' "$tmp/probe.ll"
+        "$clang" -c "$tmp/probe.ll" -o "$tmp/main.o"
+    else
+        inspect "$l2/native-$path-roundtrip.cod"
+    fi
     "$clang" -I"$tmp" -Ibooter/shared -Ibooter/shared/include -Ibooter/shared/runtime \
         "$tmp/main.o" "$tmp/cod_providers.c" "$tmp/observe.c" "$runtime" \
         -Wl,--wrap=mremap,--wrap=cod_lang_graph_region_acquire,--wrap=cod_lang_region_release,--wrap=cod_lang_lexical_span_reserve,--wrap=cod_lang_lexical_span_release \

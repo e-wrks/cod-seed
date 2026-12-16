@@ -20,7 +20,7 @@ u=$s/exp/booter
 c=$u/shared/native/llvm/cod_llvm_commands.c
 "$clang" -I"$u/shared" -I"$u/shared/include" -I.deps/llvm/include -std=c11 -O1 -Wall -Wextra -Werror -pedantic-errors -c "$c" -o "$s/cod_llvm_commands.o"
 .deps/llvm/bin/llvm-ar rcs "$s/lib/libcod-llvm.a" "$s/cod_llvm_commands.o" build/native/cod_llvm_object.o
-build/bin/cod-seed --translate "$s/exp/booter/cod/__main__.cod" --emit-c-provider "$s" --emit-llvm "$s/driver.ll"
+"${2:-build/bin/cod-seed}" --translate "$s/exp/booter/cod/__main__.cod" --emit-c-provider "$s" --emit-llvm "$s/driver.ll"
 cmp "$s/cod_providers.h" \
     build/first/cod_providers.h
 cmp "$s/cod_providers.c" \

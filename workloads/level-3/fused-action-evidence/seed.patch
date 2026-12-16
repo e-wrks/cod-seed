@@ -1,0 +1,204 @@
+--- a/seed/lang_llvm.hh
++++ b/seed/lang_llvm.hh
+@@ -96,7 +96,7 @@
+       llvm::StructType::create(context_, {b_.getPtrTy(), b_.getInt64Ty(), b_.getInt64Ty()}, "cod.native.text.view");
+   llvm::StructType *outcome_ = llvm::StructType::create(context_,
+       {scalar_, b_.getInt64Ty(), b_.getInt64Ty(), b_.getPtrTy(), b_.getInt64Ty(), b_.getInt64Ty(), b_.getInt64Ty()}, "cod.outcome");
+-  llvm::StructType *here_ = llvm::StructType::create(context_, {b_.getPtrTy(), b_.getPtrTy()}, "cod.here");
++  llvm::StructType *here_ = llvm::StructType::create(context_, {b_.getInt64Ty(), b_.getPtrTy()}, "cod.here");
+   llvm::StructType *here_transfer_ = llvm::StructType::create(context_, "cod.here.transfer");
+   bool protected_outcomes_ = false;
+   bool owned_failures_ = false;
+@@ -140,6 +140,33 @@
+   std::map<std::pair<size_t, bool>, llvm::GlobalVariable *> dbmr_schemas_;
+   std::map<const Expression *, llvm::GlobalVariable *> text_literals_;
+   std::vector<llvm::Function *> methods_;
++
++  // Tags in transient frames are private to this one executable. Save the
++  // tag across cleanup and materialize an entry only at the indirect call.
++  std::map<llvm::Function *, uint64_t> lexical_tags_;
++  llvm::GlobalVariable *lexical_table_ = nullptr;
++
++  llvm::ConstantInt *lexical_tag(llvm::Function *entry) {
++    return b_.getInt64(lexical_tags_.try_emplace(entry, lexical_tags_.size() + 1).first->second);
++  }
++  llvm::Value *lexical_entry(llvm::IRBuilder<> &body, llvm::Value *tag) {
++    if (!lexical_table_)
++      lexical_table_ = new llvm::GlobalVariable(module_, body.getPtrTy(), true,
++          llvm::GlobalValue::ExternalLinkage, nullptr, "cod.pending.entries");
++    auto *cell = body.CreateGEP(body.getPtrTy(), lexical_table_, tag);
++    return body.CreateLoad(body.getPtrTy(), cell, "lexical.entry");
++  }
++  void finish_lexical_entries() {
++    if (!lexical_table_) return;
++    std::vector<llvm::Constant *> entries(lexical_tags_.size() + 1, null_pointer());
++    for (const auto &[entry, tag] : lexical_tags_) entries[tag] = entry;
++    auto *layout = llvm::ArrayType::get(b_.getPtrTy(), entries.size());
++    auto *table = new llvm::GlobalVariable(module_, layout, true, llvm::GlobalValue::InternalLinkage,
++        llvm::ConstantArray::get(layout, entries), "cod.lexical.entries");
++    lexical_table_->replaceAllUsesWith(table);
++    lexical_table_->eraseFromParent();
++    lexical_table_ = nullptr;
++  }
+   struct DelayedDeferEntry {
+     unsigned field;
+     llvm::StructType *captures;
+@@ -2447,7 +2474,7 @@
+   }
+   llvm::Value *prepare_here(const CheckedOperation::SuppliedHere &body, const Location &at) {
+     const auto &entry = here_entries_.at(body.instance);
+-    auto *value = b_.CreateInsertValue(llvm::UndefValue::get(here_), entry.entry, 0);
++    auto *value = b_.CreateInsertValue(llvm::UndefValue::get(here_), lexical_tag(entry.entry), 0);
+     if (!uses_here_activation(body, entry))
+       return b_.CreateInsertValue(value, null_pointer(), 1);
+     auto *activation = slot(entry.activation, "here.activation");
+@@ -2716,7 +2743,8 @@
+     arguments.push_back(body.CreateExtractValue(callback, 1));
+     std::vector<llvm::Type *> types(native.arrays().size(), scalar_);
+     types.insert(types.end(), 2, pointer);
+-    auto *outcome = body.CreateCall(llvm::FunctionType::get(outcome_, types, false), body.CreateExtractValue(callback, 0), arguments);
++    auto *outcome = body.CreateCall(llvm::FunctionType::get(outcome_, types, false),
++        lexical_entry(body, body.CreateExtractValue(callback, 0)), arguments);
+     auto *abrupt = body.CreateOr(body.CreateICmpNE(body.CreateExtractValue(outcome, 1), integer(0)),
+                                   body.CreateIsNotNull(body.CreateExtractValue(outcome, 3)));
+     if (protected_outcomes_) abrupt = body.CreateOr(abrupt, body.CreateIsNotNull(body.CreateExtractValue(outcome, 7)));
+@@ -2931,10 +2959,10 @@
+     const auto &operand = *call.function_value_operand;
+     if (const auto *binding = std::get_if<CheckedOperation::LexicalFunctionValue>(&operand)) {
+       auto *slot = binding_address(binding->binding, binding->place);
+-      return b_.CreateIntToPtr(b_.CreateLoad(b_.getInt64Ty(), slot), b_.getPtrTy());
++      return b_.CreateLoad(b_.getInt64Ty(), slot);
+     }
+     auto *value = emit_expression(*std::get<const Expression *>(operand));
+-    return reachable() ? view_address(value) : nullptr;
++    return reachable() ? b_.CreateExtractValue(value, 0) : nullptr;
+   }
+   llvm::Value *native_call(const Expression &expr, llvm::Function *target, size_t method, std::vector<llvm::Value *> arguments,
+                            std::vector<llvm::Value *> *here_sites = nullptr,
+@@ -2997,7 +3025,7 @@
+         ? slot(inline_layout(call.type), "here.call.result") : nullptr;
+     if (destination) arguments.push_back(destination);
+     auto *signature = llvm::FunctionType::get(outcome_, argument_types(arguments), false);
+-    llvm::Value *result = b_.CreateCall(signature, entry, arguments);
++    llvm::Value *result = b_.CreateCall(signature, lexical_entry(b_, entry), arguments);
+     return destination ? b_.CreateInsertValue(result, pack_address(destination), 0) : result;
+   }
+   llvm::Value *invoke(const Expression &expr, const std::vector<llvm::Value *> &arguments,
+@@ -3204,7 +3232,7 @@
+     return llvm::StructType::get(context_, {cleanup_header_, b_.getInt1Ty(), outcome_});
+   }
+   llvm::StructType *group_defer_header() {
+-    return llvm::StructType::get(context_, {deferred_header(), b_.getPtrTy()});
++    return llvm::StructType::get(context_, {deferred_header(), b_.getInt64Ty()});
+   }
+   llvm::Value *deferred_record(llvm::StructType *layout, bool repeated, const Location &at) {
+     llvm::Value *record;
+@@ -3384,7 +3412,7 @@
+     action.saved_arguments = saved.size();
+     auto *record = deferred_record(action.layout, dynamic, action.action->at);
+     if (supplier)
+-      b_.CreateStore(group_defer_entry(fact, expr.at, action.layout, saved.size()),
++      b_.CreateStore(lexical_tag(group_defer_entry(fact, expr.at, action.layout, saved.size())),
+                      b_.CreateStructGEP(group_defer_header(), record, 1));
+     for (size_t i = 0; i < copies.size(); ++i) {
+       const auto &copy = copies[i];
+@@ -3395,7 +3423,7 @@
+     return record;
+   }
+   llvm::StructType *group_defer_handler_header() {
+-    return llvm::StructType::get(context_, {group_defer_header(), b_.getPtrTy(), b_.getInt1Ty()});
++    return llvm::StructType::get(context_, {group_defer_header(), b_.getInt64Ty(), b_.getInt1Ty()});
+   }
+   llvm::StructType *delayed_defer_record_layout(llvm::StructType *captures, bool handler) {
+     return llvm::StructType::get(context_, {handler ? group_defer_handler_header() : group_defer_header(), captures});
+@@ -3406,10 +3434,10 @@
+     auto *record = deferred_record(layout, true, site.at);
+     auto *source = b_.CreateStructGEP(current_group_entry_->activation, here_destination_, field.field);
+     b_.CreateStore(b_.CreateLoad(field.captures, source), b_.CreateStructGEP(layout, record, 1));
+-    b_.CreateStore(field.entry, b_.CreateStructGEP(group_defer_header(), record, 1));
++    b_.CreateStore(lexical_tag(field.entry), b_.CreateStructGEP(group_defer_header(), record, 1));
+     if (field.selector) {
+       auto *header = group_defer_handler_header();
+-      b_.CreateStore(field.selector, b_.CreateStructGEP(header, record, 1));
++      b_.CreateStore(lexical_tag(field.selector), b_.CreateStructGEP(header, record, 1));
+       b_.CreateStore(b_.getInt1(field.has_finalizer), b_.CreateStructGEP(header, record, 2));
+     }
+     return record;
+@@ -3441,7 +3469,7 @@
+       saved.push_back(b_.CreateLoad(action.layout->getElementType(i), b_.CreateStructGEP(action.layout, record, i)));
+     if (fact.function_value_operand) {
+       const auto operands = llvm::ArrayRef(saved).drop_front();
+-      propagate(b_.CreateCall(function_value_signature(operands.size()), saved.front(), operands));
++      propagate(b_.CreateCall(function_value_signature(operands.size()), lexical_entry(b_, saved.front()), operands));
+       return;
+     }
+     if (fact.native_call) {
+@@ -3798,12 +3826,12 @@
+         observation = b_.CreateInsertValue(observation, observed_return_->value, 2);
+       }
+     }
+-    auto *entry = b_.CreateLoad(b_.getPtrTy(), b_.CreateStructGEP(group_defer_header(), record, 1));
++    auto *entry = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(group_defer_header(), record, 1));
+     std::vector<llvm::Value *> arguments{record, observation};
+     if (destination) arguments.push_back(destination);
+     if (failure) arguments.insert(arguments.end(), {failure, ordinary, selected});
+     auto *signature = llvm::FunctionType::get(delayed_defer_result_, argument_types(arguments), false);
+-    auto *result = b_.CreateCall(signature, entry, arguments);
++    auto *result = b_.CreateCall(signature, lexical_entry(b_, entry), arguments);
+     auto *value = propagate(b_.CreateExtractValue(result, 0));
+     auto *replace = block("defer.group.replace"), *join = block("defer.group.complete");
+     b_.CreateCondBr(b_.CreateExtractValue(result, 1), replace, join);
+@@ -3817,13 +3845,13 @@
+   void emit_group_defer_handlers(const ResultContract &contract, const DeferredOutcomes &queue,
+                                  llvm::Value *registration) {
+     auto *header = group_defer_handler_header();
+-    auto *selector = b_.CreateLoad(b_.getPtrTy(), b_.CreateStructGEP(header, registration, 1));
++    auto *selector = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(header, registration, 1));
+     auto *signature = llvm::FunctionType::get(b_.getInt32Ty(), {b_.getInt64Ty(), b_.getInt64Ty()}, false);
+     auto *no_match = b_.getInt32(no_deferred_clause);
+     visit_deferred_failures(queue, [&](auto *failure, auto *node, auto *step) {
+       auto *tip = deferred_exception(failure);
+       auto *ordinary = unwrap_exception(tip, failure_owner(failure));
+-      auto *clause = b_.CreateCall(signature, selector, {
++      auto *clause = b_.CreateCall(signature, lexical_entry(b_, selector), {
+           b_.CreateExtractValue(ordinary, exception_category), b_.CreateExtractValue(tip, exception_category)});
+       auto *match = block("defer.group.selected"), *miss = block("defer.group.unmatched");
+       b_.CreateCondBr(b_.CreateICmpNE(clause, no_match), match, miss);
+@@ -4006,9 +4034,9 @@
+       dispatch->addCase(integer(group_defer_action), run);
+       b_.SetInsertPoint(run);
+       complete_cleanup([&] {
+-        auto *entry = b_.CreateLoad(b_.getPtrTy(), b_.CreateStructGEP(group_defer_header(), record, 1));
++        auto *entry = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(group_defer_header(), record, 1));
+         auto *signature = llvm::FunctionType::get(outcome_, {b_.getPtrTy()}, false);
+-        propagate(b_.CreateCall(signature, entry, {record}));
++        propagate(b_.CreateCall(signature, lexical_entry(b_, entry), {record}));
+       }, &failures.value(), record);
+       b_.CreateBr(next);
+     }
+@@ -5961,7 +5989,7 @@
+       if (!reachable()) return nullptr;
+       const auto arguments = prepare_arguments(expr);
+       if (!reachable()) return nullptr;
+-      return propagate(b_.CreateCall(function_value_signature(arguments.size()), entry, arguments));
++      return propagate(b_.CreateCall(function_value_signature(arguments.size()), lexical_entry(b_, entry), arguments));
+     }
+     const auto arguments = prepare_arguments(expr, nullptr, &owners);
+     if (!reachable()) return nullptr;
+@@ -7213,7 +7241,7 @@
+         auto *entry = methods_.at(method);
+         if (entry->getFunctionType() != function_value_signature(fact.type.parameters.size()))
+           throw std::logic_error("function value disagrees with its selected entry signature");
+-        return pack(b_.CreatePtrToInt(entry, b_.getInt64Ty()), fact.type);
++        return pack(lexical_tag(entry), fact.type);
+       }
+       if (fact.region_holder) {
+         // Moving custody leaves the backing address used by earlier loans intact.
+@@ -9170,6 +9198,7 @@
+     if (program.host_command) emit_host_command(*program.host_command, active);
+     emit_sites();
+     emit_bits_transfers();
++    finish_lexical_entries();
+     std::string errors;
+     llvm::raw_string_ostream diagnostics_out(errors);
+     if (llvm::verifyModule(module_, &diagnostics_out)) throw std::logic_error("invalid emitted CoD module: " + errors);

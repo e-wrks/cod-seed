@@ -1,7 +1,6 @@
 """Build each reader in a different project root. Keep the two writer images immutable."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import shutil
 import subprocess as sp
 import sys
 
