@@ -12,6 +12,8 @@ The [stock label factory](level-2/keyed-factory/README.md) checks structural own
 
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
+The [private bind-lifetime comparison](level-3/bind-lifetime/README.md) observes a saved offset and a live tree before and after cleanup. It compares ordinary borrowing, explicit transfer, two scoped actions and an imported scalar bind.
+
 The [private paired-results comparison](level-3/paired-results/README.md) tests when two tree loans share an owner in one delivery and across two calls. It measures ordinary fixed views and closed specialization separately.
 
 The [private constraint-specificity comparison](level-3/constraint-specificity/README.md) checks whether two scanner readings can share a proof while preserving the declared differences between methods.
