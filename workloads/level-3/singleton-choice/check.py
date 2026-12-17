@@ -26,8 +26,16 @@ def direct(s):
     return s.replace('    action saved = keep(keep(read));', '').replace('saved()', 'read()')
 
 
+relays = (direct, lambda s: s.replace('keep(keep(read))', 'keep(read)'), lambda s: s)
+
+
 def explicit(clause, s=original):
     return s.replace('a <|> b', '(<|>)(a,b) where [' + clause + ']')
+
+
+def with_alias(s):
+    return s.replace('const ref y:const Tree in B = saved();',
+                     'const ref y = x; const ref z:const Tree in C = saved();')
 
 
 def check(src, output=None, *errors, driver='11001101', stage='slice'):
@@ -107,13 +115,36 @@ behave @print(if (demo()) { 1:UInt64 } else { 0:UInt64 });
             raw(compare.replace(' is ', ' is not '),'0' if test == 'O is P' else '1')
 
 
+def alias_between_calls():
+    # x and z are independent. The two observations between invocations
+    # are the owner and target equalities of x and its alias y.
+    narrow = with_alias(original).replace('sameAtom(x, y)', 'sameAtom(x, z)')
+    wide_xy = with_alias(wide)
+    wide_xz = wide_xy.replace('sameAtom(x, y)', 'sameAtom(x, z)')
+    check(original,'70 1 1 1 1 1',driver='11002101')
+    for relay in relays:
+        check(relay(narrow),'70 1 1 1 1 2 1 0 0',driver='11001101')
+        check(relay(narrow),'70 1 1 1 1 1 1 1',driver='11002101')
+        # Even when only x and y are compared, producing z can depart.
+        check(relay(wide_xy),'70 1 1 1 1 2 90 91 0',driver='12011901')
+        check(relay(wide_xy),'70 1 1 1 1 1 1 1',driver='12012901')
+        check(relay(wide_xz) + later,None,'19:24: error: cannot prove one owner',
+              '17:31: note: first receipt','18:48: note: this independent receipt',
+              '21:33: error: later typed return',driver='12011901')
+    check(wide_xy,'70 1 1 1 1 2 0 0 1',driver='12011101')
+    check(wide_xy,'70 1 1 1 1 2 80 0',driver='12011001')
+    check(wide_xy,'70 1 1 1 1 2 81 0',driver='12011801')
+    check(narrow,'70 1 1 1 1 2 1 0 0',driver='11001100')
+    check(narrow,'70 1 1 1 1 2 1 0 1',driver='11001111')
+
+
 def compare():
     unequal = '70 1 1 2 1 0 0'
     equal = '70 1 1 2 1 0 1'
     split = '70 1 1 2 0 0 0'
     missing = '19:24: error: cannot prove one owner'
     notes = ('17:31: note: first receipt', '18:31: note: this independent receipt')
-    for relay in [direct, lambda s:s.replace('keep(keep(read))','keep(read)'), lambda s:s]:
+    for relay in relays:
         check(relay(original),unequal)
         check(relay(original),equal,driver='11011101')
         for settings in ['11001101','11011101','12011101']:
@@ -170,4 +201,5 @@ for name in ['base','trial']:
     ordinary(name)
     print(name,{(m,k):n for (stage,m,k),n in observations.items() if stage == name},flush=True)
 compare()
+alias_between_calls()
 print('slice',{(m,k):n for (stage,m,k),n in observations.items() if stage == 'slice'})

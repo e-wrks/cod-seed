@@ -49,7 +49,7 @@ A receipt site names a single actual owner. Aliasing x copies that identity. Inv
 * Omitting the guard gives an unproved requirement at 19:24 and notes at 17:31 and 18:31. Inverting the guard proves inequality on the continuing path, which gives a distinct error.
 * Add a third reception after the guard. Replacing y by z fails at 21:24 and identifies A and C at 17:31 and 20:31. A later independent typed return still reports at 23:33. The original comparison of x and y remains valid. Two cache hits followed by a fallback in Y witness that the third receipt can differ.
 
-[check.py](check.py) runs the same inputs in declaration checking, provider generation and hosting. Per command it checks 19 native controls at the baseline, 25 in the identity build and 71 separate front-end cases (42 executions and 29 expected stops). It checks that rejection leaves no provider files. The checker handles a single block of the form shown, up to two explicit relays, up to three receipts and one early exit. Its recovery control accepts a following simple typed return check. The limits are 8,192 bytes and 512 token slots including the end marker. It does not infer a structural pack or parse arbitrary procedures.
+[check.py](check.py) runs the same inputs in declaration checking, provider generation and hosting. Per command it checks 19 native controls at the baseline, 25 in the identity build and 92 separate front-end cases (60 executions and 32 expected stops). It checks that rejection leaves no provider files. The checker handles a single block of the form shown, up to two explicit relays, up to three receipts and one early exit. Its recovery control accepts a following simple typed return check. The limits are 8,192 bytes and 512 token slots including the end marker. It does not infer a structural pack or parse arbitrary procedures.
 
 ## What executes
 
@@ -71,7 +71,41 @@ The patch compares owners of ordinary loan formals through their runtime control
 | First child commits | 70 1 81 0 |
 | Fallback throws after the first success | 70 1 1 2 90 91 0 |
 
-70 follows preparation. 1 and 2 mark actual child entries. A successful pair then prints owner equality, target identity and the final Boolean. The third-call control adds two identity observations before the result. 80 and 81 mark the two rejection paths. A checked throw runs the child's cleanup (90) before the handler (91). On those exits the final zero comes from the driver, with no consumer entry.
+70 follows preparation. 1 and 2 mark actual child entries. A successful pair then prints owner equality, target identity and the final Boolean. A third binding adds two identity observations for x and z before the result. 80 and 81 mark the two rejection paths. A checked throw runs the child's cleanup (90) before the handler (91). On those exits the final zero comes from the driver, with no consumer entry.
+
+## An alias between invocations
+
+Replace the second reception in Compare with the following line and compare x with z.
+
+```cod
+    const ref y = x; const ref z:const Tree in C = saved();
+```
+
+There are three bindings but only two invocations. At [719882b](https://github.com/e-wrks/cod-seed/tree/719882b3e4874c583b66112a1ca56516b53dd28f/workloads/level-3/singleton-choice) the driver used the binding position to schedule cache invalidation. It skipped the one-hit invalidation and invalidated early on the two-hit schedule. The corrected driver tracks successful calls separately during lowering. The alias keeps x's actual target and owner and advances only the binding position.
+
+| Driver | Comparison | At 719882b | Corrected trace |
+| --- | --- | --- | --- |
+| 11001101 | Compare x,z | Two hits, true | 70 1 1 1 1 2 1 0 0 |
+| 11002101 | Compare x,z | Fallback, false | 70 1 1 1 1 1 1 1 |
+| 12011901 | Wide b, compare x,y | Skipped throw | 70 1 1 1 1 2 90 91 0 |
+| 12012901 | Wide b, compare x,y | Unexpected throw | 70 1 1 1 1 1 1 1 |
+
+The two observations after the first child are owner and target identity for x and its alias. When z succeeds the next identity observations compare x and z. With the wider promise the required invocation of z still takes place even when only x and y are compared. Changing that consumer to x,z fails at 19:24, with notes at 17:31 and 18:48. The independent return error remains at 21:33 and there are no provider files.
+
+The original 42 successful lowerings and 29 diagnostic outputs matched 719882b byte for byte. The new movement check grows X and g after x is received, then updates the original tree to 43. The alias still identifies x, and the fallback supplies a different tree at 43. Both widths gave two observed moves and a true comparison.
+
+Run the four cases directly with the workspace from Replay.
+
+```sh
+sed 's/const ref y:.*/const ref y = x; const ref z:const Tree in C = saved();/;s/sameAtom(x, y)/sameAtom(x, z)/' "$h/Compare.cod" > "$work/Between.cod"
+sed '/if (A is not B)/d;s/const ref y:.*/const ref y = x; const ref z:const Tree in C = saved();/' "$h/Guard.cod" > "$work/Unused.cod"
+for schedule in 11001101 11002101; do
+    bash "$h/run.sh" "$work" "$work/Between.cod" "$schedule"
+done
+for schedule in 12011901 12012901; do
+    bash "$h/run.sh" "$work" "$work/Unused.cod" "$schedule"
+done
+```
 
 ## Costs and first missing evidence
 
@@ -80,11 +114,12 @@ The patch compares owners of ordinary loan formals through their runtime control
 | Alias | 72 | 1 | 18,459 |
 | Two calls, direct | 93 | 3 | 23,979 |
 | Two calls, two relays | 94 | 3 | 24,027 |
+| Two calls, two relays and intervening alias | 100 | 3 | 26,571 |
 | Two relays with ordinary get instead of loan actions | 90 | 3 | 22,571 |
 | Two relays and guard | 98 | 3 | 25,483 |
 | Guard and third call | 152 | 7 | 40,571 |
 
-These are Linux x86-64 measurements of whole generated callers. Each includes 36 lines of support. The application body in Compare has five statements. The separate checker executable has 224,785 bytes of text. Private driver text goes from 129,286,879 to 129,341,343 bytes (+54,464). Each prepared Pair retains two existing 16-byte action fields. Preparing the two target actions additionally uses two same-owner holders (one on the shared-target control). The ordinary get comparison needs neither holder. A path calls the saved reader once per reception. Duplicating the continuation generates 1, 3 and 7 call sites as the number of independent receptions grows. There is no throughput conclusion.
+These are Linux x86-64 measurements of whole generated callers. Each includes 36 lines of support. The application body in Compare has five statements. The separate checker executable grew from 224,785 to 225,361 bytes of text (+576). Private driver text goes from 129,286,879 to 129,341,343 bytes (+54,464). Each prepared Pair retains two existing 16-byte action fields. Preparing the two target actions additionally uses two same-owner holders (one on the shared-target control). The ordinary get comparison needs neither holder. A path calls the saved reader once per independent reception. Both two-call programs with relays have three generated call sites. The extra observations and alias binding add 2,544 bytes to the complete two-call program. Duplicating the continuation generates 1, 3 and 7 call sites as the number of independent receptions grows. There is no throughput conclusion.
 
 The direct native limits are reproducible without the checker.
 
