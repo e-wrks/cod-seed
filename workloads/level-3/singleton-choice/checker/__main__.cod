@@ -1,0 +1,530 @@
+using "./../cod/SourceStorage.cod" { SourceBytes, Token, DelimiterLink { OrdinaryToken } };
+using "./../cod/syntax/Lexer.cod" { scan_token, lexical_error, source_spelling_is, identifier };
+using "./../cod/SourceAccess.cod" same_bytes;
+using "std:text-storage" { utf8_size, utf8_byte }
+proc "C" readByte() -> UInt64;
+proc "C" putByte(n:UInt64) -> void;
+proc "C" errByte(n:UInt64) -> void;
+
+proc emit(s:const String in S) -> void ∀[const owner S] {
+    for (i in 0:UInt64 .. utf8_size(s)) { putByte(utf8_byte(s,i):UInt64) }
+}
+proc message(s:const String in S) -> void ∀[const owner S] {
+    for (i in 0:UInt64 .. utf8_size(s)) { errByte(utf8_byte(s,i):UInt64) }
+}
+proc decimal(n:UInt64) -> void {
+    if (n >= 10) { decimal(n / 10:UInt64) };
+    errByte(48:UInt64 + n % 10:UInt64)
+}
+array Words[UInt64]:Token
+data Reader { ref text:SourceBytes, ref words:Words, at:UInt64, end:UInt64, errors:UInt64 }
+proc scan(r:Reader in R) -> bool ∀[owner R] {
+    val offset <- 0:UInt64;
+    for (i in 0:UInt64 .. r.words.size) {
+        scan_token(r.text,offset,r.words[i]);
+        if (r.words[i].first == r.text.size) { r.end <- i; return true };
+        if (lexical_error(r.words[i].kind)) {
+            if (!source_spelling_is(r.text,r.words[i].first,r.words[i].first + 3:UInt64,"∃")) return false;
+            r.words[i].past <- r.words[i].first + 3:UInt64
+        };
+        offset <- r.words[i].past
+    };
+    return false
+}
+
+# The input is a declaration slice plus one client. All sites are original token
+# indices. The private driver supplies the implementation only after admission.
+func named(r:const Reader in R, i:UInt64, name:const String in S) -> bool ∀[const owner R,const owner S] {
+    return source_spelling_is(r.text,r.words[i].first,r.words[i].past,name)
+}
+func same(r:const Reader in R, a:UInt64, b:UInt64) -> bool ∀[const owner R] {
+    return same_bytes(r.text,r.words[a].first,r.words[a].past,r.text,r.words[b].first,r.words[b].past)
+}
+proc location(r:const Reader in R, site:UInt64) -> void ∀[const owner R] {
+    val line <- 1:UInt64;
+    val column <- 1:UInt64;
+    for (i in 0:UInt64 .. r.words[site].first) {
+        if (r.text[i] == 10:UInt8) { line <- line + 1:UInt64; column <- 1:UInt64 }
+        else { column <- column + 1:UInt64 }
+    };
+    decimal(line); errByte(58:UInt64); decimal(column)
+}
+proc problem(r:Reader in R, site:UInt64, why:const String in S) -> void ∀[owner R,const owner S] {
+    if (r.errors != 0) { return };
+    location(r,site); message(": error: "); message(why); errByte(10:UInt64);
+    (r.errors <- r.errors + 1:UInt64):void
+}
+func advance(r:Reader in R) -> UInt64 ∀[owner R] {
+    val site <- r.at;
+    if (r.at < r.end) { r.at <- r.at + 1:UInt64 };
+    return site
+}
+func take(r:Reader in R, token:const String in S) -> bool ∀[owner R,const owner S] {
+    if (!named(r,r.at,token)) { return false };
+    advance(r):void;
+    return true
+}
+proc name(r:Reader in R) -> UInt64 ∀[owner R] {
+    if (r.words[r.at].kind != identifier() && r.errors == 0) { problem(r,r.at,"expected a name") };
+    return advance(r)
+}
+proc requireName(r:Reader in R, definition:UInt64) -> void ∀[owner R] {
+    val use <- name(r);
+    if (!same(r,use,definition) && r.errors == 0) { problem(r,use,"name disagrees with its declaration") }
+}
+
+# Match the fixed parts of this profile against the existing lexer's tokens.
+proc expect(r:Reader in R, parts:const String in S) -> void ∀[owner R,const owner S] {
+    val start <- 0:UInt64;
+    val size <- utf8_size(parts);
+    val good <- true;
+    for (i in 0:UInt64 .. (size + 1:UInt64)) {
+        if (i == size || utf8_byte(parts,i) == 32:UInt8) {
+            good <- r.words[r.at].past - r.words[r.at].first == i - start;
+            if (good) {
+                for (j in start .. i) {
+                    if (utf8_byte(parts,j) != r.text[r.words[r.at].first + (j - start)]) { good <- false }
+                }
+            };
+            if (!good && r.errors == 0) {
+                problem(r,r.at,"outside the declaration slice, expected");
+                for (j in start .. i) { errByte(utf8_byte(parts,j):UInt64) };
+                errByte(10:UInt64)
+            };
+            advance(r):void;
+            start <- i + 1:UInt64
+        }
+    }
+}
+
+data Header { setName:UInt64, element:UInt64, grammar:UInt64 }
+proc bounded(r:Reader in R, h:Header in H, first:bool) -> void ∀[owner R,owner H] {
+    expect(r,"[ -> [ const owner");
+    val local <- name(r);
+    expect(r,"within");
+    requireName(r,h.setName);
+    expect(r,"] ref const");
+    if (first) { (h.element <- name(r)):void } else { requireName(r,h.element) };
+    expect(r,"in");
+    requireName(r,local);
+    expect(r,"] with Parsing throwing Fault in");
+    if (first) { (h.grammar <- name(r)):void } else { requireName(r,h.grammar) };
+    if (same(r,local,h.grammar) || same(r,local,h.setName) || same(r,local,h.element)) {
+        problem(r,local,"result binder shadows a parameter")
+    }
+}
+proc method(r:Reader in R, h:Header in H, relay:bool) -> void ∀[owner R,owner H] {
+    take(r,"∃"):void;
+    expect(r,"[ owner set");
+    h.setName <- name(r);
+    expect(r,"] proc");
+    if (relay) { expect(r,"keep") } else { expect(r,"( <|> )") };
+    expect(r,"( action");
+    val first <- name(r);
+    expect(r,":");
+    bounded(r,h,true);
+    if (!relay) {
+        expect(r,", action");
+        val other <- name(r);
+        if (same(r,other,first)) { problem(r,other,"duplicate action formal") };
+        expect(r,":");
+        bounded(r,h,false)
+    };
+    expect(r,") -> action");
+    bounded(r,h,false);
+    if (!take(r,"∀")) { expect(r,"forall") };
+    expect(r,"[");
+    requireName(r,h.element);
+    expect(r,",");
+    if (relay) { expect(r,"const") };
+    expect(r,"owner");
+    requireName(r,h.grammar);
+    if (same(r,h.setName,h.element) || same(r,h.setName,h.grammar) || same(r,h.grammar,h.element)) {
+        problem(r,h.setName,"parameters must be distinct")
+    };
+    if (relay) { expect(r,"] { return"); requireName(r,first); expect(r,"}") }
+    else { expect(r,"] ;") }
+}
+
+# X and Y are distinct formal identities, with no inequality assumption.
+# 1 and 2 are singletons. 3 is the full bound in this two-role comparison.
+func unionOf(a:UInt64,b:UInt64) -> UInt64 {
+    if (a == b) { return a };
+    return 3:UInt64
+}
+proc owner(r:Reader in R) -> UInt64 ∀[owner R] {
+    if (take(r,"X")) { return 1:UInt64 };
+    if (take(r,"Y")) { return 2:UInt64 };
+    problem(r,r.at,"expected fixed X or Y");
+    advance(r):void;
+    return 3:UInt64
+}
+proc leaf(r:Reader in R) -> UInt64 ∀[owner R] {
+    expect(r,": [ ->");
+    val bound <- 0:UInt64;
+    if (take(r,"[")) {
+        expect(r,"const owner");
+        val local <- name(r);
+        if (named(r,local,"X") || named(r,local,"Y") || named(r,local,"g")) {
+            problem(r,local,"fresh result owner required")
+        };
+        expect(r,"within (");
+        bound <- owner(r);
+        while (take(r,",")) { bound <- unionOf(bound,owner(r)) };
+        expect(r,") ] ref const Tree in");
+        requireName(r,local)
+    } else {
+        expect(r,"ref const Tree in");
+        (bound <- owner(r)):void
+    };
+    expect(r,"] with Parsing throwing Fault in g");
+    return bound
+}
+
+proc clause(r:Reader in R, h:const Header in H) -> void ∀[owner R,const owner H] {
+    if (!take(r,"where")) { return };
+    expect(r,"[");
+    val element <- false;
+    val grammar <- false;
+    val more <- true;
+    val actual <- 0:UInt64;
+    val label <- 0:UInt64;
+    val position <- 0:UInt64;
+    val ordered <- true;
+    while (more) {
+        actual <- name(r);
+        position <- if (element) { 2:UInt64 } else { 1:UInt64 };
+        if (take(r,"->")) {
+            label <- name(r);
+            if (same(r,label,h.setName)) { problem(r,label,"owner set is collected from both actions and has no public slot") }
+            else { if (same(r,label,h.element)) { (position <- 1:UInt64):void }
+                else { if (same(r,label,h.grammar)) { (position <- 2:UInt64):void }
+                    else { problem(r,label,"unknown public slot") } }
+            };
+            if (position == 2 && !element) { ordered <- false }
+        } else {
+            if (!ordered) { problem(r,actual,"positional argument after out-of-order label") }
+        };
+        if (element && grammar) { problem(r,actual,"only two public slots") }
+        else { if (position == 1) {
+            if (element || !named(r,actual,"Tree")) { problem(r,actual,"expected the inferred tree type once") };
+            (element <- true):void
+        } else {
+            if (grammar || !named(r,actual,"g")) { problem(r,actual,"expected the inferred receiver owner once") };
+            (grammar <- true):void
+        } };
+        more <- take(r,",")
+    };
+    expect(r,"]")
+}
+
+# Each successful independent reception has its own site. Aliases reuse
+# the site. A surviving guard relates only its two operands.
+data Use {
+    left:UInt64, right:UInt64, a:UInt64, b:UInt64, reversed:bool, relays:UInt64,
+    first:UInt64, second:UInt64, third:UInt64, alias:bool, guard:bool, unequal:bool,
+    thirdUsed:bool, compareSelf:bool,
+}
+proc note(r:const Reader in R, site:UInt64, what:const String in S) -> void ∀[const owner R,const owner S] {
+    location(r,site); message(": note: "); message(what); errByte(10:UInt64)
+}
+proc reception(r:Reader in R, actionName:UInt64, receipt:const String in S, opening:const String in T)
+    -> UInt64 ∀[owner R,const owner S,const owner T] {
+    expect(r,"const ref");
+    expect(r,receipt);
+    expect(r,": const Tree in");
+    val site <- r.at;
+    expect(r,opening);
+    expect(r,"=");
+    requireName(r,actionName);
+    expect(r,"( ) ;");
+    return site
+}
+proc admit(r:Reader in R, plan:Use in H, choice:const Header in C, relay:const Header in K)
+    -> void ∀[owner R,owner H,const owner C,const owner K] {
+    expect(r,"proc compare ( action");
+    plan.a <- name(r);
+    plan.left <- leaf(r);
+    expect(r,", action");
+    plan.b <- name(r);
+    if (same(r,plan.a,plan.b)) { problem(r,plan.b,"duplicate action parameter") };
+    plan.right <- leaf(r);
+    expect(r,") -> bool throwing Fault");
+    if (!take(r,"∀")) { expect(r,"forall") };
+    expect(r,"[ const owner X , const owner Y , owner g ] { action");
+    val read <- name(r);
+    if (same(r,read,plan.a) || same(r,read,plan.b)) { problem(r,read,"choice shadows an input") };
+    expect(r,"=");
+    val direct <- take(r,"(");
+    if (direct) { expect(r,"<|> ) (") };
+    val lhs <- name(r);
+    plan.reversed <- same(r,lhs,plan.b);
+    if (!plan.reversed && !same(r,lhs,plan.a)) { problem(r,lhs,"unknown left operand") };
+    if (direct) { expect(r,",") } else { expect(r,"<|>") };
+    requireName(r,if (plan.reversed) { (plan.a) } else { (plan.b) });
+    if (direct) { expect(r,")"); clause(r,choice) };
+    expect(r,";");
+    # The implementation's actual placements have not been read.
+    val possible <- unionOf(plan.left,plan.right);
+    val selected <- read;
+    if (take(r,"action")) {
+        selected <- name(r);
+        if (same(r,selected,read) || same(r,selected,plan.a) || same(r,selected,plan.b)) {
+            problem(r,selected,"relay shadows an action")
+        };
+        expect(r,"=");
+        while (take(r,"keep")) {
+            expect(r,"(");
+            plan.relays <- plan.relays + 1:UInt64
+        };
+        if (plan.relays > 2) { problem(r,selected,"comparison supports two relays") };
+        requireName(r,read);
+        for (i in 0:UInt64 .. plan.relays) {
+            expect(r,")");
+            clause(r,relay)
+        };
+        expect(r,";")
+    };
+    plan.first <- reception(r,selected,"x","A");
+    if (r.at + 3:UInt64 < r.end && named(r,r.at + 3:UInt64,"=")) {
+        expect(r,"const ref y = x ;");
+        plan.alias <- true;
+        (plan.second <- plan.first):void
+    } else { (plan.second <- reception(r,selected,"y","B")):void };
+    if (take(r,"if")) {
+        expect(r,"( A is");
+        plan.unequal <- !take(r,"not");
+        expect(r,"B ) { return false }");
+        take(r,";"):void;
+        plan.guard <- true;
+        if (plan.alias) { problem(r,plan.second,"alias introduces no new owner B") }
+    };
+    if (named(r,r.at,"const")) { plan.third <- reception(r,selected,"z","C") };
+    expect(r,"return sameAtom ( x ,");
+    val site <- r.at;
+    if (take(r,"z")) {
+        if (plan.third == 0) { problem(r,site,"receipt z is not live") };
+        (plan.thirdUsed <- true):void
+    } else { if (take(r,"x")) { (plan.compareSelf <- true):void } else { expect(r,"y") } };
+    expect(r,") }");
+    if (r.errors != 0) { return };
+    val compared <- if (plan.thirdUsed) { (plan.third) } else { (plan.second) };
+    val identical <- plan.compareSelf || compared == plan.first;
+    val guarded <- plan.guard && compared == plan.second;
+    if (!identical && possible == 3 && (!guarded || plan.unequal)) {
+        if (guarded) { problem(r,site,"sameAtom requires one owner but the surviving branch proves different owners") }
+        else { problem(r,site,"cannot prove one owner for sameAtom: independent results may select X or Y") };
+        note(r,plan.first,"first receipt fixes its selected owner");
+        note(r,compared,"this independent receipt opens a fresh owner")
+    }
+}
+
+# Keep a later independent typed return check after a failed demand.
+proc later(r:Reader in R) -> void ∀[owner R] {
+    if (r.errors != 0 && !named(r,r.at,"func")) { return };
+    if (r.at == r.end) { return };
+    val old <- r.errors;
+    r.errors <- 0:UInt64;
+    expect(r,"func");
+    name(r):void;
+    expect(r,"( ) ->");
+    val target <- name(r);
+    expect(r,"{ return");
+    val site <- r.at;
+    expect(r,"( 2 :");
+    val actual <- name(r);
+    expect(r,") }");
+    if (r.errors == 0 && !same(r,target,actual)) {
+        if (named(r,target,"UInt64") && named(r,actual,"Int64")) {
+            problem(r,site,"later typed return does not match its declaration")
+        } else { problem(r,site,"later conversion outside this comparison") }
+    };
+    if (r.at != r.end && r.errors == 0) { problem(r,r.at,"unconsumed input") };
+    (r.errors <- r.errors + old):void
+}
+
+# The separate closed driver supplies two simultaneously live target slots.
+# Mode 0 is empty rejection, 1..3 schedule hits, and 9 throws a checked fault.
+proc "C" driverByte(index:UInt64) -> UInt64;
+data Link { left:UInt64, right:UInt64, shared:bool, equal:bool, update:bool, actionLoan:bool, move:bool, hits:UInt64, fallback:UInt64 }
+proc line(text:const String in S) -> void ∀[const owner S] { emit(text); putByte(10:UInt64) }
+proc status(n:UInt64) -> void {
+    if (n == 0) { emit("0") }
+    else { if (n == 9) { emit("99") } else { if (n == 8) { emit("88") } else { emit("1") } } }
+}
+# The link supplies the already placed loan holders. Preparing the
+# composite in g needs no allocation authority in their owners.
+proc holder(right:bool, role:UInt64) -> void {
+    emit("const ref ");
+    if (right) { emit("two") } else { emit("one") };
+    emit(":const pure[ref Tree] in ");
+    if (role == 1) { emit("X") } else { emit("Y") };
+    emit(" = make pure[ref Tree](");
+    if (right) { emit("v") } else { emit("u") };
+    emit(") in ");
+    if (role == 1) { emit("X") } else { emit("Y") };
+    line(";");
+    emit("action ");
+    if (right) { emit("rightLoan") } else { emit("leftLoan") };
+    emit(":[-> ref const Tree in ");
+    if (role == 1) { emit("X") } else { emit("Y") };
+    emit("] in ");
+    if (role == 1) { emit("X") } else { emit("Y") };
+    if (right) { line(" = two;") } else { line(" = one;") }
+}
+proc start(plan:const Use in P, link:const Link in D) -> void ∀[const owner P,const owner D] {
+    line("proc run() -> bool {");
+    line("own region X:Store <- make region {};");
+    line("own region Y:Store <- make region {};");
+    emit("const ref u = make Tree in ");
+    if (link.left == 1) { emit("X") } else { emit("Y") };
+    line(" { next = null; atom <- 41:UInt64 };");
+    emit("const ref v = make Tree in ");
+    if (link.right == 1) { emit("X") } else { emit("Y") };
+    emit(" { next = null; atom <- ");
+    if (link.equal) { emit("41") } else { emit("43") };
+    line(":UInt64 };");
+    if (link.actionLoan) {
+        holder(false,link.left);
+        if (!link.shared) { holder(true,link.right) }
+    };
+    line("own region g:Store <- make region {};");
+    emit("const ref cache = make Step in g { id <- 1:UInt64; hits <- ");
+    status(link.hits);
+    line(":UInt64 };");
+    line("action a:[-> UInt64] with Parsing throwing Fault in g = cache;");
+    emit("action b:[-> UInt64] with Parsing throwing Fault in g = make Step in g { id <- 2:UInt64; hits <- ");
+    status(link.fallback);
+    line(":UInt64 };");
+    if (plan.reversed) { line("action read = (<|>)(b,a) where [g];") }
+    else { line("action read = (<|>)(a,b) where [g];") };
+    if (plan.relays == 1) { line("action saved = keep(read);") };
+    if (plan.relays == 2) { line("action saved = keep(keep(read));") };
+    line("behave @print(70:UInt64);");
+    line("try {")
+}
+proc observePair() -> void {
+    line("behave @print(if (sameOwner(x,y)) { 1:UInt64 } else { 0:UInt64 });");
+    line("behave @print(if (sameTarget(x,y)) { 1:UInt64 } else { 0:UInt64 });")
+}
+proc finish(plan:const Use in P, left:UInt64, right:UInt64, third:UInt64) -> void ∀[const owner P] {
+    if (plan.third != 0) {
+        line("behave @print(if (sameOwner(x,z)) { 1:UInt64 } else { 0:UInt64 });");
+        line("behave @print(if (sameTarget(x,z)) { 1:UInt64 } else { 0:UInt64 });")
+    };
+    if (plan.compareSelf) { line("return sameAtom(x,x)"); return };
+    # The only two actual controllers in these drivers are freshly created.
+    # A split path past a successful equality test is unreachable. Retain a
+    # false exit there to avoid issuing an ill-typed ordinary call.
+    val actual <- if (plan.thirdUsed) { third } else { right };
+    if (left != actual) { line("return false"); return };
+    if (plan.thirdUsed) { line("return sameAtom(x,z)") } else { line("return sameAtom(x,y)") }
+}
+
+# Each tree is borrowed immediately on that successful path, before the next
+# invocation. No receipt holds a result in the grammar region.
+proc deliver(plan:const Use in P, link:const Link in D, index:UInt64, first:UInt64, second:UInt64)
+    -> void ∀[const owner P,const owner D] {
+    if (index == 2) {
+        observePair();
+        if (plan.guard) {
+            if (plan.unequal) { line("if (sameOwner(x,y)) { return false };") }
+            else { line("if (!sameOwner(x,y)) { return false };") }
+        };
+        if (plan.third == 0) { finish(plan,first,second,0:UInt64); return }
+    };
+    if (index == 1 && link.move) {
+        line("const ref more = make Growth(1048576:UInt64,7:UInt64) in X;");
+        line("const ref extra = make Growth(1048576:UInt64,7:UInt64) in g;")
+    };
+    if (index == 1 && link.update) { line("u.atom <- 43:UInt64;") };
+    if (index == 1 && plan.alias) {
+        line("const ref y = x;");
+        deliver(plan,link,2:UInt64,first,first);
+        return
+    };
+    if (index == link.hits && index != 0) { line("cache.hits <- 0:UInt64;") };
+    emit("val slot");
+    putByte(48:UInt64 + index);
+    if (plan.relays == 0) { line(" <- read();") } else { line(" <- saved();") };
+    emit("if (slot");
+    putByte(48:UInt64 + index);
+    line(" == 0) { behave @print(80:UInt64); return false };");
+    emit("if (slot");
+    putByte(48:UInt64 + index);
+    line(" == 3) { behave @print(81:UInt64); return false };");
+    emit("return if (slot");
+    putByte(48:UInt64 + index);
+    line(" == 1) {{");
+    val actual <- 0:UInt64;
+    for (i in 0:UInt64 .. 2:UInt64) {
+        if (i == 1) { line("}} else {{") };
+        emit("const ref ");
+        putByte(120:UInt64 + index);
+        if (i == 0 || link.shared) {
+            if (link.actionLoan) { line(" = leftLoan();") } else { line(" = get(u);") };
+            actual <- link.left
+        } else {
+            if (link.actionLoan) { line(" = rightLoan();") } else { line(" = get(v);") };
+            actual <- link.right
+        };
+        if (index == 0) { deliver(plan,link,1:UInt64,actual,0:UInt64) }
+        else { if (index == 1) { deliver(plan,link,2:UInt64,first,actual) }
+            else { finish(plan,first,second,actual) }
+        }
+    };
+    line("}}")
+}
+proc specialize(r:Reader in R, plan:const Use in P) -> void ∀[owner R,const owner P] {
+    ref link = make Link {
+        left <- driverByte(0:UInt64) - 48:UInt64; right <- driverByte(1:UInt64) - 48:UInt64;
+        shared <- driverByte(2:UInt64) == 49:UInt64; equal <- driverByte(3:UInt64) == 49:UInt64;
+        actionLoan <- driverByte(7:UInt64) != 48:UInt64; move <- driverByte(7:UInt64) == 50:UInt64;
+        update <- driverByte(6:UInt64) == 49:UInt64;
+        hits <- driverByte(4:UInt64) - 48:UInt64; fallback <- driverByte(5:UInt64) - 48:UInt64
+    };
+    if (link.left < 1 || link.left > 2 || link.right < 1 || link.right > 2 ||
+        (link.shared && link.left != link.right)) { message("invalid closed driver"); return };
+    if ((link.hits > 3 && link.hits != 8 && link.hits != 9) ||
+        (link.fallback > 1 && link.fallback != 8 && link.fallback != 9)) {
+        message("unknown driver mode");
+        return
+    };
+    if (plan.left != 3 && plan.left != link.left) { problem(r,plan.a,"linked target outside first promise") };
+    if (plan.right != 3 && plan.right != link.right) { problem(r,plan.b,"linked target outside second promise") };
+    if (r.errors != 0) { return };
+    start(plan,link);
+    deliver(plan,link,0:UInt64,0:UInt64,0:UInt64);
+    line("} catch (f:const Fault) { behave @print(f.mark); return false }");
+    line("}");
+    line("behave @print(if (run()) { 1:UInt64 } else { 0:UInt64 });")
+}
+
+proc main() -> void {
+    ref buf = make SourceBytes(8192:UInt64,0:UInt8);
+    val n <- 0:UInt64;
+    val b <- readByte();
+    while (b < 256 && n < buf.size) {
+        buf[n] <- b:UInt8;
+        n <- n + 1:UInt64;
+        b <- readByte()
+    };
+    if (b < 256) { message("source limit"); return };
+    ref text = make SourceBytes(n,0:UInt8);
+    for (i in 0:UInt64 .. n) { text[i] <- buf[i] };
+    ref words = make Words(512:UInt64,make Token { kind <- 0:UInt8; first <- n; past <- n; delimiter <- make OrdinaryToken {} });
+    ref r = make Reader { text = text; words = words; at <- 0:UInt64; end <- 0:UInt64; errors <- 0:UInt64 };
+    if (!scan(r)) { message("token limit or unsupported token"); return };
+    ref choice = make Header { setName <- 0:UInt64; element <- 0:UInt64; grammar <- 0:UInt64 };
+    ref relay = make Header { setName <- 0:UInt64; element <- 0:UInt64; grammar <- 0:UInt64 };
+    ref plan = make Use {
+        left <- 0:UInt64; right <- 0:UInt64; a <- 0:UInt64; b <- 0:UInt64; reversed <- false; relays <- 0:UInt64;
+        first <- 0:UInt64; second <- 0:UInt64; third <- 0:UInt64; alias <- false; guard <- false; unequal <- false;
+        thirdUsed <- false; compareSelf <- false
+    };
+    method(r,choice,false);
+    method(r,relay,true);
+    if (r.errors == 0) { admit(r,plan,choice,relay); later(r) };
+    if (r.errors == 0) { specialize(r,plan) }
+}
+main();
