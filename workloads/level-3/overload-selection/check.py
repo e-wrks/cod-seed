@@ -109,6 +109,13 @@ def isolated():
         check('writable required', locked, error='Run.cod:12:19:.*code 7')
         publish(fees.replace('ref flat:UInt64', 'flat:const UInt64'))
         check('readonly accepted', locked)
+    publish(fees)
+    (root / 'Forward.cod').write_text('export from "./Fees.cod" fee as duty;\n')
+    forwarded = change(client, 'using "./Fees.cod" { fee as charge, original };',
+                       'using "./Fees.cod" original; using "./Forward.cod" duty as charge;')
+    check('two aliases', forwarded)
+    check('original family through two aliases', change(forwarded, right, ' where [blue -> L,red -> U]'),
+          error='Run.cod:10:19:.*code 2')
     print('With isolated errors and access', counts, flush=True)
 
 
@@ -130,7 +137,7 @@ def numeric():
             calls = '    behave @print(charge(x,z,1:UInt8));\n'
             use = change(use, '    behave @print(original', calls + '    behave @print(original')
             check((reverse, swap, value, clause), use, f'60 {result} {result}')
-        # The absent clause after the explicitly selected wide use is a fresh demand.
+        # Follow the explicit wide use with a fresh inferred use.
         body_with_clause = change(body, '1:UInt64)' + left, '1:UInt8) where [red -> U]')
         publish('\n'.join(order + [body_with_clause]))
         probe = change(driver, '1:UInt64 -> tier)' + right, '1:UInt8 -> tier)')
@@ -143,7 +150,36 @@ def numeric():
             publish('\n'.join(order + [change(body, '1:UInt64)' + left, arg + ')')]))
             use = change(driver, '1:UInt64 -> tier)' + right, ('1' if alias else '1:UInt8') + ' -> tier)')
             check(('tie', reverse, alias), use, error=('Run' if alias else 'Fees') + '.cod:.*' + ambiguous)
+        signed = '\n'.join(order).replace('tier:UInt64', 'tier:Int64').replace(
+            'return a * 100:UInt64 + b', 'return if (tier < 0:Int64) { 17:UInt64 } else { 43:UInt64 }')
+        for form in (pos, named):
+            args = form.replace('1:UInt64', '-1')
+            publish(signed + '\n' + change(body, pos + ')' + left, args + ')'))
+            check(('negative', reverse, form), change(driver, named + ')' + right, args + ')'), '17 17')
     print('With ordinary specificity', counts, flush=True)
+
+
+def proof_limit():
+    def method(tier, roles):
+        formals = ', '.join(f'{k}:const UInt64 in {v}' for k, v in zip('abcd', roles))
+        owners = ', '.join('const owner ' + v for v in dict.fromkeys(roles))
+        return f'export func fee({formals}, tier:{tier}) -> UInt64 where [{owners}] {{ return a }}'
+
+    # A fourth distinct *formal* exceeds the three-equation scratch even
+    # though these four loans have only two actual owners.
+    args = 'x,z,x,z,1:UInt8'
+    use = change(client, named + ')' + right, args + ')')
+    use = change(use, '    behave @print(charge(x))', '')
+    for reverse, alias, missing in product((False, True), repeat=3):
+        methods = [method('UInt64' if missing else 'bool', 'ABCD'), method('UInt8', 'ABAB')]
+        if reverse:
+            methods.reverse()
+        body = change(wrapper, 'fee(' + pos + ')' + left, 'x' if alias else 'fee(' + args + ')')
+        publish('\n'.join(methods + [body]))
+        site = 'Run' if alias else 'Fees'
+        check(('proof', reverse, alias, missing), use, '17 17',
+              site + '.cod:.*ordinary method family is outside' if missing else None)
+    print('With incomplete proof controls', counts, flush=True)
 
 
 def defaults():
@@ -169,6 +205,11 @@ behave @print(charge(INPUT));
                 site = 'Fees' if not aligned or local == direct else 'Run' if alias == direct else ''
                 check((reverse, aligned, local, alias), main.replace('INPUT', alias), '708 708',
                       site + '.cod:.*' + ambiguous if site else None)
+        # Ordinary specificity precedes the count of defaulted inputs.
+        wider = change(second, 'b:UInt32', 'b:UInt64')
+        pair = [wider, first] if reverse else [first, wider]
+        publish('\n'.join(pair + ['export func original() -> UInt64 { return price(' + b + ') }']))
+        check(('specific first', reverse), main.replace('INPUT', a), '1 1')
     print('With written operand ranks', counts, flush=True)
 
 
@@ -180,7 +221,9 @@ def effects():
         publish('export val symbol @rate:UInt64;\n' + '\n'.join(methods + [wrapper]).replace('export func', 'export proc'))
         # Do not invoke the unary method here. Its incoming need still counts.
         source = 'using symbol "./Fees.cod" @rate;\n' + change(client, '    behave @print(charge(x))', '')
-        check(('missing', winner, reverse), source, error='supply is unproved')
+        for omit in ('original', 'charge'):
+            single = '\n'.join(line for line in source.splitlines() if '@print(' + omit not in line)
+            check(('missing', winner, reverse, omit), single, error='supply is unproved')
         supplied = change(source, '    behave @print(original', '    effect @rate <- 59:UInt64;\n    behave @print(original')
         check(('installed', winner, reverse), supplied, '1759 1759' if winner else '1731 1731')
     print('With family obligations', counts, flush=True)
@@ -214,6 +257,7 @@ with tempfile.TemporaryDirectory() as temp:
     if not baseline:
         isolated()
         numeric()
+        proof_limit()
         defaults()
         effects()
     extension()
