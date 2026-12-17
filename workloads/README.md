@@ -12,6 +12,8 @@ The [stock label factory](level-2/keyed-factory/README.md) checks structural own
 
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
+The [private invocation-kinds comparison](level-3/invocation-kinds/README.md) tests independent reader relays and a shared result contract before invocation. It separates the checker from execution of the closed procedures.
+
 The [private singleton-choice comparison](level-3/singleton-choice/README.md) checks when two readonly results can be passed to one shared-owner consumer. It separates the proposed declaration checker, the closed native executions and the finite identity model.
 
 The [private stored-action comparison](level-3/stored-action/README.md) writes one receiver into two typed fields. It checks the owner correspondence at each call and follows saved and fresh targets through replacement and movement.
