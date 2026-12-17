@@ -145,3 +145,11 @@ with tempfile.TemporaryDirectory() as tmp:
     helper.write_text(contract.replace('return x', 'return x; return x'))
     check('Moved', fail='generic|profile|completed|unproved')
     print('Total including forwarded owner and helper edits', counts)
+    helper.write_text(contract)
+    check('Independent', '43')
+    check('Mini', '41')
+    variant('Mini', ('return a(c)', 'action result = a <|> a; return result(c)'), fail='19:21:.*code 2')
+    variant('Mini', ('proc example()', 'data Slot[owner G] { action task:[view Context[N] -> UInt64 where [owner N]] with Parsing in G }\nproc example()'),
+            ('return a(c)', 'const ref slot = make Slot in g { task = a }; return slot.task(c)'),
+            fail='12:22:.*action signatures')
+    print('Total including independent owners and reduced cases', counts)
