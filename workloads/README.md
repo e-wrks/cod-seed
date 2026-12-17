@@ -16,6 +16,8 @@ The [private overload comparison](level-3/overload-selection/README.md) declares
 
 The [integer literal follow-up](level-3/overload-literals/README.md) invokes one selected family under two numeric directives. A bare 1 ties between UInt8 and UInt64. A separate local binding can acquire its type from the directive before the call. The [signed zero comparison](level-3/integer-zero/README.md) checks that 0 and -0 match the same integer destinations while a floating destination still sees the sign.
 
+The [declared action comparison](level-3/action-invocation-labels/README.md) tests public invocation labels, independent owner substitutions and saved selections across relocation. It separates the concrete receiver control from an unsupported scoped action field.
+
 The [call-clause checks](level-2/call-clauses/README.md) cover type literals, competing candidates, the 230-cent price card and lexical placement through cleanup.
 
 The [dotted selection checks](level-2/dotted-selection/README.md) distinguish a member, a free function selected by the caller and a public function in the type's defining module. They also cover grouped path receivers, field accessors and indexed reads.
