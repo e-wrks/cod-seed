@@ -12,6 +12,8 @@ The [stock label factory](level-2/keyed-factory/README.md) checks structural own
 
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
+The [private stored-action comparison](level-3/stored-action/README.md) writes one receiver into two typed fields. It checks the owner correspondence at each call and follows saved and fresh targets through replacement and movement.
+
 The [private mixed-owner comparison](level-3/mixed-owners/README.md) returns an action with two fixed stores and a fresh invocation owner. It checks which trees the caller retains after writes and movement.
 
 The [generic declaration migration](level-3/generic-declaration-migration/README.md) builds both readers and their matching libraries in a private archive. It checks `∀[T]` and `forall [T]` on declarations and retains `where [UInt64]` on calls.
