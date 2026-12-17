@@ -1,0 +1,708 @@
+--- a/booter/cod/semantics/NameResolution.cod
++++ b/booter/cod/semantics/NameResolution.cod
+@@ -3429,6 +3429,40 @@
+     reject_name(state, annotation, invalid_module_tree())
+ }
+
++# Inner owner names belong to this signature alone. Resolve its receiver
++# against the enclosing owner vocabulary, including on formals and results.
++func resolve_scoped_contract(source:const SourceBytes in S, nodes:const ExprNodes in N,
++    bindings:NameBindings in B, work:NameWork in W, state:NameState in R, annotation:UInt64, owner_past:UInt64) -> void
++    where [const owner S, const owner N, owner B, owner W, owner R] {
++    val clause <- invocation_binders(nodes,annotation);
++    if (clause == no_node()) {
++        resolve_action_type(source, nodes, bindings, work, state, annotation, owner_past)
++    } else {
++        val prior <- state.scope_node;
++        val outer <- state.first;
++        val saved <- state.used;
++        state.scope_node <- annotation;
++        state.first <- saved;
++        ref syntax = make SignatureSites {
++            previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
++        };
++        while (clause != no_node() && state.diagnostic == 0:UInt8) {
++            if (inspect_signature(nodes,state.syntax_revision,state.syntax_used,clause,syntax) != OwnerSignatureClause) {
++                reject_name(state,clause,expected_owner_binding())
++            } else {
++                declare_name(source,nodes,bindings,work,state,syntax.annotation,clause,owner_binding(),duplicate_binding())
++            };
++            clause <- syntax.previous
++        };
++        if (state.diagnostic == 0:UInt8) {
++            resolve_action_type(source,nodes,bindings,work,state,annotation,owner_past)
++        };
++        state.scope_node <- prior;
++        state.first <- outer;
++        (state.used <- saved):void
++    };
++}
++
+ func resolve_action_local(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
+     work:NameWork in W, state:NameState in R, at:UInt64, written:UInt64, placement:UInt64, input:UInt64) -> void
+     where [const owner S, const owner N, owner B, owner W, owner R] {
+@@ -3458,33 +3492,7 @@
+             reject_name(state, at, 186:UInt8);
+             return
+         };
+-        val clause <- invocation_binders(nodes,binding.annotation);
+-        if (clause == no_node()) {
+-            resolve_action_type(source, nodes, bindings, work, state, binding.annotation, state.used)
+-        } else {
+-            val prior <- state.scope_node;
+-            val outer <- state.first;
+-            val saved <- state.used;
+-            state.scope_node <- binding.annotation;
+-            state.first <- saved;
+-            ref syntax = make SignatureSites {
+-                previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+-            };
+-            while (clause != no_node() && state.diagnostic == 0:UInt8) {
+-                if (inspect_signature(nodes,state.syntax_revision,state.syntax_used,clause,syntax) != OwnerSignatureClause) {
+-                    reject_name(state,clause,expected_owner_binding())
+-                } else {
+-                    declare_name(source,nodes,bindings,work,state,syntax.annotation,clause,owner_binding(),duplicate_binding())
+-                };
+-                clause <- syntax.previous
+-            };
+-            if (state.diagnostic == 0:UInt8) {
+-                resolve_action_type(source,nodes,bindings,work,state,binding.annotation,saved)
+-            };
+-            state.scope_node <- prior;
+-            state.first <- outer;
+-            (state.used <- saved):void
+-        };
++        resolve_scoped_contract(source,nodes,bindings,work,state,binding.annotation,state.used);
+         if (state.diagnostic != 0:UInt8) return
+     } else { if (placement != no_node()) {
+         resolve_owner(source, nodes, bindings, work, state, placement, state.used, true);
+@@ -8619,7 +8627,7 @@
+             if (state.diagnostic != 0:UInt8) return;
+         } else {
+             if (shape == ValueResultClause && syntax_is_action_type(nodes, state.syntax_used, signature.annotation)) {
+-                resolve_action_type(source, nodes, bindings, work, state, signature.annotation, state.used);
++                resolve_scoped_contract(source, nodes, bindings, work, state, signature.annotation, state.used);
+                 if (state.diagnostic != 0:UInt8) return;
+                 if ((bindings[state.scope_node].kind == callable_binding() ||
+                     bindings[state.scope_node].kind == nominal_receiver_method_binding()) &&
+@@ -8778,7 +8786,7 @@
+                 reject_name(state, binding.annotation, 186:UInt8);
+                 return
+             };
+-            resolve_action_type(source, nodes, bindings, work, state, binding.annotation, owner_past);
++            resolve_scoped_contract(source, nodes, bindings, work, state, binding.annotation, owner_past);
+             if (state.diagnostic == 0:UInt8) {
+                 if (bindings[method].template_body) {
+                     if (bindings[method].kind != generic_constructor_binding() && bindings[method].kind != knowhow_operation_binding()) {
+--- a/booter/cod/semantics/OperandChecking.cod
++++ b/booter/cod/semantics/OperandChecking.cod
+@@ -424,7 +424,11 @@
+     RejectedApplication { issue:UInt8, family:InterfaceRow, operand:UInt64, } |
+     RejectedInput { operand:UInt64, expected:InterfaceRow, position:UInt64, } |
+     RejectedOutput { operand:UInt64, result:UInt64, } |
+-    PublicInvocation { head:UInt64, view_type:UInt64, } |
++    PublicInvocation { head:UInt64, view_type:UInt64, annotation:UInt64, } |
++    ScopedContract { annotation:UInt64, first:UInt64, origin:UInt64, } |
++    PendingInvocation {} |
++    RejectedInvocation {} |
++    DeliveryConflict { issue:UInt8, position:UInt8, prior:UInt64, required:UInt64, supplied:UInt64, } |
+     LocalViewOwners { role:UInt64, actual:UInt64, third:UInt64, mapped:UInt64, } |
+     ImportedViewOwners { first:UInt64, second:UInt64, } |
+     UnaryFunctionValue { method:InterfaceRow } |
+@@ -1534,6 +1538,13 @@
+     facts[destination].target_readonly <- facts[source].target_readonly;
+     facts[destination].target_presence <- facts[source].target_presence;
+     facts[destination].selection <- facts[source].selection;
++    if (facts[source].kind == stored_action_loan() || facts[source].kind == action_receiver_loan()) {
++        case facts[source].callable of {
++            ScopedContract -> { (facts[destination].callable <- facts[source].callable):void };
++            PublicInvocation -> { (facts[destination].callable <- facts[source].callable):void };
++            _ -> {}
++        }
++    };
+     if (facts[source].kind == lexical_record_result()) {
+         case facts[source].callable of {
+             ImportedViewOwners { val first <-, val second <-, } ->
+@@ -3716,6 +3727,19 @@
+     };
+     if (report.diagnostic != 0:UInt8 || facts[definition].kind != 0:UInt8) return;
+     if (omits_callable_result(nodes, revision, used, callable.signature)) {
++        if (!callable.function_form && callable.body < used && links[definition].has_return_operand &&
++            names[definition].declaration == definition && links[definition].next_method == no_node()) {
++            ref parameter = make UInt64 { no_node() };
++            if (first_sequence_entry(nodes,revision,used,sites.parameter_tail,FormalSequence,parameter)) {
++                while (parameter < used) {
++                    if (facts[parameter].kind == stored_action_loan() && scoped_contract(facts,parameter) < used) {
++                        facts[definition].callable <- make PendingInvocation {};
++                        return
++                    };
++                    parameter <- links[parameter].next
++                }
++            }
++        };
+         # A procedure tail is a statement. With no explicit return operand,
+         # this ordinary body has no value result to infer or publish.
+         if (!callable.function_form && (source_only ||
+@@ -12263,6 +12287,10 @@
+         loans_scoped_aggregate <- has_scoped_aggregate_loan(facts, member_head);
+         (formal <- links[formal].next):void
+     };
++    val scoped_origin <- no_node();
++    val distinct_entries <- false;
++    val contract_issue <- 0:UInt8;
++    val chosen <- no_node();
+     val lent_member <- no_node();
+     val lent_method <- no_node();
+     val input <- no_node();
+@@ -12295,6 +12323,10 @@
+                 return 0:UInt8
+             };
+             if (!pending) { copy_fact(facts, at, definition) };
++            if (facts[definition].kind == stored_action_loan() && scoped_contract(facts,definition) < used) {
++                (facts[at].callable <- make ScopedContract { annotation <- scoped_contract(facts,definition); first <- no_node();
++                    origin <- if (distinct_entries) { no_node() } else { scoped_origin } }):void
++            };
+             if (facts[definition].kind == type_witness()) {
+                 diagnostic <- substitute_witness(links, facts, definition, at, first_actual, order);
+                 if (diagnostic != 0:UInt8) return diagnostic
+@@ -12362,7 +12394,37 @@
+         } else { if (can_enter && !here_operand) {
+             if (checked_here_owner != no_node() && facts[input].owner != checked_here_owner)
+                 return owner_conflict(nodes, checked_here_owner, facts[input].owner);
+-            if (facts[formal].kind == function_value_result()) {
++            if (facts[formal].kind == stored_action_loan() && scoped_contract(facts,formal) < used) {
++                if (checked_ref_argument(nodes,argument) || scoped_contract(facts,input) >= used ||
++                    (facts[input].kind != action_receiver_loan() && facts[input].kind != stored_action_loan()) ||
++                    facts[input].action_head != facts[formal].action_head || facts[input].action_home != facts[formal].action_home ||
++                    facts[input].action_symbols != no_node() || facts[input].action_throwing != no_node())
++                    return wrong_operand_type();
++                contract_issue <- compare_invocations(source,nodes,names,facts,scoped_contract(facts,formal),
++                    scoped_contract(facts,input),no_node(),argument,used,revision);
++                if (contract_issue != 0:UInt8) return contract_issue;
++                chosen <- case facts[input].callable of {
++                    ScopedContract { val origin <-, } -> origin;
++                    _ -> (names[input].declaration)
++                };
++                if (chosen >= input || !links[chosen].nominal_action_local ||
++                    links[chosen].nominal_action_header == no_node():InterfaceRow) {
++                    (distinct_entries <- true):void
++                } else {
++                    if (scoped_origin == no_node()) { (scoped_origin <- chosen):void };
++                    if (links[scoped_origin].nominal_action_header != links[chosen].nominal_action_header ||
++                        links[scoped_origin].nominal_action_procedure != links[chosen].nominal_action_procedure ||
++                        links[scoped_origin].nominal_action_entry != links[chosen].nominal_action_entry ||
++                        links[scoped_origin].nominal_action_input != links[chosen].nominal_action_input ||
++                        links[scoped_origin].nominal_action_failure != links[chosen].nominal_action_failure ||
++                        facts[scoped_origin].owner != facts[chosen].owner ||
++                        facts[scoped_origin].action_proof != facts[chosen].action_proof) { (distinct_entries <- true):void }
++                };
++                copy_fact(facts,argument,input);
++                facts[argument].kind <- stored_action_loan();
++                facts[argument].latent_destination <- facts[formal].latent_source;
++                (diagnostic <- record_owner_argument(nodes,facts,owners,formal,facts[input].owner,argument,at)):void
++            } else { if (facts[formal].kind == function_value_result()) {
+                 if (checked_ref_argument(nodes, argument)) return wrong_operand_type();
+                 diagnostic <- check_function_selection(nodes, names, links, selected, facts, interfaces, published,
+                     input, function_value_kind(facts, formal, true), function_value_kind(facts, formal, false),
+@@ -12390,7 +12452,7 @@
+                 (diagnostic <- check_argument(nodes, names, selected, links, facts, types, owners, cases, views, interfaces, published, argument,
+                     formal, at, used, revision, permits_scoped_loan, definition, first_formal, source_only,
+                     checks_scoped_call, checks_slot_call, checked_mixed_loan)):void
+-            } };
++            } } };
+             if (diagnostic != 0:UInt8) {
+                 if (free_receiver != no_node() || facts[formal].kind == function_value_result()) {
+                     report.diagnostic <- diagnostic;
+@@ -12607,9 +12669,6 @@
+     return map_call_arguments(source,vocabulary,nodes,names,links,tail,used,slots,count,false,site)
+ }
+
+-# Only the public invocation signature determines whether labels are mandatory.
+-func missing_invocation_label() -> UInt8 { return 134:UInt8 }
+-
+ func map_call_arguments(source:const SourceBytes in S, vocabulary:const SourceBytes in V, nodes:const ExprNodes in N,
+     names:const NameBindings in B, links:const NameWork in L, tail:UInt64, used:UInt64,
+     slots:BinderSlots in D, count:UInt64, invocation:bool, site:UInt64 in H) -> UInt8
+@@ -12625,10 +12684,10 @@
+                 ExplicitArgument { val actual <-, val label <-, val mode <-, } -> {
+                     if (invocation) {
+                         site <- actual;
+-                        if (count > 1:UInt64 && label == no_node()) return missing_invocation_label();
+                         if (label < used) { (site <- label):void }
+                     };
+-                    if (labelled && label == no_node()) return wrong_operand_type();
++                    if (labelled && label == no_node())
++                        return if (invocation) { positional_after_label() } else { wrong_operand_type() };
+                     ordinal <- position;
+                     if (label != no_node()) {
+                         ordinal <- 0:UInt64;
+@@ -12903,6 +12962,7 @@
+
+ export func rejected_operand_code(facts:const OperandFacts in F, at:UInt64) -> UInt8 where [const owner F] {
+     return case facts[at].callable of {
++        DeliveryConflict { val issue <-, } -> issue;
+         RejectedApplication { val issue <-, } -> issue;
+         RejectedInput -> wrong_operand_type();
+         _ -> wrong_return_type()
+@@ -18298,9 +18358,18 @@
+                 if (result == stored_action_loan()) {
+                     # The result's defining signature has its own recipe,
+                     # independent of the actual owner substituted at a call.
+-                    if (!find_signature_clause(nodes, revision, used, callable.signature, ValueResultClause, action_result) ||
+-                        action_result >= used || inspect_signature(nodes, revision, used, action_result, action_signature) != ValueResultClause ||
+-                        published_action_recipe_at(contracts, count, module_id, action_signature.annotation) == no_node()) {
++                    # The local inference path has already checked the same
++                    # declaration order and spelling on each incoming contract.
++                    if (scoped_contract(facts,at) < used) {
++                        (action_signature.annotation <- scoped_contract(facts,at)):void
++                    } else {
++                        if (!find_signature_clause(nodes, revision, used, callable.signature, ValueResultClause, action_result) ||
++                            action_result >= used || inspect_signature(nodes, revision, used, action_result, action_signature) != ValueResultClause) {
++                            operand_problem(report, at, unproved_result_contract());
++                            return no_node()
++                        }
++                    };
++                    if (published_action_recipe_at(contracts, count, module_id, action_signature.annotation) == no_node()) {
+                         operand_problem(report, at, unproved_result_contract());
+                         return no_node()
+                     };
+@@ -23899,6 +23968,229 @@
+     return 0:UInt8
+ }
+
++# A scoped descriptor has a public signature independent of the prepared
++# receiver. Read only the local single-view profile represented by this trial.
++data ScopedShape {
++    input:UInt64, output:UInt64, head:UInt64, owner_site:UInt64, family:UInt64, readonly:bool,
++}
++
++func scoped_shape(nodes:const ExprNodes in N, names:const NameBindings in B,
++    annotation:UInt64, used:UInt64, revision:UInt64, shape:ScopedShape in H) -> bool
++    where [const owner N, const owner B, owner H] {
++    ref signature = make ReceiverSignatureSites {
++        owner_name <- no_node(); input_tail <- no_node(); result_type <- no_node(); result_owner <- no_node();
++        result_mode <- ValueFormal; readonly <- false; throwing <- no_node(); function_only <- false
++    };
++    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
++    ref slot = make ActionSlotSites { target_type <- no_node(); owner_name <- no_node(); mode <- ValueFormal; readonly <- false };
++    if (annotation >= used || !inspect_receiver_signature(nodes,revision,used,annotation,signature) ||
++        signature.function_only || signature.throwing < used || signature.readonly ||
++        signature.result_mode != ValueFormal || requested_capability(nodes,annotation) < used ||
++        signature.input_tail >= used || inspect_sequence_entry(nodes,revision,used,signature.input_tail,entry) != ActionInputSequence ||
++        entry.previous < used || !inspect_action_slot(nodes,revision,used,entry.item,slot) ||
++        slot.mode != ViewFormal || slot.owner_name < used) return false;
++    shape.head <- invocation_binders(nodes,annotation);
++    shape.input <- slot.target_type;
++    shape.output <- signature.result_type;
++    shape.readonly <- slot.readonly;
++    shape.family <- requested_receiver(nodes,annotation);
++    if (shape.input >= used || shape.output >= used || shape.family >= used || shape.head >= used ||
++        names[shape.input].kind != lexical_record_type() || names[shape.output].kind != lexical_record_type() ||
++        names[shape.family].kind != abstract_type_binding() || signature.owner_name >= used ||
++        lexical_argument_at(nodes,shape.input,4:UInt64,used,revision) < used ||
++        lexical_argument_at(nodes,shape.output,4:UInt64,used,revision) < used) return false;
++    shape.owner_site <- names[signature.owner_name].declaration;
++    return shape.owner_site < used
++}
++
++func scoped_contract(facts:const OperandFacts in F, site:UInt64) -> UInt64 where [const owner F] {
++    if (site >= facts.size) return no_node();
++    return case facts[site].callable of {
++        ScopedContract { val annotation <-, } -> annotation;
++        PublicInvocation { val annotation <-, } -> annotation;
++        _ -> no_node()
++    }
++}
++
++func publish_scoped_contract(nodes:const ExprNodes in N, names:const NameBindings in B,
++    facts:OperandFacts in F, site:UInt64, annotation:UInt64, used:UInt64, revision:UInt64)
++    -> UInt8 where [const owner N, const owner B, owner F] {
++    ref shape = make ScopedShape { input <- no_node(); output <- no_node(); head <- no_node(); owner_site <- no_node(); family <- no_node(); readonly <- false };
++    if (!scoped_shape(nodes,names,annotation,used,revision,shape)) return unsupported_generic_type();
++    if (!owner_parameter(nodes,shape.owner_site)) return unproved_owner();
++    set_fact(facts,site,stored_action_loan(),borrowed_ref(),shape.owner_site,0:UInt64,0:UInt8);
++    facts[site].action_head <- names[shape.family].declaration;
++    facts[site].action_home <- 0:UInt64;
++    facts[site].latent_source <- annotation;
++    facts[site].callable <- make ScopedContract { annotation <- annotation; first <- no_node(); origin <- no_node() };
++    return 0:UInt8
++}
++
++func binder_name(nodes:const ExprNodes in N, binder:UInt64, used:UInt64, revision:UInt64) -> UInt64 where [const owner N] {
++    ref part = make SignatureSites {
++        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
++    };
++    return if (binder < used && inspect_signature(nodes,revision,used,binder,part) == OwnerSignatureClause) {
++        (part.annotation)
++    } else { no_node() }
++}
++
++func invocation_positions(nodes:const ExprNodes in N, head:UInt64, used:UInt64, revision:UInt64,
++    slots:BinderSlots in D) -> UInt64 where [const owner N, owner D] {
++    ref part = make SignatureSites {
++        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
++    };
++    val at <- head;
++    val count <- 0:UInt64;
++    while (at < used) {
++        if (count >= slots.size || inspect_signature(nodes,revision,used,at,part) != OwnerSignatureClause) return no_node();
++        slots[count].declaration <- at;
++        count <- count + 1:UInt64;
++        at <- part.previous
++    };
++    return count
++}
++
++# Align fresh binders by ordered uses, then check each result dependency.
++# Public spelling and position are compared only for inference.
++func compare_invocations(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
++    facts:OperandFacts in F, expected:UInt64, supplied:UInt64, first:UInt64, site:UInt64, used:UInt64, revision:UInt64)
++    -> UInt8 where [const owner S, const owner N, const owner B, owner F] {
++    ref left = make ScopedShape { input <- no_node(); output <- no_node(); head <- no_node(); owner_site <- no_node(); family <- no_node(); readonly <- false };
++    ref right = make ScopedShape { input <- no_node(); output <- no_node(); head <- no_node(); owner_site <- no_node(); family <- no_node(); readonly <- false };
++    if (!scoped_shape(nodes,names,expected,used,revision,left) || !scoped_shape(nodes,names,supplied,used,revision,right))
++        return unsupported_generic_type();
++    if (names[left.input].declaration != names[right.input].declaration ||
++        names[left.output].declaration != names[right.output].declaration ||
++        names[left.family].declaration != names[right.family].declaration ||
++        left.readonly != right.readonly) return wrong_operand_type();
++    ref eq = make Equations {
++        a <- no_node(); av <- no_node(); b <- no_node(); bv <- no_node(); c <- no_node(); cv <- no_node()
++    };
++    val x <- no_node();
++    val y <- no_node();
++    for (i in 1:UInt64 .. 4:UInt64) {
++        x <- view_role(nodes,names,left.input,i,used,revision);
++        y <- view_role(nodes,names,right.input,i,used,revision);
++        if (x != no_node() || y != no_node()) {
++            if (x >= used || y >= used || owner_constraint_syntax(nodes,x) != owner_constraint_syntax(nodes,y) ||
++                unify_role(eq,x,y,true) != 0:UInt8) return wrong_operand_type()
++        }
++    };
++    ref a = make BinderSlots(3:UInt64,make BinderSlot { first <- no_node(); past <- no_node(); declaration <- no_node();
++        type_position <- no_node(); actual <- no_node(); mode <- 0:UInt8 });
++    ref b = make BinderSlots(3:UInt64,make BinderSlot { first <- no_node(); past <- no_node(); declaration <- no_node();
++        type_position <- no_node(); actual <- no_node(); mode <- 0:UInt8 });
++    val size <- invocation_positions(nodes,left.head,used,revision,a);
++    if (size == no_node() || size != invocation_positions(nodes,right.head,used,revision,b)) return wrong_operand_type();
++    for (i in 0:UInt64 .. size) {
++        if (mapped_role(eq,a[i].declaration) == no_node() || !has_image(eq,b[i].declaration)) return wrong_operand_type()
++    };
++    for (i in 1:UInt64 .. 4:UInt64) {
++        x <- view_role(nodes,names,left.output,i,used,revision);
++        y <- view_role(nodes,names,right.output,i,used,revision);
++        if (x != no_node() || y != no_node()) {
++            if (x >= used || y >= used || mapped_role(eq,x) == no_node()) return wrong_operand_type();
++            if (mapped_role(eq,x) != y) {
++                # Describe the dependency in the expected vocabulary.
++                for (j in 0:UInt64 .. size) {
++                    if (mapped_role(eq,a[j].declaration) == y) {
++                        facts[site].callable <- make DeliveryConflict {
++                            issue <- 137:UInt8; position <- i:UInt8; prior <- expected;
++                            required <- binder_name(nodes,x,used,revision);
++                            supplied <- binder_name(nodes,a[j].declaration,used,revision)
++                        };
++                        return 137:UInt8
++                    }
++                };
++                return wrong_operand_type()
++            }
++        }
++    };
++    if (first == no_node()) return 0:UInt8;
++    # The same written lists can name different roles. Compare each
++    # corresponding input role first, then compare declaration positions.
++    for (i in 1:UInt64 .. 4:UInt64) {
++        x <- view_role(nodes,names,left.input,i,used,revision);
++        if (x < used) {
++            y <- binder_name(nodes,mapped_role(eq,x),used,revision);
++            x <- binder_name(nodes,x,used,revision);
++            if (x >= used || y >= used) return invalid_operand_tree();
++            if (!same_bytes(source,syntax_first(nodes,used,x),syntax_past(nodes,used,x),
++                            source,syntax_first(nodes,used,y),syntax_past(nodes,used,y))) {
++                facts[site].callable <- make DeliveryConflict {
++                    issue <- 136:UInt8; position <- i:UInt8; prior <- first; required <- x; supplied <- y
++                };
++                return 136:UInt8
++            }
++        }
++    };
++    val index <- size;
++    while (index > 0:UInt64) {
++        index <- index - 1:UInt64;
++        if (mapped_role(eq,a[index].declaration) != b[index].declaration) {
++            facts[site].callable <- make DeliveryConflict {
++                issue <- 135:UInt8; position <- (size - index):UInt8; prior <- first;
++                required <- binder_name(nodes,a[index].declaration,used,revision);
++                supplied <- binder_name(nodes,b[index].declaration,used,revision)
++            };
++            return 135:UInt8
++        }
++    };
++    return 0:UInt8
++}
++
++func check_factory_delivery(source:const SourceBytes in S, nodes:const ExprNodes in N,
++    names:const NameBindings in B, facts:OperandFacts in F, scope:UInt64, at:UInt64, value:UInt64,
++    terminal:bool, used:UInt64, revision:UInt64) -> UInt8
++    where [const owner S, const owner N, const owner B, owner F] {
++    if (facts[value].kind == never_result()) { set_result(facts,at,never_result()); return 0:UInt8 };
++    val supplied <- scoped_contract(facts,value);
++    if (terminal || supplied >= used || facts[value].kind != stored_action_loan()) return wrong_return_type();
++    if (case facts[scope].callable of { PendingInvocation -> true; _ -> false }) {
++        if (!owner_parameter(nodes,facts[value].owner)) return unproved_owner();
++        copy_fact(facts,scope,value);
++        (facts[scope].callable <- make ScopedContract { annotation <- supplied; first <- at; origin <- no_node() }):void
++    } else {
++        val prior <- case facts[scope].callable of { ScopedContract { val first <-, } -> first; _ -> no_node() };
++        val issue <- compare_invocations(source,nodes,names,facts,scoped_contract(facts,scope),supplied,
++            prior,at,used,revision);
++        if (issue != 0:UInt8) return issue;
++        if (facts[scope].owner != facts[value].owner) return incompatible_owner()
++    };
++    facts[value].latent_destination <- facts[scope].latent_source;
++    set_result(facts,at,never_result());
++    return 0:UInt8
++}
++
++func bind_factory_selection(nodes:const ExprNodes in N, names:const NameBindings in B,
++    links:NameWork in L, facts:OperandFacts in F, at:UInt64, input:UInt64, inferred:bool,
++    used:UInt64, revision:UInt64) -> UInt8 where [const owner N, const owner B, owner L, owner F] {
++    if (!inferred) return unsupported_generic_type();
++    val origin <- case facts[input].callable of { ScopedContract { val origin <-, } -> origin; _ -> no_node() };
++    if (origin >= input) {
++        copy_fact(facts,at,input);
++        facts[at].action_declaration <- at;
++        return 0:UInt8
++    };
++    val annotation <- scoped_contract(facts,input);
++    ref shape = make ScopedShape { input <- no_node(); output <- no_node(); head <- no_node(); owner_site <- no_node(); family <- no_node(); readonly <- false };
++    if (!scoped_shape(nodes,names,annotation,used,revision,shape)) return unsupported_generic_type();
++    if (facts[origin].owner != facts[input].owner) return incompatible_owner();
++    if (facts[origin].action_head != facts[input].action_head || facts[origin].action_home != facts[input].action_home)
++        return wrong_operand_type();
++    copy_fact(facts,at,origin);
++    facts[at].action_declaration <- at;
++    facts[at].callable <- make PublicInvocation { head <- shape.head; view_type <- shape.input; annotation <- annotation };
++    links[at].nominal_action_local <- true;
++    links[at].nominal_action_procedure <- links[origin].nominal_action_procedure;
++    links[at].nominal_action_header <- links[origin].nominal_action_header;
++    links[at].nominal_action_entry <- links[origin].nominal_action_entry;
++    links[at].nominal_action_input <- links[origin].nominal_action_input;
++    links[at].nominal_action_failure <- links[origin].nominal_action_failure;
++    return 0:UInt8
++}
++
+ func check_action_view_type(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
+     facts:OperandFacts in F, site:UInt64, annotation:UInt64, used:UInt64, revision:UInt64) -> UInt8
+     where [const owner N, const owner B, const owner E, owner F] {
+@@ -23906,6 +24198,8 @@
+         owner_name <- no_node(); input_tail <- no_node(); result_type <- no_node(); result_owner <- no_node();
+         result_mode <- ValueFormal; readonly <- false; throwing <- no_node(); function_only <- false
+     };
++    if (invocation_binders(nodes,annotation) < used)
++        return publish_scoped_contract(nodes,names,facts,site,annotation,used,revision);
+     ref result = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
+     if (!inspect_receiver_signature(nodes, revision, used, annotation, signature) ||
+         (signature.input_tail != no_node() && facts[annotation].action_input == no_node()) ||
+@@ -23964,6 +24258,7 @@
+     facts:OperandFacts in F, links:NameWork in W, arguments:const TypeKeys in T,
+     call:UInt64, callee:UInt64, tail:UInt64, used:UInt64, revision:UInt64, module:UInt64)
+     -> UInt8 where [const owner N, const owner B, owner F, owner W, const owner T] {
++    if (scoped_contract(facts,callee) < used) return 138:UInt8;
+     val input <- facts[callee].action_input;
+     if ((tail == no_node()) != (input == no_node())) return wrong_argument_count();
+     if (tail != no_node()) {
+@@ -25999,7 +26294,7 @@
+         if ((declared < used) != (actual < used) ||
+             (declared < used && mapped_role(equations,declared) != actual)) return false
+     };
+-    facts[at].callable <- make PublicInvocation { head <- invocation_binders(nodes,annotation); view_type <- slot.target_type };
++    facts[at].callable <- make PublicInvocation { head <- invocation_binders(nodes,annotation); view_type <- slot.target_type; annotation <- annotation };
+     val result <- signature.result_type;
+     if (signature.result_mode == ReferenceFormal) {
+         return product_loan_result(facts,method) && signature.readonly && signature.result_owner < used &&
+@@ -26366,6 +26661,9 @@
+     if (family_only < used && (!inferred || facts[input].kind != stored_action_loan() ||
+         facts[input].action_head != type_identity(names,selected,family_only) ||
+         facts[input].action_home != type_module(names,selected,family_only,0:UInt64))) return wrong_operand_type();
++    if (facts[input].kind == stored_action_loan() && scoped_contract(facts,input) < used) {
++        return bind_factory_selection(nodes,names,links,facts,at,input,inferred,used,revision)
++    };
+     if (!inferred && invocation_binders(nodes,binding.annotation) < used &&
+         !closed_nominal_receiver(names,facts,members,input,module,used)) return unsupported_generic_type();
+     if (facts[input].kind == stored_action_loan()) {
+@@ -37940,6 +38238,11 @@
+                     if (!published_syntax_id(nodes, revision, used, value)) return invalid_operand_tree();
+                     if (terminal && !tail_entry_ready(nodes, links, facts, views, names[at].scope, value.index, used, revision))
+                         return unsupported_tail_invocation();
++                    if (scope < used && scope != sealed_scope && (case facts[scope].callable of {
++                        PendingInvocation -> true; ScopedContract -> true; _ -> false
++                    })) {
++                        return check_factory_delivery(source,nodes,names,facts,scope,at,value.index,terminal,used,revision)
++                    };
+                     return check_return_operand(nodes, names, links, selected, facts, members, interfaces, published,
+                         local_interfaces, local_count, generic, at, value.index, used, revision, sealed_scope, source_only);
+                 };
+@@ -38663,6 +38966,7 @@
+     if (!(case facts[at].callable of {
+         # Preserve the family for an ambiguity note. Only a failed
+         # binding or comparison enters this recovery walk.
++        DeliveryConflict { val issue <-, } -> issue == diagnostic;
+         RejectedApplication { val issue <-, } -> diagnostic == issue && issue != ambiguous_value_call();
+         RejectedInput -> diagnostic == wrong_operand_type();
+         RejectedOutput { val operand <-, } -> diagnostic == wrong_return_type() &&
+@@ -39353,6 +39657,7 @@
+     val resume <- no_node();
+     val pending_arm <- no_node();
+     val rejected_definition <- no_node();
++    val enclosing <- no_node();
+     val failed_body <- no_node();
+     val skipped <- no_node();
+     val full <- false;
+@@ -39383,9 +39688,26 @@
+             at <- deferred_here[at].supplier + 1:UInt64;
+             if (at == past) return true
+         };
++        # Leave the dependent body outstanding. Continue with independent
++        # declarations, without manufacturing a callable for the failed factory.
++        if (recovery.rejected != 0:UInt64 && names[at].declaration < used &&
++            (case facts[names[at].declaration].callable of { RejectedInvocation -> true; _ -> false })) {
++            recovery.outstanding <- true;
++            enclosing <- names[at].scope;
++            while (enclosing > at && enclosing < past && is_scope_block(nodes,enclosing)) {
++                if (names[enclosing].scope <= enclosing) return false;
++                (enclosing <- names[enclosing].scope):void
++            };
++            if (enclosing > at && enclosing < past &&
++                inspect_callable(nodes,revision,used,enclosing,callable) == ModuleCallable) {
++                resume <- enclosing + 1:UInt64;
++                statement <- no_node();
++                (rejected_definition <- no_node()):void
++            } else { (resume <- past):void }
++        };
+         if (statement != no_node() && (at == statement ||
+-            (names[at].kind == local_binding() && names[at].declaration < at &&
+-             unavailable_return_result(facts[names[at].declaration].kind)))) {
++            ((names[at].kind == local_binding() || names[at].kind == action_local_binding()) &&
++             names[at].declaration < at && unavailable_return_result(facts[names[at].declaration].kind)))) {
+             (resume <- resume_after_statement(recovery_sites, facts, statement, at, statement_owner)):void
+         };
+         if (resume == no_node() && !names[at].object_body_deferred && needs_body_check(demand, at)) {
+@@ -39503,6 +39825,16 @@
+                             return operand_problem(report, if (report.diagnostic == diagnostic && report.node < at) {
+                                 (report.node)
+                             } else { at }, diagnostic);
++                        # The first delivery was provisional. A later disagreement
++                        # cannot supply even a provisional public order to a client.
++                        if (failed_body < used && (case facts[at].callable of {
++                            DeliveryConflict -> true; _ -> false
++                        })) {
++                            facts[failed_body].kind <- blocked_return_result();
++                            skipped <- failed_body;
++                            statement <- no_node();
++                            (facts[failed_body].callable <- make RejectedInvocation {}):void
++                        };
+                         facts[at].kind <- rejected_operand_result();
+                         recovery.rejected <- recovery.rejected + 1:UInt64;
+                         report.node <- no_node();
+--- a/booter/cod/object/ModuleLowering.cod
++++ b/booter/cod/object/ModuleLowering.cod
+@@ -10048,6 +10048,12 @@
+         owner C, owner P, owner R] {
+     lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
+     if (!state.live || plan.diagnostic != 0:UInt8) return;
++    if (facts[input].kind == stored_action_loan()) {
++        # The caller proved a common invocation entry. Keep the actual
++        # selected locator returned by the procedure, including after growth.
++        emit(code,plan,copy_word(),slot(at),descriptor_load(code,plan,slot(input),0:UInt64));
++        return
++    };
+     if (facts[input].kind == action_receiver_loan()) {
+         emit(code,plan,copy_word(),slot(at),slot(input));
+         return
+--- a/booter/native/command_diagnostics.c
++++ b/booter/native/command_diagnostics.c
+@@ -121,8 +121,16 @@
+         fputs(": error: validating a published DBMR against its expected schema is outside the supported compiler profile\n", stderr);
+     else if (unsupported)
+         fprintf(stderr, ": error: %s is outside the supported compiler profile\n", unsupported);
+-    else if (diagnostic->stage == 4 && diagnostic->code == 134)
+-        fputs(": error: label each explicit argument of an action with multiple invocation binders\n", stderr);
++    else if (diagnostic->stage == 4 && diagnostic->code == 6)
++        fputs(": error: operand checking failed (code 6). The actual owner disagrees with the required owner\n", stderr);
++    else if (diagnostic->stage == 4 && diagnostic->code == 135)
++        fputs(": error: competing invocation positions. Declare the action result and binder order before the factory's outer where clause\n", stderr);
++    else if (diagnostic->stage == 4 && diagnostic->code == 136)
++        fputs(": error: competing invocation names. Declare the action result and binder names before the factory's outer where clause\n", stderr);
++    else if (diagnostic->stage == 4 && diagnostic->code == 137)
++        fputs(": error: action result component depends on a different input owner\n", stderr);
++    else if (diagnostic->stage == 4 && diagnostic->code == 138)
++        fputs(": error: scoped action invocation requires a common prepared entry on a named binding in this compiler profile\n", stderr);
+     else if (diagnostic->stage == 4 && diagnostic->code == 2)
+         fputs(": error: operand checking failed (code 2). The operand does not match the required type\n", stderr);
+     else if (diagnostic->stage == 4 && diagnostic->code == 10)
+--- a/booter/cod/graph/ConstructorDiagnostics.cod
++++ b/booter/cod/graph/ConstructorDiagnostics.cod
+@@ -26,7 +26,7 @@
+ using "./../semantics/NameResolution.cod" { string_brand_type, builtin_rune, builtin_i8 };
+ using "./../semantics/OperandChecking.cod" {
+     ConstructorAlternatives, OperandCheckResult, OperandFacts, reported_operand, interface_scalar,
+-    CallableEvidence { RejectedInput, RejectedOutput, RejectedApplication }
++    CallableEvidence { RejectedInput, RejectedOutput, RejectedApplication, DeliveryConflict }
+ };
+
+ data ApplicationText {
+@@ -528,6 +528,36 @@
+     return write_comparison_name(out, end, actual, source, nodes, used, keys, rows, spellings)
+ }
+
++func describe_delivery(out:SourceBytes in O, source:const SourceBytes in S, nodes:const ExprNodes in N,
++    used:UInt64, name:UInt64, index:UInt64, issue:UInt8, earlier:bool) -> UInt64
++    where [owner O, const owner S, const owner N] {
++    val end <- if (issue == 137:UInt8) { write_text(out,0:UInt64,"Result component ") } else {
++        if (issue == 136:UInt8) { write_text(out,0:UInt64,"Input role ") } else { write_text(out,0:UInt64,"Invocation position ") }
++    };
++    end <- if (index == 1:UInt64) { write_text(out,end,"1") } else {
++        if (index == 2:UInt64) { write_text(out,end,"2") } else { write_text(out,end,"3") }
++    };
++    end <- if (issue == 137:UInt8) {
++        if (earlier) { write_text(out,end," requires the input role ") } else { write_text(out,end," uses the input role ") }
++    } else { write_text(out,end," binds ") };
++    return copy_part(out,end,source,syntax_first(nodes,used,name),syntax_past(nodes,used,name))
++}
++
++proc delivery_note(source:const SourceBytes in S, lines:const SourceLines in S, nodes:const ExprNodes in N,
++    used:UInt64, site:UInt64, name:UInt64, index:UInt64, issue:UInt8, earlier:bool,
++    handle diagnostic:DiagnosticDestination in D, finding:UInt64, keys:const SourceBytes in G, first:UInt64, past:UInt64)
++    -> bool where [const owner S, const owner N, owner D, const owner G] {
++    if (name >= used || site >= used) return true;
++    ref measure = make SourceBytes(0:UInt64,0:UInt8);
++    val size <- describe_delivery(measure,source,nodes,used,name,index,issue,earlier);
++    if (size == no_node()) return false;
++    ref message = make SourceBytes(size,0:UInt8);
++    ref pos = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
++    locate_source_position(source,lines,syntax_first(nodes,used,site),pos);
++    return describe_delivery(message,source,nodes,used,name,index,issue,earlier) == size &&
++        report_text_note(diagnostic,finding,keys,first,past,message,pos.line,pos.column)
++}
++
+ export proc report_operand_comparison(source:const SourceBytes in S, lines:const SourceLines in S,
+     nodes:const ExprNodes in N, used:UInt64, revision:UInt64, selected:const SelectedExports in E,
+     facts:const OperandFacts in F, at:UInt64, handle diagnostic:DiagnosticDestination in D, finding:UInt64,
+@@ -536,6 +566,15 @@
+     spellings:const SourceBytes in G, rows:const ModuleInterfaces in G, count:UInt64)
+     -> bool where [const owner S, const owner N, const owner E, const owner F, owner D, const owner G] {
+     if (at >= facts.size) return true;
++    case facts[at].callable of {
++        DeliveryConflict { val issue <-, val index <- position, val prior <-, val required <-, val supplied <-, } -> {
++            return delivery_note(source,lines,nodes,used,prior,required,index:UInt64,issue,true,
++                diagnostic,finding,keys,first,past) &&
++                delivery_note(source,lines,nodes,used,at,supplied,index:UInt64,issue,false,
++                    diagnostic,finding,keys,first,past)
++        };
++        _ -> {}
++    };
+     val header <- case facts[at].callable of {
+         RejectedApplication { val family <-, } -> family;
+         _ -> no_node():InterfaceRow
