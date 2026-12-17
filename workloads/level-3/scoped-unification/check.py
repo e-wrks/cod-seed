@@ -25,6 +25,9 @@ def test(path, expected='', fail=None, modes=modes):
                     assert not list(Path(out).glob('*')), cmd
             else:
                 ok = r.returncode == 0 and (mode != '--run' or r.stdout.split() == expected.split())
+                if ok and mode == '--emit-c-provider':
+                    for ext in ['c', 'h']:
+                        assert (Path(out) / ('cod_providers.' + ext)).stat().st_size > 0, cmd
             if not ok:
                 raise SystemExit(f'{cmd} expected {fail or expected} [{r.returncode}] {r.stdout} {r.stderr}')
         counts[mode] += 1
@@ -92,6 +95,11 @@ with tempfile.TemporaryDirectory() as tmp:
             example(caller(edits(audit, (single, single + ' where [blue,red]')),
                            edits(family, ('const owner L, const owner U', 'const owner U, const owner L'))), trace)
             example(caller(edits(audit, ('charge(x,y,1:UInt8)', 'charge(x,y,1:UInt8) where [red -> R]')), family), trace)
+            # Narrow is otherwise better here. Even with the same actual
+            # for both roles it has no L,U slots in its public signature.
+            for send in ('x,y,1:UInt8', 'y -> b,x -> a,1:UInt8 -> tier'):
+                explicit = 'charge(' + send + ') where [red -> L,red -> U]'
+                example(caller(edits(audit, ('charge(x,y,1:UInt8)', explicit)), family), '1731 1743 3143')
             example(caller(move, pair(narrow.replace('a + b', 'a * 100:UInt64 + b'), broad.replace('100:', '10:'))),
                     '3141 3141 329 329')
         example(caller(move, narrow), fail='code 6')
@@ -109,6 +117,9 @@ with tempfile.TemporaryDirectory() as tmp:
     pipeline = (here / 'Pipeline.cod').read_text()
     for src in (pipeline, third, after):
         example(src, '43')
+    example(edits(third, ('answer.past == 1 && second.past', 'answer.past == 1 && second.first == 0 && second.past'),
+                  ('    assert end.first == 1 && end.past == 2;', '''    assert end.first == 1 && end.past == 2;
+    assert parsing.session.state.offset == 2 && p2.session.state.offset == 1;''')), '43')
     example(re.sub(r' where \[[^\n;]* -> [NPS]\]', '', third), '43')
     for stale in ('p2 -> P', 'arena -> P'):
         example(edits(third, ('parsing -> P', stale)), fail='code 6')
@@ -132,6 +143,12 @@ with tempfile.TemporaryDirectory() as tmp:
         example(edits(src, ('view it:Context[S,P,N]) -> Parsed[S,N] where [' + private,
                             'view it:Context[G,P,N]) -> Parsed[G,N] where [const owner G,owner P,owner N')),
                 fail='code 2')
+    example(edits(shared, ('Context[S,P,N]) -> Parsed[S,N] where [' + private,
+                           'Context[S,P,P]) -> Parsed[S,P] where [const owner G,const owner S,owner P')), fail='code 2')
+    example(edits(shared, ('-> Parsed[S,N] where [const owner G', '-> Parsed[N,S] where [const owner G')), fail='code 5')
+    example(edits(typed, ('in s {', 'in g {'),
+                  ('view it:Context[S,P,N]) -> Parsed[S,N] where [' + private,
+                   'view it:Context[G,P,N]) -> Parsed[G,N] where [const owner G,owner P,owner N')), fail='code 2')
     for clause in ('[s -> S,s -> S]', '[p -> T]'):
         example(edits(typed, ('read(it)', 'read(it) where ' + clause)), fail='code 9')
     example(edits(typed, ('const ref root:Tree in N', 'const ref root:const Tree in N')), fail='code 7')
@@ -145,6 +162,16 @@ with tempfile.TemporaryDirectory() as tmp:
     example(edits(pipeline, ('    return it.root.atom + self.add', '''    const ref new = make Tree in N {
         next = null; atom <- 1:UInt64; first <- 0:UInt64; past <- 0:UInt64 };
     return it.root.atom + self.add''')), fail='const owner cannot supply')
+    reordered = 'const owner G, const owner N, const owner S, owner P'
+    ordered = 'const owner G, const owner S, owner P,const owner N'
+    example(edits(pipeline, (reordered, ordered)), '43')
+    example(edits(pipeline, (reordered, ordered), ('owner Nodes]]', 'const owner Nodes]]')), '43')
+    allocate = '    const ref copy = make Tree in N { next = null; atom <- it.root.atom; first <- it.root.first; past <- it.root.past };'
+    swapped = edits(pipeline, (private, ordered), (allocate + '\n    return copy', '    return it.root'),
+                    (reordered, reordered.replace('const owner N', 'owner N')),
+                    ('    return it.root.atom + self.add', allocate + '\n    return copy.atom + self.add'))
+    example(swapped, '43')
+    example(edits(swapped, ('owner Nodes]]', 'const owner Nodes]]')), fail='code 2')
     look = pipeline.index('    const ref look')
     value = pipeline.index('    const ref value')
     relay = pipeline[:pipeline.index('proc example()')] + '''
@@ -158,6 +185,12 @@ proc relay(view again:Result[A,B,C]) -> UInt64 where [const owner A,owner B,cons
     example(edits((previous / 'invocation/Mini.cod').read_text(),
                   ('return a(c)', 'action either = a <|> a; return either(c)')), fail='code 2')
     test(previous / 'limits/TwoErrors.cod', fail='outside the supported compiler profile')
+    for name in ['Depart', 'FailCancel', 'FailReturnFault', 'Late']:
+        test(previous / ('invocation/' + name + '.cod'), '90 99 41')
+    active = (previous / 'invocation/Active.cod').read_text()
+    example(active, '43')
+    example(edits(active, ('effect @mark <- 2:UInt64;', '')), fail='supply is unproved')
+    test(standard / 'tail-transfer/SharedOwner.cod', '41 41')
     message('Plus scoped roles and independent controls')
     stale = edits(third, ('parsing -> P', 'p2 -> P')) + '\nfunc later() -> UInt64 { return (2:Int64) }\n'
     example(stale, fail=r'code 6[\s\S]*code 10[\s\S]*coverage incomplete', commands=modes[:2])
