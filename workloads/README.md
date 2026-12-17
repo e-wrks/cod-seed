@@ -14,7 +14,7 @@ The [conversion checks](level-2/explicit-conversions/README.md) compare the seed
 
 The [private overload comparison](level-3/overload-selection/README.md) declares fee once and invokes it by its defining name and a `using` alias in the same program. Both callers see the same selected family. The [earlier driver](level-3/explicit-call-admission/check.py) also has a fixture that pastes a fresh declaration named charge into a client. That fixture compares separate programs. Only a change to the effective family, evidence or call can change selection. The extension example shows such a change.
 
-The [integer literal follow-up](level-3/overload-literals/README.md) invokes one selected family under two numeric directives. A bare 1 ties between UInt8 and UInt64. A separate local binding can acquire its type from the directive before the call.
+The [integer literal follow-up](level-3/overload-literals/README.md) invokes one selected family under two numeric directives. A bare 1 ties between UInt8 and UInt64. A separate local binding can acquire its type from the directive before the call. The [signed zero comparison](level-3/integer-zero/README.md) checks that 0 and -0 match the same integer destinations while a floating destination still sees the sign.
 
 The [call-clause checks](level-2/call-clauses/README.md) cover type literals, competing candidates, the 230-cent price card and lexical placement through cleanup.
 
