@@ -93,6 +93,15 @@ def fee_cases():
                 check((local, index, 'Boolean'), place(provider, change(driver, supplied, ' where [red -> R]'), local), '34')
         if baseline:
             continue
+        reordered = change(amount, 'const owner L, const owner U', 'const owner U, const owner L')
+        source = place(reordered, main, local)
+        check(('reordered', local), source, '1731')
+        check(('reordered positions', local), change(source, supplied, ' where [blue,red]'), '1731')
+        check(('old order', local), change(source, supplied, ' where [red,blue]'), error='code [26]')
+        flat = 'export func fee(flat:UInt64) -> UInt64 { return flat }\n'
+        closed = place(flat, change(main, 'x,z,1:UInt64', '1:UInt64'), local)
+        check(('closed', local), change(closed, supplied, ''), '1')
+        check(('no owner slots', local), closed, error='code [29]')
         numeric = (scoped / 'Fees.cod').read_text()
         driver = (scoped / 'Audit.cod').read_text()
         check(('numeric', local), place(numeric, driver, local), '1731 60 3143')
@@ -100,6 +109,19 @@ def fee_cases():
             for clause in ('red -> L,red -> U', 'red -> U'):
                 alternative = change(driver, 'charge(x,y,1:UInt8)', f'charge({operands}) where [{clause}]')
                 check(('numeric', local, operands, clause), place(numeric, alternative, local), '1731 1743 3143')
+    # A facade can change the operation's public name twice. Its owner
+    # labels remain in the spelling table of the original declaration.
+    (root / 'Fees.cod').write_text(amount)
+    (root / 'Forward.cod').write_text('export from "./Fees.cod" fee as duty;\n')
+    via = change(main, '"./Fees.cod" fee', '"./Forward.cod" duty')
+    for named in (False, True):
+        source = change(via, 'x,z,1:UInt64', 'z -> b,x -> a,1:UInt64 -> tier') if named else via
+        check(('forward inferred', named), change(source, supplied, ''), '1731')
+        if baseline:
+            check(('forward before', named), source, error='9:52:.*code 2' if named else '9:56:.*' + profile)
+        else:
+            check(('forward explicit', named), source, '1731')
+            check(('forward wrong', named), change(source, supplied, ' where [blue -> L,red -> U]'), error='code 2')
     print('Fee comparisons', counts, flush=True)
 
 
@@ -108,13 +130,16 @@ def effects():
     extra = (here / 'bool-overload.inc').read_text().replace('export func', 'export proc')
     main = (here / 'Run.cod').read_text()
     for local in (False, True):
-        for needs in ('winner', 'competitor', 'none'):
+        for needs in ('winner', 'competitor', 'competitor-first', 'none'):
             first = provider.replace('+ b', '+ @rate') if needs == 'winner' else provider
-            other = extra.replace('+ b', '+ @rate') if needs == 'competitor' else ''
-            methods = 'export val symbol @rate:UInt64;\n' + first + other
+            other = extra.replace('+ b', '+ @rate') if needs.startswith('competitor') else ''
+            order = other + first if needs == 'competitor-first' else first + other
+            methods = 'export val symbol @rate:UInt64;\n' + order
             source = place(methods, main, local)
             if not local:
                 source = 'using symbol "./Fees.cod" @rate;\n' + source
+            if needs == 'competitor-first':
+                source = change(source, 'x,z,1:UInt64', 'z -> b,x -> a,1:UInt64 -> tier')
             supplied = change(source, '    behave @print', '    effect @rate <- 59:UInt64;\n    behave @print')
             check(('supplied', local, needs), supplied, '1759' if needs == 'winner' else '1731')
             if needs == 'none':
@@ -122,6 +147,30 @@ def effects():
             else:
                 check(('unsupplied', local, needs), source, error='supply is unproved')
     print('With incoming requirements', counts, flush=True)
+
+
+def diagnostics():
+    # Two independent calls in the same body, its return and a later function.
+    source = (here / 'Run.cod').read_text()
+    source = change(source, '    behave @print(charge(x,z,1:UInt64) where [red -> L,blue -> U])',
+                    """    charge(x,z,1:UInt64) where [blue -> L,red -> U]:void;
+    charge(x,z,1:UInt64) where [red -> L,red -> L]:void;
+    return (2:Int64)""")
+    source = change(source, 'audit() -> void', 'audit() -> bool')
+    source = change(source, 'audit();', 'func later() -> UInt64 { return (2:Int64) }')
+    path = root / 'Errors.cod'
+    path.write_text(source)
+    shutil.copy(here / 'Fees.cod', root)
+    for mode in modes[:2]:
+        with tempfile.TemporaryDirectory() as dest:
+            args = [tool, mode, path]
+            if mode == modes[1]:
+                args.append(dest)
+            r = subprocess.run(args, text=True, capture_output=True, timeout=60)
+            found = re.findall(r'Errors.cod:(\d+):(\d+): error: .*?code (\d+)\)', r.stderr)
+            assert r.returncode == 8 and 'coverage incomplete' in r.stderr and not list(Path(dest).iterdir()), r
+            assert found == [('9', '5', '2'), ('10', '5', '2'), ('11', '12', '10'), ('13', '33', '10')], r
+    print('Both diagnostic walks matched 9:5, 10:5, 11:12 and 13:33', flush=True)
 
 
 def boundary():
@@ -164,4 +213,11 @@ with tempfile.TemporaryDirectory() as scratch:
     fee_cases()
     if not baseline:
         effects()
+        diagnostics()
     boundary()
+    defaults = original.parent / 'argument-defaults'
+    for path in defaults.glob("*.cod"):
+        shutil.copy(path, root)
+    check('defaults and ranking', (defaults / 'CheckSelection.cod').read_text(), '41 41 41 41 41')
+    check('written order', (defaults / 'CheckOrder.cod').read_text(), '1234 1111 1234')
+    print('With unchanged default and evaluation order controls', counts, flush=True)
