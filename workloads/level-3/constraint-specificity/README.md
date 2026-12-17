@@ -54,9 +54,36 @@ The four-method family on a [distinct Manifest](Manifest.cod) prints 9 on entry 
 
 On the crossed call the error is at Client 8:12. The notes identify `SealMatch[A,B], SameSeal[A]` and `SealMatch[A,B], SameSeal[B]`. Method 1 contributes no note. A later return mismatch survives at 12:33 in declaration and provider checks. The call remains incomplete, with exit 8. The unused T duplicate is at Routes 7:8 and its later mismatch at 12:33. The one-diagnostic limit retains the first finding. Failed checks produce no provider. Hosting can stop at the first error.
 
+## Mandatory evidence after reduction
+
+The [first trial](https://github.com/e-wrks/cod-seed/tree/4a9b25ca1c9ba88c5998b8dcccbbf80ed037fa75/workloads/level-3/constraint-specificity) missed a prerequisite on the target of a reduction. In a disposable Vendor, remove the final fallback and declare `SameSeal[T] ∀[HasSerial[T]]`. Keep the rule reducing `SealMatch[T,T]` to SameSeal. Select Plant's SameSeal and just Scan from Models. The plant operation is available, but its mandatory HasSerial proof is missing.
+
+The old singleton shortcut inspected only the written head. The family path could select or reuse a block for the reduced head without checking the new parent. Both allowed method 1 to return 10 and publish a provider. The correction follows possible reductions when deciding whether a singleton needs the full check. A declared T forces the reduction during declaration checking. If only the actual arguments coincide, the checker expands the reduced head's prerequisites into the unused tail of the existing proof buffer. It checks them even on a cache hit. These rows participate in eligibility only. The declared ranges still determine duplicates, specificity and the operation requested by the body.
+
+| Caller with the modified Vendor | Without HasSerial on Scan | With HasSerial on Scan |
+| --- | --- | --- |
+| Two scans, only method 1, independent A and B or shared T | Missing proof | 10 |
+| Two scans, methods 1 and 3 in either order | Missing proof | 30 |
+| Two scans, method 3 explicitly adds just HasSerial[A] | Missing proof | 30 |
+| Two scans, methods 1, 3 and 5 | Missing proof | 3 and 5 tie |
+| Scan and Manifest, methods 1 and 3 | 9 then 11 | 9 then 31 |
+
+The last row calls the direct binary implementation. It does not reduce. Both the invoking and constant singleton bodies reject the missing proof at Client 9:12. Independent return checking still finds 13:33 and no provider is emitted. The checks also cover a transitive HasTag, incoherent parent evidence and an unused duplicate forced by T. A call with both `SealMatch[A,B]` and `SealMatch[A,A]` has a separate limit. The constant body selects method 3 and the equivalent spelling with SameSeal[A] detects a duplicate. The body using `accepts(a,b)` cannot yet identify the operation site among the two applications and stops at the call.
+
+The normal replay includes these checks. To reproduce the old failure in the same scratch directory, optionally build the pinned predecessor in the free lane after the main build finishes.
+
+```sh
+mkdir "$w/prior"
+cp -a "$w/base/booter" "$w/prior/"
+git show 4a9b25ca1c9ba88c5998b8dcccbbf80ed037fa75:"$h/compiler.patch" |
+    patch -s --batch --fuzz=0 -d "$w/prior" -p1
+bash "$h/../mixed-owners/build.sh" "$PWD" "$w/prior" "$w/base/build/bin/cod-seed"
+python3 -B "$h/verify.py" "$w" prior
+```
+
 ## Coverage and costs
 
-[verify.py](verify.py) checks 179 declaration cases, 179 provider cases and 173 hosted cases on the trial, plus eight baseline cases per command. These counts include expected stops. [model.py](model.py) predicts the separate finite comparison over 36 evidence combinations and all 15 nonempty subsets. Comparing substituted proof sets would turn 27 winners into ties and add method 1 to three existing ties.
+[verify.py](verify.py) checks 235 declaration cases, 235 provider cases and 223 hosted cases on the trial, plus eight baseline cases per command. These counts include expected stops. [model.py](model.py) predicts the separate finite comparison over 36 evidence combinations and all 15 nonempty subsets. Comparing substituted proof sets would turn 27 winners into ties and add method 1 to three existing ties.
 
 | Enumeration | No applicable method | Unique winner | Incomparable maxima |
 | --- | ---: | ---: | ---: |
@@ -67,6 +94,8 @@ The hosted runner compares every order against the model, including exact operat
 
 The fallback-only inspect pair ties on HasSerial alone and on both ordinary implementations. SameSeal alone chooses the first method. An explicit joint requirement wins whenever both are satisfied. The [earlier type-parameter controls](../generic-action-architecture/rank.py) still pass 17 cases per command via [controls.sh](controls.sh). The additional tests cover Recover through Parser and directly to Monad, repeated edges, an alias, a different argument, missing prerequisites, no converse, conflicting evidence and a missing symbol after selection. Cyclic declarations stop at the requirement for an earlier or imported head. This is a bounded order restriction. The literal [cap action example](Cap.cod) from [#74](https://github.com/e-wrks/cod-lang/blob/bda12c8dcca87f8f07fc89356d745b468cb5fefa/design/CapabilitySelection.md#selection-with-a-single-computation-family) stops at 3:13 and 8:13, code 24. The Policy observations concern ordinary type parameters only.
 
-The patch adds 268 lines and removes 65 across three compiler files. Declaration checking adds a walk over staged headers. Each aligned family uses a temporary method range per candidate and the earlier aggregate capacity of 16 terms per written requirement. A term now carries six 64-bit fields instead of five. The four scanner methods write eight requirements, reserving 128 slots or 6,144 bytes of term payload per comparison, up from 5,120. Application reuses proofs by a linear scan. Rank uses pairwise membership on short ranges. Two requirements with a total of 32 expansion rows pass. Row 33 gives a located profile limit before selection. No runtime evidence table was added.
+The patch adds 299 lines and removes 71 across three compiler files. Declaration checking adds a walk over staged headers. Each aligned family uses a temporary method range per candidate and the earlier aggregate capacity of 16 terms per written requirement. A term now carries six 64-bit fields instead of five. The four scanner methods write eight requirements, reserving 128 slots or 6,144 bytes of term payload per comparison, up from 5,120. Application reuses proofs by a linear scan. Rank uses pairwise membership on short ranges. Two requirements with a total of 32 expansion rows pass. Row 33 gives a located profile limit before selection. No runtime evidence table was added.
 
-The trial compiler executable was 225,920 bytes larger here. The fallback caller objects compared byte for byte at 8,704 bytes each in the controls directory. Embedded paths can change sizes. These are storage observations only. The comparison covers fixed binary readonly loans with aligned positional type binders, two independent readonly owner roles, visible imported heads and one or two type parameters. It does not establish mixed owner priority, general implication, arbitrary generic bodies, conditional implementation ranking, cap support or a language change.
+Relative to the first trial, the correction adds 40 lines and removes 15 in OperandChecking. It keeps the same buffer capacity. With methods 1 and 3 on the modified scanner and two actual scans, four declaration rows and two extra parent rows fit in the 48 reserved slots. A distinct direct match adds neither extra row.
+
+The trial compiler executable was 238,208 bytes larger than the baseline here, including 12,288 bytes added by this correction. The fallback caller objects compared byte for byte at 8,704 bytes each in the controls directory. Embedded paths can change sizes. These are storage observations only. The comparison covers fixed binary readonly loans with aligned positional type binders, two independent readonly owner roles, visible imported heads and one or two type parameters. It does not establish mixed owner priority, general implication, arbitrary generic bodies, conditional implementation ranking, cap support or a language change.

@@ -12,7 +12,7 @@ import model
 here = Path(__file__).resolve().parent
 work = Path(sys.argv[1]).resolve()
 base = work/'base/build/bin/cod-booter'
-trial = work/'trial/build/bin/cod-booter'
+trial = work/('prior' if 'prior' in sys.argv else 'trial')/'build/bin/cod-booter'
 modes = ('--check-declarations', '--emit-c-provider', '--run')
 totals = Counter()
 later = 'func later() -> UInt64 { return (2:Int64) }\n'
@@ -316,6 +316,144 @@ def capacity():
                   errors=() if depth==30 else ('Choose.cod:', 'outside the supported compiler profile'))
 
 
+def mandatory_scanner():
+    # Keep the original reduction. Replace the fallback with a mandatory
+    # prerequisite on its target. No selector acquires a bare operation.
+    source = (here/'Vendor.cod').read_text().split('knowhow SameSeal[T] defaults via')[0]
+    return source.replace('SameSeal[T] {', 'SameSeal[T] ∀[HasSerial[T]] {')
+
+
+def shared_type(text):
+    return text.replace('A, B,','T,').replace('const A','const T').replace(
+        'const B','const T').replace('A,B','T,T').replace('SameSeal[A]','SameSeal[T]')
+
+
+def constant_methods(text):
+    return '\n'.join(line for line in text.splitlines() if 'if (accepts(' not in line)+'\n'
+
+
+def reduced_demands(prior=False):
+    write('Vendor',mandatory_scanner())
+    missing = use(2,0,False,True)
+    complete = use(3,0,False,True)
+    single = family((1,))
+    forced = shared_type(single)
+    # With one method, both the real body and a constant body need the evidence.
+    for name,source,expected in [
+        ('independent',single,'10'),
+        ('independent constant',constant_methods(single),'10'),
+        ('forced',forced,'10'),
+        ('forced constant',constant_methods(forced),'10'),
+        ('forward family',family((1,3)),'30'),
+        ('reverse family',family((3,1)),'30'),
+    ]:
+        write('Routes',source)
+        write('Client',missing)
+        if prior:
+            check(('old missing',name),'10')
+        else:
+            check(('missing',name),errors=('Client.cod:9:12:',absent))
+            write('Client',missing+later)
+            check(('later',name),errors=('Client.cod:9:12:',absent,'Client.cod:13:33:',mismatch),
+                  commands=modes[:2])
+        write('Client',complete)
+        check(('complete',name),expected)
+    for demand in ['SealMatch[T,T], SameSeal[T]', 'SameSeal[T]', 'SameSeal[T], SealMatch[T,T]']:
+        write('Routes',constant_methods(forced).replace('SealMatch[T,T]',demand))
+        write('Client',missing)
+        check(('direct or redundant',demand),errors=(absent,))
+        write('Client',complete)
+        check(('direct complete',demand),'10')
+    for order in [(1,),(1,3),(3,1)]:
+        write('Routes',family(order))
+        for selected in [False,True]:
+            write('Client',use(3 if selected else 2,0,True,False))
+            check(('no reduction',order,selected),'9 31' if selected and len(order)>1 else '9 11')
+    if not prior:
+        for order in [(1,3,5),(5,3,1)]:
+            write('Routes',family(order))
+            write('Client',missing)
+            check('no candidate',errors=(absent,))
+            write('Client',complete)
+            check('actual parents cannot break a tie',errors=(ambiguous,),maxima=crossed)
+        # The parent inferred at this use cannot strengthen method 1.
+        # With independent A and B, writing it explicitly still adds rank.
+        for order in [(1,3),(3,1)]:
+            write('Routes',family(order).replace('SameSeal[A]', 'HasSerial[A]'))
+            write('Client',complete)
+            check('explicit parent still adds rank','30')
+            write('Client',missing)
+            check('implicit parent still required',errors=(absent,))
+        # One declared T forces SameSeal and its parent even at publication.
+        extra = constant_methods(forced).replace('SealMatch[T,T]','SealMatch[T,T], HasSerial[T]')
+        write('Routes',forced+extra[len(header):])
+        check('parent forced in signature',errors=(duplicate,),src='Routes.cod')
+        inherited_demands(single,complete)
+    install()
+
+
+def inherited_demands(single,complete):
+    # Also exercise inherited proof obligations and a later cache hit.
+    tag = """export knowhow HasTag[T] {
+    export proc tag(scan:const T in S) -> UInt64 ∀[const owner S]
+}
+
+"""
+    write('Vendor',mandatory_scanner().replace('export knowhow HasSerial[T] {',
+          tag+'export knowhow HasSerial[T] ∀[HasTag[T]] {'))
+    write('Tag','''default {}
+using "./Models.cod" Scan;
+import "./Vendor.cod" HasTag;
+
+export knowhow HasTag[Scan] {
+    export func tag(scan:const Scan in S) -> UInt64 ∀[const owner S] {
+        return scan.plant
+    }
+}
+''')
+    for order in [(1,), (3,1), (1,3)]:
+        write('Routes',family(order))
+        write('Client',complete)
+        check(('transitive miss',order),errors=(absent,))
+        write('Client','using "./Tag.cod" HasTag;\n'+complete)
+        check(('transitive match',order),'10' if order==(1,) else '30')
+    # Ambiguity in the implied proof must not become a missing alternative.
+    write('Vendor',mandatory_scanner())
+    write('OtherSerial','''default {}
+using "./Models.cod" Scan;
+import "./Vendor.cod" HasSerial;
+export knowhow HasSerial[Scan] {
+    export proc serial(scan:const Scan in S) -> UInt64 ∀[const owner S] {
+        return scan.plant
+    }
+}
+''')
+    write('Routes',single)
+    write('Client','using "./OtherSerial.cod" HasSerial;\n'+complete)
+    check('incoherent reduced parent',errors=('multiple selected knowhow',))
+
+
+def repeated_operation():
+    # SealMatch[A,A] is declaration-equivalent to SameSeal[A]. The
+    # existing body reader cannot select a site by operand roles when
+    # two different applications of the same head declare accepts.
+    write('Vendor',mandatory_scanner())
+    for order in [(1,3),(3,1)]:
+        changed = family(order).replace('SameSeal[A]','SealMatch[A,A]')
+        for distinct in (False,True):
+            write('Client',use(3,0,distinct,not distinct))
+            write('Routes',constant_methods(changed))
+            check(('same head constant',order,distinct),'30')
+            write('Routes',changed)
+            check(('same head operation',order,distinct),errors=('outside the supported compiler profile',))
+    a = constant_methods(family((3,)))
+    b = a.replace('SameSeal[A]','SealMatch[A,A]')
+    for x,y in [(a,b),(b,a)]:
+        write('Routes',x+y[len(header):])
+        check('equivalent repeated head',errors=(duplicate,),src='Routes.cod')
+    install()
+
+
 def limits():
     write('Vendor',(here/'Vendor.cod').read_text())
     for tool in (base, trial):
@@ -345,10 +483,14 @@ if __name__ == '__main__':
     with TemporaryDirectory(dir=work) as d:
         root = Path(d)
         install()
-        if 'matrix' in sys.argv:
+        if 'prior' in sys.argv:
+            reduced_demands(prior=True)
+        elif 'matrix' in sys.argv:
             model.check()
             matrix('all' in sys.argv)
         else:
+            reduced_demands()
+            repeated_operation()
             limits()
             diagnostics()
             variations()
