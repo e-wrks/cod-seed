@@ -12,6 +12,8 @@ The [stock label factory](level-2/keyed-factory/README.md) checks structural own
 
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
+The [generic declaration migration](level-3/generic-declaration-migration/README.md) builds both readers and their matching libraries in a private archive. It checks `∀[T]` and `forall [T]` on declarations and retains `where [UInt64]` on calls.
+
 The [private overload comparison](level-3/overload-selection/README.md) declares fee once and invokes it by its defining name and a `using` alias in the same program. Both callers see the same selected family. The [earlier driver](level-3/explicit-call-admission/check.py) also has a fixture that pastes a fresh declaration named charge into a client. That fixture compares separate programs. Only a change to the effective family, evidence or call can change selection. The extension example shows such a change.
 
 The [integer literal follow-up](level-3/overload-literals/README.md) invokes one selected family under two numeric directives. A bare 1 ties between UInt8 and UInt64. A separate local binding can acquire its type from the directive before the call. The [signed zero comparison](level-3/integer-zero/README.md) checks that 0 and -0 match the same integer destinations while a floating destination still sees the sign.
