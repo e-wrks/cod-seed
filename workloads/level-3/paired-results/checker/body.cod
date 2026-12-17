@@ -1,0 +1,422 @@
+# Public contracts. The two low positions in an exact pair specify fixed
+# owners in row-major order XX XY YX YY. Zero means no such declaration.
+func shared() -> UInt64 { return 5:UInt64 }
+func separate() -> UInt64 { return 6:UInt64 }
+func fixed(left:UInt64,right:UInt64) -> UInt64 { return 2:UInt64 * (left - 1:UInt64) + right }
+
+# A reception opens one or two new identities. Only X and Y are in scope
+# across all calls. Equal actuals collapse even two independent bounds.
+func ownerOf(contract:UInt64, receipt:UInt64, last:bool, coincident:bool) -> UInt64 {
+    if (coincident) return 1:UInt64;
+    if (contract >= shared()) {
+        if (contract == separate() && last) return receipt * 2:UInt64 + 2:UInt64;
+        return receipt * 2:UInt64 + 1:UInt64
+    };
+    if (last) return (contract - 1:UInt64) % 2:UInt64 + 1:UInt64;
+    return (contract - 1:UInt64) / 2:UInt64 + 1:UInt64
+}
+proc outer(r:Reader in R) -> UInt64 ∀[owner R] {
+    if (take(r,"Y")) return 2:UInt64;
+    expect(r,"X");
+    return 1:UInt64
+}
+proc binder(r:Reader in R) -> UInt64 ∀[owner R] {
+    expect(r,"const owner");
+    val key <- name(r);
+    if (named(r,key,"X") || named(r,key,"Y")) { problem(r,key,"outer owner already bound") };
+    expect(r,"within ( X , Y )");
+    return key
+}
+proc signature(r:Reader in R) -> UInt64 ∀[owner R] {
+    if (!take(r,"[")) {
+        expect(r,"Roots [");
+        val lo <- outer(r);
+        expect(r,",");
+        val hi <- outer(r);
+        expect(r,"]");
+        return fixed(lo,hi)
+    };
+    val n <- binder(r);
+    val m <- n;
+    if (take(r,",")) {
+        m <- binder(r);
+        if (same(r,n,m)) { problem(r,m,"duplicate result owner") }
+    };
+    expect(r,"] Roots [");
+    val left <- name(r);
+    expect(r,",");
+    val right <- name(r);
+    expect(r,"]");
+    if (!same(r,left,n) && !same(r,left,m)) { problem(r,left,"unbound result owner") };
+    if (!same(r,right,n) && !same(r,right,m)) { problem(r,right,"unbound result owner") };
+    if (same(r,left,right)) return shared();
+    return separate()
+}
+proc conforms(r:Reader in R, contract:UInt64, first:UInt64, last:UInt64,
+    one:UInt64, two:UInt64) -> void ∀[owner R] {
+    if (r.errors != 0 || contract == separate()) return;
+    if (contract == shared()) {
+        if (first != last) {
+            problem(r,two,"after must share the owner established by before");
+            location(r,one); message(": first component selects its owner here\n")
+        };
+        return
+    };
+    if (ownerOf(contract,1:UInt64,false,false) != first) { problem(r,one,"before has the wrong fixed owner") };
+    if (ownerOf(contract,1:UInt64,true,false) != last) { problem(r,two,"after has the wrong fixed owner") }
+}
+proc widen(r:Reader in R, source:UInt64, target:UInt64, site:UInt64) -> void ∀[owner R] {
+    conforms(r,target,ownerOf(source,1:UInt64,false,false),ownerOf(source,1:UInt64,true,false),site,site)
+}
+
+# These are component selections, independent of their public owner identities.
+data Delivery { first:UInt64,last:UInt64 }
+data Test { first:UInt64,last:UInt64,guarded:bool }
+data Program {
+    read:UInt64, relay:UInt64, span:UInt64, ref hit:Delivery,ref miss:Delivery,ref join:Delivery,
+    choice:bool, common:bool, client:bool, forwarded:bool, wrapper:bool, twice:bool, ref x:Test, ref y:Test,
+}
+proc projection(r:Reader in R, inputs:bool) -> UInt64 ∀[owner R] {
+    val offset <- 0:UInt64;
+    if (inputs) {
+        if (take(r,"fresh")) { (offset <- 2:UInt64):void } else { expect(r,"cached") }
+    } else {
+        if (take(r,"b")) { (offset <- 2:UInt64):void } else { expect(r,"a") }
+    };
+    expect(r,".");
+    if (take(r,"after")) return offset + 2:UInt64;
+    expect(r,"before");
+    return offset + 1:UInt64
+}
+func selected(slot:UInt64, a:UInt64, b:UInt64, common:bool) -> UInt64 {
+    if (slot <= 2) return ownerOf(a,1:UInt64,slot == 2,common);
+    return ownerOf(b,2:UInt64,slot == 4,common)
+}
+proc delivery(r:Reader in R, d:Delivery in D, contract:UInt64, inner:UInt64) -> void ∀[owner R, owner D] {
+    expect(r,"return {");
+    val one <- r.at;
+    d.first <- projection(r,inner == 0);
+    expect(r,"-> before ,");
+    val two <- r.at;
+    d.last <- projection(r,inner == 0);
+    expect(r,"-> after }");
+    if (inner == 0) {
+        conforms(r,contract,selected(d.first,1:UInt64,4:UInt64,false),selected(d.last,1:UInt64,4:UInt64,false),one,two)
+    } else {
+        conforms(r,contract,selected(d.first,inner,inner,false),selected(d.last,inner,inner,false),one,two)
+    }
+}
+proc header(r:Reader in R) -> UInt64 ∀[owner R] {
+    expect(r,", view cached : Roots [ X , X ] , view fresh : Roots [ Y , Y ] ) ->");
+    val contract <- signature(r);
+    expect(r,"∀ [ const owner X , const owner Y ] {");
+    return contract
+}
+proc procedures(r:Reader in R,p:Program in P) -> void ∀[owner R,owner P] {
+    expect(r,"proc readPair ( hit : bool");
+    p.read <- header(r);
+    expect(r,"if ( hit ) {");
+    delivery(r,p.hit,p.read,0:UInt64);
+    expect(r,"}");
+    delivery(r,p.miss,p.read,0:UInt64);
+    expect(r,"}");
+    if (named(r,r.at,"proc") && named(r,r.at + 1:UInt64,"forward")) {
+        expect(r,"proc forward ( hit : bool");
+        p.relay <- header(r);
+        expect(r,"return");
+        widen(r,p.read,p.relay,r.at);
+        expect(r,"readPair ( hit , cached , fresh ) }")
+    };
+    if (named(r,r.at,"proc") && named(r,r.at + 1:UInt64,"span")) {
+        expect(r,"proc span ( first : bool , second : bool");
+        p.span <- header(r);
+        expect(r,"view a := readPair ( first , cached , fresh )");
+        take(r,";"):void;
+        expect(r,"view b := readPair ( second , cached , fresh )");
+        take(r,";"):void;
+        delivery(r,p.join,p.span,p.read);
+        expect(r,"}")
+    }
+}
+proc comparison(r:Reader in R,t:Test in T,a:UInt64,b:UInt64,common:bool) -> void ∀[owner R,owner T] {
+    val call <- r.at;
+    t.guarded <- take(r,"equalIfShared");
+    if (!t.guarded) { expect(r,"sameAtom") };
+    expect(r,"(");
+    t.first <- projection(r,false);
+    expect(r,",");
+    val other <- r.at;
+    t.last <- projection(r,false);
+    expect(r,") ;");
+    if (b == 0 && (t.first > 2 || t.last > 2)) { problem(r,call,"no second reception") };
+    if (r.errors == 0 && !t.guarded && selected(t.first,a,b,common) != selected(t.last,a,b,common)) {
+        problem(r,call,"sameAtom needs one proved owner");
+        location(r,other); message(": second target has an independent owner\n")
+    }
+}
+proc consumer(r:Reader in R,p:Program in P) -> void ∀[owner R,owner P] {
+    p.client <- true;
+    val a <- p.read;
+    val b <- 0:UInt64;
+    if (p.choice) {
+        expect(r,"view a := read ( ) ;");
+        if (take(r,"view")) {
+            expect(r,"b := read ( ) ;");
+            (b <- p.read):void
+        }
+    } else {
+        expect(r,"proc examine ( first : bool , second : bool , view cached : Roots [ X , X ] , view fresh : Roots [");
+        p.common <- take(r,"X");
+        if (p.common) { expect(r,", X ] ) -> void ∀ [ const owner X ] {") }
+        else { expect(r,"Y , Y ] ) -> void ∀ [ const owner X , const owner Y ] {") };
+        expect(r,"view a :=");
+        p.wrapper <- take(r,"span");
+        if (p.wrapper) {
+            a <- p.span;
+            if (a == 0) { problem(r,r.at,"missing span") };
+            expect(r,"( first , second , cached , fresh ) ;")
+        } else { expect(r,"readPair ( first , cached , fresh ) ;") };
+        if (take(r,"view")) {
+            expect(r,"b :=");
+            if (take(r,"forward")) {
+                p.forwarded <- true;
+                b <- p.relay;
+                if (b == 0) { problem(r,r.at,"missing forward") }
+            } else { expect(r,"readPair"); (b <- p.read):void };
+            expect(r,"( second , cached , fresh ) ;")
+        }
+    };
+    p.twice <- b != 0;
+    expect(r,"val x <-");
+    comparison(r,p.x,a,b,p.common);
+    if (p.twice) {
+        expect(r,"val y <-");
+        comparison(r,p.y,a,b,p.common)
+    };
+    if (!p.choice) { expect(r,"}") }
+}
+proc ready(r:Reader in R, d:Delivery in D) -> UInt64 ∀[owner R,owner D] {
+    expect(r,": [ ->");
+    val offer <- signature(r);
+    expect(r,"] with Parsing in g =");
+    val site <- r.at;
+    if (take(r,"cachedLeaf")) { d.first <- 1:UInt64; d.last <- 2:UInt64 }
+    else { if (take(r,"freshLeaf")) { d.first <- 3:UInt64; d.last <- 4:UInt64 }
+    else { if (take(r,"crossLeaf")) { d.first <- 1:UInt64; d.last <- 4:UInt64 }
+    else { expect(r,"reverseLeaf"); d.first <- 3:UInt64; d.last <- 2:UInt64 } } };
+    expect(r,";");
+    conforms(r,offer,selected(d.first,1:UInt64,4:UInt64,false),selected(d.last,1:UInt64,4:UInt64,false),site,site);
+    return offer
+}
+proc adapt(r:Reader in R, source:UInt64) -> UInt64 ∀[owner R] {
+    expect(r,": [ ->");
+    val contract <- signature(r);
+    expect(r,"] with Parsing in g =");
+    widen(r,source,contract,r.at);
+    return contract
+}
+proc choice(r:Reader in R,p:Program in P) -> void ∀[owner R,owner P] {
+    p.choice <- true;
+    expect(r,"action cache");
+    val left <- ready(r,p.hit);
+    expect(r,"action parse");
+    val right <- ready(r,p.miss);
+    val l <- r.at < r.end && named(r,r.at + 1:UInt64,"left");
+    if (l) {
+        expect(r,"action left");
+        left <- adapt(r,left);
+        expect(r,"cache ;")
+    };
+    val h <- r.at < r.end && named(r,r.at + 1:UInt64,"right");
+    if (h) {
+        expect(r,"action right");
+        right <- adapt(r,right);
+        expect(r,"parse ;")
+    };
+    expect(r,"action read =");
+    if (l) { expect(r,"left") } else { expect(r,"cache") };
+    if (left != right) { problem(r,r.at,"choice requires a common written result") };
+    expect(r,"<|>");
+    if (h) { expect(r,"right ;") } else { expect(r,"parse ;") };
+    p.read <- left
+}
+
+# Specialize only after admission. Concrete return roles come from
+# actual selections in each arm. No identity is inferred from atom values.
+proc path(hit:bool) -> void {
+    if (hit) { emit("H") } else { emit("M") }
+}
+proc field(slot:UInt64,src:bool) -> void {
+    if (slot <= 2) {
+        if (src) { emit("cached") } else { emit("a") }
+    } else {
+        if (src) { emit("fresh") } else { emit("b") }
+    };
+    if (slot == 1 || slot == 3) { emit(".before") } else { emit(".after") }
+}
+proc owner(key:UInt64) -> void {
+    if (key == 1) { emit("X") } else { emit("Y") }
+}
+proc exact(shape:UInt64) -> void {
+    emit("Roots["); owner(ownerOf(shape,1:UInt64,false,false)); emit(",");
+    owner(ownerOf(shape,1:UInt64,true,false)); emit("]")
+}
+proc inputs(common:bool) -> void {
+    emit("view cached:Roots[X,X],view fresh:");
+    if (common) { emit("Roots[X,X]") } else { emit("Roots[Y,Y]") }
+}
+proc params(common:bool) -> void {
+    if (common) { emit(" ∀[const owner X] {\n") }
+    else { emit(" ∀[const owner X,const owner Y] {\n") }
+}
+proc result(d:const Delivery in D,src:bool) -> void ∀[const owner D] {
+    emit("    return { "); field(d.first,src); emit(" -> before, ");
+    field(d.last,src); emit(" -> after }\n}\n")
+}
+func actual(d:const Delivery in D,x:UInt64,y:UInt64,common:bool) -> UInt64 ∀[const owner D] {
+    return fixed(selected(d.first,x,y,common),selected(d.last,x,y,common))
+}
+func produced(p:const Program in P,h:bool) -> UInt64 ∀[const owner P] {
+    if (h) return actual(p.hit,1:UInt64,4:UInt64,p.common);
+    return actual(p.miss,1:UInt64,4:UInt64,p.common)
+}
+proc leaf(p:const Program in P,h:bool) -> void ∀[const owner P] {
+    emit("proc read"); path(h); emit("(hit:bool,"); inputs(p.common);
+    emit(") -> "); exact(produced(p,h)); params(p.common);
+    if (h) { emit("    assert hit; behave @print(10:UInt64);\n"); result(p.hit,true) }
+    else { emit("    assert !hit; behave @print(20:UInt64);\n"); result(p.miss,true) };
+    if (p.relay != 0) {
+        emit("proc forward"); path(h); emit("(hit:bool,"); inputs(p.common);
+        emit(") -> "); exact(produced(p,h)); params(p.common);
+        emit("    return read"); path(h); emit("(hit,cached,fresh)\n}\n")
+    }
+}
+proc wrapper(p:const Program in P,h:bool,k:bool) -> void ∀[const owner P] {
+    emit("proc span"); path(h); path(k); emit("(first:bool,second:bool,"); inputs(p.common);
+    emit(") -> "); exact(actual(p.join,produced(p,h),produced(p,k),p.common)); params(p.common);
+    emit("    view a := read"); path(h); emit("(first,cached,fresh);\n    view b := read");
+    path(k); emit("(second,cached,fresh);\n");
+    result(p.join,false)
+}
+proc args(t:const Test in T) -> void ∀[const owner T] {
+    emit("("); field(t.first,false); emit(","); field(t.last,false); emit(")")
+}
+proc observe(t:const Test in T,a:UInt64,b:UInt64) -> void ∀[const owner T] {
+    # A split path still compares the actual controllers. In this driver
+    # distinct X,Y are guaranteed by two live region declarations.
+    if (t.guarded && selected(t.first,a,b,false) != selected(t.last,a,b,false)) {
+        emit("    behave @print(if (equalIfShared"); args(t); emit(") { 1:UInt64 } else { 0:UInt64 });\n");
+        return
+    };
+    emit("    behave @print(if (");
+    if (t.guarded) { emit("sameOwner"); args(t); emit(" && ") };
+    emit("sameAtom"); args(t); emit(") { 1:UInt64 } else { 0:UInt64 });\n")
+}
+proc runArm(p:const Program in P,h:bool,k:bool) -> void ∀[const owner P] {
+    val a <- produced(p,h);
+    val b <- produced(p,k);
+    emit("proc run"); path(h); path(k); emit("(first:bool,second:bool,"); inputs(p.common);
+    emit(",ref c2:Tree in X,ref f1:Tree in ");
+    if (p.common) { emit("X") } else { emit("Y") };
+    if (p.choice && p.twice) { emit(",view a:"); exact(a) };
+    emit(") -> UInt64"); params(p.common);
+    if (p.wrapper) {
+        a <- actual(p.join,a,b,p.common);
+        emit("    view a := span"); path(h); path(k); emit("(first,second,cached,fresh);\n")
+    } else {
+        if (!p.choice || !p.twice) {
+            emit("    view a := read"); path(h); emit("(first,cached,fresh);\n")
+        }
+    };
+    if (p.twice) {
+        emit("    view b := ");
+        if (p.forwarded) { emit("forward") } else { emit("read") };
+        path(k); emit("(second,cached,fresh);\n")
+    };
+    observe(p.x,a,b);
+    if (p.twice) { observe(p.y,a,b) };
+    emit("    (c2.atom <- 47:UInt64):void; (f1.atom <- 53:UInt64):void;\n    behave @print(a.before.atom);\n");
+    if (p.twice) {
+        emit("    behave @print(a.after.atom); behave @print(b.before.atom);\n    return b.after.atom\n}\n")
+    } else { emit("    return a.after.atom\n}\n") }
+}
+proc enter(h:bool,k:bool,ready:bool) -> void {
+    emit("return run"); path(h); path(k); emit("(first,second,cached,fresh,c2,f1");
+    if (ready) { emit(",saved"); path(h) };
+    emit(")")
+}
+proc route(p:const Program in P,h:bool) -> void ∀[const owner P] {
+    if (p.choice && p.twice) {
+        emit("        view saved"); path(h); emit(" := read"); path(h); emit("(first,cached,fresh);\n");
+        emit("        (cache.live <- second):void;\n")
+    };
+    if (p.twice || p.wrapper) {
+        if (p.choice) { emit("        if (read() == 1:UInt64) { ") } else { emit("        if (second) { ") };
+        enter(h,true,p.choice); emit(" };\n")
+    };
+    emit("        "); enter(h,false,p.choice && p.twice); emit("\n")
+}
+proc lower(p:const Program in P) -> void ∀[const owner P] {
+    for (i in 0:UInt64 .. 2:UInt64) {
+        leaf(p,i == 0)
+    };
+    for (i in 0:UInt64 .. 4:UInt64) {
+        if (p.span != 0) { wrapper(p,i < 2,i % 2:UInt64 == 0) };
+        if (p.client && (p.twice || p.wrapper || i % 2:UInt64 != 0)) { runArm(p,i < 2,i % 2:UInt64 == 0) }
+    };
+    if (!p.client) return;
+    emit("proc demo(first:bool, second:bool) -> UInt64 {\n    own region x:Area <- make region {};\n");
+    if (!p.common) { emit("    own region y:Area <- make region {};\n") };
+    emit("    const ref c1 = make Tree in x { next = null; atom <- 41:UInt64 };\n");
+    emit("    const ref c2 = make Tree in x { next = null; atom <- 41:UInt64 };\n");
+    emit("    const ref f1 = make Tree in ");
+    if (p.common) { emit("x") } else { emit("y") };
+    emit(" { next = null; atom <- 43:UInt64 };\n    const ref f2 = make Tree in ");
+    if (p.common) { emit("x") } else { emit("y") };
+    emit(" { next = null; atom <- 41:UInt64 };\n");
+    emit("    view cached := roots(c1,c2); view fresh := roots(f1,f2);\n");
+    if (p.choice) {
+        emit("    own region g:Area <- make region {};\n");
+        emit("    const ref cache = make Step in g { id <- 1:UInt64; live <- first };\n");
+        emit("    action left:[-> UInt64] with Parsing in g = cache;\n");
+        emit("    action right:[-> UInt64] with Parsing in g = make Step in g { id <- 2:UInt64; live <- true };\n");
+        emit("    action read = (<|>)(left,right) where [g];\n    behave @print(9:UInt64);\n");
+        emit("    if (read() == 1:UInt64) {\n")
+    } else { emit("    if (first) {\n") };
+    route(p,true);
+    emit("    } else {\n");
+    route(p,false);
+    emit("    }\n}\nbehave @print(demo(true,false));\nbehave @print(demo(false,true));\n")
+}
+proc main() -> void {
+    ref buf = make SourceBytes(16384:UInt64,0:UInt8);
+    val n <- 0:UInt64;
+    val b <- readByte();
+    while (b < 256 && n < buf.size) {
+        buf[n] <- b:UInt8;
+        n <- n + 1:UInt64;
+        b <- readByte()
+    };
+    if (b < 256) { message("source limit"); return };
+    ref text = make SourceBytes(n,0:UInt8);
+    for (i in 0:UInt64 .. n) { text[i] <- buf[i] };
+    ref words = make Words(4096:UInt64,make Token { kind <- 0:UInt8; first <- n; past <- n; delimiter <- make OrdinaryToken {} });
+    ref r = make Reader { text = text; words = words; at <- 0:UInt64; end <- 0:UInt64; errors <- 0:UInt64 };
+    if (!scan(r)) { message("token limit or unsupported token"); return };
+    ref hit = make Delivery { first <- 0:UInt64; last <- 0:UInt64 };
+    ref miss = make Delivery { first <- 0:UInt64; last <- 0:UInt64 };
+    ref join = make Delivery { first <- 0:UInt64; last <- 0:UInt64 };
+    ref x = make Test { first <- 0:UInt64; last <- 0:UInt64; guarded <- false };
+    ref y = make Test { first <- 0:UInt64; last <- 0:UInt64; guarded <- false };
+    ref p = make Program { read <- 0:UInt64; relay <- 0:UInt64; span <- 0:UInt64;
+        hit = hit; miss = miss; join = join; choice <- false; common <- false;
+        client <- false; forwarded <- false; wrapper <- false; twice <- false; x = x; y = y };
+    if (named(r,r.at,"action")) { choice(r,p) } else { procedures(r,p) };
+    if (r.errors == 0 && (named(r,r.at,"proc") || p.choice)) { consumer(r,p) };
+    if (r.errors != 0) {
+        while (r.at < r.end && !named(r,r.at,"func")) { advance(r):void }
+    };
+    later(r);
+    if (r.errors == 0) { lower(p) }
+}
+main();
