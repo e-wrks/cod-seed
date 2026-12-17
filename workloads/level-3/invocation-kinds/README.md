@@ -41,7 +41,7 @@ The reference is [#72, Structural parameters for an invocation](https://github.c
 2. Each application gets a fresh substitution. The first action fixes the ordered input correspondence, invocation labels, authority, family, departure and receiver placement. A result component refers back to an input position. The other action in the same application must agree at each component. The same check applies when assigning to a declared client. Private receiver binders and future actual owners cannot change the correspondence.
 3. Only after admission, share a procedure for the same helper and public signature up to the outer owner argument. Copy the helper's actual body. Leave the argument expressions, selector value and invocations in the client. A body edit that emits 80 runs twice on a double relay. Reversing just the two returns exchanges the Parse traces. The prepared actions retain their individual receivers.
 
-The [replay](verify.py) exercises 11 native controls and 186 comparisons via the checker in each of declaration checking, provider generation and hosting. It also runs 128 independent paired executions and 16 separate lowering checks. Rejections check for no provider files. The checker only recovers the established trailing simple typed return control. Errors arising later in the booter refer to the generated module.
+The [replay](verify.py) exercises 15 native controls and 235 comparisons via the checker in each of declaration checking, provider generation and hosting. It also runs 128 independent paired executions and 37 separate lowering checks. Rejections check for no provider files. The checker only recovers the established trailing simple typed return control. Errors arising later in the booter refer to the generated module.
 
 | Observation | Result |
 | --- | --- |
@@ -50,6 +50,14 @@ The [replay](verify.py) exercises 11 native controls and 186 comparisons via the
 | [Parse](Parse.cod), inferred, positional and reordered named calls | The marker 70 precedes both receiver entries. Step 1 gives offsets 1 and 6. Step 7 gives 7 and 12. The two source loans see 67 and 71 after writes. The trees see 53 and 59. Reversing the declared Parsed parameters and their uses together preserves the observations. A client expecting the old order rejects. |
 | [Movement](moves.sh) | Six observed large moves per width, across two selections. Grow g before invocation and s and n2 after both receipts. Only these regional widths vary, 32 and 64 bits. Both traces and all mutation checks hold. |
 | [Empty packs](Empty.cod), [supply](Supply.cod) and [failure](Fault.cod) | No owner argument arises from UInt64. An extra slot rejects. Installing bias 9 after preparation gives 50. Omission fails at use. The checked departure gives 70,41,90,91 including one cleanup. Removing the catch rejects. |
+
+## Contextual introducers
+
+The [first comparison at ee05e3d](https://github.com/e-wrks/cod-seed/tree/ee05e3df64253d868d62d450fe55bae9e601d4af/workloads/level-3/invocation-kinds) compared raw tokens across the clause introducer. Changing only the right Parse action to `forall [` stopped selection at 34:54. Two independent double relays produced two copies. Mixing the spellings in Roots masked the component conflict. A name spelled `forall` could also collide with the introducer in a duplicate check.
+
+Under [#82 Source, Generic clause introducers](https://github.com/e-wrks/cod-lang/blob/5fde2e3d727fc4ca69844b30dc2b1ef594bea69a/spec/Source.md#generic-clause-introducers), the owner comparison now starts after the introducer. Admission and specialization share the same input, result and ordered role checks. Only name positions participate in duplicate checks. The original spelling remains in the source and in copied signatures.
+
+The `introducers` checks in [verify.py](verify.py) add four direct and 49 checker cases per command. All four combinations of `∀` and `forall` give the original Parse traces, including when edited directly after lowering. Independent double relays of left and right share one procedure while still invoking the two different receivers. The Roots relays still require two procedures. Mixing those results reports component one at 36:42 and retains the later error. Public label R and helper parameters W or M can each be named `forall` under either spelling. Changing just one public name, changing authority or order, or actually repeating a name still rejects. No additional per-site storage is required.
 
 ## Cost and boundaries
 
@@ -62,7 +70,7 @@ The two kinded declarations together cost 14 lines and 534 UTF-8 bytes, once. Th
 | Empty | 555 | 1 | 134 | 664 | | |
 | Fault | 806 | 1 | 164 | 945 | | |
 
-The object sections have equal lengths with different bytes. No speed claim follows. The comparison adds 338 lines of CoD to 121 reused lines. Its scratch uses one shape of eight UInt64 indices and four further indices per client token slot, plus the source and token buffers. The checker scans earlier names and previously emitted shapes linearly. It reserves 16,384 input bytes and 4,096 token slots including the end marker. This is small-input trial code.
+The object sections have equal lengths with different bytes. No speed claim follows. The comparison adds 368 lines of CoD to 121 reused lines. Its scratch uses one shape of eight UInt64 indices and four further indices per client token slot, plus the source and token buffers. The checker scans earlier names and previously emitted shapes linearly. It reserves 16,384 input bytes and 4,096 token slots including the end marker. This is small-input trial code.
 
 * The [earlier projection](../action-invocation-and-dispatch/README.md#how-much-can-a-relay-promise) admitted one identity body. The [written bounded relay](../singleton-choice/Compare.cod) names one niladic loan result. The [old imported identity](../singleton-choice/Identity.cod) still handles Empty and Fault but rejects Roots at 34:21. The current comparison checks the repeated result before copying either body.
 * [Provider](Provider.cod) can publish the concrete declarations. [RelayClient](RelayClient.cod) stops at 2:14 on the action formal even when its body simply returns x. The native reader needs structural parameters and the imported path needs the complete scoped contract before this could replace the separate checker.

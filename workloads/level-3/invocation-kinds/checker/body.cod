@@ -9,6 +9,11 @@ data Template {
 proc quantifier(r:Reader in R) -> void ∀[owner R] {
     if (!take(r,"∀")) { expect(r,"forall") }
 }
+# The introducer and the surrounding syntax never declare names.
+func kindName(h:const Template in H, site:UInt64) -> bool ∀[const owner H] {
+    return site == h.inputs || site == h.result || site == h.owners ||
+        site == h.family || site == h.faults || site == h.grammar
+}
 proc signature(r:Reader in R, h:Template in H) -> void ∀[owner R, owner H] {
     expect(r,"[");
     val inputs <- name(r); expect(r,"... ->");
@@ -21,9 +26,9 @@ proc signature(r:Reader in R, h:Template in H) -> void ∀[owner R, owner H] {
         h.inputs <- inputs; h.result <- result; h.owners <- owners;
         h.family <- family; h.faults <- faults; h.grammar <- grammar;
         for (i in inputs .. (grammar + 1:UInt64)) {
-            if (i == inputs || i == result || i == owners || i == family || i == faults || i == grammar) {
+            if (kindName(h,i)) {
                 for (j in inputs .. i) {
-                    if (same(r,i,j)) { problem(r,i,"distinct kind parameters required") }
+                    if (kindName(h,j) && same(r,i,j)) { problem(r,i,"distinct kind parameters required") }
                 }
             }
         }
@@ -113,17 +118,19 @@ proc shape(r:Reader in R, s:Shape in S) -> void ∀[owner R, owner S] {
             if (position(r,s,site) == 0) { problem(r,site,"unbound result role") }
         }
     };
+    # Compare the owner clause after consuming its contextual introducer.
+    if (s.arity != 0) { quantifier(r) };
     s.owners <- r.at;
     if (s.arity != 0) {
-        quantifier(r); expect(r,"[");
+        expect(r,"[");
         for (i in 0:UInt64 .. s.arity) {
             if (i != 0) { expect(r,",") };
             take(r,"const"):void;
             expect(r,"owner");
             site <- name(r);
             if (position(r,s,site) == 0) { problem(r,site,"owner not established by the input") };
-            for (j in s.owners .. site) {
-                if (same(r,j,site)) { problem(r,site,"duplicate invocation owner") }
+            for (j in (s.owners + 1:UInt64) .. site) {
+                if (named(r,j - 1:UInt64,"owner") && same(r,j,site)) { problem(r,site,"duplicate invocation owner") }
             }
         };
         expect(r,"]")
@@ -139,6 +146,26 @@ func equalRange(r:const Reader in R, i:UInt64, end:UInt64, j:UInt64, past:UInt64
     for (k in i .. end) { if (!same(r,k,j + (k - i))) { return false } };
     return true
 }
+func sameInputs(r:const Reader in R, a:const Shape in S, b:const Shape in S)
+    -> bool ∀[const owner R,const owner S] {
+    return equalRange(r,a.start,a.output,b.start,b.output) &&
+        equalRange(r,a.owners,a.family,b.owners,b.family)
+}
+func sameResultType(r:const Reader in R, a:const Shape in S, b:const Shape in S)
+    -> bool ∀[const owner R,const owner S] {
+    return same(r,a.output,b.output) && a.components == b.components
+}
+# With the input map and result type fixed, the first different role
+# prevents both sharing a closed procedure and satisfying a repeated A.
+func firstDifference(r:const Reader in R, a:const Shape in S, b:const Shape in S)
+    -> UInt64 ∀[const owner R,const owner S] {
+    for (i in 1:UInt64 .. (a.components + 1:UInt64)) {
+        if (position(r,a,a.output + i * 2:UInt64) != position(r,b,b.output + i * 2:UInt64)) {
+            return i
+        }
+    };
+    return 0:UInt64
+}
 proc noteRole(r:const Reader in R, s:const Shape in S, at:UInt64) -> void ∀[const owner R,const owner S] {
     location(r,at); message(": note: result uses input ");
     decimal(position(r,s,at)); message(" (");
@@ -147,27 +174,30 @@ proc noteRole(r:const Reader in R, s:const Shape in S, at:UInt64) -> void ∀[co
 }
 proc match(r:Reader in R, a:const Shape in S, b:const Shape in S, site:UInt64) -> void ∀[owner R,const owner S] {
     if (r.errors != 0) { return };
-    if (!equalRange(r,a.start,a.output,b.start,b.output) ||
-        !equalRange(r,a.owners,a.family,b.owners,b.family)) {
+    if (!sameInputs(r,a,b)) {
         problem(r,site,"different input correspondence, authority or public order"); return
     };
     if (!equalRange(r,a.family,a.grammar + 1:UInt64,b.family,b.grammar + 1:UInt64)) {
         problem(r,site,"different family, checked departure or receiver owner"); return
     };
-    if (!same(r,a.output,b.output) || a.components != b.components) {
+    if (!sameResultType(r,a,b)) {
         problem(r,site,"different result type"); return
     };
-    val left <- 0:UInt64; val right <- 0:UInt64;
-    for (i in 0:UInt64 .. a.components) {
-        left <- a.output + 2:UInt64 + i * 2:UInt64;
-        right <- b.output + 2:UInt64 + i * 2:UInt64;
-        if (position(r,a,left) != position(r,b,right)) {
-            problem(r,site,"conflicting result dependency");
-            message("component "); decimal(i + 1:UInt64); message(", required then supplied\n");
-            noteRole(r,a,left); noteRole(r,b,right);
-            return
-        }
+    val component <- firstDifference(r,a,b);
+    if (component != 0) {
+        problem(r,site,"conflicting result dependency");
+        message("component "); decimal(component); message(", required then supplied\n");
+        noteRole(r,a,a.output + component * 2:UInt64);
+        noteRole(r,b,b.output + component * 2:UInt64)
     }
+}
+
+# The outer grammar remains a formal of each closed procedure. Only
+# the family and departures must match here, up to the owner argument.
+func sameInstance(r:const Reader in R, a:const Shape in S, b:const Shape in S)
+    -> bool ∀[const owner R,const owner S] {
+    return sameInputs(r,a,b) && equalRange(r,a.family,a.grammar,b.family,b.grammar) &&
+        sameResultType(r,a,b) && firstDifference(r,a,b) == 0
 }
 
 # Each application has its own substitution. Sharing a closed body never
@@ -178,7 +208,7 @@ proc specialize(r:Reader in R, u:Use in U, site:UInt64, input:UInt64) -> void �
     for (i in 1:UInt64 .. (u.count + 1:UInt64)) {
         old <- u.origin[i];
         if (same(r,u.instance[i],site) &&
-            equalRange(r,input,u.shapes[input].grammar,old,u.shapes[old].grammar)) {
+            sameInstance(r,u.shapes[input],u.shapes[old])) {
             u.replacement[site] <- i;
             return
         }

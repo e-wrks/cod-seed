@@ -254,9 +254,68 @@ def contracts():
         run(roots.replace(line,line.replace(part,edit)).replace('(flag,d,d)','(flag,d,r)'),reject=(reason,))
 
 
+def introducers():
+    # Vary only the two public action signatures. Keep method declarations,
+    # private names and the original sites of the uses unchanged.
+    def marks(text, first, second):
+        for names, mark in [('left|inspect', first), ('right|reverse', second)]:
+            text, count = re.subn(r'(    action (?:'+names+r'):[^\n]+)∀', r'\1'+mark, text)
+            assert count == 1
+        return text
+
+    def public_name(text):
+        return ''.join(re.sub(r'\bR\b', 'forall', line) if line.startswith(
+            ('    action inspect:', '    action reverse:', '    view turned ')) else line
+            for line in text.splitlines(keepends=True))
+
+    spellings = ('∀', 'forall ')
+    plain = run(parse, modes=['--lower'])
+    for first, second in product(spellings, repeat=2):
+        # Edit after lowering too, bypassing the checker entirely.
+        run(marks(plain, first, second), observed, native=True)
+        client = marks(parse, first, second)
+        run(client, observed)
+        independent = client.replace('action chosen = keep(keep(chooseReader(useA,left,right)));',
+            'action chosen = keep(keep(left));\n    action nextRead = keep(keep(right));')
+        independent = independent.replace('chosen(two)', 'nextRead(two)')
+        run(independent, '70 1 1 7 12 70 1 1 7 12')
+        closed = run(independent, modes=['--lower'])
+        assert closed.count('proc keep_closed_') == 1
+        assert closed.count('keep_closed_1(keep_closed_1(') == 2
+
+        pair = marks(roots, first, second)
+        for text, role in [(pair, 'R'), (public_name(pair), 'forall')]:
+            run(text, '41 41')
+            assert run(text, modes=['--lower']).count('proc keep_closed_') == 2
+            conflict(text.replace('(flag,d,d)', '(flag,d,r)'), 'action forward = chooseReader(flag,d,',
+                     '1 (L)', f'2 ({role})')
+            inspect = next(line for line in text.splitlines() if 'action inspect:' in line)
+            duplicate = text.replace(inspect, inspect.replace('const owner L,', 'const owner '+role+','))
+            run(duplicate, reject=('31:', 'duplicate invocation owner'))
+
+    # Matching syntax must not hide a changed declaration. Keep the name
+    # forall and use the other introducer on just the second reader.
+    pair = public_name(marks(roots, '∀', 'forall ')).replace('(flag,d,d)', '(flag,d,r)')
+    for clause in ['const owner forall,const owner L', 'const owner L,owner forall']:
+        run(pair.replace('forall [const owner L,const owner forall]', 'forall ['+clause+']'),
+            reject=('different input correspondence, authority or public order',))
+    # A name change at just one action still changes its public contract.
+    original = next(line for line in roots.splitlines() if 'action inspect:' in line)
+    renamed = next(line for line in pair.splitlines() if 'action inspect:' in line)
+    run(pair.replace(renamed, original), reject=('different input correspondence, authority or public order',))
+    for mark in spellings:
+        source = relay.replace('∀',mark)
+        for slot in ('W','M'):
+            renamed = re.sub(r'\b'+slot+r'\b','forall',source)
+            run(roots, '41 41', library=renamed)
+        collision = re.sub(r'\b(W|M)\b','forall',source)
+        run(roots, library=collision, reject=('distinct kind parameters required',))
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir=work) as d:
         tmp = Path(d)
+        introducers()
         probes()
         sessions()
         pairs()
