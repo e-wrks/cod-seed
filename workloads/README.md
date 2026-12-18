@@ -12,6 +12,8 @@ The [stock label factory](level-2/keyed-factory/README.md) checks structural own
 
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
+The [private hidden loan comparison](level-3/hidden-loan/README.md) follows cache hits and new leaves across two independent returns, aliases, movement and failed cleanup.
+
 The [private view bind comparison](level-3/view-bind/README.md) checks that a saved offset and a live loan reach one continuation together after producer cleanup.
 
 The [private Boolean retry comparison](level-3/boolean-retry/README.md) reuses a saved shipment rule after replacing its supervisor. It checks the required supplies and compares ordinary retry with parser choice in one program.
