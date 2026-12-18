@@ -1,5 +1,7 @@
 # Which supervisor gets the call?
 
+**[Follow-up for a pure child after a miss](after-miss/README.md).** The original false receiver ran with the session already set to EmptySuccess. Use the follow-up replay to check both private boundaries after a failed child. The commands below reproduce the original comparison.
+
 **A saved rule keeps team 3 and observes the current duty.** Changing the second call to consult the replacement supervisor changes 16 of 64 traces while preserving every Boolean answer. The same program can use ordinary `either` and parser `(<|>)`. A successful false stops parser choice.
 
 This is private evidence from [ea04010](../shared-bind/README.md) for [#77](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7827963800). Compare [v0.4.0 Monad, operation families](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/libraries/Monad.md#operation-families) with draft #72 at 7c1c6f2, [the supervisor caller](https://github.com/e-wrks/cod-lang/blob/7c1c6f288c5ad64c26a0ffe906718c46bfb20c0d/design/ActionReceiverConstraints.md#which-supervisor-gets-the-call) and [choice and sequencing](https://github.com/e-wrks/cod-lang/blob/7c1c6f288c5ad64c26a0ffe906718c46bfb20c0d/spec/libraries/Monad.md#choice-and-sequencing-in-the-trial). The installed tools and public libraries stay at 1259b0c.
