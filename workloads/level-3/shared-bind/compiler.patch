@@ -1,0 +1,375 @@
+--- a/booter/cod/graph/ModuleExportStorage.cod
++++ b/booter/cod/graph/ModuleExportStorage.cod
+@@ -365,7 +365,7 @@
+     } |
+     RecipeReceiver { owner_role:UInt64, } |
+     RecipeReceiverInvoke { fields:UInt64, unary:bool, invoke_result:bool, } |
+-    RecipeActionDelegate { origin:UInt64, family:UInt64, fallback:UInt64, } |
++    RecipeActionDelegate { origin:UInt64, family:UInt64, fallback:UInt64, intermediate:UInt64, missing:UInt64, } |
+     RecipeReceiverPackedArguments { captured_field:UInt64, formal:UInt64, binder:UInt64, } |
+     RecipeReceiverInvokeField { specialization:UInt64, } |
+     RecipeActionType { capability:UInt64, witness:InterfaceRow, receiver_module:UInt64, receiver_type:UInt64, entries:UInt64, inputs:UInt64, receiver_role:UInt64, function_only:bool, } |
+--- a/booter/cod/semantics/GenericInterfaces.cod
++++ b/booter/cod/semantics/GenericInterfaces.cod
+@@ -3350,8 +3350,9 @@
+         local.declaration_const || inspect_binding(nodes,writer.revision,writer.used,local.binding,value) != TypedBinding ||
+         !inspect_type_application(nodes,writer.revision,writer.used,value.target_type,app) ||
+         inspect_sequence_entry(nodes,writer.revision,writer.used,app.arguments,part) != TypeSequence ||
+-        part.previous != no_node() || names[part.item].kind != type_parameter_binding() ||
+-        names[part.item].declaration != pattern.parameter) return false;
++        part.previous != no_node() || names[part.item].kind != type_parameter_binding()) return false;
++    if (initial && pattern.parameter == no_node()) { (pattern.parameter <- names[part.item].declaration):void };
++    if (names[part.item].declaration != pattern.parameter) return false;
+     if (initial) {
+         if (!delivery_definition(nodes,names,work,writer,pattern,names[app.name].declaration)) return false;
+         (pattern.binding <- at):void
+@@ -3375,7 +3376,7 @@
+
+ func append_delivery_supplier(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+     work:const NameWork in L, interfaces:ModuleInterfaces in I, writer:RecipeWriter in W,
+-    pattern:DeliveryShape in D, argument:UInt64) -> bool
++    pattern:DeliveryShape in D, argument:UInt64, saved:DeliveryShape in D, dependent:bool) -> bool
+     ∀[const owner S, const owner N, const owner B, const owner L, owner I, owner W, owner D] {
+     ref here = make HereSites { call <- no_node(); supplied <- no_node(); receivers <- no_node(); body <- no_node(); full_scope <- false };
+     ref tail = make UInt64 { no_node() };
+@@ -3390,8 +3391,23 @@
+         inspect_sequence_entry(nodes,writer.revision,writer.used,entry.previous,entry) != BlockSequence ||
+         entry.previous != no_node() || names[assignment.input].declaration != entry.item) return false;
+     ref input = make UInt64 { no_node() };
+-    return delivery_local(source,nodes,names,work,writer,pattern,entry.item,false,input) &&
+-        append_receiver_call_chain(source,nodes,names,work,interfaces,writer,pattern.receiver,input,true)
++    if (!delivery_local(source,nodes,names,work,writer,pattern,entry.item,false,input)) return false;
++    if (!dependent) {
++        return append_receiver_call_chain(source,nodes,names,work,interfaces,writer,pattern.receiver,input,true)
++    };
++    # The only argument must read the earlier local, with the same sum,
++    # value field and missing-case check used for final delivery.
++    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
++    ref projection = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
++    if (inspect_invocation(nodes,writer.revision,writer.used,input,call) != OrdinaryInvocation ||
++        !inspect_field_selection(nodes,writer.revision,writer.used,call.callee,projection) ||
++        names[projection.receiver].kind != implicit_receiver_binding() ||
++        names[projection.receiver].declaration != pattern.receiver ||
++        call.arguments == no_node() || checked_ref_argument(nodes,call.arguments) ||
++        inspect_sequence_entry(nodes,writer.revision,writer.used,call.arguments,entry) != ArgumentSequence ||
++        entry.previous != no_node() || !delivery_result(source,nodes,names,writer,saved,entry.item)) return false;
++    return append_receiver_invocation_fields(source,nodes,work,interfaces,writer,
++        names[pattern.receiver].declaration,projection.field,input,true,false)
+ }
+
+ func delivery_result(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+@@ -3425,7 +3441,7 @@
+
+ func append_delivery(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+     selected:const SelectedExports in E, work:const NameWork in L, interfaces:ModuleInterfaces in I,
+-    writer:RecipeWriter in W, site:UInt64, initial:UInt64, statement:UInt64, result:UInt64) -> bool
++    writer:RecipeWriter in W, site:UInt64, prior:UInt64, initial:UInt64, statement:UInt64, result:UInt64) -> bool
+     ∀[const owner S, const owner N, const owner B, const owner E, const owner L, owner I, owner W] {
+     ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+     if (inspect_invocation(nodes,writer.revision,writer.used,statement,call) != OrdinaryInvocation ||
+@@ -3449,18 +3465,37 @@
+     ref unused = make UInt64 { no_node() };
+     if (!delivery_local(source,nodes,names,work,writer,pattern,initial,true,unused) ||
+         !delivery_result(source,nodes,names,writer,pattern,result)) return false;
++    ref saved = make DeliveryShape {
++        sum <- no_node(); empty <- no_node(); present <- no_node(); member <- no_node();
++        parameter <- no_node(); binding <- no_node(); receiver <- site; fallback <- no_node()
++    };
++    if (prior != no_node() && (!delivery_local(source,nodes,names,work,writer,saved,prior,true,unused) ||
++        saved.sum != pattern.sum)) return false;
+     ref arg = make UInt64 { no_node() };
++    val index <- writer.next;
+     if (!first_sequence_entry(nodes,writer.revision,writer.used,call.arguments,ArgumentSequence,arg) ||
+         !append_recipe(interfaces,writer,statement,0:UInt64,0:UInt64,make RecipeActionDelegate {
+-            origin <- selected[name:AstRow].origin_module; family <- selected[name:AstRow].identity; fallback <- pattern.fallback
++            origin <- selected[name:AstRow].origin_module; family <- selected[name:AstRow].identity;
++            fallback <- pattern.fallback; intermediate <- saved.parameter; missing <- no_node()
+         })) return false;
+     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+     for (position in 0:UInt64 .. 2:UInt64) {
+         if (arg >= statement || checked_ref_argument(nodes,arg) ||
+-            inspect_sequence_entry(nodes,writer.revision,writer.used,arg,entry) != ArgumentSequence ||
+-            !append_delivery_supplier(source,nodes,names,work,interfaces,writer,pattern,entry.item)) return false;
++            inspect_sequence_entry(nodes,writer.revision,writer.used,arg,entry) != ArgumentSequence) return false;
++        if (prior != no_node() && position == 0:UInt64) {
++            if (!append_delivery_supplier(source,nodes,names,work,interfaces,writer,saved,entry.item,pattern,false)) return false
++        } else {
++            if (!append_delivery_supplier(source,nodes,names,work,interfaces,writer,pattern,entry.item,saved,prior != no_node()))
++                return false
++        };
+         arg <- work[arg].next
+     };
++    if (prior != no_node()) {
++        interfaces[index:InterfaceRow].payload <- make RecipeActionDelegate {
++            origin <- selected[name:AstRow].origin_module; family <- selected[name:AstRow].identity;
++            fallback <- pattern.fallback; intermediate <- saved.parameter; missing <- saved.fallback
++        }
++    };
+     return arg == no_node()
+ }
+
+@@ -3479,9 +3514,15 @@
+         if (inspect_sequence_entry(nodes, writer.revision, writer.used, entry.previous, entry) != BlockSequence) return false;
+         if (entry.previous != no_node()) {
+             val invoke <- entry.item;
+-            if (inspect_sequence_entry(nodes,writer.revision,writer.used,entry.previous,entry) != BlockSequence ||
+-                entry.previous != no_node()) return false;
+-            return append_delivery(source,nodes,names,selected,work,interfaces,writer,site,entry.item,invoke,result)
++            if (inspect_sequence_entry(nodes,writer.revision,writer.used,entry.previous,entry) != BlockSequence) return false;
++            val initial <- entry.item;
++            val prior <- no_node();
++            if (entry.previous != no_node()) {
++                if (inspect_sequence_entry(nodes,writer.revision,writer.used,entry.previous,entry) != BlockSequence ||
++                    entry.previous != no_node()) return false;
++                (prior <- entry.item):void
++            };
++            return append_delivery(source,nodes,names,selected,work,interfaces,writer,site,prior,initial,invoke,result)
+         };
+         return append_returned_action_invocation(source, nodes, names, work, interfaces, writer, site, entry.item,
+             ungrouped(nodes, writer.revision, writer.used, result))
+--- a/booter/cod/semantics/GenericBodyChecking.cod
++++ b/booter/cod/semantics/GenericBodyChecking.cod
+@@ -161,7 +161,7 @@
+     CaptureGenericReceiverAction {
+         output:UInt64, offset32:UInt64, offset64:UInt64, extent32:UInt64, extent64:UInt64,
+     } |
+-    DelegateReceiverActions { entry:UInt64, fallback:UInt64, } |
++    DelegateReceiverActions { entry:UInt64, fallback:UInt64, missing:UInt64, } |
+     InvokeGenericReceiverAction { action_slot:UInt64, argument:UInt64, output:UInt64, forwarded_words:UInt64, borrowed_argument:bool, action_result:bool, } |
+     ProjectGenericActionResult {
+         output:UInt64, offset32:UInt64, offset64:UInt64, extent32:UInt64, extent64:UInt64, bytes:UInt64,
+@@ -826,11 +826,14 @@
+ }
+
+ func niladic_receiver_call_past(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64)
++    -> UInt64 ∀[const owner I] { return receiver_call_past(rows,first,past,false) }
++
++func receiver_call_past(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64, argument:bool)
+     -> UInt64 ∀[const owner I] {
+     if (first >= past) return no_node();
+     return case rows[first:InterfaceRow].payload of {
+         RecipeReceiverInvoke { val fields <-, val unary <-, val invoke_result <-, } |
+-            !unary && !invoke_result && fields != 0:UInt64 && fields < past - first ->
++            unary == argument && !invoke_result && fields != 0:UInt64 && fields < past - first ->
+                 first + 1:UInt64 + fields;
+         _ -> no_node()
+     }
+@@ -968,9 +971,21 @@
+             check_packed_receiver(rows, published, members, member, method, expected, signature, first, body_past)
+     };
+     val delegate <- case rows[first:InterfaceRow].payload of { RecipeActionDelegate -> true; _ -> false };
++    val saved <- case rows[first:InterfaceRow].payload of {
++        RecipeActionDelegate { val intermediate <-, } -> intermediate;
++        _ -> no_node()
++    };
++    val ordinal <- no_node();
++    if (saved != no_node()) {
++        ordinal <- type_argument_ordinal(rows,signature,body_past,saved);
++        if (ordinal >= product.arity || product.arguments + ordinal >= arguments.size ||
++            arguments[product.arguments + ordinal].category != ScalarType ||
++            receiver_call_past(rows,niladic_receiver_call_past(rows,first + 1:UInt64,body_past),body_past,true) != body_past)
++            return false
++    };
+     if (delegate && (!allow_delegate || reference || function_body || input != no_node() ||
+         (expected.category != ScalarType && expected.category != BitsNominal && expected.category != NonBitsNominal) ||
+-        receiver_short_circuit_rhs(rows,first,body_past) == no_node())) return false;
++        (saved == no_node() && receiver_short_circuit_rhs(rows,first,body_past) == no_node()))) return false;
+     val short_circuit <- case rows[first:InterfaceRow].payload of { RecipeBodyShortCircuit -> true; _ -> false };
+     if (short_circuit && (reference || expected.category != ScalarType || expected.type_kind != builtin_bool() ||
+         input != no_node() || receiver_short_circuit_rhs(rows, first, body_past) == no_node())) return false;
+@@ -1024,7 +1039,8 @@
+             _ -> { return false }
+         };
+         if (!close_action_atom(rows, arguments, field, returned + 1:UInt64, given) ||
+-            !same_underlying_type(expected, given) ||
++            !(if (saved != no_node() && !unary) { same_underlying_type(arguments[product.arguments + ordinal],given) }
++              else { same_underlying_type(expected, given) }) ||
+             !receiver_covers_field_effects(rows, arguments, method, field, returned + 2:UInt64, field.term + 1:UInt64 + entries))
+             return false;
+         call <- call + 1:UInt64 + fields;
+@@ -1042,6 +1058,9 @@
+                 _ -> { return false }
+             };
+             if (!close_action_atom(rows, arguments, field, field.term + 2:UInt64, expected)) return false;
++            if (saved != no_node()) {
++                return !reference && call == body_past && same_underlying_type(arguments[product.arguments + ordinal],expected)
++            };
+             if (input != no_node() && call + 1:UInt64 == body_past) {
+                 return !reference && (case rows[call:InterfaceRow].payload of {
+                     RecipeBodyOperand { val binding <-, val field <-, val owner_role <-, } ->
+@@ -6568,8 +6587,12 @@
+         val call <- first + 1:UInt64;
+         val end <- no_node();
+         val field <- no_node();
++        val missing <- case rows[first:InterfaceRow].payload of {
++            RecipeActionDelegate { val missing <-, } -> missing;
++            _ -> no_node()
++        };
+         for (index in 0:UInt64 .. 2:UInt64) {
+-            end <- niladic_receiver_call_past(rows,call,past);
++            end <- receiver_call_past(rows,call,past,missing != no_node() && index == 1:UInt64);
+             if (end > past) return false;
+             field <- find_member_field(members.fields,members.products[member].first_field,
+                 receiver_call_field(rows,call + 1:UInt64,end,members.products[member].specialization));
+@@ -6579,7 +6602,7 @@
+         };
+         if (call != past) return false;
+         operations[start + 2:UInt64] <- make DelegateReceiverActions {
+-            entry <- rows[adapter].native_function;
++            entry <- rows[adapter].native_function; missing <- missing;
+             fallback <- case rows[first:InterfaceRow].payload of {
+                 RecipeActionDelegate { val fallback <-, } -> fallback;
+                 _ -> no_node()
+--- a/booter/cod/object/ModuleLowering.cod
++++ b/booter/cod/object/ModuleLowering.cod
+@@ -9417,7 +9417,7 @@
+ }
+
+ # The public operation owns no callback frame. Each invocation allocates
+-# one lexical tagged value and two independent full-scope descriptors.
++# one or two tagged lexical values and two full-scope descriptors.
+ func delivery_descriptor(code:NativeCommands in C, plan:NativePlan in P, entry:UInt64,
+     base:UInt64, cell:UInt64) -> UInt64 ∀[owner C, owner P] {
+     val descriptor <- new_slot(plan);
+@@ -9432,14 +9432,17 @@
+ }
+
+ func lower_delivery(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+-    frame:const GenericFrame in F, entry:UInt64, fallback:UInt64)
++    frame:const GenericFrame in F, entry:UInt64, fallback:UInt64, dependent:bool)
+     -> void ∀[owner C, owner P, owner R, const owner F] {
+     if (frame.bound_here.children == no_node()) { plan.diagnostic <- invalid_native_module(); return };
+     val cell <- new_slot(plan);
+     val pending <- new_slot(plan);
+-    emit(code,plan,allocate_words(),cell,2:UInt64);
++    # The final result occupies words 0 and 1. A dependent supplier
++    # reads its argument from a separate tagged value at words 2 and 3.
++    emit(code,plan,allocate_words(),cell,if (dependent) { 4:UInt64 } else { 2:UInt64 });
+     emit(code,plan,word_constant(),pending,0:UInt64);
+     emit(code,plan,store_target(),cell,pending);
++    if (dependent) { emit(code,plan,store_target(),descriptor_word(code,plan,cell,2:UInt64),pending) };
+     val first <- delivery_descriptor(code,plan,frame.bound_here.children,frame.base,cell);
+     val second <- delivery_descriptor(code,plan,frame.bound_here.children + 1:UInt64,frame.base,cell);
+     emit(code,plan,pass_argument(),first,0:UInt64);
+@@ -9458,7 +9461,7 @@
+ }
+
+ func lower_delivery_child(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+-    operations:const GenericBodyOperations in O, at:UInt64, ordinal:UInt64)
++    operations:const GenericBodyOperations in O, at:UInt64, ordinal:UInt64, missing:UInt64, second:bool)
+     -> void ∀[owner C, owner P, owner R, const owner O] {
+     command(code,plan,declare_function(),ordinal,1:UInt64,0:UInt64,1:UInt64);
+     val entry <- new_block(plan);
+@@ -9478,8 +9481,21 @@
+             capture_generic_receiver_action(code,plan,state,base,2:UInt64,offset32,offset64,extent32,extent64);
+         _ -> { plan.diagnostic <- invalid_native_module(); return }
+     };
+-    invoke_generic_receiver_action(code,plan,state,base,2:UInt64,no_node(),3:UInt64,0:UInt64,false,false);
+     val cell <- descriptor_load(code,plan,descriptor,3:UInt64);
++    val argument <- no_node();
++    if (missing != no_node()) {
++        if (second) {
++            val absent <- new_block(plan);
++            val ready <- new_block(plan);
++            command(code,plan,branch_equal(),descriptor_load(code,plan,cell,2:UInt64),0:UInt64,absent,ready);
++            position(code,plan,state,absent);
++            source_failure(code,plan,unexpected_case_identity(),missing);
++            finish_block(code,plan,state,cleanup);
++            position(code,plan,state,ready);
++            (argument <- descriptor_load(code,plan,cell,3:UInt64) - base):void
++        } else { (cell <- descriptor_word(code,plan,cell,2:UInt64)):void }
++    };
++    invoke_generic_receiver_action(code,plan,state,base,2:UInt64,argument,3:UInt64,0:UInt64,false,false);
+     val present <- new_slot(plan);
+     emit(code,plan,word_constant(),present,1:UInt64);
+     emit(code,plan,store_target(),descriptor_word(code,plan,cell,1:UInt64),base + 3:UInt64);
+@@ -9668,8 +9684,8 @@
+                 { if (frame.bound_here.children == no_node()) {
+                     capture_generic_receiver_action(code, plan, state, frame.base, output, offset32, offset64, extent32, extent64)
+                 } };
+-            DelegateReceiverActions { val entry <-, val fallback <-, } ->
+-                lower_delivery(code,plan,state,frame,entry,fallback);
++            DelegateReceiverActions { val entry <-, val fallback <-, val missing <-, } ->
++                lower_delivery(code,plan,state,frame,entry,fallback,missing != no_node());
+             InvokeGenericReceiverAction { val action_slot <-, val argument <-, val output <-, val forwarded_words <-,
+                 val borrowed_argument <-, val action_result <-, } ->
+                 invoke_generic_receiver_action(code, plan, state, frame.base, action_slot, argument, output,
+@@ -16697,11 +16713,16 @@
+         plan.initialization_notes <- false;
+         plan.initialization_obligations <- false;
+         lower_generic_method(operations, bodies, at, copy_first, bound_here[at], code, plan, state);
+-        if (plan.diagnostic == 0:UInt8 && bound_here[at].children != no_node()) {
+-            lower_delivery_child(code,plan,state,operations,bodies[at].body.first_operation,bound_here[at].children);
+-            lower_delivery_child(code,plan,state,operations,bodies[at].body.first_operation + 1:UInt64,
+-                bound_here[at].children + 1:UInt64)
+-        };
++        if (plan.diagnostic == 0:UInt8 && bound_here[at].children != no_node()) {{
++            val first <- bodies[at].body.first_operation;
++            val missing <- case operations[first + 2:UInt64] of {
++                DelegateReceiverActions { val site <- missing, } -> site;
++                _ -> no_node()
++            };
++            lower_delivery_child(code,plan,state,operations,first,bound_here[at].children,missing,false);
++            lower_delivery_child(code,plan,state,operations,first + 1:UInt64,
++                bound_here[at].children + 1:UInt64,missing,true)
++        }};
+         if (plan.diagnostic == 0:UInt8 && bound_here[at].block != no_node())
+             { lower_bound_here_outline(code, plan, state, bound_here[at].block, false) };
+         if (plan.diagnostic == 0:UInt8 && bound_here[at].scope != no_node())
+--- a/booter/cod/semantics/OperandChecking.cod
++++ b/booter/cod/semantics/OperandChecking.cod
+@@ -32183,6 +32183,18 @@
+     return 0:UInt8
+ }
+
++# Repeat neither selection nor preparation after a rejected action
++# application. The fixed enclosing signature still admits independent
++# checks. No action is available to downstream expressions.
++func rejected_action_demand(facts:OperandFacts in F, site:UInt64, issue:UInt8) -> UInt8 ∀[owner F] {
++    if (issue == wrong_operand_type() || issue == 228:UInt8) {
++        (facts[site].callable <- make RejectedApplication {
++            issue <- issue; family <- no_node():InterfaceRow; operand <- reported_operand(facts,site)
++        }):void
++    };
++    return issue
++}
++
+ func check_generic_call(source:const SourceBytes in X, spellings:const SourceBytes in Y, nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, views:const SuppliedViews in H,
+     selected:const SelectedExports in E, facts:OperandFacts in F, interfaces:const ModuleInterfaces in I, contracts:const ModuleInterfaces in C,
+     contract_count:UInt64, local_interfaces:const ModuleInterfaces in J, local_count:UInt64,
+@@ -32264,7 +32276,7 @@
+         val action_issue <- select_action_generic_method(nodes, names, selected, links, facts, interfaces, local_interfaces,
+             published, local_count, contracts, contract_count, members, work.module, header, first_argument, at, used, revision,
+             context_owner, no_node(), no_node(), action_actuals, selected_method, selected_named, selected_owners, no_constructor_conflicts, object);
+-        if (action_issue != 0:UInt8) return action_issue;
++        if (action_issue != 0:UInt8) return rejected_action_demand(facts,at,action_issue);
+         if ((case interfaces[selected_method.method:InterfaceRow].payload of {
+             GenericCallable { val function_form <-, } -> !function_form;
+             _ -> false
+@@ -32309,7 +32321,7 @@
+                     participant <- links[participant].next
+                 }
+             };
+-            if (selected_proof != 0:UInt8) return selected_proof
++            if (selected_proof != 0:UInt8) return rejected_action_demand(facts,at,selected_proof)
+         };
+         if (selected_signature.exit != FieldOperationsBody || selected_signature.body >= action_past)
+             return unproved_generic_body();
+@@ -32331,7 +32343,7 @@
+         val prepared <- if (case interfaces[selected_signature.body:InterfaceRow].payload of { RecipeActionTerm -> true; _ -> false }) {
+             val composition <- compose_action_terms(nodes,names,links,interfaces,selected_signature,action_past,
+                 contracts,contract_count,local_interfaces,local_count,action_actuals,members,schemas,facts,work,first_argument,object);
+-            if (composition != 0:UInt8) return composition;
++            if (composition != 0:UInt8) return rejected_action_demand(facts,at,composition);
+             finish_action_expression(contracts,contract_count,work.module,interfaces, action_first, action_past, selected_signature, selected_method,
+                 local_interfaces, local_count, action_actuals[0:UInt64], selected_owners, members, facts, at, first_argument)
+         } else {
+@@ -32339,7 +32351,7 @@
+                 local_interfaces, local_count, members, schemas, selected_owners, at, action_first, action_past,
+                 selected_signature, selected_method.arguments, selected_method.arity, first_argument, object, local, work)
+         };
+-        if (prepared != 0:UInt8) return prepared;
++        if (prepared != 0:UInt8) return rejected_action_demand(facts,at,prepared);
+         if (facts[at].kind == stored_action_loan() || facts[at].kind == generic_member_loan()) { link_action_inputs(nodes,links,facts,first_argument,selected_signature.formal_count,at,used,revision) };
+         # A one-input identity transports its complete selection. A fresh
+         # composition retains only evidence explicitly carried for its operation.
