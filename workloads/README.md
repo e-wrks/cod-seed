@@ -12,6 +12,8 @@ The [stock label factory](level-2/keyed-factory/README.md) checks structural own
 
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
+The [cap inclusion comparison](level-3/cap-inclusion/README.md) checks which free symbol a braced cap includes through aliases and independent definitions.
+
 The [rated scorer comparison](level-3/rated-scorer/README.md) checks a single action under successive score adjustments and a declared output requirement.
 
 The [output ceiling comparison](level-3/print-ceiling/README.md) distinguishes printing in a receiver from printing in its caller.
