@@ -1,0 +1,165 @@
+diff --git a/booter/cod/semantics/GenericInterfaces.cod b/booter/cod/semantics/GenericInterfaces.cod
+index 3f4da83..cc11752 100644
+--- a/booter/cod/semantics/GenericInterfaces.cod
++++ b/booter/cod/semantics/GenericInterfaces.cod
+@@ -293,6 +293,22 @@ func append_action_effects(nodes:const ExprNodes in N, names:const NameBindings
+     return false
+ }
+
++# A local cap's symbols are independent of the value representation of
++# any one action. Keep one resolved list keyed by its declaration.
++func stage_environment(nodes:const ExprNodes in N, names:const NameBindings in B,
++    selected:const SelectedExports in E, work:const NameWork in L, interfaces:ModuleInterfaces in I,
++    writer:RecipeWriter in W, site:UInt64, environment:UInt64) -> bool
++    ∀[const owner N, const owner B, const owner E, const owner L, owner I, owner W] {
++    val at <- writer.next;
++    if (!append_recipe(interfaces,writer,site,0:UInt64,0:UInt64,make NoInterfacePayload {}) ||
++        !append_action_effects(nodes,names,selected,work,interfaces,writer,environment,true) ||
++        writer.next == at + 1:UInt64) return false;
++    write_payload_row(interfaces,at,writer.module,site,invocation_environment_interface(),
++        writer.next - at - 1:UInt64,syntax_first(nodes,writer.used,environment),syntax_past(nodes,writer.used,environment),
++        make NoInterfacePayload {});
++    return true
++}
++
+ func append_action_pack(nodes:const ExprNodes in N, interfaces:ModuleInterfaces in I,
+     writer:RecipeWriter in W, input:UInt64, binder:UInt64) -> bool ∀[const owner N, owner I, owner W] {
+     return append_recipe(interfaces, writer, input, syntax_first(nodes, writer.used, input),
+@@ -5148,16 +5164,8 @@ func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes
+     # The clause belongs to the operation in the selected implementation.
+     # Leave it out of the operation signature and the family's overload rank.
+     val environment <- implementation_environment(nodes,names[site].scope);
+-    if (environment != no_node()) {
+-        val at <- writer.next;
+-        if (!append_recipe(interfaces,writer,site,0:UInt64,0:UInt64,make NoInterfacePayload {}) ||
+-            !append_action_effects(nodes,names,selected,work,interfaces,writer,environment,true) ||
+-            writer.next == at + 1:UInt64) return false;
+-        write_payload_row(interfaces,at,writer.module,site,invocation_environment_interface(),
+-            writer.next - at - 1:UInt64,syntax_first(nodes,writer.used,environment),syntax_past(nodes,writer.used,environment),
+-            make NoInterfacePayload {})
+-    };
+-    return true
++    return environment == no_node() ||
++        stage_environment(nodes,names,selected,work,interfaces,writer,site,environment)
+ }
+
+ func fitted_claim_count(work:const NameWork in L, family:UInt64, used:UInt64) -> UInt64 ∀[const owner L] {
+@@ -5440,8 +5448,9 @@ export func stage_generic_interfaces(source:const SourceBytes in S, nodes:const
+             }
+         };
+         first <- writer.next;
+-        ready <- if (kind == cap_binding() && family == site && cap_symbols(nodes,site) == no_node()) {
+-            stage_empty_cap(source,nodes,interfaces,writer,site)
++        ready <- if (kind == cap_binding() && family == site) {
++            if (cap_symbols(nodes,site) == no_node()) { stage_empty_cap(source,nodes,interfaces,writer,site) }
++            else { stage_environment(nodes,names,selected,work,interfaces,writer,site,cap_symbols(nodes,site)) }
+         } else { if (work[site].builder_pair_candidate) {
+             stage_builder_result(nodes, names, selected, work, interfaces, writer, site)
+         } else { if (kind == here_symbol_binding() && family == site) {
+diff --git a/booter/cod/semantics/NameResolution.cod b/booter/cod/semantics/NameResolution.cod
+index e1ae6fb..01d360c 100644
+--- a/booter/cod/semantics/NameResolution.cod
++++ b/booter/cod/semantics/NameResolution.cod
+@@ -3378,10 +3378,12 @@ func resolve_action_type(source:const SourceBytes in S, nodes:const ExprNodes in
+             bindings[cap_name].kind == cap_parameter_binding())) {
+             val empty <- bindings[cap_name].kind == cap_binding() &&
+                 cap_symbols(nodes,bindings[cap_name].declaration) == no_node();
+-            if ((!empty && (signature.input_tail != no_node() || signature.result_mode != ValueFormal)) || capability != no_node() ||
+-                (invocation_binders(nodes,annotation) != no_node() && !(allow_scoped_cap && empty &&
+-                    signature.input_tail < annotation && signature.result_mode == ValueFormal &&
+-                    signature.throwing == no_node() && !signature.function_only))) {
++            val scoped <- invocation_binders(nodes,annotation) != no_node();
++            val local_view <- scoped && allow_scoped_cap && bindings[cap_name].kind == cap_binding() &&
++                signature.input_tail < annotation && signature.result_mode == ValueFormal &&
++                signature.throwing == no_node() && !signature.function_only;
++            if (capability != no_node() || (scoped && !local_view) ||
++                (!scoped && !empty && (signature.input_tail != no_node() || signature.result_mode != ValueFormal))) {
+                 reject_name(state,required,unsupported_generic_type());
+                 return
+             };
+diff --git a/booter/cod/semantics/OperandChecking.cod b/booter/cod/semantics/OperandChecking.cod
+index 47160c7..26cb114 100644
+--- a/booter/cod/semantics/OperandChecking.cod
++++ b/booter/cod/semantics/OperandChecking.cod
+@@ -1,3 +1,4 @@
++using "./../syntax/ParserStorage.cod" cap_symbols;
+ using "./../graph/ModuleExports.cod" empty_cap_export;
+ using "./../graph/ModuleExportStorage.cod" imported_empty_cap;
+ using "./GenericBodyChecking.cod" passes_scalar;
+@@ -12643,7 +12644,7 @@ func check_direct_call(source:const SourceBytes in S,
+                 if (checked_ref_argument(nodes,argument) || scoped_contract(facts,input) >= used ||
+                     (facts[input].kind != action_receiver_loan() && facts[input].kind != stored_action_loan()) ||
+                     facts[input].action_head != facts[formal].action_head || facts[input].action_home != facts[formal].action_home ||
+-                    facts[input].action_symbols != no_node() || facts[input].action_throwing != no_node()) {
++                    facts[input].action_symbols != facts[formal].action_symbols || facts[input].action_throwing != no_node()) {
+                     (contract_issue <- wrong_operand_type()):void
+                 } else {
+                     (contract_issue <- compare_invocations(source,nodes,names,facts,formal,input,
+@@ -24335,6 +24336,27 @@ func prepare_action_recipe_view(names:const NameBindings in B, rows:const Module
+         else { unsupported_generic_type() }
+ }
+
++func retain_cap_ceiling(rows:const ModuleInterfaces in I, limit:UInt64, row:UInt64,
++    members:ConcreteMembers in M, facts:OperandFacts in F, site:UInt64) -> bool ∀[const owner I, owner M, owner F] {
++    val width <- rows[row:InterfaceRow].entry_count;
++    if (width == 0:UInt64 || width >= limit - row) return false;
++    val incoming <- retain_action_effect_set(members,rows,row + 1:UInt64,row + 1:UInt64 + width,IncomingSymbolSet);
++    if (incoming == no_node() || members.arguments[incoming].identity == 0:UInt64) return false;
++    facts[site].action_symbols <- incoming;
++    return true
++}
++
++# Keep the nominal identity and public needs even for a silent method.
++# Absence of a staged list only proves an explicitly empty ceiling.
++func scoped_ceiling(nodes:const ExprNodes in N, names:const NameBindings in B,
++    facts:OperandFacts in F, site:UInt64, head:UInt64) -> bool ∀[const owner N, const owner B, owner F] {
++    if (head >= facts.size || names[head].kind != cap_binding()) return false;
++    val symbols <- facts[head].action_symbols;
++    if ((cap_symbols(nodes,head) == no_node()) != (symbols == no_node())) return false;
++    facts[site].action_symbols <- symbols;
++    return true
++}
++
+ # The written contract of a formal or field supplies the public labels.
+ # The two descriptor words select the receiver and entry independently.
+ func bind_view_invocation(nodes:const ExprNodes in N, names:const NameBindings in B,
+@@ -24367,6 +24389,8 @@ func bind_view_invocation(nodes:const ExprNodes in N, names:const NameBindings i
+     };
+     set_fact(facts,at,stored_action_loan(),borrowed_ref(),placement,0:UInt64,0:UInt8);
+     facts[at].action_head <- names[shape.family].declaration;
++    if (names[shape.family].kind == cap_binding() &&
++        !scoped_ceiling(nodes,names,facts,at,names[shape.family].declaration)) return unsupported_generic_type();
+     facts[at].latent_source <- signature;
+     facts[at].callable <- make PublicInvocation {
+         view_type <- shape.input; annotation <- signature; outer <- no_node(); extra <- no_node()
+@@ -27172,7 +27196,7 @@ func agree_invocation(nodes:const ExprNodes in N, names:const NameBindings in B,
+     };
+     if (count == no_node() || !fixed_roles(nodes,names,slot.target_type,signature.result_type,
+         names[signature.owner_name].declaration,slots,count,fixed,used,revision)) return false;
+-    # A local empty cap supplies no evidence for a particular owner.
++    # A local cap supplies no evidence for a particular owner.
+     # Two components may share a declared role. The equations below
+     # must still match every occurrence, independently of client calls.
+     val family <- requested_receiver(nodes,annotation);
+@@ -27771,6 +27795,8 @@ func check_action_binding(source:const SourceBytes in S, nodes:const ExprNodes i
+                     return unsupported_generic_type();
+                 (facts[at].scalar_backing <- stored_action_loan()):void
+             } else { if (facts[at].scalar_backing != scalar_u64()) return unsupported_generic_type() };
++            if (invocation_binders(nodes,binding.annotation) < used &&
++                !scoped_ceiling(nodes,names,facts,at,names[required].declaration)) return unsupported_generic_type();
+             facts[at].action_home <- 0:UInt64;
+             (facts[at].action_head <- names[required].declaration):void
+         };
+@@ -42540,6 +42566,12 @@ export proc check_module_operands(source:const SourceBytes in S,
+             evidence_problem <- close_action_proof(local,row:InterfaceRow,names,selected,interfaces,published,members,facts,tree.used);
+             if (evidence_problem != 0:UInt8) return operand_problem(report,local[row:InterfaceRow].declaration,evidence_problem)
+         };
++        if (local[row:InterfaceRow].interface_kind == invocation_environment_interface()) {
++            action_annotation <- local[row:InterfaceRow].declaration;
++            if (action_annotation < tree.used && names[action_annotation].kind == cap_binding() &&
++                !retain_cap_ceiling(local,local_count,row,members,facts,action_annotation))
++                return operand_problem(report,action_annotation,unsupported_generic_type())
++        };
+         if (local[row:InterfaceRow].interface_kind == action_signature_type()) {
+             action_annotation <- local[row:InterfaceRow].declaration;
+             if (action_annotation < tree.used && names[action_annotation].kind == action_signature_type()) {
