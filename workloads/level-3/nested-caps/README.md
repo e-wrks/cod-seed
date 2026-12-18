@@ -54,7 +54,7 @@ The private compiler’s executable `.text` grew by 132,384 bytes, from 130,692,
 
 ## Replay
 
-Run from the repository root on the bootstrap host with the preserved installation and SDK. Use an empty private directory on the serial build lane.
+Run from the repository root on the bootstrap host with the preserved installation and SDK. Use an empty private directory on the serial build lane. Before starting the first build, `prepare.sh` writes `$trial/preserve` with hashes of the seed, both booters, both static archives and the 45 shared library files. Use a fresh directory for each run so the original snapshot stays intact.
 
 ```sh
 trial=$(mktemp -d /ws/EvtWorks/cod-stages/nested-caps.XXXXXXXX)
