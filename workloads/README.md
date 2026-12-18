@@ -12,6 +12,8 @@ The [stock label factory](level-2/keyed-factory/README.md) checks structural own
 
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
+The [private Boolean retry comparison](level-3/boolean-retry/README.md) reuses a saved shipment rule after replacing its supervisor. It checks the required supplies and compares ordinary retry with parser choice in one program.
+
 The [private shared-bind comparison](level-3/shared-bind/README.md) runs one imported Monad helper between parser choices. It distinguishes rejection from successful false and tests what survives both sequencing steps.
 
 The [private choice-exits comparison](level-3/choice-exits/README.md) follows checked exceptions through nested choices and tests which parser hints reach the next token after a label, an attempt or a transfer.
