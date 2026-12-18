@@ -1,5 +1,7 @@
 # Which supervisor gets the call?
 
+**[Guarded sequencing after a miss or consumption](advance/README.md).** Use this replay for both choice and bind. It distinguishes the first child of a fresh computation from a continuation that must preserve prior commitment and hints.
+
 **[Follow-up for a pure child after a miss](after-miss/README.md).** The original false receiver ran with the session already set to EmptySuccess. Use the follow-up replay to check both private boundaries after a failed child. The commands below reproduce the original comparison.
 
 **A saved rule keeps team 3 and observes the current duty.** Changing the second call to consult the replacement supervisor changes 16 of 64 traces while preserving every Boolean answer. The same program can use ordinary `either` and parser `(<|>)`. A successful false stops parser choice.
