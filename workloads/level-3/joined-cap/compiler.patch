@@ -1,0 +1,197 @@
+diff --git a/booter/cod/semantics/OperandChecking.cod b/booter/cod/semantics/OperandChecking.cod
+index daebe7f..88c8ecd 100644
+--- a/booter/cod/semantics/OperandChecking.cod
++++ b/booter/cod/semantics/OperandChecking.cod
+@@ -12651,10 +12651,15 @@ func check_direct_call(source:const SourceBytes in S,
+                         if (diagnostic != 0:UInt8) return diagnostic;
+                         diagnostic <- constrain_cap(caps,facts[result_role].action_head,facts[inner_actual].action_head);
+                         if (diagnostic != 0:UInt8) return rejected_application(nodes,facts,at,diagnostic);
+-                        # The argument and its named operand provide two
+-                        # distinct demand edges. Forwarding the receipt
+-                        # does not in itself demand the second cap.
+-                        if (input == argument || names[input].declaration >= input ||
++                        # A local field read also supplies a separate
++                        # operand site for the second demand.
++                        if (input == argument || (names[input].declaration >= input &&
++                            !(case cases[input] of {
++                                ProductMemberField { val value_type <-, } ->
++                                    value_type.kind == action_signature_type() &&
++                                    facts[input].latent_source == value_type.identity;
++                                _ -> false
++                            })) ||
+                             facts[input].latent_destination < used ||
+                             !(case facts[input].callable of { NoCallableEvidence -> true; _ -> false }))
+                             return unsupported_generic_type();
+@@ -23897,14 +23902,14 @@ func record_closed_action_contract(rows:const ModuleInterfaces in I, limit:UInt6
+         return record_action_contract(rows, recipe, shape, members, facts, site);
+     if (!read_action_recipe(rows,recipe,limit,shape) || shape.slots != 1:UInt64 ||
+         shape.effects == shape.result + 1:UInt64 || !value_action_slot(rows,shape.result - 1:UInt64)) return false;
+-    return record_nested_delivery(rows,shape,members,facts,site) &&
++    return record_nested_delivery(rows,shape,members,facts,site,no_node()) &&
+         record_action_contract(rows,recipe,shape,members,facts,site)
+ }
+
+ # A second ready selection has its own invocation demand. Keep the
+ # signature site separate from the selection that delivers it.
+ func record_nested_delivery(rows:const ModuleInterfaces in I, outer:const ActionRecipeShape in S,
+-    members:ConcreteMembers in M, facts:OperandFacts in F, site:UInt64) -> bool
++    members:ConcreteMembers in M, facts:OperandFacts in F, site:UInt64, inner_head:UInt64) -> bool
+     ∀[const owner I, const owner S, owner M, owner F] {
+     val inner <- rows[outer.result:InterfaceRow].declaration;
+     if (inner >= facts.size || outer.receiver == no_node()) return false;
+@@ -23912,14 +23917,20 @@ func record_nested_delivery(rows:const ModuleInterfaces in I, outer:const Action
+     if (retain_written_action_result(rows,outer.result,outer.effects,outer.receiver,members,key) != 0:UInt8 ||
+         members.arguments[key + 1:UInt64].category != ScalarType) return false;
+     const ref family = members.arguments[key + 4:UInt64];
+-    if (family.identity != no_node()) return false;
++    if (family.identity != inner_head) return false;
+     set_fact(facts,inner,stored_action_loan(),borrowed_ref(),outer.receiver,0:UInt64,0:UInt8);
+     facts[inner].scalar_backing <- declared_scalar(members.arguments[key + 1:UInt64].type_kind);
+     facts[inner].latent_source <- inner;
+     val throws <- members.arguments[key + 2:UInt64].identity;
+     if (members.arguments[throws].identity != 0:UInt64) { (facts[inner].action_throwing <- throws):void };
+     facts[inner].action_function_only <- family.mode != 0:UInt8;
+-    facts[site].identity <- key;
++    if (inner_head != no_node()) {
++        if (facts[inner].scalar_backing != scalar_u64() || facts[inner].action_throwing != no_node())
++            return false;
++        val incoming <- members.arguments[key + 3:UInt64].identity;
++        facts[inner].action_head <- inner_head;
++        if (members.arguments[incoming].identity != 0:UInt64) { (facts[inner].action_symbols <- incoming):void }
++    } else { (facts[site].identity <- key):void };
+     facts[site].scalar_backing <- stored_action_loan();
+     facts[site].action_delivery <- inner;
+     return true
+@@ -23937,6 +23948,58 @@ func matches_stored_receiver(rows:const ModuleInterfaces in I, recipe:UInt64,
+     }
+ }
+
++# The field recipe supplies both public identities. The current receiver
++# and method are selected separately when the field is written.
++func local_action_cap(names:const NameBindings in B, rows:const ModuleInterfaces in I,
++    recipe:UInt64, module:UInt64) -> UInt64 ∀[const owner B, const owner I] {
++    return case rows[recipe:InterfaceRow].payload of {
++        RecipeActionType { val receiver_module <-, val receiver_type <-, val witness <-, val capability <-, } |
++            receiver_module == module && receiver_type < names.size && names[receiver_type].kind == cap_binding() &&
++            witness == no_node():InterfaceRow && capability == no_node() -> receiver_type;
++        _ -> no_node()
++    }
++}
++
++func selector_field(names:const NameBindings in B, rows:const ModuleInterfaces in I, module:UInt64,
++    recipe:UInt64, shape:const ActionRecipeShape in S, members:ConcreteMembers in M,
++    facts:OperandFacts in F, site:UInt64, placement:UInt64, outer_head:UInt64) -> UInt8
++    ∀[const owner B, const owner I, const owner S, owner M, owner F] {
++    val inner_head <- local_action_cap(names,rows,shape.result,module);
++    if (inner_head == no_node() || shape.function_only) return unsupported_generic_type();
++    set_fact(facts,site,stored_action_loan(),borrowed_ref(),placement,no_node(),0:UInt8);
++    if (!record_nested_delivery(rows,shape,members,facts,site,inner_head) ||
++        !record_action_contract(rows,recipe,shape,members,facts,site)) return unsupported_generic_type();
++    facts[site].action_head <- outer_head;
++    facts[site].latent_source <- rows[recipe:InterfaceRow].declaration;
++    return 0:UInt8
++}
++
++func deliver_selector(names:const NameBindings in B, links:NameWork in L,
++    facts:OperandFacts in F, arguments:const TypeKeys in T, target:UInt64, input:UInt64, site:UInt64)
++    -> UInt8 ∀[const owner B, owner L, owner F, const owner T] {
++    if (facts[input].owner != facts[target].owner) return incompatible_owner();
++    if (facts[input].kind != stored_action_loan() && facts[input].kind != action_receiver_loan())
++        return wrong_operand_type();
++    val issue <- check_action_view_contract(facts,target,input,arguments);
++    if (issue != 0:UInt8) return issue;
++    val wanted <- facts[target].action_delivery;
++    val delivered <- facts[input].action_delivery;
++    if (wanted >= facts.size || delivered >= facts.size || facts[delivered].kind != stored_action_loan())
++        return unsupported_generic_type();
++    issue <- check_action_view_contract(facts,wanted,delivered,arguments);
++    if (issue != 0:UInt8) return issue;
++    if (facts[input].kind == action_receiver_loan()) {
++        val origin <- names[input].declaration;
++        if (origin >= input || !links[origin].nominal_action_local ||
++            links[origin].nominal_action_entry != delivered) return unsupported_generic_type();
++        links[site].nominal_action_entry <- delivered;
++        (links[site].nominal_action_local <- true):void
++    };
++    facts[input].latent_destination <- facts[target].latent_source;
++    facts[input].delivery_target <- wanted;
++    return 0:UInt8
++}
++
+ func check_stored_action_input(nodes:const ExprNodes in N, names:const NameBindings in B,
+     facts:OperandFacts in F, links:NameWork in W, members:ConcreteMembers in M,
+     interfaces:const ModuleInterfaces in I, published:UInt64, local:const ModuleInterfaces in J, local_count:UInt64,
+@@ -23964,8 +24027,16 @@ func check_stored_action_input(nodes:const ExprNodes in N, names:const NameBindi
+     val nested <- !field_ready;
+     if (nested && (home != module || !read_action_recipe(local,recipe,local_count,shape) ||
+         shape.slots != 1:UInt64 || shape.effects == shape.result + 1:UInt64 ||
+-        !value_action_slot(local,shape.result - 1:UInt64) || selected_view || nominal))
+-        return unsupported_generic_type();
++        !value_action_slot(local,shape.result - 1:UInt64))) return unsupported_generic_type();
++    if (nested) {
++        val outer_head <- local_action_cap(names,local,recipe,module);
++        if (outer_head != no_node()) {
++            val selector_issue <- selector_field(names,local,module,recipe,shape,members,facts,initializer,owner_site,outer_head);
++            if (selector_issue != 0:UInt8) return selector_issue;
++            return deliver_selector(names,links,facts,members.arguments,initializer,input,initializer)
++        };
++        if (selected_view || nominal) return unsupported_generic_type()
++    };
+     if (!(if (home == module) { matches_stored_receiver(local, recipe, facts, module, input) }
+         else { matches_stored_receiver(interfaces, recipe, facts, module, input) })) return wrong_operand_type();
+     if (home == module) { (facts[input].latent_destination <- signature):void }
+@@ -24025,7 +24096,7 @@ func check_stored_action_input(nodes:const ExprNodes in N, names:const NameBindi
+                 if (nested) {
+                     if (actual.result_type.category != ClosedActionType ||
+                         facts[input].action_delivery >= input ||
+-                        !record_nested_delivery(local,shape,members,facts,initializer)) return unsupported_generic_type();
++                        !record_nested_delivery(local,shape,members,facts,initializer,no_node())) return unsupported_generic_type();
+                     if (actual.result_type.identity != facts[initializer].identity) return wrong_operand_type();
+                     facts[input].delivery_target <- facts[initializer].action_delivery;
+                     (kind <- stored_action_loan()):void
+@@ -24113,8 +24184,11 @@ func prepare_action_recipe_view(names:const NameBindings in B, rows:const Module
+             !read_action_recipe(rows,recipe,published,shape) || shape.slots != 1:UInt64 ||
+             shape.effects == shape.result + 1:UInt64 || !value_action_slot(rows,shape.result - 1:UInt64))
+             return unsupported_generic_type();
++        val outer_head <- local_action_cap(names,rows,recipe,module);
++        if (outer_head != no_node())
++            return selector_field(names,rows,module,recipe,shape,members,facts,site,owner_site,outer_head);
+         set_fact(facts,site,stored_action_loan(),borrowed_ref(),owner_site,0:UInt64,0:UInt8);
+-        if (!record_nested_delivery(rows,shape,members,facts,site) ||
++        if (!record_nested_delivery(rows,shape,members,facts,site,no_node()) ||
+             !record_action_contract(rows,recipe,shape,members,facts,site)) return unsupported_generic_type();
+         return 0:UInt8
+     };
+@@ -24977,6 +25051,12 @@ func check_placed_product_member(source:const SourceBytes in S, nodes:const Expr
+                         (issue <- check_stored_action_input(nodes, names, facts, links, members, interfaces, published, local, local_count,
+                             module, member, item, operand, owner_site, target.identity, work)):void
+                     };
++                    if (issue == wrong_operand_type() && facts[item].scalar_backing == stored_action_loan() &&
++                        facts[item].action_head < used) {
++                        (facts[at].callable <- make RejectedApplication {
++                            issue <- issue; family <- no_node():InterfaceRow; operand <- operand
++                        }):void
++                    };
+                     if (issue != 0:UInt8) return issue
+                 } else { if (kind == array_type()) {
+                     if (facts[operand].kind != source_array_loan() || facts[operand].reception != borrowed_ref())
+@@ -39507,6 +39587,19 @@ func check_operand(source:const SourceBytes in S,
+                     if (fixed || facts[receiver].target_readonly != 0:UInt8) return expected_writable_place();
+                     if (facts[assignment.input].target_presence != present_target() ||
+                         facts[assignment.input].reservation != no_node()) return unproved_nonnull_borrow();
++                    if (facts[destination].scalar_backing == stored_action_loan() &&
++                        facts[destination].action_home == 0:UInt64 && facts[destination].action_head < used &&
++                        names[facts[destination].action_head].kind == cap_binding()) {
++                        rebind_issue <- deliver_selector(names,links,facts,members.arguments,destination,assignment.input,at);
++                        if (rebind_issue == wrong_operand_type()) {
++                            (facts[at].callable <- make RejectedApplication {
++                                issue <- rebind_issue; family <- no_node():InterfaceRow; operand <- assignment.input
++                            }):void
++                        };
++                        if (rebind_issue != 0:UInt8) return rebind_issue;
++                        copy_fact(facts,at,destination);
++                        return 0:UInt8
++                    };
+                     rebind_issue <- if (scoped_contract(facts,destination) < used) {
+                         check_field_delivery(source,nodes,names,links,facts,destination,assignment.input,at,used,revision)
+                     } else { compatible_action_view(nodes, facts, destination, assignment.input, members.arguments) };
