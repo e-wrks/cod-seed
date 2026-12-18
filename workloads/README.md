@@ -12,6 +12,8 @@ The [stock label factory](level-2/keyed-factory/README.md) checks structural own
 
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
+The [cap reentry comparison](level-3/cap-reentry/README.md) follows one generic charge into a saved invoice and back through its children under separate quantities.
+
 The [cap invocation comparison](level-3/cap-invocation/README.md) checks which supplies two generic charges need at their separate call sites and measures reuse against six concrete helpers.
 
 The [cap agreement comparison](level-3/cap-agreement/README.md) checks both offers against one cap and owner, then bills the actual selections after the sample changes.
