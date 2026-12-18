@@ -33,6 +33,8 @@ bash workloads/level-3/native-bind/verify.sh "$trial"
 | [PickBind](../bind-loan/PickBind.cod) | Private Ordinary | 50 49 49 then 50 50 49 |
 | [OrdinaryFee](../bind-cap/OrdinaryFee.cod) | Private Ordinary | 42 3 141 400 3 |
 
+The [manifest reader](../parser-authoring) uses this same compiler with a separate private library. Its replay exercises checked import signatures for supplied token procedures and scalar delivery through a guarded continuation. The earlier guarded controls below keep their own sources.
+
 The private Ordinary implementation now declares the argument relation in the [requirement](ordinary/Core.cod), [provider and stored field](ordinary/Provider.cod). The [previous marker](https://github.com/e-wrks/cod-seed/tree/0ad253d3b839383466fa49bd5f12b52700a1e581/workloads/level-3/bind-cap) remains in history. The guarded parser uses its own selected implementation, [scalar helper](../shared-bind/Twice.cod) and synchronous rejection boundary. Its fresh-step controls are from [7944c95](https://github.com/e-wrks/cod-seed/tree/7944c95e36458366d87329c3fd28a293fd51332b/workloads/level-3/boolean-retry/advance). Each variant runs against a copy of the private library. Nothing is installed.
 
 ## Native bind

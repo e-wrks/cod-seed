@@ -1,0 +1,230 @@
+using "pcl" { ByteSpan, SourceBytes }
+using "pcl/Boundary.cod" { offset, rewind, described, token, lexeme, number, bytes, keyword, identifier, end_line }
+using "pcl/Alternative.cod" { Parsing, Alternative, Monad }
+using "monad" { (<|>), (>>=), (<&>) }
+
+using "./Tree.cod" Node
+view Draft[owner D] { const ref name:ByteSpan in D, const ref value:ByteSpan in D, val kind:UInt64, }
+view symbol @draft:Draft[D] ∀[const owner D];
+
+proc named(word:const String in T, name:const String in U) -> void ∀[const owner T, const owner U] {
+    keyword(word);
+    identifier(@draft.name,name)
+}
+proc target(name:const String in T, kind:UInt64) -> bool ∀[const owner T] {
+    identifier(@draft.value,name);
+    @draft.kind <- kind;
+    return false
+}
+
+data Note <: Parsing {}
+const proc Note.(())() -> UInt64 {
+    named("note","note name");
+    return number(3:UInt64,"note length","note exceeds 3 bytes")
+}
+data InlineFrame <: Parsing { maximum:UInt64 }
+const proc InlineFrame.(())() -> UInt64 {
+    rewind(() => {{ named("frame","frame name"); lexeme("[") }});
+    val n <- number(self.maximum,"payload length","payload length exceeds 65535 bytes");
+    described(() => {{ lexeme("]") }}, "closing payload bracket");
+    return n
+}
+data Body <: Parsing { note:bool }
+const proc Body.(())(n:UInt64) -> UInt64 {
+    @draft.kind <- 1:UInt64;
+    token(":");
+    if (self.note) return bytes(n,@draft.value,"note byte");
+    return bytes(n,@draft.value,"payload byte")
+}
+data Empty <: Parsing {}
+const func Empty.(())(size:UInt64) -> bool { return size == 0:UInt64 }
+data FrameReference <: Parsing {}
+const proc FrameReference.(())() -> bool {
+    named("frame","frame name");
+    lexeme("=");
+    return target("source frame",2:UInt64)
+}
+data CopyReference <: Parsing {}
+const proc CopyReference.(())() -> bool {
+    named("copy","copy name");
+    keyword("from");
+    return target("source frame",2:UInt64)
+}
+data Route <: Parsing {}
+const proc Route.(())() -> bool {
+    named("route","route name");
+    lexeme("->");
+    return target("destination frame",3:UInt64)
+}
+
+view Destination[owner S, owner P, owner N] {
+    const ref source:const SourceBytes in S,
+    const ref candidate:Node in P,
+    const ref node:Node in N,
+}
+func destination(source:const SourceBytes in S, candidate:Node in P, node:Node in N)
+    -> Destination[S,P,N] ∀[const owner S,const owner P,const owner N] {
+    return {source -> source, candidate -> candidate, node -> node}
+}
+data Plan[owner G] <: Parsing { action read:[-> bool] with Parsing in G }
+func draft_for(name:ByteSpan in D, value:ByteSpan in D) -> Draft[D] ∀[const owner D] {
+    return { name -> name, value -> value, 0:UInt64 -> kind }
+}
+view Parsed[owner S,owner N] {
+    const ref input:const SourceBytes in S,
+    const ref root:const Node in N,
+    val past:UInt64, val kind:UInt64, val empty:bool,
+}
+proc read(plan:const Plan in G, input:const SourceBytes in S, scratch:Node in D, root:Node in N)
+    -> Parsed[S,N] ∀[const owner G,const owner S,const owner D,const owner N] {
+    view context := draft_for(scratch.name,scratch.value);
+    effect @draft = context;
+    val first <- offset();
+    val empty <- plan.read();
+    end_line();
+    root.extent.first <- first;
+    root.extent.past <- scratch.value.past;
+    root.name.first <- scratch.name.first;
+    root.name.past <- scratch.name.past;
+    root.value.first <- scratch.value.first;
+    root.value.past <- scratch.value.past;
+    return { input -> input, root -> root, root.value.past -> past, context.kind -> kind, empty -> empty }
+}
+
+proc (const Plan in G).(())(view receipt:Destination[S,P,N]) -> Parsed[S,N]
+    ∀[const owner G,const owner S,const owner P,const owner N] {
+    return read(self,receipt.source,receipt.candidate,receipt.node)
+}
+proc grammar(source:const SourceBytes in S,lines:const SourceLines in S,limit:UInt64) -> void ∀[const owner S] {
+    own region g:Grammar <- make region {};
+    action noteLength:[-> UInt64] with Parsing in g = make Note in g {};
+    action frameLength:[-> UInt64] with Parsing in g = make InlineFrame in g { maximum <- limit };
+    action message:[UInt64 -> UInt64] with Parsing in g = make Body in g { note <- true };
+    action payload:[UInt64 -> UInt64] with Parsing in g = make Body in g { note <- false };
+    action isEmpty:[UInt64 -> bool] with Parsing in g = make Empty in g {};
+    action reference:[-> bool] with Parsing in g = make FrameReference in g {};
+    action copy:[-> bool] with Parsing in g = make CopyReference in g {};
+    action route:[-> bool] with Parsing in g = make Route in g {};
+    action counted = noteLength >>= message;
+    action note = counted <&> isEmpty;
+    action countedFrame = frameLength >>= payload;
+    action frame = countedFrame <&> isEmpty;
+    action rule = note <|> frame <|> reference <|> copy <|> route;
+    const ref plan = make Plan in g { read = rule };
+    consume(plan,source,lines,32:UInt64);
+    consume(plan,source,lines,64:UInt64)
+}
+
+# File driver and observations
+using "pcl" { ParseRun, ParseSession, Expectation, ExpectedItem, CustomMessage, Diagnostic, SourceLines, fresh_run }
+using "./../../../booter/cod/CompilerStatus.cod" CompilerStatus { Complete };
+using "./../../../booter/cod/NativeSource.cod" {
+    Path, PathOwner, PathNotReadyException, PathStorageException, SourceOpenException, SourceRevision,
+    prepare_written_path,
+};
+using "./../../../booter/cod/NativeSourceUse.cod" { prepare_source_revision, with_source };
+using "pcl/Boundary.cod" { read_lines, during }
+using symbol "std:io" @print
+region Grammar {}
+region Result { ref node:Node }
+
+proc trace(view entry:const Parsed[S,N]) -> void ∀[const owner S,const owner N] {
+    assert entry.root.value.past == entry.past && entry.past <= entry.input.size;
+    assert entry.empty == (entry.root.value.first == entry.past);
+    behave @print(entry.kind);
+    behave @print(entry.root.extent.first);
+    behave @print(entry.past);
+    behave @print(entry.root.name.first);
+    behave @print(entry.root.name.past);
+    behave @print(entry.root.value.first);
+    behave @print(entry.root.value.past)
+}
+
+proc diagnostic(ref issue:const Diagnostic in P) -> void ∀[const owner P] {
+    behave @print(issue.offset);
+    case issue.custom of {
+        null -> {};
+        ref message:const CustomMessage in P -> {
+            assert case message.next of { null -> true; _ -> false };
+            behave @print(3:UInt64);
+            behave @print(message.bytes.size);
+            for (i in 0:UInt64 .. message.bytes.size) { behave @print(message.bytes[i]:UInt64) }
+        }
+    };
+    ptr current:const ExpectedItem in P = issue.expected;
+    while (true) {
+        case current of {
+            null -> { behave @print(0:UInt64); return };
+            ref item:const ExpectedItem in P -> {
+                behave @print(if (item.kind == (Label:Expectation)) { 2:UInt64 } else { 1:UInt64 });
+                behave @print(item.bytes.size);
+                for (i in 0:UInt64 .. item.bytes.size) { behave @print(item.bytes[i]:UInt64) };
+                (current = item.next):void
+            }
+        }
+    }
+}
+
+using symbol "pcl/Boundary.cod" @reject
+proc step(plan:const Plan in G, source:const SourceBytes in S, candidate:Node in P, node:Node in N, ref last:UInt64 in L, ref run:ParseSession in P) -> void
+    ∀[const owner G,const owner S,const owner P,const owner N,const owner L] {
+    effect @reject = () => { return };
+    action parse:[view Destination[S,P,N] -> Parsed[S,N] ∀[const owner S,const owner P,const owner N]] with Parsing in G = plan;
+    view target := destination(source,candidate,node);
+    view entry := parse(target);
+    run.state.published <- run.state.published + 1:UInt64;
+    last <- entry.past;
+    trace(entry)
+}
+proc walk(plan:const Plan in G, source:const SourceBytes in S, lines:const SourceLines in S,
+    ref run:ParseSession in P, issue:Diagnostic in P, node:Node in N) -> void
+    ∀[const owner G,const owner S,owner P,const owner N] {
+    const ref candidate = make Node in P {
+        extent <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        value <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+    };
+    val last <- 0:UInt64;
+    read_lines(() => {{ step(plan,source,candidate,node,last,run) }}, () => {{
+        assert node.value.past == last;
+        behave @print(0:UInt64);
+        diagnostic(issue)
+    }},source,lines,run,issue)
+}
+
+proc consume(plan:const Plan in G, source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64)
+    -> void ∀[const owner G, const owner S] {
+    own region result:Result <- make region(width -> ptr_bits) { node = make Node {
+        extent <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        name <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+        value <- make ByteSpan { first <- 0:UInt64; past <- 0:UInt64 }
+    } };
+    {
+        own region run:ParseRun <- fresh_run(width);
+        during(() => {{ walk(plan,source,lines,run.session,run.issue,result.node) }},
+            source,lines,run.session,run.issue);
+        assert run.session.state.offset == source.size
+    };
+    assert result.node.value.past <= source.size;
+    if (result.node.value.past != 0:UInt64) {
+        assert source[result.node.name.first] >= 97:UInt8 && source[result.node.name.first] <= 122:UInt8
+    }
+}
+
+proc check(path:const CString in I) -> void ∀[const owner I] {
+    try {
+        own handle paths:PathOwner <- make own handle PathOwner();
+        assert prepare_written_path(paths, path);
+        handle input:Path = make handle Path() in paths;
+        own handle revision:SourceRevision <- make own handle SourceRevision();
+        prepare_source_revision(revision, input);
+        val status <- with_source(revision) (source, lines) => {
+            grammar(source,lines,65535:UInt64);
+            continue Complete
+        };
+        assert status == Complete
+    } catch (failure:const SourceOpenException) { behave @print(9999999:UInt64) }
+      catch (failure:const PathStorageException) { behave @print(9999999:UInt64) }
+      catch (failure:const PathNotReadyException) { behave @print(9999999:UInt64) }
+}
+check("changes.manifest":CString);

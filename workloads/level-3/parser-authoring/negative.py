@@ -1,0 +1,48 @@
+"""Single edits to the working reader. Refuse a host link error as proof."""
+from pathlib import Path
+import subprocess
+import sys
+
+tool, folder = sys.argv[1:]
+app = Path(folder)
+source = (Path(__file__).parent / "Reader.cod").read_text()
+missing = """using "pcl/Boundary.cod" keyword
+using symbol "pcl/Boundary.cod" @reject
+proc missing() -> void {
+    effect @reject = () => { return };
+    keyword("note")
+}
+missing();
+"""
+cases = [
+    ("Context", source, missing, "missing();", "symbol supply is unproved"),
+    ("NoReject", "    effect @reject = () => { return };", "", "check(\"", "::@reject"),
+    ("Span", "identifier(@draft.name,name)", "identifier(word,name)", "identifier(word", "code 2"),
+    ("Text", "keyword(word)", "keyword(1:UInt64)", "keyword(1", "immutable String"),
+    ("Bind", "noteLength >>= message", "noteLength >>= reference", "action counted =", "code 2"),
+    ("Choice", "counted <&> isEmpty", "counted", "action rule =", "code 2"),
+    ("Cross", "parse(target)", "parse(target) where [S,N,P]", "parse(target)", "code 6"),
+    ("Escape", "input -> input, root -> root", "input -> input, scratch -> root", "scratch -> root", "code 5"),
+]
+for name, old, new, marker, reason in cases:
+    assert source.count(old) == 1, old
+    code = source.replace(old, new)
+    if name == "Bind":
+        code = code.replace('check("changes', 'func later() -> UInt64 { return (2:Int64) }\ncheck("changes')
+    line = code.count("\n", 0, code.index(marker)) + 1
+    path = app / (name + ".cod")
+    path.write_text(code)
+    output = app / name
+    output.mkdir()
+    for mode in ["--check-declarations", "--emit-c-provider", "--run"]:
+        command = [tool, mode, path]
+        if mode == "--emit-c-provider":
+            command.append(output)
+        run = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        assert run.returncode > 0 and not run.stdout, (name, mode, run)
+        errors = run.stderr.splitlines()
+        assert any(f"{path.name}:{line}:" in row and reason in row for row in errors), (name, mode, errors)
+        if name == "Bind" and mode != "--run":
+            assert "return expects UInt64, got Int64" in run.stderr, errors
+        assert not list(output.iterdir()), name
+    print(name, line, reason)

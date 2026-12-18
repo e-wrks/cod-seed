@@ -1,0 +1,120 @@
+using "pcl" { ByteSpan, SourceBytes, SourceLines, attempt, label, end_of_input, expect_chunk, match_keyword,
+    take_byte_run, skip_line_trivia, read_bounded_decimal_with_hint, take_bounded_bytes, try_line_past,
+    with_line_recovery, repeat_to_end };
+
+using "pcl" { ParseSession, Diagnostic, succeed, ordered_choice, ParseOutcome, continue_with };
+
+view Context[owner S,owner P] {
+    const ref source:const SourceBytes in S,
+    const ref lines:const SourceLines in S,
+    const ref run:ParseSession in P,
+    const ref issue:Diagnostic in P,
+}
+func context(source:const SourceBytes in S,lines:const SourceLines in S,run:ParseSession in P, issue:Diagnostic in P) -> Context[S,P]
+    ∀[const owner S,const owner P] { return { source -> source, lines -> lines, run -> run, issue -> issue } }
+view symbol @active:Context[S,P] ∀[const owner S,owner P];
+export here symbol @reject() -> ⊥;
+
+proc guard(here step() -> void) -> bool {
+    effect @reject = () => { return false };
+    step();
+    return true
+}
+proc propagate() -> void {
+    if (@active.run.outcome == (EmptyFailure:ParseOutcome) ||
+        @active.run.outcome == (ConsumedFailure:ParseOutcome)) { behave @reject() }
+}
+export proc combine(here first() -> void, here next() -> void) -> void {
+    ordered_choice(() => {{ sequence(() => {{ first() }}) }},
+                   () => {{ sequence(() => {{ next() }}) }}, @active.run, @active.issue);
+    propagate()
+}
+export proc advance(here first() -> void, here next() -> void) -> void {
+    sequence(() => {{ first() }});
+    continue_with(() => {{ sequence(() => {{ next() }}) }}, @active.run, @active.issue):void;
+    propagate()
+}
+# A straight-line rule commits if it advanced before a later empty step.
+proc sequence(here body() -> void) -> void {
+    val first <- @active.run.state.offset;
+    succeed(@active.run);
+    val delivered <- guard(body);
+    val ok <- delivered && (@active.run.outcome == (EmptySuccess:ParseOutcome) ||
+        @active.run.outcome == (ConsumedSuccess:ParseOutcome));
+    if (@active.run.state.offset > first) {
+        (@active.run.outcome <- if (ok) { ConsumedSuccess:ParseOutcome } else { ConsumedFailure:ParseOutcome }):void
+    } else { if (!delivered && @active.run.outcome == (EmptySuccess:ParseOutcome)) {
+        (@active.run.outcome <- EmptyFailure:ParseOutcome):void
+    } }
+}
+export proc rewind(here body() -> void) -> void {
+    attempt(() => {{ sequence(body) }}, @active.run);
+    propagate()
+}
+export proc described(here body() -> void, name:const String in T) -> void ∀[const owner T] {
+    label(() => {{ sequence(body) }}, @active.run, @active.issue, name);
+    propagate()
+}
+export proc offset() -> UInt64 { return @active.run.state.offset }
+export proc token(name:const String in T) -> void ∀[const owner T] {
+    if (!expect_chunk(@active.run, @active.source, @active.issue, name)) { behave @reject() }
+}
+func horizontal(b:UInt8) -> bool { return b == 32:UInt8 || b == 9:UInt8 }
+export proc space() -> void {
+    skip_line_trivia(horizontal, @active.run, @active.source, @active.source.size, "")
+}
+export proc lexeme(name:const String in T) -> void ∀[const owner T] { token(name); space() }
+export proc number(limit:UInt64, name:const String in T, overflow:const String in U)
+    -> UInt64 ∀[const owner T, const owner U] {
+    val n <- 0:UInt64;
+    if (!read_bounded_decimal_with_hint(@active.run, @active.source, @active.issue, n, limit, name, overflow, name))
+        { behave @reject() };
+    space();
+    return n
+}
+export proc bytes(n:UInt64, span:ByteSpan in D, name:const String in T)
+    -> UInt64 ∀[const owner D, const owner T] {
+    val end <- 0:UInt64;
+    assert try_line_past(@active.source, @active.lines, offset(), end);
+    if (!take_bounded_bytes(@active.run, @active.source, @active.issue, span, n, end, name)) { behave @reject() };
+    return n
+}
+
+func lower(b:UInt8) -> bool { return b >= 97:UInt8 && b <= 122:UInt8 }
+func tail(b:UInt8) -> bool { return lower(b) || (b >= 48:UInt8 && b <= 57:UInt8) || b == 95:UInt8 }
+export proc keyword(word:const String in T) -> void ∀[const owner T] {
+    if (!match_keyword(tail, @active.run, @active.source, @active.issue, word)) { behave @reject() };
+    space()
+}
+export proc identifier(span:ByteSpan in D, name:const String in T)
+    -> void ∀[const owner D, const owner T] {
+    if (!take_byte_run(lower, tail, @active.run, @active.source, @active.issue, span, name)) { behave @reject() };
+    space()
+}
+
+export proc end_line() -> void {
+    space();
+    label(() => {{
+        ordered_choice(
+            () => {{ expect_chunk(@active.run, @active.source, @active.issue, "\n"):void }},
+            () => {{ end_of_input(@active.run, @active.issue, @active.source) }},
+            @active.run, @active.issue)
+    }}, @active.run, @active.issue, "end of declaration");
+    propagate()
+}
+
+export proc during(here body() -> void,source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P)
+    -> void ∀[const owner S,owner P] {
+    view current := context(source,lines,run,issue);
+    effect @active = current;
+    body()
+}
+export proc read_lines(here step() -> void, here recover() -> void,
+    source:const SourceBytes in S, lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P)
+    -> void ∀[const owner S, owner P] {
+    repeat_to_end(() => {{
+        val errors <- run.state.registered;
+        with_line_recovery(() => {{ sequence(() => {{ space(); step() }}) }}, source,lines,run,issue);
+        if (run.state.registered != errors) { recover() }
+    }}, source,run,issue)
+}
