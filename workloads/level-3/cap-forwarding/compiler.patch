@@ -1,0 +1,378 @@
+diff --git a/booter/cod/semantics/NameResolution.cod b/booter/cod/semantics/NameResolution.cod
+index 365d427..4d8a113 100644
+--- a/booter/cod/semantics/NameResolution.cod
++++ b/booter/cod/semantics/NameResolution.cod
+@@ -88,7 +88,7 @@ using "./../syntax/ParserStorage.cod" CallableSyntax {
+ };
+ using "./../syntax/ParserStorage.cod" SignatureSyntax {
+     SignatureHead, ValueResultClause, BorrowedResultClause, ExceptionResultClause, ThrowsSignatureClause,
+-    KnowhowSignatureClause, TypeSignatureClause, OwnerSignatureClause, InvalidSignature, OtherSignatureSyntax, PointerResultClause, FittedResultClause, OwningRegionResultClause,
++    KnowhowSignatureClause, CapSignatureClause, TypeSignatureClause, OwnerSignatureClause, InvalidSignature, OtherSignatureSyntax, PointerResultClause, FittedResultClause, OwningRegionResultClause,
+     StructuralOwnerSignatureClause,
+ };
+ using "./../syntax/ParserStorage.cod" { StructuralOwnerSites, inspect_structural_owner, inspect_product_owner, adapted_owner_view,
+@@ -842,6 +842,7 @@ export func native_symbol_binding() -> UInt8 { return 28:UInt8; }
+ export func builtin_string() -> UInt8 { return 29:UInt8; }
+ export func builtin_c_string() -> UInt8 { return 30:UInt8; }
+ export func reference_symbol_binding() -> UInt8 { return 31:UInt8; }
++export func cap_parameter_binding() -> UInt8 { return 118:UInt8 }
+ export func cap_binding() -> UInt8 { return 117:UInt8 }
+ export func abstract_type_binding() -> UInt8 { return 32:UInt8; }
+ export func lexical_builder_type() -> UInt8 { return 33:UInt8; }
+@@ -3370,17 +3371,18 @@ func resolve_action_type(source:const SourceBytes in S, nodes:const ExprNodes in
+     };
+     val required <- requested_receiver(nodes, annotation);
+     if (required != no_node()) {
+-        val cap_name <- lookup(source,nodes,work,required,0:UInt64,state.module_names);
+-        if (cap_name < state.syntax_used && bindings[cap_name].kind == cap_binding()) {
++        val cap_name <- lookup(source,nodes,work,required,0:UInt64,state.used);
++        if (cap_name < state.syntax_used && (bindings[cap_name].kind == cap_binding() ||
++            bindings[cap_name].kind == cap_parameter_binding())) {
+             if (signature.input_tail != no_node() || capability != no_node() || signature.result_mode != ValueFormal ||
+                 invocation_binders(nodes,annotation) != no_node()) {
+                 reject_name(state,required,unsupported_generic_type());
+                 return
+             };
+-            remember(bindings,required,bindings[cap_name].declaration,cap_binding())
++            remember(bindings,required,bindings[cap_name].declaration,bindings[cap_name].kind)
+         } else { resolve_type_name(source, nodes, bindings, work, state, required) };
+         if (state.diagnostic != 0:UInt8) return;
+-        if (bindings[required].kind != cap_binding() && bindings[required].kind != record_type() && bindings[required].kind != closed_product_binding() &&
++        if (bindings[required].kind != cap_binding() && bindings[required].kind != cap_parameter_binding() && bindings[required].kind != record_type() && bindings[required].kind != closed_product_binding() &&
+             bindings[required].kind != abstract_type_binding() && bindings[required].kind != type_parameter_binding() &&
+             !(bindings[required].kind == ordinary_selection() && bindings[required].declaration < state.syntax_used &&
+               (bindings[bindings[required].declaration].imported_kind == record_export() ||
+@@ -5765,7 +5767,9 @@ func resolve_call_clause(source:const SourceBytes in S, nodes:const ExprNodes in
+                     if (lexical_owner_spelling(source, nodes, actual) || static_owner_spelling(source, nodes, actual) ||
+                         kind == owner_binding() || kind == owned_region_binding() || kind == construction_region_binding()) {
+                         resolve_owner(source, nodes, bindings, work, state, actual, state.used, true)
+-                    } else { resolve_type_name(source, nodes, bindings, work, state, actual) };
++                    } else { if (kind == cap_binding() || kind == cap_parameter_binding()) {
++                        remember(bindings,actual,bindings[selected].declaration,kind)
++                    } else { resolve_type_name(source, nodes, bindings, work, state, actual) } };
+                     if (state.diagnostic != 0:UInt8) return;
+                     work[site].next <- next;
+                     next <- site;
+@@ -8457,6 +8461,11 @@ func bind_constraint_names(source:const SourceBytes in S, nodes:const ExprNodes
+             reject_name(state, clause, invalid_module_tree());
+             return;
+         };
++        if (shape == CapSignatureClause) {
++            if (!structural) { reject_name(state,clause,unsupported_generic_type()); return };
++            declare_name(source,nodes,bindings,work,state,signature.annotation,clause,cap_parameter_binding(),duplicate_binding());
++            remember(bindings,clause,clause,cap_parameter_binding())
++        };
+         if (shape == OwnerSignatureClause || shape == TypeSignatureClause) {
+             declare_name(source, nodes, bindings, work, state, signature.annotation, clause,
+                          if (shape == OwnerSignatureClause) { owner_binding() } else { type_parameter_binding() }, duplicate_binding());
+@@ -8477,14 +8486,14 @@ func register_constraints(source:const SourceBytes in S, nodes:const ExprNodes i
+     val first <- state.used;
+     bind_constraint_names(source, nodes, bindings, work, state, head, structural);
+     if (state.diagnostic != 0:UInt8) return false;
+-    # The header uses one constraint namespace. Only owner bindings remain
+-    # lexical value names in the definition body.
++    # Cap roles remain in scope for action contracts. They introduce
++    # no value type and do not require a separate executable body.
+     val next <- first;
+     val name <- no_node();
+     val type_parameters <- false;
+     for (at in first .. state.used) {
+         name <- work[at].active;
+-        if (bindings[name].kind == owner_binding()) {
++        if (bindings[name].kind == owner_binding() || bindings[name].kind == cap_parameter_binding()) {
+             work[next].active <- name;
+             (next <- next + 1:UInt64):void;
+         } else { (type_parameters <- true):void };
+@@ -8671,7 +8680,7 @@ func resolve_header_types(source:const SourceBytes in S, nodes:const ExprNodes i
+                     if (shape == KnowhowSignatureClause) {
+                         resolve_knowhow_constraint(source, nodes, bindings, work, state, signature.annotation);
+                         if (state.diagnostic != 0:UInt8) return
+-                    } else { if (shape != OwnerSignatureClause && shape != StructuralOwnerSignatureClause && shape != TypeSignatureClause) {
++                    } else { if (shape != OwnerSignatureClause && shape != StructuralOwnerSignatureClause && shape != TypeSignatureClause && shape != CapSignatureClause) {
+                         reject_name(state, clause, invalid_module_tree());
+                         return
+                     } }
+diff --git a/booter/cod/semantics/OperandChecking.cod b/booter/cod/semantics/OperandChecking.cod
+index a179d9d..019d172 100644
+--- a/booter/cod/semantics/OperandChecking.cod
++++ b/booter/cod/semantics/OperandChecking.cod
+@@ -1,4 +1,4 @@
+-using "./NameResolution.cod" cap_binding;
++using "./NameResolution.cod" { cap_binding, cap_parameter_binding };
+ using "./GenericTypes.cod" fixed_view_words;
+ using "./../graph/ModuleExportStorage.cod" InterfacePayload { OwnerLabel };
+ using "./CaseSchemas.cod" supplied_region_root;
+@@ -176,7 +176,7 @@ using "./../syntax/ParserStorage.cod" FormalMode {
+ using "./../syntax/ParserStorage.cod" FormalMode;
+ using "./../syntax/ParserStorage.cod" SignatureSyntax {
+     SignatureHead, ScopedProcedureHead, ValueResultClause, BorrowedResultClause, PointerResultClause, FittedResultClause,
+-    OwningRegionResultClause, ThrowsSignatureClause, TypeSignatureClause, OwnerSignatureClause,
++    OwningRegionResultClause, ThrowsSignatureClause, TypeSignatureClause, CapSignatureClause, OwnerSignatureClause,
+     InvalidSignature, OtherSignatureSyntax,
+ };
+ using "./../syntax/ParserStorage.cod" DeclarationSyntax {
+@@ -3300,6 +3300,7 @@ func check_signature_clauses(nodes:const ExprNodes in N, names:const NameBinding
+     };
+     val shape <- SignatureHead;
+     val failure_seen <- false;
++    ref cap_input = make UInt64 { no_node() };
+     val stores_function <- false;
+     val stores_action <- false;
+     val stores_view <- false;
+@@ -3307,6 +3308,15 @@ func check_signature_clauses(nodes:const ExprNodes in N, names:const NameBinding
+     for (unused in 0:UInt64 .. used) {
+         if (clause == no_node()) return;
+         shape <- inspect_signature(nodes, revision, used, clause, signature);
++        if (shape == CapSignatureClause &&
++            (!callable_formals(nodes,revision,used,definition,cap_input) || cap_input >= used ||
++             links[cap_input].next != no_node() || facts[cap_input].kind != stored_action_loan() ||
++             facts[cap_input].action_home != 0:UInt64 || facts[cap_input].action_head != clause ||
++             facts[cap_input].scalar_backing != scalar_u64())) {
++            report.node <- clause;
++            report.diagnostic <- unsupported_generic_type();
++            return
++        };
+         annotation <- signature.annotation;
+         stores_function <- shape == ValueResultClause && names[annotation].kind == function_value_annotation();
+         if (stores_function) {
+@@ -7094,11 +7104,20 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
+         } else {
+             if (facts[operand].kind != stored_action_loan()) return wrong_operand_type()
+         };
+-        val contract_problem <- check_action_view_contract(facts, formal, operand, arguments);
++        val binder <- facts[formal].action_head;
++        val contract_problem <- if (binder < used && facts[formal].action_home == 0:UInt64 &&
++            names[binder].kind == cap_parameter_binding()) {
++            if (facts[operand].action_home != 0:UInt64 || facts[operand].action_head >= used ||
++                names[facts[operand].action_head].kind != cap_binding()) return wrong_operand_type();
++            check_action_signature(facts,formal,operand,arguments)
++        } else { check_action_view_contract(facts, formal, operand, arguments) };
+         if (contract_problem != 0:UInt8) return contract_problem;
+         copy_fact(facts, argument, operand);
+         facts[argument].kind <- stored_action_loan();
+-        facts[argument].latent_destination <- facts[formal].latent_source;
++        if (binder >= used || facts[formal].action_home != 0:UInt64 ||
++            names[binder].kind != cap_parameter_binding()) {
++            (facts[argument].latent_destination <- facts[formal].latent_source):void
++        };
+         return record_owner_argument(nodes, facts, owners, formal, facts[operand].owner, argument, invocation)
+     };
+     if (selector_abstraction(kind) && facts[formal].reception == local_place()) {
+@@ -12333,6 +12352,8 @@ func check_direct_call(source:const SourceBytes in S,
+     };
+     val outer <- no_node();
+     val extra <- no_node();
++    val cap_role <- no_node();
++    val cap_operand <- no_node();
+     val scoped_origin <- no_node();
+     val distinct_entries <- false;
+     val contract_issue <- 0:UInt8;
+@@ -12377,6 +12398,16 @@ func check_direct_call(source:const SourceBytes in S,
+                 if (diagnostic != 0:UInt8) return diagnostic
+             };
+             if (!pending) { copy_fact(facts, at, definition) };
++            # Instantiate only this receipt. The checked procedure and its
++            # abstract input and output remain available for a different cap.
++            if (facts[definition].kind == stored_action_loan() && facts[definition].action_home == 0:UInt64 &&
++                facts[definition].action_head < used && names[facts[definition].action_head].kind == cap_parameter_binding()) {
++                if (cap_operand >= at || cap_role != facts[definition].action_head) return unsupported_generic_type();
++                # The common result family would mix requirements across calls.
++                facts[at].latent_source <- facts[cap_operand].latent_source;
++                facts[at].action_head <- facts[cap_operand].action_head;
++                (facts[at].action_symbols <- facts[cap_operand].action_symbols):void
++            };
+             if (facts[definition].kind == stored_action_loan() && scoped_contract(facts,definition) < used) {
+                 outer <- scoped_fixed(facts,definition,false);
+                 extra <- scoped_fixed(facts,definition,true);
+@@ -12460,6 +12491,12 @@ func check_direct_call(source:const SourceBytes in S,
+         } else { if (can_enter && !here_operand) {
+             if (checked_here_owner != no_node() && facts[input].owner != checked_here_owner)
+                 return owner_conflict(nodes, checked_here_owner, facts[input].owner);
++            if (facts[formal].kind == stored_action_loan() && facts[formal].action_home == 0:UInt64 &&
++                facts[formal].action_head < used && names[facts[formal].action_head].kind == cap_parameter_binding()) {
++                if (formal != first_formal || links[formal].next != no_node()) return unsupported_generic_type();
++                cap_role <- facts[formal].action_head;
++                cap_operand <- input
++            };
+             if (facts[formal].kind == stored_action_loan() && scoped_contract(facts,formal) < used) {
+                 if (checked_ref_argument(nodes,argument) || scoped_contract(facts,input) >= used ||
+                     (facts[input].kind != action_receiver_loan() && facts[input].kind != stored_action_loan()) ||
+@@ -12817,8 +12854,10 @@ func local_binders(nodes:const ExprNodes in N, links:const NameWork in L, head:U
+         previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+     };
+     val role <- links[head].next;
++    val kind <- InvalidSignature;
+     while (role < used) {
+-        if (inspect_signature(nodes, revision, used, role, signature) == OwnerSignatureClause || role == type_slot) {
++        kind <- inspect_signature(nodes, revision, used, role, signature);
++        if (kind == OwnerSignatureClause || kind == CapSignatureClause || role == type_slot) {
+             if (count >= slots.size) return false;
+             slots[count].first <- syntax_first(nodes, used, signature.annotation);
+             slots[count].past <- syntax_past(nodes, used, signature.annotation);
+@@ -12862,7 +12901,12 @@ func bind_explicit_owners(source:const SourceBytes in S, nodes:const ExprNodes i
+         if (actual < used) {
+             role <- slots[index].declaration;
+             if (slots[index].mode != 0:UInt8) return wrong_operand_type();
+-            if (role == type_slot) {
++            if (names[role].kind == cap_parameter_binding()) {
++                if (candidate || names[actual].kind != cap_binding() || arguments >= at) return wrong_operand_type();
++                operand <- ordinary_argument_value(nodes,used,revision,arguments);
++                if (operand >= arguments || facts[operand].action_home != 0:UInt64 ||
++                    facts[operand].action_head != names[actual].declaration) return wrong_operand_type()
++            } else { if (role == type_slot) {
+                 if (names[actual].kind != abstract_type_binding()) return wrong_operand_type()
+             } else {
+                 owner_site <- names[actual].declaration;
+@@ -12887,7 +12931,7 @@ func bind_explicit_owners(source:const SourceBytes in S, nodes:const ExprNodes i
+                     issue <- bind_call_owner(nodes, owners, role, owner_site, at);
+                     if (issue != 0:UInt8) return issue
+                 }
+-            }
++            } }
+         }
+     };
+     return 0:UInt8
+@@ -24082,6 +24126,13 @@ func check_stored_action_field(names:const NameBindings in B, members:ConcreteMe
+ }
+
+ func check_action_view_contract(facts:const OperandFacts in F, expected:UInt64, actual:UInt64,
++    arguments:const TypeKeys in T) -> UInt8 ∀[const owner F, const owner T] {
++    if (facts[expected].action_head != no_node() && (facts[expected].action_home != facts[actual].action_home ||
++        facts[expected].action_head != facts[actual].action_head)) return wrong_operand_type();
++    return check_action_signature(facts,expected,actual,arguments)
++}
++
++func check_action_signature(facts:const OperandFacts in F, expected:UInt64, actual:UInt64,
+     arguments:const TypeKeys in T) -> UInt8 ∀[const owner F, const owner T] {
+     if (scoped_contract(facts,actual) < facts.size || scoped_contract(facts,expected) < facts.size)
+         return unsupported_generic_type();
+@@ -24093,8 +24144,6 @@ func check_action_view_contract(facts:const OperandFacts in F, expected:UInt64,
+     if (facts[expected].action_proof != no_node():InterfaceRow &&
+         facts[actual].action_proof != no_node():InterfaceRow &&
+         facts[actual].action_proof != facts[expected].action_proof) return wrong_operand_type();
+-    if (facts[expected].action_head != no_node() && (facts[expected].action_home != facts[actual].action_home ||
+-        facts[expected].action_head != facts[actual].action_head)) return wrong_operand_type();
+     val expected_input <- facts[expected].action_input;
+     val actual_input <- facts[actual].action_input;
+     if (expected_input != actual_input &&
+@@ -24701,6 +24750,8 @@ func check_stored_action_call(nodes:const ExprNodes in N, names:const NameBindin
+     facts:OperandFacts in F, links:NameWork in W, arguments:const TypeKeys in T,
+     call:UInt64, callee:UInt64, tail:UInt64, used:UInt64, revision:UInt64, module:UInt64)
+     -> UInt8 ∀[const owner N, const owner B, owner F, owner W, const owner T] {
++    if (facts[callee].action_home == 0:UInt64 && facts[callee].action_head < used &&
++        names[facts[callee].action_head].kind == cap_parameter_binding()) return unsupported_generic_type();
+     if (scoped_contract(facts,callee) < used) return 138:UInt8;
+     val input <- facts[callee].action_input;
+     if ((tail == no_node()) != (input == no_node())) return wrong_argument_count();
+@@ -27212,10 +27263,27 @@ func check_action_binding(source:const SourceBytes in S, nodes:const ExprNodes i
+         facts[at].action_declaration <- at;
+         return 0:UInt8
+     };
+-    if (inferred && facts[input].kind == action_receiver_loan()) {
++    if (facts[input].kind == action_receiver_loan()) {
+         val origin <- names[input].declaration;
+-        if (origin >= input || !links[origin].nominal_action_local ||
+-            !(case facts[origin].callable of { PublicInvocation -> true; _ -> false })) return unsupported_generic_type();
++        if (origin >= input || !links[origin].nominal_action_local) return unsupported_generic_type();
++        if (facts[input].action_home == 0:UInt64 && facts[input].action_head < used &&
++            names[facts[input].action_head].kind == cap_binding()) {
++            # Copy the already selected locator. No receiver construction
++            # or field access is needed to introduce another local.
++            if (!inferred) {
++                val copy_recipe <- find_interface(local_interfaces,local_count,module,at):UInt64;
++                if (!record_closed_action_contract(local_interfaces,local_count,copy_recipe,members,facts,binding.annotation))
++                    return unsupported_generic_type();
++                val copy_issue <- check_action_view_type(nodes,names,selected,facts,at,binding.annotation,used,revision);
++                if (copy_issue != 0:UInt8) return copy_issue;
++                if (facts[at].owner != facts[input].owner) return owner_conflict(nodes,facts[at].owner,facts[input].owner);
++                val mismatch <- check_action_view_contract(facts,at,input,members.arguments);
++                if (mismatch != 0:UInt8) return mismatch
++            }
++        } else {
++            if (!inferred) return wrong_operand_type();
++            if (!(case facts[origin].callable of { PublicInvocation -> true; _ -> false })) return unsupported_generic_type()
++        };
+         copy_fact(facts,at,origin);
+         facts[at].action_declaration <- at;
+         facts[at].callable <- facts[origin].callable;
+@@ -29743,6 +29811,11 @@ func prepare_action_actuals(nodes:const ExprNodes in N, names:const NameBindings
+             (operand <- ordinary_argument_value(nodes, used, revision, argument)):void
+         };
+         if (operand >= call || checked_ref_argument(nodes, argument)) return unsupported_generic_type();
++        # The older nominal action protocol would reinterpret M as a type.
++        # A concrete cap has no nominal type argument or operation evidence.
++        if (facts[operand].action_home == 0:UInt64 && facts[operand].action_head < used &&
++            (names[facts[operand].action_head].kind == cap_binding() ||
++             names[facts[operand].action_head].kind == cap_parameter_binding())) return wrong_operand_type();
+         actuals[count].owner_site <- facts[operand].owner;
+         if (facts[operand].kind == stored_action_loan()) {
+             actuals[count].family_type <- facts[operand].action_head;
+diff --git a/booter/cod/syntax/CallableSyntax.cod b/booter/cod/syntax/CallableSyntax.cod
+index 990924a..4a25227 100644
+--- a/booter/cod/syntax/CallableSyntax.cod
++++ b/booter/cod/syntax/CallableSyntax.cod
+@@ -5,7 +5,7 @@ using "ASCII" ASCII {
+ using "./Lexer.cod" {
+     const_word, exception_word, func_word, handle_word, identifier, init_word, in_word, not_word, own_word, owner_word,
+     ptr_word, raw_word, ref_word, region_word, reserved_lexical_binder, reserved_module_name, throws_word, val_word, var_word,
+-    universal, where_word, within_word, bottom_token, action_word, throwing_word, bits_word, view_word,
++    source_spelling_is, universal, where_word, within_word, bottom_token, action_word, throwing_word, bits_word, view_word,
+ };
+ using "./ParserInput.cod" {
+     ParseResult, append_syntax_node, append_qualified_type, exception_binder_width, parse_symbol,
+@@ -29,7 +29,7 @@ using "./ParserStorage.cod" SignatureSyntax { SignatureHead };
+ using "./ParserStorage.cod" NodeLink { NoLink, LinkTo };
+ using "./ParserStorage.cod" ExprPayload {
+     CallableHeader, ValueResult, BorrowedResult, PointerResult, FittedResult, ExceptionResult, OwningRegionResult, ThrowsClause, Formal, HereFormal, MirroredSliceFormal,
+-    OwnerConstraint, TypeConstraint, KnowhowConstraint, ProcedureSymbol, ProcedureFamilySymbol, HereSymbol, PositionalHereSymbol, ProcedureTypeAnnotation, FunctionValueType,
++    OwnerConstraint, CapConstraint, TypeConstraint, KnowhowConstraint, ProcedureSymbol, ProcedureFamilySymbol, HereSymbol, PositionalHereSymbol, ProcedureTypeAnnotation, FunctionValueType,
+     NameReference, ImplicitVoidType, AnnotatedBinding, OwnerQualifiedType,
+ };
+ using "./ParserStorage.cod" FormalMode {
+@@ -616,6 +616,16 @@ func parse_constraint(source:const SourceBytes in S, tokens:const Tokens in T,
+     if (!ordinary || at >= past || owner_word(source, tokens[at]) || const_word(source, tokens[at]))
+         return parse_owner_clause(source, tokens, nodes, result, past);
+     val previous <- result.root;
++    if (at + 1:UInt64 < past && tokens[at + 1:UInt64].kind == identifier() &&
++        source_spelling_is(source, tokens[at].first, tokens[at].past, "cap")) {
++        result.next <- at + 1:UInt64;
++        if (!parse_module_name(source, tokens, nodes, result, past)) return false;
++        append_syntax_node(nodes, result, tokens[at].first, tokens[result.next - 1:UInt64].past, make CapConstraint {
++            previous <- make NodeId { revision <- result.revision; index <- previous };
++            name <- make NodeId { revision <- result.revision; index <- result.root }
++        });
++        return result.diagnostic == 0:UInt8
++    };
+     # An applied head in a declaration clause demands an implementation. It binds no type parameter.
+     if (tokens[at].kind == identifier() && punct_at(source, tokens, at + 1:UInt64, past) == LEFT_BRACKET) {
+         if (!parse_named_type(source, tokens, nodes, result, past)) return false;
+diff --git a/booter/cod/syntax/ParserStorage.cod b/booter/cod/syntax/ParserStorage.cod
+index a70be24..81c52f3 100644
+--- a/booter/cod/syntax/ParserStorage.cod
++++ b/booter/cod/syntax/ParserStorage.cod
+@@ -216,6 +216,7 @@ export data ExprPayload =
+     | DerivationBody { header:NodeId, body:NodeId, function_form:bool }
+     | KnowhowBlock { head:NodeId, constraints:NodeId, operations:NodeLink, environment:UInt64, }
+     | KnowhowConstraint { previous:NodeId, application:NodeId, }
++    | CapConstraint { previous:NodeId, name:NodeId, }
+     | TypeConstraint { previous:NodeId, type_name:NodeId, modes:UInt8, upper_bound:NodeLink, bits_required:bool, pack_at:UInt64, }
+     | ValueResult { previous:NodeId, type_name:NodeId, readonly:bool, explicit_value:bool, }
+     | BorrowedResult { previous:NodeId, owner_qualified_type:NodeId, readonly:bool, }
+@@ -2110,6 +2111,7 @@ export enum SignatureSyntax:UInt8 {
+     FittedResultClause,
+     InvocationEffectClause,
+     KnowhowSignatureClause,
++    CapSignatureClause,
+ }
+
+ export data InvocationEffectSites { throwing:UInt64, incoming:UInt64, }
+@@ -2247,6 +2249,9 @@ export func inspect_signature(nodes:const ExprNodes in N, revision:UInt64, used:
+                 KnowhowConstraint { val previous <-, val application <-, } -> {
+                     signature_step(nodes, revision, at, previous, application, false, sites, KnowhowSignatureClause:SignatureSyntax)
+                 };
++                CapConstraint { val previous <-, val name <-, } -> {
++                    signature_step(nodes, revision, at, previous, name, false, sites, CapSignatureClause:SignatureSyntax)
++                };
+                 (TypeConstraint { val previous <- previous, val name <- type_name, }) -> {
+                     signature_step(nodes, revision, at, previous, name, false, sites, TypeSignatureClause:SignatureSyntax)
+                 };
