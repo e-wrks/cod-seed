@@ -12,6 +12,8 @@ The [stock label factory](level-2/keyed-factory/README.md) checks structural own
 
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
+The [bind loan comparison](level-3/bind-loan/README.md) checks which counter a selected action reads or changes after its producer redirects a field during cleanup.
+
 The [bind widening comparison](level-3/bind-widening/README.md) tests a byte producer with two different continuation formals and reuses the wider continuation for a full-width batch.
 
 The [bind passability comparison](level-3/bind-passability/README.md) checks one Ordinary implementation passing a fresh lexical record to a readonly view formal and the next scalar result by value.
