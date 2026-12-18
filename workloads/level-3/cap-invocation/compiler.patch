@@ -1,0 +1,182 @@
+diff --git a/booter/cod/semantics/OperandChecking.cod b/booter/cod/semantics/OperandChecking.cod
+index a6548ae..b386b1a 100644
+--- a/booter/cod/semantics/OperandChecking.cod
++++ b/booter/cod/semantics/OperandChecking.cod
+@@ -416,6 +416,10 @@ export enum MembershipPlan:UInt8 { KnownNonmember, KnownMember, PresentMember, C
+ enum PayloadReadiness:UInt8 { ReadyPayload, RawArrayElements, RawElementPlace, }
+
+ export data CallableEvidence = NoCallableEvidence {} |
++    # The application substitutes this argument for a callee role.
++    # Only invocation of the abstract selection demands its ceiling.
++    CapArgument { role:UInt64, call:UInt64, } |
++    CapInvocation { role:UInt64, } |
+     # Rooted at a checked type application, literal or substituted result.
+     # Children are full type terms, independent of their source spelling.
+     WitnessBuiltin { kind:UInt8, } |
+@@ -12591,6 +12595,7 @@ func check_direct_call(source:const SourceBytes in S,
+                 if (diagnostic == 0:UInt8) {
+                     diagnostic <- constrain_cap(caps,facts[formal].action_head,facts[input].action_head);
+                     if (diagnostic != 0:UInt8) return rejected_application(nodes,facts,at,diagnostic);
++                    facts[argument].callable <- make CapArgument { role <- facts[formal].action_head; call <- at };
+                     if (facts[definition].action_head == facts[formal].action_head)
+                         { (cap_result_symbols <- facts[input].action_symbols):void }
+                 }
+@@ -24789,8 +24794,11 @@ func check_stored_action_call(nodes:const ExprNodes in N, names:const NameBindin
+     facts:OperandFacts in F, links:NameWork in W, arguments:const TypeKeys in T,
+     call:UInt64, callee:UInt64, tail:UInt64, used:UInt64, revision:UInt64, module:UInt64)
+     -> UInt8 ∀[const owner N, const owner B, owner F, owner W, const owner T] {
+-    if (facts[callee].action_home == 0:UInt64 && facts[callee].action_head < used &&
+-        names[facts[callee].action_head].kind == cap_parameter_binding()) return unsupported_generic_type();
++    val role <- facts[callee].action_head;
++    val conditional <- facts[callee].action_home == 0:UInt64 && role < used &&
++        names[role].kind == cap_parameter_binding();
++    if (conditional && (facts[callee].scalar_backing != scalar_u64() || facts[callee].action_input != no_node() ||
++        links[call].tail_invocation)) return unsupported_generic_type();
+     if (scoped_contract(facts,callee) < used) return 138:UInt8;
+     val input <- facts[callee].action_input;
+     if ((tail == no_node()) != (input == no_node())) return wrong_argument_count();
+@@ -24832,6 +24840,7 @@ func check_stored_action_call(nodes:const ExprNodes in N, names:const NameBindin
+     };
+     facts[call].identity_module <- facts[callee].identity_module;
+     facts[call].action_declaration <- callee;
++    if (conditional) { (facts[call].callable <- make CapInvocation { role <- role }):void };
+     return 0:UInt8
+ }
+
+diff --git a/booter/cod/semantics/SymbolicBindingChecking.cod b/booter/cod/semantics/SymbolicBindingChecking.cod
+index 69b28d6..278c3ad 100644
+--- a/booter/cod/semantics/SymbolicBindingChecking.cod
++++ b/booter/cod/semantics/SymbolicBindingChecking.cod
+@@ -1,4 +1,4 @@
+-using "./NameResolution.cod" { action_local_binding, cap_binding };
++using "./NameResolution.cod" { action_local_binding, cap_binding, cap_parameter_binding };
+ using "./ArgumentReceiving.cod" { InputSteps, CheckedInput { SymbolInput } };
+ using "./NameResolution.cod" ParameterReception { EnterInputs };
+ using "./NameResolution.cod" SendOrder { ProjectedSend };
+@@ -23,7 +23,8 @@ using "./../graph/ModuleExportStorage.cod" {
+     InterfacePayload { RecipeHereFormal, IncomingSymbolNeed, ReceiverCallMethod, RecipeActionSymbol },
+ };
+ using "./NameResolution.cod" { NameBindings, NameWork, enclosing_callable, shallow_spare_call, nominal_receiver_method_binding };
+-using "./OperandChecking.cod" { OperandFacts, CallOwners, scopes_may_share_owner };
++using "./OperandChecking.cod" { OperandFacts, CallOwners, scopes_may_share_owner,
++    CallableEvidence { CapArgument, CapInvocation } };
+ using "./NativeDeclarations.cod" {
+     SuppliedViews, SuppliedView { OrdinaryHereCall, ImportedOrdinaryHereCall, OrdinaryHereBody, DynamicHereCall, HereSymbolInstallation, QualifiedBody, QualifiedParameters, QualifiedParticipant, ScalarSymbolRead, ScalarSymbolInstallation, ImportedOrdinaryValueCall, LocalProcedureActivation, LocalProcedureCall, NamedProcedureActivation, NamedProcedureCall, IncomingProcedureCall, BoundGenericCall, ManagedClaimFamilies, PreparedFixedConstruction, PreparedArrayConstruction }, prepared_native_scalars_only,
+ };
+@@ -731,6 +732,9 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
+     val written <- no_node();
+     val edge <- no_node();
+     val target <- no_node();
++    ref queue = make UInt64Rows(used, no_node());
++    ref pending = make UInt64 { 0:UInt64 };
++    val demanded <- no_node();
+     for (at in 0:UInt64 .. root) {
+         if (facts[at].action_delivery < root && facts[at].delivery_target < root) {
+             source <- facts[facts[at].action_delivery].latent_source;
+@@ -744,6 +748,18 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
+             following[at] <- consumers[source];
+             (consumers[source] <- at):void
+         };
++        # Cap argument rows are disjoint from latent deliveries. Link
++        # each application to its resolved binder, not to the whole method.
++        case facts[at].callable of {
++            CapArgument { val role <-, val invocation <- call, } -> {
++                if (role >= root || invocation >= root || facts[at].latent_destination < root) return at;
++                if (invocation_reached(nodes,sites,invocation,used,revision)) {
++                    following[at] <- consumers[role];
++                    (consumers[role] <- at):void
++                }
++            };
++            _ -> {}
++        };
+         if (facts[at].scalar_recipe_call || sites[at].event != skipped_operand()) {
+             direct <- case views[at] of {
+                 ScalarSymbolRead { val contract <-, } ->
+@@ -831,13 +847,22 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
+                     _ -> {}
+                 }
+             };
+-            if (direct || family < root || preparation < root) {
++            demanded <- case facts[at].callable of {
++                CapInvocation { val role <-, } | invocation_reached(nodes,sites,at,used,revision) -> role;
++                _ -> no_node()
++            };
++            if (direct || family < root || preparation < root || demanded < root) {
+                 caller <- enclosing_callable(nodes, names, names[at].scope);
+                 uses[at].caller <- caller;
+                 uses[at].direct <- direct;
+                 uses[at].command_body <- need_kind == ProcedureNeed && caller == root &&
+                     sites[at].registration == no_node() && sites[at].supplied_body == no_node();
+                 uses[at].supplied <- scoped_symbol_supply(nodes, names, work, views, sites, need, at, caller, entry, command_default, false, interfaces, count);
++                if (demanded < root && !uses[at].supplied && !mode_families[demanded]) {
++                    mode_families[demanded] <- true;
++                    queue[pending] <- demanded;
++                    (pending <- pending + 1:UInt64):void
++                };
+                 # A borrowed requirement cannot enter the one-word
+                 # procedure capture path. Admit locally supplied loans.
+                 if (direct && !uses[at].supplied && (case views[at] of {
+@@ -855,8 +880,6 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
+             }
+         }
+     };
+-    ref queue = make UInt64Rows(used, no_node());
+-    ref pending = make UInt64 { 0:UInt64 };
+     # Keep the earliest unsupplied module-body use for command composition.
+     # Ordinary reusable callables still publish their own requirement.
+     ref module_use = make UInt64 { no_node() };
+@@ -892,9 +915,30 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
+         edge <- consumers[queue[index]];
+         while (edge < root) {
+             target <- facts[edge].latent_destination;
+-            if (facts[edge].imported_ceiling < count &&
+-                !requires_symbol(interfaces,count,facts[edge].imported_ceiling,policy_module,policy_symbol,need_kind)) return target;
+-            if (!mode_families[target]) {
++            case facts[edge].callable of {
++                CapArgument { val invocation <- call, } -> {
++                    # At this particular call a local installation may cover
++                    # the symbol. Otherwise keep an enclosing role conditional
++                    # or charge the concrete caller for its public ceiling.
++                    if (uses[invocation].caller == no_node()) return invocation;
++                    if (!uses[invocation].supplied) {
++                        if (facts[edge].action_head < root &&
++                            names[facts[edge].action_head].kind == cap_parameter_binding()) {
++                            (target <- facts[edge].action_head):void
++                        } else {
++                            if (action_requires_symbol(arguments,argument_count,facts[edge].action_symbols,
++                                policy_module,policy_symbol,need_kind) &&
++                                !record_symbol_use(nodes,names,uses,mode_families,queue,pending,module_use,
++                                    invocation,root,revision)) return invocation
++                        }
++                    }
++                };
++                _ -> {
++                    if (facts[edge].imported_ceiling < count &&
++                        !requires_symbol(interfaces,count,facts[edge].imported_ceiling,policy_module,policy_symbol,need_kind)) return target
++                }
++            };
++            if (target < root && !mode_families[target]) {
+                 mode_families[target] <- true;
+                 queue[pending] <- target;
+                 (pending <- pending + 1:UInt64):void
+@@ -987,7 +1031,9 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
+     missing_procedure <- false;
+     val past_inputs <- 0:UInt64;
+     for (at in 0:UInt64 .. root) {
+-        if (facts[at].latent_destination < root && facts[at].action_symbols < argument_count) {
++        # Include allowed symbols even when no current receiver reads them.
++        if (facts[at].action_symbols < argument_count && (facts[at].latent_destination < root ||
++            (case facts[at].callable of { CapArgument -> true; _ -> false }))) {
+             first <- facts[at].action_symbols;
+             length <- arguments[first].identity;
+             if (arguments[first].category != (IncomingSymbolSet:TypeCategory) || length >= argument_count - first)
+@@ -1110,7 +1156,8 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
+                 work[family].nominal_action_entry < root && families[work[family].nominal_action_entry] &&
+                 !action_requires_symbol(arguments,argument_count,facts[family].action_symbols,origin,identity,need_kind))
+                 return family;
+-            if (families[family] &&
++            # An open role is not a requirement of every call of this family.
++            if (families[family] && names[family].kind != cap_parameter_binding() &&
+                 !push_requirement(requirements, requirement_count, family, origin, identity, need_kind, no_node())) return family
+         }
+     };
