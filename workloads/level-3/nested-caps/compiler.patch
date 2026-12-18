@@ -1,0 +1,267 @@
+diff --git a/booter/cod/semantics/OperandChecking.cod b/booter/cod/semantics/OperandChecking.cod
+index b386b1a..daebe7f 100644
+--- a/booter/cod/semantics/OperandChecking.cod
++++ b/booter/cod/semantics/OperandChecking.cod
+@@ -418,7 +418,7 @@ enum PayloadReadiness:UInt8 { ReadyPayload, RawArrayElements, RawElementPlace, }
+ export data CallableEvidence = NoCallableEvidence {} |
+     # The application substitutes this argument for a callee role.
+     # Only invocation of the abstract selection demands its ceiling.
+-    CapArgument { role:UInt64, call:UInt64, } |
++    CapArgument { role:UInt64, call:UInt64, selection:UInt64, } |
+     CapInvocation { role:UInt64, } |
+     # Rooted at a checked type application, literal or substituted result.
+     # Children are full type terms, independent of their source spelling.
+@@ -2692,6 +2692,40 @@ func declare_witness(nodes:const ExprNodes in N, names:const NameBindings in B,
+     return 0:UInt8
+ }
+
++# The selector and the price it returns have one owner. Each invocation
++# retains its own cap identity, even when both ceilings are equal.
++func check_action_formal(nodes:const ExprNodes in N, names:const NameBindings in B,
++    selected:const SelectedExports in E, facts:OperandFacts in F, formal:UInt64, annotation:UInt64,
++    used:UInt64, revision:UInt64) -> UInt8 ∀[const owner N, const owner B, const owner E, owner F] {
++    val outer <- requested_receiver(nodes,annotation);
++    ref shape = make ReceiverSignatureSites {
++        owner_name <- no_node(); input_tail <- no_node(); result_type <- no_node(); result_owner <- no_node();
++        result_mode <- ValueFormal; readonly <- false; throwing <- no_node(); function_only <- false
++    };
++    if (outer >= used || names[outer].kind != cap_parameter_binding() ||
++        !inspect_receiver_signature(nodes,revision,used,annotation,shape) ||
++        names[shape.result_type].kind != action_signature_type())
++        return check_action_view_type(nodes,names,selected,facts,formal,annotation,used,revision);
++    val inner <- shape.result_type;
++    val role <- requested_receiver(nodes,inner);
++    if (role >= used || names[role].kind != cap_parameter_binding() || shape.input_tail != no_node() ||
++        shape.result_mode != ValueFormal || shape.function_only || shape.throwing != no_node() ||
++        invocation_binders(nodes,annotation) != no_node() || invocation_binders(nodes,inner) != no_node())
++        return unsupported_generic_type();
++    val issue <- check_action_view_type(nodes,names,selected,facts,inner,inner,used,revision);
++    if (issue != 0:UInt8) return issue;
++    if (facts[inner].scalar_backing != scalar_u64() || facts[inner].action_input != no_node() ||
++        facts[inner].action_throwing != no_node()) return unsupported_generic_type();
++    val owner_site <- names[shape.owner_name].declaration;
++    if (facts[inner].owner != owner_site) return unproved_owner();
++    set_fact(facts,formal,stored_action_loan(),borrowed_ref(),owner_site,no_node(),0:UInt8);
++    facts[formal].scalar_backing <- stored_action_loan();
++    facts[formal].action_head <- names[outer].declaration;
++    facts[formal].action_delivery <- inner;
++    facts[formal].latent_source <- annotation;
++    return 0:UInt8
++}
++
+ func check_formal(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, facts:OperandFacts in F,
+                   views:const SuppliedViews in H, selected:const SelectedExports in E,
+                   cases:const ConstructorCaseFacts in C, interfaces:const ModuleInterfaces in I, published:UInt64, source_only:bool,
+@@ -2733,7 +2767,7 @@ func check_formal(nodes:const ExprNodes in N, names:const NameBindings in B, lin
+         if (!nominal && requested_receiver(nodes, binding.annotation) == no_node() &&
+             !fixed_regional_callable(nodes, names, links, definition, used, revision))
+             return unsupported_generic_type();
+-        val issue <- check_action_view_type(nodes, names, selected, facts, formal, binding.annotation, used, revision);
++        val issue <- check_action_formal(nodes, names, selected, facts, formal, binding.annotation, used, revision);
+         if (issue != 0:UInt8) return issue;
+         val receiver_owner <- facts[formal].owner;
+         if (!owner_parameter(nodes, receiver_owner)) return unproved_owner();
+@@ -3294,11 +3328,19 @@ func cap_input_role(facts:const OperandFacts in F, links:const NameWork in L,
+     first:UInt64, role:UInt64, used:UInt64) -> bool ∀[const owner F, const owner L] {
+     val formal <- first;
+     val found <- false;
++    val inner <- no_node();
+     while (formal < used) {
+-        if (facts[formal].kind == stored_action_loan() && facts[formal].action_home == 0:UInt64 &&
+-            facts[formal].action_head == role) {
+-            if (facts[formal].scalar_backing != scalar_u64()) return false;
+-            found <- true
++        if (facts[formal].kind == stored_action_loan() && facts[formal].action_home == 0:UInt64) {
++            inner <- facts[formal].action_delivery;
++            if (facts[formal].scalar_backing == stored_action_loan() && inner < used &&
++                facts[inner].kind == stored_action_loan() && facts[inner].scalar_backing == scalar_u64()) {
++                if (facts[formal].action_head == role ||
++                    (facts[inner].action_home == 0:UInt64 && facts[inner].action_head == role))
++                    { (found <- true):void }
++            } else { if (facts[formal].action_head == role) {
++                if (facts[formal].scalar_backing != scalar_u64()) return false;
++                found <- true
++            } }
+         };
+         formal <- links[formal].next
+     };
+@@ -12388,6 +12430,8 @@ func check_direct_call(source:const SourceBytes in S,
+     };
+     val outer <- no_node();
+     val extra <- no_node();
++    val result_role <- no_node();
++    val inner_actual <- no_node();
+     val cap_result_symbols <- no_node();
+     val scoped_origin <- no_node();
+     val distinct_entries <- false;
+@@ -12595,7 +12639,32 @@ func check_direct_call(source:const SourceBytes in S,
+                 if (diagnostic == 0:UInt8) {
+                     diagnostic <- constrain_cap(caps,facts[formal].action_head,facts[input].action_head);
+                     if (diagnostic != 0:UInt8) return rejected_application(nodes,facts,at,diagnostic);
+-                    facts[argument].callable <- make CapArgument { role <- facts[formal].action_head; call <- at };
++                    if (facts[formal].scalar_backing == stored_action_loan()) {
++                        result_role <- facts[formal].action_delivery;
++                        inner_actual <- facts[input].action_delivery;
++                        if (result_role >= used || inner_actual >= used || facts[inner_actual].kind != stored_action_loan() ||
++                            facts[inner_actual].action_home != 0:UInt64 || facts[inner_actual].action_head >= used ||
++                            (names[facts[inner_actual].action_head].kind != cap_binding() &&
++                             names[facts[inner_actual].action_head].kind != cap_parameter_binding()))
++                            return wrong_operand_type();
++                        diagnostic <- check_action_signature(facts,result_role,inner_actual,types);
++                        if (diagnostic != 0:UInt8) return diagnostic;
++                        diagnostic <- constrain_cap(caps,facts[result_role].action_head,facts[inner_actual].action_head);
++                        if (diagnostic != 0:UInt8) return rejected_application(nodes,facts,at,diagnostic);
++                        # The argument and its named operand provide two
++                        # distinct demand edges. Forwarding the receipt
++                        # does not in itself demand the second cap.
++                        if (input == argument || names[input].declaration >= input ||
++                            facts[input].latent_destination < used ||
++                            !(case facts[input].callable of { NoCallableEvidence -> true; _ -> false }))
++                            return unsupported_generic_type();
++                        facts[input].callable <- make CapArgument {
++                            role <- facts[result_role].action_head; call <- at; selection <- inner_actual
++                        };
++                        if (facts[definition].action_head == facts[result_role].action_head)
++                            { (cap_result_symbols <- facts[inner_actual].action_symbols):void }
++                    };
++                    facts[argument].callable <- make CapArgument { role <- facts[formal].action_head; call <- at; selection <- argument };
+                     if (facts[definition].action_head == facts[formal].action_head)
+                         { (cap_result_symbols <- facts[input].action_symbols):void }
+                 }
+@@ -21081,6 +21150,11 @@ func validate_declared_return(nodes:const ExprNodes in N, names:const NameBindin
+                 owner_conflict(nodes, facts[result_site].owner, facts[value].owner)
+             }
+         };
++        if (facts[value].kind == stored_action_loan() &&
++            facts[result_site].action_head < used && facts[value].action_head < used &&
++            names[facts[result_site].action_head].kind == cap_parameter_binding() &&
++            names[facts[value].action_head].kind == cap_parameter_binding() &&
++            facts[result_site].action_head != facts[value].action_head) return wrong_return_type();
+         return compatible_action_view(nodes, facts, result_site, value, arguments)
+     };
+     if (facts[result_site].kind == function_value_result()) {
+@@ -22367,9 +22441,16 @@ func check_range_result(nodes:const ExprNodes in N, facts:OperandFacts in F, at:
+     return 0:UInt8;
+ }
+
+-func check_explicit_discard(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64, operand:UInt64) -> UInt8
+-    ∀[const owner N, owner F] {
++func check_explicit_discard(nodes:const ExprNodes in N, names:const NameBindings in B,
++    facts:OperandFacts in F, at:UInt64, operand:UInt64) -> UInt8 ∀[const owner N, const owner B, owner F] {
++    # Discard the selected price after evaluating its producer. There is
++    # no invocation of the selected action at this boundary.
++    val role <- facts[operand].action_head;
+     if (selector_value(facts[operand].kind) ||
++        (facts[operand].kind == stored_action_loan() && facts[operand].reception == borrowed_ref() &&
++            facts[operand].scalar_backing == scalar_u64() && facts[operand].action_input == no_node() &&
++            facts[operand].action_home == 0:UInt64 && role < at &&
++            (names[role].kind == cap_binding() || names[role].kind == cap_parameter_binding())) ||
+         ((facts[operand].kind == source_array_loan() || facts[operand].kind == string_brand_type()) &&
+             facts[operand].reception == borrowed_ref()) ||
+         borrowed_member_result(facts, operand)) {
+@@ -24797,7 +24878,8 @@ func check_stored_action_call(nodes:const ExprNodes in N, names:const NameBindin
+     val role <- facts[callee].action_head;
+     val conditional <- facts[callee].action_home == 0:UInt64 && role < used &&
+         names[role].kind == cap_parameter_binding();
+-    if (conditional && (facts[callee].scalar_backing != scalar_u64() || facts[callee].action_input != no_node() ||
++    if (conditional && ((facts[callee].scalar_backing != scalar_u64() &&
++        facts[callee].scalar_backing != stored_action_loan()) || facts[callee].action_input != no_node() ||
+         links[call].tail_invocation)) return unsupported_generic_type();
+     if (scoped_contract(facts,callee) < used) return 138:UInt8;
+     val input <- facts[callee].action_input;
+@@ -24828,6 +24910,7 @@ func check_stored_action_call(nodes:const ExprNodes in N, names:const NameBindin
+         copy_fact(facts,call,delivery);
+         facts[call].owner <- facts[callee].owner;
+         facts[call].action_declaration <- callee;
++        if (conditional) { (facts[call].callable <- make CapInvocation { role <- role }):void };
+         return 0:UInt8
+     };
+     if (facts[callee].scalar_backing == record_type()) {
+@@ -27377,8 +27460,16 @@ func check_action_binding(source:const SourceBytes in S, nodes:const ExprNodes i
+         };
+         val required <- requested_receiver(nodes, binding.annotation);
+         if (required < used && names[required].kind == cap_binding()) {
+-            if (!local || links[at].nominal_action_entry >= used ||
+-                facts[at].scalar_backing != scalar_u64()) return unsupported_generic_type();
++            if (!local || links[at].nominal_action_entry >= used) return unsupported_generic_type();
++            val delivery <- facts[at].action_delivery;
++            if (delivery < used) {
++                if (signature.input_tail != no_node() || facts[delivery].kind != stored_action_loan() ||
++                    facts[delivery].action_home != 0:UInt64 || facts[delivery].action_head >= used ||
++                    names[facts[delivery].action_head].kind != cap_binding() ||
++                    facts[delivery].action_input != no_node() || facts[delivery].scalar_backing != scalar_u64())
++                    return unsupported_generic_type();
++                (facts[at].scalar_backing <- stored_action_loan()):void
++            } else { if (facts[at].scalar_backing != scalar_u64()) return unsupported_generic_type() };
+             facts[at].action_home <- 0:UInt64;
+             (facts[at].action_head <- names[required].declaration):void
+         };
+@@ -39285,7 +39376,7 @@ func check_operand(source:const SourceBytes in S,
+                 (DiscardedExpression { val operand <- operand, }) -> {
+                     if (!published_syntax_id(nodes, revision, at, operand)) return invalid_operand_tree();
+                     if (names[at].scope == no_node()) return 0:UInt8;
+-                    return check_explicit_discard(nodes, facts, at, operand.index);
++                    return check_explicit_discard(nodes, names, facts, at, operand.index);
+                 };
+                 (TextLiteral { val interior <- interior_zero, }) -> {
+                     if (names[at].scope == no_node()) return 0:UInt8;
+@@ -40020,7 +40111,8 @@ func rejected_comparison_body(nodes:const ExprNodes in N, names:const NameBindin
+         RejectedApplication { val issue <-, } -> diagnostic == issue && issue != ambiguous_value_call();
+         RejectedInput -> diagnostic == wrong_operand_type();
+         RejectedOutput { val operand <-, } -> diagnostic == wrong_return_type() &&
+-            facts[scope].kind == string_brand_type() && facts[operand].kind == string_brand_type();
++            ((facts[scope].kind == string_brand_type() && facts[operand].kind == string_brand_type()) ||
++             (facts[scope].kind == stored_action_loan() && facts[operand].kind == stored_action_loan()));
+         _ -> false
+     })) return no_node();
+     if (inspect_callable(nodes, revision, used, scope, callable) != ModuleCallable ||
+diff --git a/booter/cod/semantics/SymbolicBindingChecking.cod b/booter/cod/semantics/SymbolicBindingChecking.cod
+index 6575296..ddc6915 100644
+--- a/booter/cod/semantics/SymbolicBindingChecking.cod
++++ b/booter/cod/semantics/SymbolicBindingChecking.cod
+@@ -999,17 +999,17 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
+         while (edge < root) {
+             target <- facts[edge].latent_destination;
+             case facts[edge].callable of {
+-                CapArgument { val invocation <- call, } -> {
++                CapArgument { val invocation <- call, val actual <- selection, } -> {
+                     # At this particular call a local installation may cover
+                     # the symbol. Otherwise keep an enclosing role conditional
+                     # or charge the concrete caller for its public ceiling.
+                     if (uses[invocation].caller == no_node()) return invocation;
+                     if (!uses[invocation].supplied) {
+-                        if (facts[edge].action_head < root &&
+-                            names[facts[edge].action_head].kind == cap_parameter_binding()) {
+-                            (target <- facts[edge].action_head):void
++                        if (facts[actual].action_head < root &&
++                            names[facts[actual].action_head].kind == cap_parameter_binding()) {
++                            (target <- facts[actual].action_head):void
+                         } else {
+-                            if (action_requires_symbol(arguments,argument_count,facts[edge].action_symbols,
++                            if (action_requires_symbol(arguments,argument_count,facts[actual].action_symbols,
+                                 policy_module,policy_symbol,need_kind) &&
+                                 !record_symbol_use(nodes,names,uses,mode_families,queue,pending,module_use,
+                                     invocation,root,revision)) return invocation
+@@ -1110,15 +1110,19 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
+     val header <- no_node();
+     val first <- 0:UInt64;
+     val length <- 0:UInt64;
++    val ceiling <- no_node();
+     val activated <- 0:UInt64;
+     val local_suppliers <- false;
+     missing_procedure <- false;
+     val past_inputs <- 0:UInt64;
+     for (at in 0:UInt64 .. root) {
+         # Include allowed symbols even when no current receiver reads them.
+-        if (facts[at].action_symbols < argument_count && (facts[at].latent_destination < root ||
+-            (case facts[at].callable of { CapArgument -> true; _ -> false }))) {
+-            first <- facts[at].action_symbols;
++        ceiling <- case facts[at].callable of {
++            CapArgument { val actual <- selection, } -> facts[actual].action_symbols;
++            _ -> if (facts[at].latent_destination < root) { (facts[at].action_symbols) } else { no_node() }
++        };
++        if (ceiling < argument_count) {
++            first <- ceiling;
+             length <- arguments[first].identity;
+             if (arguments[first].category != (IncomingSymbolSet:TypeCategory) || length >= argument_count - first)
+                 return at;
