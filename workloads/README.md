@@ -12,89 +12,9 @@ The [stock label factory](level-2/keyed-factory/README.md) checks structural own
 
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
-The [member origin comparison](level-3/member-origin/README.md) checks when two qualified adjustments share an installation and when they remain independent.
-
-The [cap inclusion comparison](level-3/cap-inclusion/README.md) checks which free symbol a braced cap includes through aliases and independent definitions.
-
-The [rated scorer comparison](level-3/rated-scorer/README.md) checks a single action under successive score adjustments and a declared output requirement.
-
-The [output ceiling comparison](level-3/print-ceiling/README.md) distinguishes printing in a receiver from printing in its caller.
-
-The [paired report comparison](level-3/report-pair/README.md) checks one declared scorer parameter on two live receipts with independent invocation owners.
-
-The [split receipt comparison](level-3/split-receipt/README.md) checks one selected scorer with fresh source and tree owners after parser scratch closes.
-
-The [two-formal comparison](level-3/two-formals/README.md) tests a live decision after producer cleanup with independent value and writable continuations.
-
-The [bind cap comparison](level-3/bind-cap/README.md) checks the original width, counter and fee clients against an imported empty cap without adding receiver parents.
-
-The [bind loan comparison](level-3/bind-loan/README.md) checks which counter a selected action reads or changes after its producer redirects a field during cleanup.
-
-The [bind widening comparison](level-3/bind-widening/README.md) tests a byte producer with two different continuation formals and reuses the wider continuation for a full-width batch.
-
-The [bind passability comparison](level-3/bind-passability/README.md) checks one Ordinary implementation passing a fresh lexical record to a readonly view formal and the next scalar result by value.
-
-The [joined cap comparison](level-3/joined-cap/README.md) checks a live order whose receiver selects an offer and charges the chosen price under one declared cap.
-
-The [nested cap comparison](level-3/nested-caps/README.md) checks which supply a catalog selector needs and which one its returned price will need later.
-
-The [fallback entry comparison](level-3/fallback-entry/README.md) checks which token a callback can read before cleanup and after an explicit transfer.
-
-The [handler order comparison](level-3/handler-order/README.md) checks two ways to supply a token and handle rejection, with different cleanup orders.
-
-The [cap handler comparison](level-3/cap-handler/README.md) follows rejection through a shared generic helper and checks which activation receives the result after cleanup.
-
-The [cap reentry comparison](level-3/cap-reentry/README.md) follows one generic charge into a saved invoice and back through its children under separate quantities.
-
-The [cap invocation comparison](level-3/cap-invocation/README.md) checks which supplies two generic charges need at their separate call sites and measures reuse against six concrete helpers.
-
-The [cap agreement comparison](level-3/cap-agreement/README.md) checks both offers against one cap and owner, then bills the actual selections after the sample changes.
-
-The [cap forwarding comparison](level-3/cap-forwarding/README.md) keeps a quote across a price replacement and uses the same helper to forward the sample.
-
-The [cap admission comparison](level-3/cap-admission/README.md) checks which receivers qualify for an empty ceiling and what the caller must supply through a price field or formal.
-
-The [action rebinding comparison](level-3/action-rebinding/README.md) prepares two orders around a change of quote and checks which supplies the caller needs at each invocation.
-
-The [three-stop comparison](level-3/three-stops/README.md) tests market selection, quote selection and pricing from one live catalog.
-
-The [nested forwarding comparison](level-3/nested-forwarding/README.md) separates the market selection from a later price calculation through repeated generic returns.
-
-The [private action intermediate comparison](level-3/action-intermediate/README.md) passes a selected price calculation through imported bind, then discards, forwards or invokes it.
-
-The [private hidden loan comparison](level-3/hidden-loan/README.md) follows cache hits and new leaves across two independent returns, aliases, movement and failed cleanup.
-
-The [private view bind comparison](level-3/view-bind/README.md) checks that a saved offset and a live loan reach one continuation together after producer cleanup.
-
-The [private Boolean retry comparison](level-3/boolean-retry/README.md) reuses a saved shipment rule after replacing its supervisor. It checks the required supplies and compares ordinary retry with parser choice in one program.
-
-The [private shared-bind comparison](level-3/shared-bind/README.md) runs one imported Monad helper between parser choices. It distinguishes rejection from successful false and tests what survives both sequencing steps.
-
-The [private choice-exits comparison](level-3/choice-exits/README.md) follows checked exceptions through nested choices and tests which parser hints reach the next token after a label, an attempt or a transfer.
-
-The [private bind-lifetime comparison](level-3/bind-lifetime/README.md) observes a saved offset and a live tree before and after cleanup. It compares ordinary borrowing, explicit transfer, two scoped actions and an imported scalar bind.
-
-The [private paired-results comparison](level-3/paired-results/README.md) tests when two tree loans share an owner in one delivery and across two calls. It measures ordinary fixed views and closed specialization separately.
-
-The [private constraint-specificity comparison](level-3/constraint-specificity/README.md) checks whether two scanner readings can share a proof while preserving the declared differences between methods.
-
-The [private invocation-kinds comparison](level-3/invocation-kinds/README.md) tests independent reader relays and a shared result contract before invocation. It separates the checker from execution of the closed procedures.
-
-The [private singleton-choice comparison](level-3/singleton-choice/README.md) checks when two readonly results can be passed to one shared-owner consumer. It separates the proposed declaration checker, the closed native executions and the finite identity model.
-
-The [private stored-action comparison](level-3/stored-action/README.md) writes one receiver into two typed fields. It checks the owner correspondence at each call and follows saved and fresh targets through replacement and movement.
-
-The [private mixed-owner comparison](level-3/mixed-owners/README.md) returns an action with two fixed stores and a fresh invocation owner. It checks which trees the caller retains after writes and movement.
+The [private compiler profile](level-3/private-profile/README.md) assembles the checked implementation from one pinned archive and one patch. Its controls cover [member identity](level-3/member-origin/Quote.cod), the [selected counter](level-3/bind-loan/PickBind.cod) and [parser commitment](level-3/shared-bind/Reader.cod). The [historical index](https://github.com/e-wrks/cod-seed/blob/ab42fc5e934a5a11307a87476581e8ef5c9e55c8/workloads/README.md) links the earlier comparisons and their replay instructions.
 
 The [generic declaration migration](level-3/generic-declaration-migration/README.md) builds both readers and their matching libraries in a private archive. It checks `∀[T]` and `forall [T]` on declarations and retains `where [UInt64]` on calls.
-
-The [private overload comparison](level-3/overload-selection/README.md) declares fee once and invokes it by its defining name and a `using` alias in the same program. Both callers see the same selected family. The [earlier driver](level-3/explicit-call-admission/check.py) also has a fixture that pastes a fresh declaration named charge into a client. That fixture compares separate programs. Only a change to the effective family, evidence or call can change selection. The extension example shows such a change.
-
-The [integer literal follow-up](level-3/overload-literals/README.md) invokes one selected family under two numeric directives. A bare 1 ties between UInt8 and UInt64. A separate local binding can acquire its type from the directive before the call. The [signed zero comparison](level-3/integer-zero/README.md) checks that 0 and -0 match the same integer destinations while a floating destination still sees the sign.
-
-The [declared action comparison](level-3/action-invocation-labels/README.md) tests public invocation labels, independent owner substitutions and saved selections across relocation. It separates the concrete receiver control from an unsupported scoped action field.
-
-The [private action factory comparison](level-3/action-factory-results/README.md) checks when a factory can publish an inferred invocation order. It follows the chosen reader and the returned source and tree through relocation. The [owner correction](level-3/action-factory-owners/README.md) checks that a factory cannot exchange a fixed owner with one the caller chooses at each invocation.
 
 The [call-clause checks](level-2/call-clauses/README.md) cover type literals, competing candidates, the 230-cent price card and lexical placement through cleanup.
 
