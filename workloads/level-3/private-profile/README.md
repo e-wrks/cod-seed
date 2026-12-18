@@ -13,6 +13,7 @@ trial=$(mktemp -d /ws/EvtWorks/cod-stages/private-profile.XXXXXXXX)
 bash "$d/prepare.sh" "$trial"
 bash "$d/build.sh" "$trial"
 bash "$d/check.sh" "$trial"
+bash workloads/level-3/native-bind/verify.sh "$trial"
 ```
 
 [Preparation](prepare.sh) snapshots the installation before extracting only `seed` and `booter` at [ab42fc5](https://github.com/e-wrks/cod-seed/commit/ab42fc5e934a5a11307a87476581e8ef5c9e55c8). The spelling edit applies only to this frozen set of booter and library declarations. See [v0.5.0 Source, Generic clause introducers](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Source.md#generic-clause-introducers). The [single patch](compiler.patch) then supplies the private sources. No earlier trial directory or intermediate compiler participates.
@@ -32,11 +33,13 @@ bash "$d/check.sh" "$trial"
 | [PickBind](../bind-loan/PickBind.cod) | Private Ordinary | 50 49 49 then 50 50 49 |
 | [OrdinaryFee](../bind-cap/OrdinaryFee.cod) | Private Ordinary | 42 3 141 400 3 |
 
-The private Ordinary control preserves the [previous empty cap, marker and re-export](https://github.com/e-wrks/cod-seed/tree/0ad253d3b839383466fa49bd5f12b52700a1e581/workloads/level-3/bind-cap). The guarded parser uses its own selected implementation, [scalar helper](../shared-bind/Twice.cod) and synchronous rejection boundary. Its fresh-step controls are from [7944c95](https://github.com/e-wrks/cod-seed/tree/7944c95e36458366d87329c3fd28a293fd51332b/workloads/level-3/boolean-retry/advance). Each variant runs against a copy of the private library. Nothing is installed.
+The private Ordinary implementation now declares the argument relation in the [requirement](ordinary/Core.cod), [provider and stored field](ordinary/Provider.cod). The [previous marker](https://github.com/e-wrks/cod-seed/tree/0ad253d3b839383466fa49bd5f12b52700a1e581/workloads/level-3/bind-cap) remains in history. The guarded parser uses its own selected implementation, [scalar helper](../shared-bind/Twice.cod) and synchronous rejection boundary. Its fresh-step controls are from [7944c95](https://github.com/e-wrks/cod-seed/tree/7944c95e36458366d87329c3fd28a293fd51332b/workloads/level-3/boolean-retry/advance). Each variant runs against a copy of the private library. Nothing is installed.
 
-## Inputs for later work
+## Native bind
 
-The five [2396a80 inputs](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7851271137) remain byte-identical. [Concrete](../bind-passability/Concrete.cod), [Twice](../bind-passability/Twice.cod) and [Decide](../two-formals/Decide.cod) remain inputs for native implementation. Their presence and the passing width and loan controls establish no support for the literal existential formals. The earlier [mixed](https://github.com/e-wrks/cod-seed/tree/5810ea34495626eadd4460033afa156d87d520c3/workloads/level-3/bind-passability) and [independent formal](https://github.com/e-wrks/cod-seed/tree/3ed5d523762b626efa3eda81c9f16039b17883e0/workloads/level-3/two-formals) comparisons used adaptations. See [Calls, Passability at an action parameter](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Calls.md#passability-at-an-action-parameter).
+[Native verification](../native-bind/README.md) checks the five unchanged [2396a80 inputs](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7851271137). Concrete and Twice each produce 1150 then 750 through one imported Ordinary implementation. Decide reads the live branch condition after producer cleanup. The script checks the two distinct argument contracts, widening, writable loans, saved targets across movement, checked departures and rejected applications. See the verification record for scope and costs.
+
+## Retained inputs
 
 The [grammar applications](../composition/README.md), [reader sources](../action-syntax-and-pcl/grammar), [exception clients](../choice-exits), [diagnostics](../transfer-manifest/README.md) and [reference comparisons](../fixity-expressions/README.md) retain the inputs for [parser review](https://github.com/e-wrks/cod-effects/issues/10). Historical fragments, instrumented clients, negative inputs and their spelling remain as written. Some require the sibling modules, assembly or library from their original pin. The separate [scanner comparison](https://github.com/e-wrks/cod-seed/tree/9fb548494c1df4e1586af7ec5d8c6326daafd556/workloads/level-3/constraint-specificity) does not change the selected compiler.
 
