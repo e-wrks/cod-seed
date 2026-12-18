@@ -1,0 +1,631 @@
+diff --git a/booter/cod/graph/ConstructorDiagnostics.cod b/booter/cod/graph/ConstructorDiagnostics.cod
+index 5d59532..c620ecb 100644
+--- a/booter/cod/graph/ConstructorDiagnostics.cod
++++ b/booter/cod/graph/ConstructorDiagnostics.cod
+@@ -1,3 +1,5 @@
++using "./../syntax/ParserStorage.cod" { member_name, symbol_qualifier };
++using "./../semantics/NameResolution.cod" { NameWork, ParameterReception { MemberFailure } };
+ using "containers/vector" vector;
+ using "std:text-storage" { utf8_size, utf8_byte };
+ using "./../SourceStorage.cod" { SourceBytes, SourceLines, SourcePosition };
+@@ -633,3 +635,81 @@ export proc report_operand_comparison(source:const SourceBytes in S, lines:const
+     return format_comparison(message, expected, actual, ordinal, source, nodes, used, keys, rows, spellings) == size &&
+         report_text_note(diagnostic, finding, keys, first, past, message, position.line, position.column)
+ }
++
++# Render the actual use and only resolved local declaration identities.
++func cap_spelling(output:SourceBytes in O, at:UInt64, source:const SourceBytes in S,
++    nodes:const ExprNodes in N, used:UInt64, name:UInt64) -> UInt64 ∀[owner O, const owner S, const owner N] {
++    val head <- symbol_qualifier(nodes,name);
++    val end <- at;
++    if (head < used) {
++        end <- copy_part(output,end,source,syntax_first(nodes,used,head),syntax_past(nodes,used,head));
++        (end <- write_text(output,end,"::")):void
++    };
++    return copy_part(output,end,source,syntax_first(nodes,used,name),syntax_past(nodes,used,name))
++}
++
++func cap_origin_text(output:SourceBytes in O, source:const SourceBytes in S, nodes:const ExprNodes in N,
++    used:UInt64, written:UInt64, left:UInt64, right:UInt64, keys:const SourceBytes in G,
++    first:UInt64, past:UInt64) -> UInt64 ∀[owner O, const owner S, const owner N, const owner G] {
++    val end <- if (left == no_node()) { write_text(output,0:UInt64,"unknown cap member ") }
++        else { if (right != no_node()) {
++            if (written == member_name(nodes,left)) { write_text(output,0:UInt64,"duplicate cap declaration ") }
++            else { write_text(output,0:UInt64,"ambiguous cap member ") }
++        } else {
++            if (member_name(nodes,left) == no_node()) { write_text(output,0:UInt64,"unsupported cap member ") }
++            else { write_text(output,0:UInt64,"required symbol ") }
++        } };
++    end <- cap_spelling(output,end,source,nodes,used,written);
++    val direct <- no_node();
++    for (index in 0:UInt64 .. 2:UInt64) {
++        direct <- member_name(nodes,if (index == 0:UInt64) { left } else { right });
++        if (direct < used) {
++            end <- if (index == 0:UInt64) { write_text(output,end," from ") } else { write_text(output,end," and ") };
++            end <- copy_part(output,end,keys,first,past);
++            end <- write_text(output,end,"::");
++            (end <- cap_spelling(output,end,source,nodes,used,direct)):void
++        }
++    };
++    return end
++}
++
++export proc report_cap_member(source:const SourceBytes in S, lines:const SourceLines in S,
++    nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W, used:UInt64,
++    site:UInt64, missing:UInt64, handle diagnostic:DiagnosticDestination in D, finding:UInt64,
++    keys:const SourceBytes in G, first:UInt64, past:UInt64)
++    -> bool ∀[const owner S, const owner N, const owner B, const owner W, owner D, const owner G] {
++    val written <- no_node();
++    val left <- missing;
++    val right <- no_node();
++    if (missing < used) {
++        written <- member_name(nodes,missing);
++        if (written >= used || symbol_qualifier(nodes,written) >= used) return true;
++        # Show a unique qualified read, otherwise name the declaration.
++        val reference <- no_node();
++        for (at in 0:UInt64 .. used) {
++            if (names[at].declaration == missing && symbol_qualifier(nodes,at) < used &&
++                names[at].scope < used) {
++                (reference <- if (reference == no_node()) { at } else { used }):void
++            }
++        };
++        if (reference < used) { (written <- reference):void }
++    } else {
++        if (site >= used) return true;
++        case work[site].receiving of {
++            MemberFailure { val member <-, val a <- left, val b <- right, } -> {
++                written <- member;
++                left <- a;
++                (right <- b):void
++            };
++            _ -> { return true }
++        }
++    };
++    ref measure = make SourceBytes(0:UInt64,0:UInt8);
++    val size <- cap_origin_text(measure,source,nodes,used,written,left,right,keys,first,past);
++    if (size == no_node()) return false;
++    ref message = make SourceBytes(size,0:UInt8);
++    ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
++    locate_source_position(source,lines,syntax_first(nodes,used,symbol_qualifier(nodes,written)),position);
++    return cap_origin_text(message,source,nodes,used,written,left,right,keys,first,past) == size &&
++        report_text_note(diagnostic,finding,keys,first,past,message,position.line,position.column)
++}
+diff --git a/booter/cod/graph/ModuleFrontend.cod b/booter/cod/graph/ModuleFrontend.cod
+index 30b8327..b42a65c 100644
+--- a/booter/cod/graph/ModuleFrontend.cod
++++ b/booter/cod/graph/ModuleFrontend.cod
+@@ -131,7 +131,7 @@ export data ModuleBindingResult {
+     related_first:UInt64,
+     first_origin:UInt64, second_origin:UInt64,
+     symbol_binder:UInt64,
+-    missing_exit_module:UInt64, missing_exit_identity:UInt64,
++    missing_exit_module:UInt64, missing_exit_identity:UInt64, missing_local_scalar:UInt64,
+     first_scoped:UInt64,
+     entry:bool,
+     requires_operand_checks:bool,
+diff --git a/booter/cod/graph/ModuleGraph.cod b/booter/cod/graph/ModuleGraph.cod
+index 46150e3..dcf1be3 100644
+--- a/booter/cod/graph/ModuleGraph.cod
++++ b/booter/cod/graph/ModuleGraph.cod
+@@ -1,3 +1,4 @@
++using "./../syntax/ParserStorage.cod" cap_symbols;
+ using "./ModuleExportStorage.cod" InterfacePayload { EmptyCap };
+ using "./ModuleExportStorage.cod" imported_empty_cap;
+ using "./../semantics/NameResolution.cod" cap_binding;
+@@ -31,7 +32,7 @@ using "./ModuleExportStorage.cod" InterfaceCallableKind { CheckedFunction };
+ using "./../object/NativeCommands.cod" {
+     declare_function, begin_function, invoke_function, transfer_function, function_value_entry, stored_action_tag, dbmr_open, dbmr_publish
+ };
+-using "./ConstructorDiagnostics.cod" { report_constructor_alternatives, report_required_contract, report_qualifier_alias, report_imported_type, report_operand_comparison };
++using "./ConstructorDiagnostics.cod" { report_constructor_alternatives, report_required_contract, report_qualifier_alias, report_cap_member, report_imported_type, report_operand_comparison };
+ using "./../semantics/NativeDeclarations.cod" { independent_formal_kind,
+     SuppliedView { PreparedGenericConstruction, PreparedOrdinaryConstructor } };
+ using "./ModuleExportStorage.cod" { write_payload_row, recipe_entry, InterfacePayload { GenericProduct, RecipeApplication } };
+@@ -2283,7 +2284,7 @@ func check_symbol_bindings(nodes:const ExprNodes in N, names:const NameBindings
+     ref missing_procedure = make bool { false };
+     val problem <- check_symbol_requirements(nodes, names, work, input_steps, views, interfaces, count, facts, owners, sites,
+         arguments, argument_count, requirements, requirement_count, root, revision, result.entry, home, policy_module, policy_symbol, missing_procedure,
+-        result.missing_exit_module, result.missing_exit_identity);
++        result.missing_exit_module, result.missing_exit_identity, result.missing_local_scalar);
+     if (problem == no_node()) return true;
+     if (problem < root && names[problem].kind == action_local_binding() && names[problem].declaration == problem &&
+         imported_empty_cap(interfaces,count,facts[problem].action_home,facts[problem].action_head)) {
+@@ -4525,7 +4526,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
+             diagnostic_first <- no_node(); diagnostic_past <- no_node();
+         };
+         stage <- 0:UInt8; diagnostic <- 0:UInt8; diagnostic_node <- no_node(); related_first <- no_node(); symbol_binder <- no_node(); first_scoped <- no_node();
+-        missing_exit_module <- no_node(); missing_exit_identity <- no_node();
++        missing_exit_module <- no_node(); missing_exit_identity <- no_node(); missing_local_scalar <- no_node();
+         entry <- progress[0:UInt64].entry != 0:UInt8;
+         requires_operand_checks <- false; has_host_callables <- false; has_scalar_symbols <- false;
+         path_default_site <- no_node();
+@@ -4642,6 +4643,8 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
+         delivered <- report_graph_rejection(source, lines, diagnostic, result.stage, code,
+                          result.frontend.diagnostic_first, result.frontend.diagnostic_past, result.related_first, table.bytes, key_first, key_past, run);
+         if (delivered != Complete) return delivered;
++        if (!report_cap_member(source,lines,nodes,names,work,used,result.diagnostic_node,no_node(),
++            diagnostic,origin_finding,table.bytes,key_first,key_past)) return ScratchFailed;
+         if (!report_qualifier_alias(source, lines, nodes, names, revision, used, result.diagnostic_node,
+             diagnostic, origin_finding, table.bytes, key_first, key_past)) return ScratchFailed;
+         if (result.first_origin != no_node() &&
+@@ -4755,6 +4758,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
+         imported_fields_site != no_node() || counted_claim != no_node();
+     val member_capacity <- 0:UInt64;
+     val needs_action_arguments <- false;
++    val needs_cap_set <- false;
+     val operation_arguments <- 0:UInt64;
+     val static_array <- false;
+     if (has_member_requests) {
+@@ -4763,6 +4767,9 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
+     } else {
+         for (site in 0:UInt64 .. used) {
+             static_array <- static_array || names[site].kind == static_array_literal_binding();
++            # Even without an action use, a declared environment retains its set.
++            needs_cap_set <- needs_cap_set || (names[site].kind == cap_binding() &&
++                names[site].declaration == site && cap_symbols(nodes,site) != no_node());
+             needs_action_arguments <- needs_action_arguments || names[site].kind == action_signature_type() ||
+                 names[site].kind == action_local_binding();
+             if (names[site].kind == ordinary_selection() && names[site].declaration < used &&
+@@ -4825,7 +4832,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
+     # An operation-only import can select a private one-parameter
+     # implementation without constructing a generic product or array.
+     val argument_capacity <- if (member_capacity != 0:UInt64) { member_capacity } else {
+-        if (needs_action_arguments) { used } else { if (spelling) { operation_arguments + 2:UInt64 } else { operation_arguments } }
++        if (needs_action_arguments || needs_cap_set) { used } else { if (spelling) { operation_arguments + 2:UInt64 } else { operation_arguments } }
+     };
+     ref member_arguments = make TypeKeys(argument_capacity, make TypeKey {
+         category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
+@@ -5243,6 +5250,9 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
+                 delivered <- report_graph_rejection(source,lines,diagnostic,result.stage,result.diagnostic,
+                     result.frontend.diagnostic_first,result.frontend.diagnostic_past,result.related_first,keys,key_first,key_past,run);
+                 if (delivered != Complete) return delivered;
++                if (result.missing_local_scalar < used && !report_cap_member(source,lines,nodes,names,work,used,
++                    result.diagnostic_node,result.missing_local_scalar,diagnostic,run[0:UInt64].retained - 1:UInt64,
++                    keys,key_first,key_past)) return ScratchFailed;
+                 if (!report_cap_origin(diagnostic,run[0:UInt64].retained - 1:UInt64,visits,visit_count,keys,key_used,
+                     published_interfaces,interface_count,facts,result.diagnostic_node)) return ScratchFailed
+             };
+@@ -5263,6 +5273,9 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
+                     result.frontend.diagnostic_first,
+                     result.frontend.diagnostic_past, result.related_first, keys, key_first, key_past, run);
+                 if (delivered != Complete) return delivered;
++                if (result.missing_local_scalar < used && !report_cap_member(source,lines,nodes,names,work,used,
++                    result.diagnostic_node,result.missing_local_scalar,diagnostic,run[0:UInt64].retained - 1:UInt64,
++                    keys,key_first,key_past)) return ScratchFailed;
+                 if (operands.diagnostic != 0:UInt8 &&
+                     !report_operand_comparison(source, lines, nodes, used, revision, selected, facts, operands.node, diagnostic,
+                         run[0:UInt64].retained - 1:UInt64, keys, key_first, key_past, visits, visit_count, key_used, spellings,
+@@ -5327,6 +5340,9 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
+             if (result.missing_exit_identity != no_node()) return rejected_after(report_missing_exit(source, lines, diagnostic,
+                 nodes, result, progress[0:UInt64].identity, keys, key_used, key_first, key_past, visits, visit_count,
+                 spellings, spelling_size, published, export_count, published_default_count, run));
++            if (result.missing_local_scalar < used && !report_cap_member(source,lines,nodes,names,work,used,
++                result.diagnostic_node,result.missing_local_scalar,diagnostic,run[0:UInt64].retained - 1:UInt64,
++                keys,key_first,key_past)) return ScratchFailed;
+             if (checked_unit == Rejected && result.stage == module_completion_failed() && result.diagnostic == 250:UInt8 &&
+                 !report_cap_origin(diagnostic,run[0:UInt64].retained - 1:UInt64,visits,visit_count,keys,key_used,
+                     published_interfaces,interface_count,facts,result.diagnostic_node)) return ScratchFailed;
+diff --git a/booter/cod/semantics/NameResolution.cod b/booter/cod/semantics/NameResolution.cod
+index 01d360c..3ea0889 100644
+--- a/booter/cod/semantics/NameResolution.cod
++++ b/booter/cod/semantics/NameResolution.cod
+@@ -1,5 +1,5 @@
+ using "./../graph/ModuleExports.cod" empty_cap_export;
+-using "./../syntax/ParserStorage.cod" cap_symbols;
++using "./../syntax/ParserStorage.cod" { cap_symbols, member_name, symbol_qualifier };
+ using "./../syntax/ParserStorage.cod" { ArithmeticOperation, BinarySyntax { ArithmeticBinary },
+     definition_default_operand, caller_default_return };
+ using "./../graph/ModuleExports.cod" u64_symbol_shape;
+@@ -297,6 +297,9 @@ export enum IntegerContext:UInt8 {
+ # Its type, access and owner are completed on this same declaration.
+ export data ParameterReception =
+     RequiredInput {} |
++    ResolvingCap {} |
++    ResolvedCap {} |
++    MemberFailure { member:UInt64, left:UInt64, right:UInt64, } |
+     # Syntax marks belong to the definition. Entry work belongs to
+     # the checked invocation and can only read the selected signature.
+     InitializerOperand {} |
+@@ -3311,6 +3314,123 @@ func resolve_action_effect_name(source:const SourceBytes in S, nodes:const ExprN
+     remember(bindings, name, parameter, type_parameter_binding())
+ }
+
++# A member remains local to its cap. A qualified inclusion binds the
++# written term to the original declaration, never to the including cap.
++func resolve_member_use(source:const SourceBytes in S, nodes:const ExprNodes in N,
++    bindings:NameBindings in B, work:NameWork in W, state:NameState in R, name:UInt64, depth:UInt64) -> void
++    ∀[const owner S, const owner N, owner B, owner W, owner R] {
++    val qualifier <- symbol_qualifier(nodes,name);
++    if (qualifier == no_node()) {
++        if (depth == 0:UInt64) {
++            resolve_value(source,nodes,bindings,work,state,name,true,false)
++        } else { resolve_action_effect_name(source,nodes,bindings,work,state,name,true,state.module_names) };
++        return
++    };
++    val past <- if (depth == 0:UInt64) { state.used } else { state.module_names };
++    val found <- lookup(source,nodes,work,qualifier,0:UInt64,past);
++    val left <- no_node();
++    val right <- no_node();
++    if (found != no_node() && bindings[found].kind == cap_binding()) {
++        val head <- bindings[found].declaration;
++        remember(bindings,qualifier,head,cap_binding());
++        resolve_cap_members(source,nodes,bindings,work,state,head,depth);
++        if (state.diagnostic != 0:UInt8) return;
++        val tail <- cap_symbols(nodes,head);
++        val visible <- no_node();
++        val candidate <- no_node();
++        ref item = make SequenceEntry { previous <- no_node(); item <- no_node() };
++        while (tail != no_node() && right == no_node()) {
++            if (inspect_sequence_entry(nodes,state.syntax_revision,state.syntax_used,tail,item) != ActionEffectSequence) {
++                reject_name(state,tail,invalid_module_tree());
++                return
++            };
++            visible <- member_name(nodes,item.item);
++            if (visible == no_node()) { (visible <- item.item):void };
++            if (same_name(source,nodes,name,visible)) {
++                candidate <- bindings[item.item].declaration;
++                if (left != no_node() && candidate != left) {
++                    (right <- candidate):void
++                };
++                if (left == no_node()) { (left <- candidate):void }
++            };
++            (tail <- item.previous):void
++        }
++    };
++    if (left >= state.syntax_used || right != no_node() || bindings[left].kind != value_symbol_binding()) {
++        work[qualifier].receiving <- make MemberFailure { member <- name; left <- left; right <- right };
++        reject_name(state,qualifier,if (right == no_node()) { unresolved_name() } else { duplicate_binding() });
++        return
++    };
++    if (depth == 0:UInt64) {
++        resolve_bound_value(source,nodes,bindings,work,state,name,left,true,false)
++    } else { remember(bindings,name,left,value_symbol_binding()) }
++}
++
++func resolve_cap_members(source:const SourceBytes in S, nodes:const ExprNodes in N,
++    bindings:NameBindings in B, work:NameWork in W, state:NameState in R, head:UInt64, depth:UInt64) -> void
++    ∀[const owner S, const owner N, owner B, owner W, owner R] {
++    if (case work[head].receiving of { ResolvedCap -> true; _ -> false }) return;
++    if (depth > 64:UInt64 || (case work[head].receiving of { ResolvingCap -> true; _ -> false })) {
++        reject_name(state,head,unresolved_name());
++        return
++    };
++    work[head].receiving <- make ResolvingCap {};
++    ref item = make SequenceEntry { previous <- no_node(); item <- no_node() };
++    ref prior = make SequenceEntry { previous <- no_node(); item <- no_node() };
++    ref declaration = make DeclarationSites {
++        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
++        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
++    };
++    val tail <- cap_symbols(nodes,head);
++    val cursor <- no_node();
++    val direct <- no_node();
++    val other <- no_node();
++    for (unused in 0:UInt64 .. state.syntax_used) {
++        if (tail == no_node()) {
++            work[head].receiving <- make ResolvedCap {};
++            return
++        };
++        if (inspect_sequence_entry(nodes,state.syntax_revision,state.syntax_used,tail,item) != ActionEffectSequence) {
++            reject_name(state,tail,invalid_module_tree());
++            return
++        };
++        direct <- member_name(nodes,item.item);
++        if (direct == no_node()) {
++            resolve_member_use(source,nodes,bindings,work,state,item.item,depth + 1:UInt64)
++        } else {
++            if (inspect_declaration(nodes,state.syntax_revision,state.syntax_used,item.item,declaration) != ValueSymbolDeclaration) {
++                reject_name(state,item.item,invalid_module_tree());
++                return
++            };
++            resolve_type_name(source,nodes,bindings,work,state,declaration.value_type);
++            if (state.diagnostic != 0:UInt8) return;
++            if (bindings[declaration.value_type].kind != builtin_u64()) {
++                reject_name(state,declaration.value_type,expected_symbol_binding());
++                return
++            };
++            cursor <- item.previous;
++            while (cursor != no_node()) {
++                if (inspect_sequence_entry(nodes,state.syntax_revision,state.syntax_used,cursor,prior) != ActionEffectSequence) {
++                    reject_name(state,cursor,invalid_module_tree());
++                    return
++                };
++                other <- member_name(nodes,prior.item);
++                if (other != no_node() && same_name(source,nodes,direct,other)) {
++                    work[direct].receiving <- make MemberFailure { member <- direct; left <- item.item; right <- prior.item };
++                    reject_name(state,direct,duplicate_binding());
++                    return
++                };
++                (cursor <- prior.previous):void
++            };
++            remember(bindings,item.item,item.item,value_symbol_binding());
++            remember(bindings,direct,item.item,value_symbol_binding())
++        };
++        if (state.diagnostic != 0:UInt8) return;
++        (tail <- item.previous):void
++    };
++    reject_name(state,head,invalid_module_tree())
++}
++
+ func resolve_action_effects(source:const SourceBytes in S, nodes:const ExprNodes in N,
+     bindings:NameBindings in B, work:const NameWork in W, state:NameState in R,
+     tail:UInt64, incoming:bool, past:UInt64) -> void
+@@ -5321,7 +5441,7 @@ func resolve_effect(source:const SourceBytes in S, nodes:const ExprNodes in N, b
+         reject_name(state, at, invalid_module_tree());
+         return;
+     };
+-    resolve_value(source, nodes, bindings, work, state, name.index, true, false);
++    resolve_member_use(source,nodes,bindings,work,state,name.index,0:UInt64);
+     if (state.diagnostic != 0:UInt8) return;
+     if (bindings[name.index].kind == procedure_symbol_binding()) {
+         reject_name(state, name.index, unsupported_scoped_procedure());
+@@ -6541,7 +6661,7 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in
+                     return;
+                 };
+                 (SymbolReference) -> {
+-                    resolve_value(source, nodes, bindings, work, state, at, true, false);
++                    resolve_member_use(source,nodes,bindings,work,state,at,0:UInt64);
+                     if (state.diagnostic == 0:UInt8 && here_symbol_use(bindings, work, at)) {
+                         reject_name(state, at, invalid_here_symbol_use());
+                         return
+@@ -11128,7 +11248,7 @@ func resolve_module_types(source:const SourceBytes in S, nodes:const ExprNodes i
+             }
+         }};
+         if (shape == CapDeclaration) {
+-            resolve_action_effects(source,nodes,bindings,work,state,declaration.entries,true,state.module_names);
++            resolve_cap_members(source,nodes,bindings,work,state,entry.item,0:UInt64);
+             if (state.diagnostic != 0:UInt8) return
+         };
+         plain <- shape == NominalRecord && declaration.parent_type == no_node();
+diff --git a/booter/cod/semantics/NativeDeclarations.cod b/booter/cod/semantics/NativeDeclarations.cod
+index 718afd8..215a862 100644
+--- a/booter/cod/semantics/NativeDeclarations.cod
++++ b/booter/cod/semantics/NativeDeclarations.cod
+@@ -11267,8 +11267,9 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
+                 (shape == ConformanceDeclaration && work[at].imported_interface != no_node():InterfaceRow)) {
+                 (rows <- rows + 1:UInt64):void
+             } else {
+-                if (shape == NominalRecord || shape == NativeRecord || shape == NominalSum || shape == NamedRegion ||
+-                    shape == EnumTypeDeclaration || shape == HandleTypeDeclaration) {
++                # A populated cap stages an environment header and a row per term.
++                if (shape == CapDeclaration || shape == NominalRecord || shape == NativeRecord || shape == NominalSum ||
++                    shape == NamedRegion || shape == EnumTypeDeclaration || shape == HandleTypeDeclaration) {
+                     (rows <- no_node()):void
+                 }
+             }
+diff --git a/booter/cod/semantics/SymbolicBindingChecking.cod b/booter/cod/semantics/SymbolicBindingChecking.cod
+index 2a7b034..fd57e8d 100644
+--- a/booter/cod/semantics/SymbolicBindingChecking.cod
++++ b/booter/cod/semantics/SymbolicBindingChecking.cod
+@@ -1103,7 +1103,7 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
+     facts:const OperandFacts in D, owners:const CallOwners in D, sites:const CompletionSites in X,
+     arguments:const TypeKeys in T, argument_count:UInt64, ref var requirements:SymbolRequirementRows in R, requirement_count:UInt64 in R,
+     root:UInt64, revision:UInt64, entry:bool, home:UInt64, policy_module:UInt64 in R, policy_symbol:UInt64 in R,
+-    missing_procedure:bool in P, missing_module:UInt64 in J, missing_exit:UInt64 in J) -> UInt64
++    missing_procedure:bool in P, missing_module:UInt64 in J, missing_exit:UInt64 in J, missing_local_scalar:UInt64 in J) -> UInt64
+     ∀[const owner N, const owner B, const owner W, const owner V, const owner I, const owner D, const owner X, const owner T, owner R, owner P, owner J] {
+     ref symbols = make SymbolRequirementRows(0:UInt64, make SymbolRequirement {
+         family <- no_node(); module <- 0:UInt64; identity <- no_node(); need_kind <- ScalarNeed; startup_use <- no_node()
+@@ -1234,6 +1234,7 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
+             arguments, argument_count, origin, identity, need_kind, families, home, root, revision, entry,
+             need_kind == ScalarNeed && origin == policy_module && identity == policy_symbol, local_suppliers, startup);
+         if (problem != no_node()) {
++            if (need_kind == ScalarNeed && origin == home) { (missing_local_scalar <- identity):void };
+             missing_procedure <- need_kind == ProcedureNeed;
+             if (need_kind == HereNeed) {
+                 missing_module <- origin;
+@@ -1255,8 +1256,10 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
+                 ((facts[family].action_home == 0:UInt64 && facts[family].action_head < root &&
+                   names[facts[family].action_head].kind == cap_binding()) ||
+                  imported_empty_cap(interfaces,count,facts[family].action_home,facts[family].action_head)) &&
+-                !action_requires_symbol(arguments,argument_count,facts[family].action_symbols,origin,identity,need_kind))
+-                return family;
++                !action_requires_symbol(arguments,argument_count,facts[family].action_symbols,origin,identity,need_kind)) {
++                if (need_kind == ScalarNeed && origin == home) { (missing_local_scalar <- identity):void };
++                return family
++            };
+             # An open role is not a requirement of every call of this family.
+             if (families[family] && names[family].kind != cap_parameter_binding() &&
+                 !push_requirement(requirements, requirement_count, family, origin, identity, need_kind, no_node())) return family
+diff --git a/booter/cod/syntax/ExpressionParser.cod b/booter/cod/syntax/ExpressionParser.cod
+index 5342a46..dfc0098 100644
+--- a/booter/cod/syntax/ExpressionParser.cod
++++ b/booter/cod/syntax/ExpressionParser.cod
+@@ -6,7 +6,7 @@ using "ASCII" ASCII {
+     PIPE, RIGHT_BRACE
+ };
+ using "./ParserInput.cod" {
+-    parse_symbol,
++    parse_symbol, parse_symbol_use, qualified_symbol_head,
+     ParseResult, append_syntax_node, append_block_item, append_block, append_qualified_type, append_module_item,
+     exception_binder_width, expected_name, expected_type, parse_binding_name, parse_local_binding_name,
+     parse_identifier, parse_named_type, take_element_mode, punct_at, punct_pair_at, reset_parse_result, expected_c_linkage, closing_token,
+@@ -2483,11 +2483,14 @@ func parse_effect(source:const SourceBytes in S, tokens:const Tokens in T,
+     result.next <- result.next + 1:UInt64;
+     val explicit_proc <- result.next < past && proc_word(source, tokens[result.next]);
+     if (explicit_proc) { (result.next <- result.next + 1:UInt64):void };
+-    if (!parse_symbol(tokens, nodes, result, past)) return;
++    val qualified <- !explicit_proc && qualified_symbol_head(source,tokens,result.next,past);
++    if (qualified) {
++        if (!parse_symbol_use(source,tokens,nodes,result,past)) return
++    } else { if (!parse_symbol(tokens, nodes, result, past)) return };
+     val name <- result.root;
+     val assignment <- result.next;
+     val mark <- punct_at(source, tokens, assignment, past);
+-    if (mark == LEFT_PAREN) {
++    if (!qualified && mark == LEFT_PAREN) {
+         parse_scoped_procedure(source, tokens, nodes, result, past, first, name);
+         return;
+     };
+@@ -2889,7 +2892,10 @@ func parse_primary(source:const SourceBytes in S, tokens:const Tokens in T,
+         parse_symbolic_invocation(source, tokens, nodes, result, past, perform_word(source, tokens[at]));
+         return
+     };
+-    if (tokens[at].kind == symbol_name()) { (parse_symbol(tokens, nodes, result, past)):void; return; } else {};
++    if (tokens[at].kind == symbol_name() || qualified_symbol_head(source,tokens,at,past)) {
++        (parse_symbol_use(source,tokens,nodes,result,past)):void;
++        return
++    };
+     if (punct_at(source, tokens, at, past) == LEFT_BRACE) { # '{'
+         parse_block(source, tokens, nodes, result, past);
+         return;
+diff --git a/booter/cod/syntax/ModuleParser.cod b/booter/cod/syntax/ModuleParser.cod
+index 7eb9438..cdb64f7 100644
+--- a/booter/cod/syntax/ModuleParser.cod
++++ b/booter/cod/syntax/ModuleParser.cod
+@@ -1266,7 +1266,7 @@ func parse_module_form(source:const SourceBytes in S, tokens:const Tokens in T,
+         val cap_name <- result.root;
+         val symbols <- no_node();
+         if (punct_at(source,tokens,result.next,past) == LEFT_BRACE) {
+-            symbols <- parse_cap_inclusions(source,tokens,nodes,result,past);
++            symbols <- parse_cap_inclusions(source,tokens,nodes,result,past,cap_name);
+             if (result.diagnostic != 0:UInt8) return
+         } else { if (result.next < past && source_spelling_is(source,tokens[result.next].first,tokens[result.next].past,"with")) {
+             result.next <- result.next + 1:UInt64;
+diff --git a/booter/cod/syntax/ParserInput.cod b/booter/cod/syntax/ParserInput.cod
+index c9d963f..215f609 100644
+--- a/booter/cod/syntax/ParserInput.cod
++++ b/booter/cod/syntax/ParserInput.cod
+@@ -13,7 +13,7 @@ using "./ParserStorage.cod" {
+ };
+ using "./ParserStorage.cod" NodeLink { NoLink, LinkTo };
+ using "./ParserStorage.cod" ExprPayload {
+-    SymbolReference, NameReference, ModuleSyntax, ModuleItem, BlockSyntax, ScopeSyntax, BlockItem, AnnotatedBinding,
++    ValueSymbol, SymbolReference, NameReference, ModuleSyntax, ModuleItem, BlockSyntax, ScopeSyntax, BlockItem, AnnotatedBinding,
+         OwnerQualifiedType, AppliedType, TypeListItem, CallableKindArgument, OwnerConstraint, StructuralOwnerConstraint, SliceCasePattern,
+     LexicalOwnerParameter,
+     ProcedureTypeAnnotation, ProcedureTypeInput, ActionTypeInput, ReceiverCallableType, FunctionValueType, ActionEffectTerm, InvocationEffects,
+@@ -304,12 +304,14 @@ func append_effect_term(nodes:ExprNodes in A, result:ParseResult in R, previous:
+         })
+ }
+
+-# A local cap includes existing free symbols. Keep the written reference
++# Direct members and included symbols share an ordered list. Keep the site
+ # of every entry for resolution, including repeats and alternative names.
+ export func parse_cap_inclusions(source:const SourceBytes in S, tokens:const Tokens in T,
+-    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> UInt64
++    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, cap_name:UInt64) -> UInt64
+     ∀[const owner S, const owner T, owner A, owner R] {
+     result.next <- result.next + 1:UInt64;
++    val name <- no_node();
++    val first <- 0:UInt64;
+     val tail <- no_node();
+     val delimiter <- 0:UInt8;
+     for (unused in result.next .. past) {
+@@ -317,12 +319,34 @@ export func parse_cap_inclusions(source:const SourceBytes in S, tokens:const Tok
+             result.next <- result.next + 1:UInt64;
+             return tail
+         };
+-        if (result.next >= past || !using_word(source,tokens[result.next])) {
++        if (result.next >= past) {
+             result.diagnostic <- expected_name();
+             return no_node()
+         };
+-        result.next <- result.next + 1:UInt64;
+-        if (!parse_symbol(tokens,nodes,result,past)) return no_node();
++        if (val_word(source,tokens[result.next])) {
++            first <- tokens[result.next].first;
++            result.next <- result.next + 1:UInt64;
++            if (!parse_symbol_reference(tokens,nodes,result,past,cap_name)) return no_node();
++            name <- result.root;
++            if (punct_at(source,tokens,result.next,past) != COLON) {
++                result.diagnostic <- expected_type();
++                return no_node()
++            };
++            result.next <- result.next + 1:UInt64;
++            if (!parse_identifier(source,tokens,nodes,result,past,expected_type())) return no_node();
++            append_syntax_node(nodes,result,first,syntax_past(nodes,result.used,result.root),make ValueSymbol {
++                name <- make NodeId { revision <- result.revision; index <- name };
++                annotation <- make NodeId { revision <- result.revision; index <- result.root }
++            });
++            if (result.diagnostic != 0:UInt8) return no_node()
++        } else {
++            if (!using_word(source,tokens[result.next])) {
++                result.diagnostic <- expected_name();
++                return no_node()
++            };
++            result.next <- result.next + 1:UInt64;
++            if (!parse_symbol_use(source,tokens,nodes,result,past)) return no_node()
++        };
+         append_effect_term(nodes,result,tail);
+         if (result.diagnostic != 0:UInt8) return no_node();
+         tail <- result.root;
+@@ -999,13 +1023,35 @@ func expected_symbol() -> UInt8 { return 18:UInt8; }
+ export func parse_symbol(tokens:const Tokens in T, nodes:ExprNodes in A,
+                          result:ParseResult in R, past:UInt64) -> bool
+     ∀[const owner T, owner A, owner R] {
++    return parse_symbol_reference(tokens,nodes,result,past,no_node())
++}
++
++export func qualified_symbol_head(source:const SourceBytes in S, tokens:const Tokens in T,
++    at:UInt64, past:UInt64) -> bool ∀[const owner S, const owner T] {
++    return at + 2:UInt64 < past && tokens[at].kind == identifier() &&
++        punct_pair_at(source,tokens,at + 1:UInt64,past,COLON,COLON) && tokens[at + 2:UInt64].kind == symbol_name()
++}
++
++export func parse_symbol_use(source:const SourceBytes in S, tokens:const Tokens in T,
++    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> bool
++    ∀[const owner S, const owner T, owner A, owner R] {
++    if (!qualified_symbol_head(source,tokens,result.next,past)) return parse_symbol(tokens,nodes,result,past);
++    if (!parse_identifier(source,tokens,nodes,result,past,expected_name())) return false;
++    val qualifier <- result.root;
++    result.next <- result.next + 1:UInt64;
++    return parse_symbol_reference(tokens,nodes,result,past,qualifier)
++}
++
++func parse_symbol_reference(tokens:const Tokens in T, nodes:ExprNodes in A,
++                         result:ParseResult in R, past:UInt64, qualifier:UInt64) -> bool
++    ∀[const owner T, owner A, owner R] {
+     val at <- result.next;
+     if (at >= past || tokens[at].kind != symbol_name()) {
+         result.diagnostic <- expected_symbol();
+         return false;
+     } else {};
+     val first <- tokens[at].first;
+-    append_syntax_node(nodes, result, first, tokens[at].past, make SymbolReference {});
++    append_syntax_node(nodes, result, first, tokens[at].past, make SymbolReference { qualifier <- qualifier });
+     if (result.diagnostic != 0:UInt8) return false;
+     result.next <- at + 1:UInt64;
+     return true;
+diff --git a/booter/cod/syntax/ParserStorage.cod b/booter/cod/syntax/ParserStorage.cod
+index 81c52f3..b75f9ae 100644
+--- a/booter/cod/syntax/ParserStorage.cod
++++ b/booter/cod/syntax/ParserStorage.cod
+@@ -231,7 +231,7 @@ export data ExprPayload =
+     | CEntryDefinition { header:NodeId, body:NodeId, function_form:bool, }
+     | ArgumentItem { previous:NodeLink, operand:NodeId, checked_ref:bool, selection_at:UInt64, expansion_at:UInt64, }
+     | NamedArgument { operand:NodeLink, label:NodeId, arrow:UInt64, }
+-    | SymbolReference {}
++    | SymbolReference { qualifier:UInt64, }
+     | SymbolicInvocation { callee:NodeId, arguments:NodeLink, replay:bool, }
+     | HereInvocation { call:NodeId, supplied:NodeId, }
+     | HereSupply { receivers:NodeLink, body:NodeId, first_node:UInt64, generator_for:bool, }
+@@ -2758,6 +2758,28 @@ export func inspect_relation(nodes:const ExprNodes in N, revision:UInt64, used:U
+     }
+ }
+
++export func symbol_qualifier(nodes:const ExprNodes in N, at:UInt64) -> UInt64 ∀[const owner N] {
++    if (at >= nodes.size) return no_node();
++    return case nodes[at:AstRow] of {
++        Occupied { val syntax <- node, } -> case syntax.payload of {
++            SymbolReference { val qualifier <-, } -> qualifier;
++            _ -> no_node()
++        };
++        _ -> no_node()
++    }
++}
++
++export func member_name(nodes:const ExprNodes in N, at:UInt64) -> UInt64 ∀[const owner N] {
++    if (at >= nodes.size) return no_node();
++    return case nodes[at:AstRow] of {
++        Occupied { val syntax <- node, } -> case syntax.payload of {
++            ValueSymbol { val name <-, } -> name.index;
++            _ -> no_node()
++        };
++        _ -> no_node()
++    }
++}
++
+ export func cap_symbols(nodes:const ExprNodes in N, at:UInt64) -> UInt64 ∀[const owner N] {
+     if (at >= nodes.size) return no_node();
+     return case nodes[at:AstRow] of {
