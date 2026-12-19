@@ -7,7 +7,8 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/shared-term.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 export TMPDIR=$stage
 ulimit -s 65536
-b=$PWD/build/checked/bin/cod-booter
+bash "$here/../parser-backtracking/stage.sh" "$stage"
+b=$stage/bin/cod-booter
 src=$stage/workloads/level-3/shared
 mkdir -p "$src"
 ln -s "$PWD/booter" "$stage/booter"

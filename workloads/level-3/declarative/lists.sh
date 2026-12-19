@@ -20,7 +20,10 @@ awk -F ' = ' 'NF != 2 || $2 !~ /^[a-z(), +]+$/ { exit 1 } { print $2 }
 awk '{ print "inspect(\"" $0 "\", false); inspect(\"" $0 "\", true);" }' "$tmp/expressions" >> "$tmp/Recursive.cod"
 ghc -v0 -O0 -Wall -Werror -package megaparsec-9.8.3 -outputdir "$tmp/obj" "$here/Recursive.hs" -o "$tmp/list"
 "$tmp/list" < "$tmp/expressions" > "$tmp/reference"
-for tool in build/bin/cod-booter build/checked/bin/cod-booter; do
+for original in build/bin/cod-booter build/checked/bin/cod-booter; do
+    dest=$tmp/${original//\//-}
+    bash "$here/../parser-backtracking/stage.sh" "$dest" "$original"
+    tool=$dest/bin/cod-booter
     "$tool" --check-declarations "$tmp/Recursive.cod"
     "$tool" --run "$tmp/Recursive.cod" > "$tmp/out"
     diff -u "$tmp/reference" "$tmp/out"

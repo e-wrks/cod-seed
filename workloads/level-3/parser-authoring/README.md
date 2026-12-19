@@ -66,11 +66,6 @@ At a statement boundary the reader recognizes a name, the single token `::`, con
 
 ```cod
 described("closing payload bracket") {{ lexeme("]") }}
-rewind() {{
-    named("frame", "frame name")
-    lexeme("=")
-    target("source frame", 2):void
-}}
 ```
 
 The [smaller limit](small.diff) calls `prepare_grammar(3)`. [Numeric inference](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Source.md#numeric-inference-and-text-literals) leaves two integer annotations in the main reader, down from 37. The saved mutable end needs a UInt64 place. One conditional arm needs an anchor because this profile cannot propagate the print parameter into both branches. Byte-to-word conversions remain explicit. Related probes retain anchors for mutable counters, scalar installation and here returns where the private checker otherwise defaults to Int64. In [Numbers](Numbers.cod) 1 needs a discriminator, 256 selects UInt64 unaided, and 3 needs the Limit brand. Negative unsigned bounds fail before execution.
@@ -135,17 +130,17 @@ The [2202ca0 correction](https://github.com/e-wrks/cod-seed/commit/2202ca07ebe95
 
 ## What the edits do
 
-Every grammar runs on [changes](../transfer-manifest/authoring/changes.manifest), [trivia](../transfer-manifest/authoring/trivia.manifest), [order](../declarative/order.manifest), [group](group.manifest), [fields](fields.manifest) and [visits](visits.manifest). There are 54 declarations per grammar, including an unterminated final line. The CoD driver builds one plan per file and repeats with fresh 32-bit and 64-bit parser and result regions. All 864 rows matched the Haskell observations across 96 runs. Two-step forwarding, a direct view call and positional owner arguments each repeated the six copy inputs for 324 additional matching rows. The observer also checks the distinct owner releases.
+Every grammar runs on [changes](../transfer-manifest/authoring/changes.manifest), [trivia](../transfer-manifest/authoring/trivia.manifest), [order](../declarative/order.manifest), [group](group.manifest), [fields](fields.manifest) and [visits](visits.manifest). There are 54 declarations per grammar, including an unterminated final line. The CoD driver builds one plan per file and repeats with fresh 32-bit and 64-bit parser and result regions. The seven complete readers produce 756 projected rows. Two-step forwarding, a direct view call and positional owner arguments add 324. [Verification](verify.sh) first checks the independent Haskell projection, then accounts for [two diagnostic differences](../parser-backtracking) on the CoD side. For the reversed grammar the reference uses its own explicit `try`. The observer also checks distinct owner releases.
 
-* On `frame first [4]:ABCD` followed by `copy dispatch from notice`, the five-rule version returns a frame [0,20) with payload [16,20) and an alias [21,46). [Reversing the two frame rules](reverse.diff) commits to the name and expects `=` at 12. Recovery still reads the alias. Wrapping that entire reference arm in `rewind` restores the frame. The regular inline rule only retries through the opening bracket. A bad digit after that bracket commits.
-* On `frame dispatch ?` followed by the same copy, left association expects only `=` at 15. [Right association](right.diff) expects both `=` and `[` there. Both recover [17,42). On `ab`, [Edges](Edges.cod) visits the three children once in order. Both groupings finish at 1. The left grouping expects `r` at 1, the right expects `!` at 2, matching [Grouping.hs](../declarative/Grouping.hs). An empty miss on `m` followed by a pure zero stops without entering the third arm. A subsequent miss on `y` preserves both expectations at 0.
+* In [both orders](reverse.diff), the same [four lines](frames.manifest) give a frame [0,20), a reference [21,43), a short payload at 60 and another frame [61,74). The former author retry edit disappears. An ordinary failure anywhere inside an arm admits the next arm. A successful choice stays closed when a later operation fails.
+* On `frame dispatch ?` followed by a copy, both associations expect `=` and `[` at 15 and recover [17,42). On `ab`, [Edges](Edges.cod) visits all three children once in order. Both groupings restore 0 and report `!` at 2. An empty miss on `m` followed by a pure zero stops without entering the third arm. A subsequent miss on `y` preserves both expectations at 0.
 * [Limits](limits.diff) adds notes capped at three bytes. `note short 3:界` succeeds. [Reducing the frame limit](small.diff) changes both the argument and its diagnostic. A missing closing bracket immediately after digits preserves the decimal hint. With intervening space only the bracket remains. Horizontal space before the colon is trivia. Space after it is payload.
 * The [instrumented reader](visits.diff) turns the pure mapper into a procedure to print visits. The first event follows delivery of the grammar. For `note zero 0:` and `note valid 2:xy` it observes length, body, cleanup, mapper, then true or false respectively. Both stop there. For `4:ABCD` and a missing length only the length reader enters. For `2:x` the body enters and cleans up, and mapping is skipped. Every recovered failure checks the previous published end. The successful fallback cases visit three, four and five rules respectively.
 * In Edges the producer consumes `a`, prepares zero, then its finally clause throws. The trace ends with 50, 51, 52, 41, 1 for entry, cleanup, the checked handler, the original pending value and cursor. Neither continuation nor fallback enters. The [nested run](nested.inc) reuses the outer plan at a nonzero cursor with a second source, fresh scratch and a separate result tree. It returns through reordered owner labels, closes scratch and observes the live root and source after writes of 77 and 90. The saved end stays 20. The outer cursor and remaining rows agree with a run without reentry.
 
 ## Boundaries and costs
 
-The private [boundary](pcl/Boundary.cod) owns session installation, straight-line commitment, attempt, labels, guarded child entry, delimiters and recovery. Each child starts fresh. The existing ordered-choice and continuation operations retain their own checkpoints, consumption and hints. The closing delimiter succeeds before the [node](Tree.cod) is updated. The application keeps a scratch draft and one reusable result node per run. It streams observations of accepted declarations. Keeping every node for later inspection would need a different allocation policy.
+The private [boundary](pcl/Boundary.cod) owns session installation, sequencing, labels, guarded child entry, delimiters and recovery. Each child starts fresh. The existing ordered-choice and continuation operations retain their own checkpoints, consumption and hints. The closing delimiter succeeds before the [node](Tree.cod) is updated. The application keeps a scratch draft and one reusable result node per run. It streams observations of accepted declarations. Keeping every node for later inspection would need a different allocation policy.
 
 The [guarded provider](../private-profile/guarded/pcl/Alternative.cod) has a [private edit](passage.diff) for the argument relation and trailing suppliers. [Monad](monad/__modu__.cod) re-exports the operations and implements mapping via the selected bind. The actual mapper is a receiver-bound pure function. Its private parameter accepts an action, so the narrower general mapping contract remains open. See v0.5.0 [Monad, Proposed capabilities for composition](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/libraries/Monad.md#proposed-capabilities-for-composition) and [Calls, Passability at an action parameter](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Calls.md#passability-at-an-action-parameter).
 
@@ -155,24 +150,15 @@ The driver calls the real [view-taking plan](Reader.cod#L65-L102) with fresh S, 
 
 | Complete edit | CoD reader | Haskell reference |
 | --- | ---: | ---: |
-| Three rules | 213 | 301 |
-| Add bounded notes | 224 (+14/−3) | 313 (+21/−9) |
-| Add copy | 231 (+8/−1) | 320 (+8/−1) |
-| Reorder, reverse or right-group from copy | 231 (+1/−1) | 320 (+1/−1) |
-| Retry from reverse | 234 (+6/−3) | 320 (+1/−1) |
-| Smaller maximum from copy | 231 (+2/−2) | 320 (+1/−1) |
+| Three rules | 211 | 301 |
+| Add bounded notes | 222 (+14/−3) | 313 (+21/−9) |
+| Add copy | 229 (+8/−1) | 320 (+8/−1) |
+| Reorder, reverse or right-group from copy | 229 (+1/−1) | 320 (+1/−1) |
+| Smaller maximum from copy | 229 (+2/−2) | 320 (+1/−1) |
 
-The copy reader uses 16 lines for imports and naming, 44 for leaves, 37 for result transport, 19 for the schema and factory, 46 for observation, 47 for the runner internals, five for the owner handoff and 17 for opening input. Compared with the [earlier local plan](https://github.com/e-wrks/cod-seed/blob/ef2390bc6f519462031a0087fc1fc20276aab055/workloads/level-3/parser-authoring/Reader.cod#L103-L121), moving the region declaration into the assembly section and separating the owner handoff takes four more nonblank lines overall, from 227 to 231. The source grows from 9,771 to 9,944 bytes. All edit deltas are unchanged. Add two lines for Node. Private support adds 121 boundary, 59 provider, 14 requirement and seven mapping/re-export lines, giving 434 total. Separate probes add 129 lines for Edges, 61 for reentry, 23 for callback control, 17 for cap presentation, 35 for generic forwarding and nine for numbers. The 320-line Haskell file includes 202 lines of reporting, drivers and additional controls. Neither total includes the underlying parsing library, compiler, native file services, test generator or the independent fault and reentry probes. The earlier installed copy readers separately measured 191 configured, 195 mixed and 191 static application lines before shared support and observation.
+The copy reader has 229 nonblank lines and 9,905 bytes, down two lines and 39 bytes from [7da160a](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/parser-authoring). The breakdown is 16 for imports and naming, 42 for leaves, 37 for result transport, 19 for the schema and factory, 46 for observation, 47 for the runner, five for the handoff and 17 for opening input. Add two lines for Node and 117 boundary, 59 provider, 14 requirement and seven mapping/re-export lines, giving 428 total. Separate probes include 127 lines for Edges, 61 for reentry, 23 for callbacks, 17 for cap presentation, 35 for generic forwarding and nine for numbers. The 320-line Haskell file includes 202 lines of reporting, drivers and additional controls.
 
-The replay compiles the earlier local plan and the new factory under the same private compiler, using equal-length file names and the 21 changes. The third run changes just the grammar to `make region(64:UInt64 -> ptr_bits) g:Grammar`. This option needs the explicit integer type in this profile. The observer reports the root extent separately from requests within the graph.
-
-| Grammar | Root extent in bytes | Reservations | Requested bytes | Used bytes | Object `.text` in bytes |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Empty schema, local plan | 1 | 17 | 301 | 328 | 736,035 |
-| Required plan, default 32-bit owner | 4 | 17 | 301 | 328 | 737,267 |
-| Required plan, 64-bit owner | 8 | 17 | 301 | 336 | 737,347 |
-
-The factory and handoff add 1,232 bytes of executable text in this unoptimized build and no extra reservation. Each backing has 4,096 bytes of capacity. Without the copy rule, preparation took 15 requests for 268 bytes. Each result node took one 48-byte request. Parser scratch took 198 requests for 4,224 or 5,624 bytes at the two widths. These counts exclude the source and C runtime. Earlier configured, mixed and static preparations took 13 requests for 166, 187 and 194 bytes.
+The [storage observer](../declarative/observe_storage.c) counts 17 reservations for 301 bytes in the grammar, 328 bytes used with a four-byte root or 336 with an eight-byte root. The linked inputs use 796,451 and 796,531 bytes of object `.text` respectively. Each result node takes one 48-byte request. On the 21 changes the two scratch widths now use 343 requests for 7,306 or 9,866 bytes including retries and retained expectations. See the [earlier measurement](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/parser-authoring#boundaries-and-costs) for the 198 requests with consumption-based choice. The source and C runtime are outside these counts.
 
 ## Compiler verification
 

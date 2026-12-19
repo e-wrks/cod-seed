@@ -4,10 +4,11 @@ set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 repo=$(realpath "$here/../../..")
 archive=$(realpath "${1:?path to source-driver.a}")
-booter="$repo/build/checked/bin/cod-booter"
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 export TMPDIR="$stage"
+bash "$here/../parser-backtracking/stage.sh" "$stage"
+booter=$stage/bin/cod-booter
 export PCL_WORKLOAD_CLANG="$repo/.deps/llvm/bin/clang"
 ulimit -s 65536
 cd "$stage"
@@ -37,7 +38,7 @@ cp "$here"/*.cod "$here"/*.manifest workloads/level-3/count/
         if [[ $src == CheckCountedBytes ]]; then
             [[ $(paste -sd/ result) == 1/1 ]]
         else
-            [[ $(paste -sd/ result) == 123201423601/14395455/22/21/25/6/16/17/5473/19/1/37/1919/1/31/15/5213147/13/14/14 ]]
+            [[ $(paste -sd/ result) == 123201423601/14395455/22/526/25/6/16/17/5473/19/1/37/1919/1/31/15/5213147/13/14/14 ]]
         fi
     done
 )

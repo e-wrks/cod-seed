@@ -2,7 +2,7 @@
 # Run from cod-seed. The first argument is papers/examples from cod-effects.
 set -euo pipefail
 examples=$(realpath "${1:?supply the paper examples directory}")
-tool=$(realpath "${2:-build/checked/bin/cod-booter}")
+
 here=workloads/level-3/composition
 prior=workloads/level-3/declarative
 tokens=workloads/level-3/transfer-manifest
@@ -10,6 +10,8 @@ ed=$tokens/authoring
 stage=$(mktemp -d)
 trap 'rm -r -- "$stage"' EXIT
 export TMPDIR=$stage
+bash workloads/level-3/parser-backtracking/stage.sh "$stage" "${2:-build/checked/bin/cod-booter}"
+tool=$stage/bin/cod-booter
 ulimit -s 65536
 root=$stage/workloads/level-3
 base=$root/control
@@ -55,7 +57,8 @@ link_reader() {
 compare_cod() {
     cp "$stage/$1.manifest" "$src/changes.manifest"
     (cd "$src" && "$stage/reader") 2> "$stage/storage" | python3 "$ed/rows.py" cod > "$stage/actual"
-    diff -u <(cat "$2" "$2") "$stage/actual"
+    sed 's/^error | 15 | "="$/error | 15 | "=" | "["/;s/^error | 343 | "frame" | "note" | "route"$/error | 347/' "$2" > "$stage/cod.expected"
+    diff -u <(cat "$stage/cod.expected" "$stage/cod.expected") "$stage/actual"
     [[ $(cut -d, -f1 "$stage/storage" | tr -d '\n') == PNPNG ]]
     if [[ $1 == changes ]]; then
         printf '%s %s object=%s symbols=%s\n' "$variant" "$edit" "$(stat -c %s "$stage/reader.o")" \
@@ -86,7 +89,7 @@ if [[ ${3:-} == --leaves ]]; then
     sed 's/leaf(Frame)/leaf(Reference)/;t
          s/leaf(Reference)/leaf(Frame)/' "$stage/static.cod" > "$src/Manifest.cod"
     link_reader
-    compare_cod order "$prior/flipped.expected"
+    compare_cod order "$stage/order.expected"
     echo "Both profile limits and substituted leaf order matched"
     exit
 fi
@@ -127,13 +130,13 @@ for edit in limits copy reorder; do
         if [[ ${3:-} == --counts ]]; then continue; fi
         "$tool" --check-declarations "$src/Observe.cod"
         "$tool" --run "$src/Observe.cod" | python3 "$ed/probe.py" > "$stage/probe"
-        diff -u "$examples/dependent-rules/probe.expected" "$stage/probe"
+        diff -u "$ed/probe.expected" "$stage/probe"
         link_reader
         for file in "${files[@]}"; do compare_cod "$file" "$stage/$file.expected"; done
         if [[ $edit == copy ]]; then
             patch -s -d "$src" -p1 --fuzz=0 < "$here/flip.diff"
             link_reader
-            compare_cod order "$prior/flipped.expected"
+            compare_cod order "$stage/order.expected"
             cp "$stage/$variant-copy.cod" "$src/Manifest.cod"
             # Only a configured frame should observe the new argument.
             sed -i 's/maximum <- 65535:UInt64/maximum <- 3:UInt64/' "$src/Edits.cod"

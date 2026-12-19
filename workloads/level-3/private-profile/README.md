@@ -16,7 +16,7 @@ bash "$d/check.sh" "$trial"
 bash workloads/level-3/native-bind/verify.sh "$trial"
 ```
 
-[Preparation](prepare.sh) snapshots the installation before extracting only `seed` and `booter` at [ab42fc5](https://github.com/e-wrks/cod-seed/commit/ab42fc5e934a5a11307a87476581e8ef5c9e55c8). The spelling edit applies only to this frozen set of booter and library declarations. See [v0.5.0 Source, Generic clause introducers](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Source.md#generic-clause-introducers). The [single patch](compiler.patch) then supplies the private sources. No earlier trial directory or intermediate compiler participates.
+[Preparation](prepare.sh) snapshots the installation before extracting only `seed` and `booter` at [ab42fc5](https://github.com/e-wrks/cod-seed/commit/ab42fc5e934a5a11307a87476581e8ef5c9e55c8). Apply the [private pcl patch](../parser-backtracking/pcl.diff) before translating declaration clauses. The spelling edit applies only to this frozen set of booter and library declarations. See [v0.5.0 Source, Generic clause introducers](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Source.md#generic-clause-introducers). The [compiler patch](compiler.patch) then supplies the private sources. No earlier trial directory or intermediate compiler participates.
 
 [Build](build.sh) compiles the trusted seed and uses it to translate the private booter. It compares both C provider files with the installation and links the matching native objects. For [outward callback cleanup](../parser-authoring/README.md#outward-callback-cleanup) it builds a private `libcod-llvm.a` from the two assembled shared LLVM sources. The installed runtime archive remains linked unchanged. The build replaces any earlier private LLVM symlink by renaming the new archive into place. The executable is `$trial/build/bin/cod-booter`. This verifies the seed-built private driver. The [declaration migration bootstrap](../generic-declaration-migration/README.md) has its own selfcheck.
 
@@ -28,7 +28,7 @@ bash workloads/level-3/native-bind/verify.sh "$trial"
 | [Quote](../member-origin/Quote.cod) | Private | Same trace. Selecting Audit instead of Rate rejects at 14:5 and retains the 26:33 error without a provider |
 | [Empty then false](../boolean-retry/EmptyThenFalse.cod) | Private | 9 20 1 0 40 0 2 0. The false result completes successfully |
 | [Fresh](../shared-bind/Fresh.cod) | [Guarded parser](guarded/pcl/Boundary.cod) | 9 40 51 0 0 1 0 99 after an earlier empty miss |
-| [Reader](../shared-bind/Reader.cod) | Guarded parser | Five sessions, including an empty false, a consumed success and a committed miss leaving 88 |
+| [Reader](../shared-bind/Reader.cod) | Guarded parser | Five sessions, including an empty false, a consumed success and a miss after consumption followed by fallback 60 |
 | [WidthBind](../bind-widening/WidthBind.cod) | [Private Ordinary](ordinary/Provider.cod) | 42 141 400 |
 | [PickBind](../bind-loan/PickBind.cod) | Private Ordinary | 50 49 49 then 50 50 49 |
 | [OrdinaryFee](../bind-cap/OrdinaryFee.cod) | Private Ordinary | 42 3 141 400 3 |

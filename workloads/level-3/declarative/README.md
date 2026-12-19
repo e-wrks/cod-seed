@@ -1,5 +1,7 @@
 # Composing the manifest reader
 
+> **Current private replay.** The alternatives record now carries only the first-arm flag. Each new supplier uses the shared pcl choice operation. Recursive call syntax in the Haskell control uses explicit try. See [the staged library and comparison](../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/declarative).
+
 The configured [manifest](Manifest.cod) builds a reusable Boolean action with
 the public monad operator. [Add copy](copy.diff) for the five-rule example,
 then [reorder](reorder.diff) the final alternatives. Both reference spellings

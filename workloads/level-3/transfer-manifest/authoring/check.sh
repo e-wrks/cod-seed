@@ -13,10 +13,7 @@ export TMPDIR=$stage
 ulimit -s 65536
 mkdir -p "$stage/workloads/level-3" "$stage/bin" "$stage/lib"
 ln -s "$repo/booter" "$stage/booter"
-ln -s "$repo/booter/library" "$stage/lib/cod"
-ln -s "$repo/build/lib/libcod-runtime.a" "$stage/lib/libcod-runtime.a"
-ln -s "$repo/.deps/llvm/bin/clang" "$stage/bin/clang"
-cp "${3:-build/checked/bin/cod-booter}" "$stage/bin/cod-booter"
+bash "$here/../../parser-backtracking/stage.sh" "$stage" "${3:-build/checked/bin/cod-booter}"
 git archive 119ffe1 booter/library | tar -xC "$stage/lib" --strip-components=1
 python3 "$here/../../pinned-clauses.py" "$stage/lib/library"
 if [[ -n $controls ]]; then bash "$controls/check.sh" "$repo"; fi
@@ -45,7 +42,10 @@ for mode in "${modes[@]}"; do
     patch -s -d "$src" -p1 --fuzz=0 < "$here/limits.diff"
     prefix=
     if [[ $mode == baseline ]]; then
-        ln -sfn "$stage/lib/library" "$stage/lib/cod"
+        mv "$stage/lib/cod" "$stage/lib/private"
+        ln -s "$stage/lib/library" "$stage/lib/cod"
+        git show 7da160a:workloads/level-3/transfer-manifest/authoring/Edits.cod > "$src/Edits.cod"
+        sed -i 's/^    parse_inline_head(source, run, issue, result);/    attempt(() => {{ parse_inline_head(source, run, issue, result) }}, run);/' "$src/InlineFrame.cod"
         prefix=baseline-
         patch -s -d "$src" -p1 --fuzz=0 < "$here/baseline-limits.diff"
     fi
@@ -60,16 +60,19 @@ for mode in "${modes[@]}"; do
         ghc -v0 -O0 -Wall -Werror -package megaparsec-9.8.3 -i"$stage/policy" -outputdir "$stage/policy" \
             "$here/entry/Entry.hs" -o "$stage/policy/check"
         "$stage/policy/check" > "$stage/policy/cursors"
+        # Both reject at byte 1 on 4x. Exhausted choice restores byte 0.
+        test "$(sed -n '9p' "$stage/policy/cursors")" = 1
+        sed -i '9s/^1$/0/' "$stage/policy/cursors"
         # CoD also repeats the alternative inside a live number callback.
         echo 1 >> "$stage/policy/cursors"
         "$stage/bin/cod-booter" --check-declarations "$src/CheckEntry.cod"
         "$stage/bin/cod-booter" --run "$src/CheckEntry.cod" > "$stage/policy/actual"
         diff -u "$stage/policy/cursors" "$stage/policy/actual"
-        echo "entry matched 10 policy cursors and the nested retry"
+        echo "entry checked 10 policy cursors and the nested retry"
     fi
     if [[ $mode == factored ]]; then
         cp "$here/../ManifestTokens.cod" "$here/entry/InlineFrame.cod" "$src/"
-        python3 "$here/../../pinned-clauses.py" < "$controls/factored.diff" | patch -s --fuzz=0 -d "$src" -p1
+        python3 "$here/../../pinned-clauses.py" < "$controls/factored.diff" | sed "s/attempt, continue_with,/continue_with,/" | patch -s --fuzz=0 -d "$src" -p1
     fi
     if [[ $mode == explicit || $mode == dynamic ]]; then
         cp "$here/../ManifestTokens.cod" "$here/reject/Reject.cod" "$here/views/$mode/InlineFrame.cod" "$src/"
@@ -98,13 +101,18 @@ for mode in "${modes[@]}"; do
         done
         diff -u "$stage/policy/cursors" "$stage/Policies"
         diff -u <(printf '%s\n' 31 32 31 33 17 41) "$stage/Boundaries"
-        echo "reject matched policy cursors, commitment, recovery and cleanup"
+        echo "reject matched policy cursors, retry, recovery and cleanup"
     fi
     if [[ -n $controls ]]; then
         cp "$here/Observe.cod" "$src/"
+        expected_probe=$here/probe.expected
+        if [[ $mode == baseline ]]; then
+            git show 7da160a:workloads/level-3/transfer-manifest/authoring/Observe.cod > "$src/Observe.cod"
+            expected_probe=$controls/probe.expected
+        fi
         "$stage/bin/cod-booter" --check-declarations "$src/Observe.cod"
         "$stage/bin/cod-booter" --run "$src/Observe.cod" | python3 "$here/probe.py" > "$stage/probe.out"
-        diff -u "$controls/probe.expected" "$stage/probe.out"
+        diff -u "$expected_probe" "$stage/probe.out"
         echo "$mode matched 15 choice and payload observations"
     fi
     for edit in limits copy reorder; do
@@ -130,6 +138,9 @@ for mode in "${modes[@]}"; do
         cp "$src/Reference.hs" "$stage/$edit.hs"
         link_driver Edits
         (cd "$src" && "$stage/edits") | python3 "$here/rows.py" cod > "$stage/cod.rows"
+        if [[ $mode != baseline ]]; then
+            sed -i 's/^error | 343 | "frame" | "note" | "route"$/error | 347/' "$stage/expected"
+        fi
         diff -u "$stage/expected" "$stage/cod.rows"
         cp "$here/trivia.manifest" "$src/changes.manifest"
         (cd "$src" && "$stage/edits") | python3 "$here/rows.py" cod > "$stage/cod.rows"
@@ -139,10 +150,10 @@ for mode in "${modes[@]}"; do
     if [[ $mode == explicit || $mode == dynamic || $mode == shared || $mode == methods || $mode == whole ]]; then
         # Keep the new rule. Restore the original three alternatives
         # and their independent diagnostics, recovery and span checks.
-        cp "$here/../Manifest.cod" "$src/"
+        cp "$here/.."/{Manifest,IndexedManifest,CheckPayloadPolicies}.cod "$src/"
         link_driver IndexedManifest
         (cd "$src" && "$stage/edits") > "$stage/indexed"
-        diff -u <(printf '%s\n' 123201423601 14395455 22 21 25 6 16 17 5473 19 1 37 1919 1 31 15 5213147 13 14 14) "$stage/indexed"
+        diff -u <(printf '%s\n' 123201423601 14395455 22 526 25 6 16 17 5473 19 1 37 1919 1 31 15 5213147 13 14 14) "$stage/indexed"
         echo "$mode matched 20 linked manifest results"
     fi
 done

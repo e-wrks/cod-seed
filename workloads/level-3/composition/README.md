@@ -1,5 +1,7 @@
 # One executable manifest order
 
+> **Current private replay.** All three versions now read the inline frame after a reference miss. Grouping preserves both expectations. State and Ticket still probe standalone attempt. See [the staged library and comparison](../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/composition).
+
 In the [copy edit](copy.diff) the author decides which parser to try first in one place.
 
 ```cod
@@ -8,9 +10,9 @@ action rule = note <|> frame <|> reference <|> copy <|> route;
 
 On `frame first [4]:ABCD` followed by `copy dispatch from notice`, the first
 declaration covers [0,20) with payload [16,20). [Exchange two operands](flip.diff)
-and the reference rule commits first, expecting `=` at 12. Both recover the
-alias [21,46). Megaparsec 9.8.3 makes the same change with the same single
-edit. The [previous closed signature](../declarative/README.md) needed a
+and the reference rule misses `=` at 12. The inline rule still succeeds.
+Both orders then read the alias [21,46). With the same single edit, the
+Megaparsec 9.8.3 control reports the missing `=` and recovers the alias. The [previous closed signature](../declarative/README.md) needed a
 second order in the implementation.
 
 This is an [authoring experiment](https://github.com/e-wrks/cod-effects/issues/10#issuecomment-7736821862).

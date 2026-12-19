@@ -9,12 +9,12 @@ import Text.Megaparsec.Char
 type Parser = Parsec Void String
 
 expression :: Bool -> Parser ()
-expression mixed = call <|> void name
+expression mixed = try call <|> void name
   where
     name = some lowerChar <* hspace
     punctuation c = char c <* hspace
     call = do
-        n <- try (name <* punctuation '(')
+        n <- name <* punctuation '('
         let list = if mixed && n /= "strict" then sepEndBy else sepBy
         void (list (expression mixed) (punctuation ','))
         void (punctuation ')')

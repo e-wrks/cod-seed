@@ -49,7 +49,7 @@ check "$driver" member-origin/Quote '19 42 19 48 90 19 42'
 check "$driver" boolean-retry/EmptyThenFalse '9 20 1 0 40 0 2 0'
 check "$tmp/guarded/bin/cod-booter" shared-bind/Fresh '9 40 51 0 0 1 0 99'
 check "$tmp/guarded/bin/cod-booter" shared-bind/Reader \
-    '9 10 20 60 0 1 1 99 10 30 40 51 0 0 1 0 99 10 41 52 0 0 2 0 99 10 20 41 52 7 0 2 1 99 10 41 1 1 88 1 114 99'
+    '9 10 20 60 0 1 1 99 10 30 40 51 0 0 1 0 99 10 41 52 0 0 2 0 99 10 20 41 52 7 0 2 1 99 10 41 60 0 1 1 99'
 check "$tmp/ordinary/bin/cod-booter" bind-widening/WidthBind '42 141 400'
 check "$tmp/ordinary/bin/cod-booter" bind-loan/PickBind '50 49 49 50 50 49'
 check "$tmp/ordinary/bin/cod-booter" bind-cap/OrdinaryFee '42 3 141 400 3'

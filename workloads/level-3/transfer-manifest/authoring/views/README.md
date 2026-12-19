@@ -1,5 +1,7 @@
 # One parser context, two ways to pass it
 
+> **Current private replay.** Neither the explicit nor the installed view needs a rewind on the frame head. See [the staged library and comparison](../../../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/transfer-manifest/authoring/views).
+
 The [explicit grammar](explicit/InlineFrame.cod) passes a lexical record
 to each rule. The [dynamic grammar](dynamic/InlineFrame.cod) installs
 the same record around the selected production. Both keep the limit and

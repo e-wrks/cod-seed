@@ -51,20 +51,19 @@ probe() {
     "$stage/$2" "$here/$1.input" > "$stage/$2.out"
     diff -u "$here/$2.expected" "$stage/$2.out"
 }
-cp "$reader/Reader.cod" "$src/"
+git show 7da160a5b6419cfb4b3288d5c620f2781052b30f:workloads/level-3/operator-declarations/Reader.cod > "$src/Reader.cod"
 build original
 cp "$src/Reader.cod" "$stage/plain"
 probe replay baseline
 patch -s --fuzz=0 -p1 -d "$stage/lib/cod/pcl" < "$here/pcl.diff"
 cp "$reader/Reader.cod" "$src/"
-patch -s --fuzz=0 -p1 -d "$src" < "$here/reader.diff"
 build before
 cp "$src/Reader.cod" "$stage/plain"
 probe replay replay
 probe nested nested
 probe repeat repeat
 cp "$stage/plain" "$src/Reader.cod"
-sed 's/file\.count/run.state.visible/' "$reader/inherit.diff" | patch -s --fuzz=0 -p1 -d "$src"
+patch -s --fuzz=0 -p1 -d "$src" < "$reader/inherit.diff"
 build after
 size -A "$stage"/{original,before}.o | grep -E '(\.o |^\.text )'
 # The operator reader acquires result N followed by scratch P. The
@@ -92,7 +91,11 @@ for version in original before after reference; do
         "$stage/$version" "$reader/ties.input" > "$stage/report"
         diff -u "$reader/ties.expected" "$stage/report"
         "$stage/$version" "$here/../reader-adapters/recovery.input" > "$stage/report"
-        diff -u "$here/../reader-adapters/recovery.expected" "$stage/report"
+        if [[ $version == original ]]; then
+            git show 7da160a:workloads/level-3/reader-adapters/recovery.expected | diff -u - "$stage/report"
+        else
+            diff -u "$here/../reader-adapters/recovery.expected" "$stage/report"
+        fi
     fi
 done
 echo "EOF replay, nested success, recovery and earlier operator controls matched"
@@ -103,11 +106,9 @@ diff -u <(printf '6\n1\n') "$stage/report"
 echo "Visibility, independent counters, recovery and progress checks passed"
 
 # These pre-existing clients exercise their own 32/64-bit run storage.
-# Supply the new initializer only where the caller constructs a state by hand.
 control() {
     local input=$here/../$1.cod
-    sed '/make ParseState {/s/registered <- 0:UInt64/registered <- 0:UInt64; visible <- 0:UInt64/' \
-        "$input" > "$src/Control.cod"
+    cp "$input" "$src/Control.cod"
     "$tool" --run "$src/Control.cod" > "$stage/report"
     diff -u <(echo "$2") <(paste -sd ' ' "$stage/report")
     echo "$1 passed"

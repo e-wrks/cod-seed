@@ -1,5 +1,7 @@
 # One number parser in three positions
 
+> **Current private replay.** The nested fallback starts from entry. Exhaustion on 4x keeps the error at 1 and restores 0. See [the staged library and comparison](../../../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/transfer-manifest/authoring/entry).
+
 **The same rule works alone, after a failed alternative and after a prefix.**
 The caller expresses choice or sequence and never resets the session. The
 context savings are smaller. Including the reusable number helper, this edit

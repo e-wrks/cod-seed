@@ -1,5 +1,7 @@
 # Cost formula expressions
 
+> **Current private replay.** Token and term choice retry after consumption. Optional suffix and explicit lookahead probes have independent rules. See [the staged library and comparison](../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/fixity-expressions).
+
 A declaration spells `cost name = expression`. Terms are names, quoted text, named calls or parenthesized formulas. Calls accept zero or more comma-separated expressions. A `#` comment at a trivia position extends to LF or EOF. The host supplies the operator ranks and associativity at runtime. The parser uses the original bytes for half-open declaration and expression spans. A line break or EOF completes the declaration. An invalid declaration yields a diagnostic and recovery continues on the next line.
 
 The [Haskell reference](Reference.hs) uses Megaparsec 9.8.3 and `makeExprParser` from parser-combinators 1.3.0. The author supplies the recursive term, maps the runtime table to `InfixL`, `InfixR` and `InfixN`, and wraps declarations in `withRecovery`. `makeExprParser` handles recursive operator binding, including the scope of the operator expectations shown by the closing delimiter.

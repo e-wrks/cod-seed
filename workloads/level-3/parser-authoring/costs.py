@@ -26,6 +26,7 @@ for root, suffix in [(app, 'cod'), (stage / 'hs', 'hs')]:
     for variant, parent in [('base', 'base'), ('limits', 'base'), ('copy', 'limits'),
                             ('reorder', 'copy'), ('reverse', 'copy'), ('retry', 'reverse'),
                             ('small', 'copy'), ('right', 'copy')]:
+        if variant == "retry" and suffix == "cod": continue
         print(variant, change(lines(root / f'{parent}.{suffix}'), lines(root / f'{variant}.{suffix}')))
 
 reader = lines(here / 'Reader.cod')

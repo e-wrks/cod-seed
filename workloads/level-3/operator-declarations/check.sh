@@ -10,9 +10,7 @@ export TMPDIR=$stage
 ulimit -s 65536
 mkdir -p "$stage/workloads/level-3/input" "$stage/bin" "$stage/lib"
 ln -s "$PWD/booter" "$stage/booter"
-ln -s "$PWD/booter/library" "$stage/lib/cod"
-ln -s "$PWD/.deps/llvm/bin/clang" "$stage/bin/clang"
-cp "${3:-build/checked/bin/cod-booter}" "$stage/bin/cod-booter"
+bash "$here/../parser-backtracking/stage.sh" "$stage" "${3:-build/checked/bin/cod-booter}"
 src=$stage/workloads/level-3/input
 cp "$here/Reader.cod" "$src/"
 build() {

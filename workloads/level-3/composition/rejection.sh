@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Run in the primary checkout after selfcheck.
 set -euo pipefail
-tool=${1:-build/checked/bin/cod-booter}
 here=workloads/level-3/composition
 base=workloads/level-3/declarative
 cb=workloads/level-2/callback-transfers
 tm=workloads/level-3/transfer-manifest
 tmp=$(mktemp -d)
 trap 'rm -r -- "$tmp"' EXIT
+bash "$here/../parser-backtracking/stage.sh" "$tmp" "${1:-build/checked/bin/cod-booter}"
+tool=$tmp/bin/cod-booter
 clang=.deps/llvm/bin/clang
 runtime=build/lib/libcod-runtime.a
 ulimit -s 65536
@@ -44,7 +45,7 @@ ghc -v0 -O0 -Wall -Werror -package megaparsec-9.8.3 -outputdir "$tmp/ghc" "$tmp/
 diff -u <(printf '%s\n' '(0,0,"?")' '(1,1,"r")' '(1,1,"r")' '(1,2,"!")') <("$tmp/group")
 
 check "$base/Booleans.cod" 0 1 1
-check "$base/Branches.cod" 3 2 3 1 1
+check "$base/Branches.cod" 3 2 3 1 2
 check "$here/State.cod" 1 1 41
 expected=(2 1 3 5 1 1 2 2 0 0 99 99 2 1 2 6 0 1 99 99)
 check "$cb/Mapping.cod" "${expected[@]}"

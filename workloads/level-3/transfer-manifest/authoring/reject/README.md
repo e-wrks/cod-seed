@@ -1,5 +1,7 @@
 # A number as an ordinary local
 
+> **Current private replay.** The private driver retries a whole rejected rule. Explicit rewind remains a standalone checkpoint probe. See [the staged library and comparison](../../../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/transfer-manifest/authoring/reject).
+
 In `note a 1 : x` the space after the colon is the one payload byte.
 The trailing `x` prevents publication. The next declaration must still
 parse. [Rules.cod](Rules.cod) reads the number and uses it after the

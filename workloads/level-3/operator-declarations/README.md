@@ -1,8 +1,10 @@
 # A declaration changes the next expression
 
+> **Current private replay.** The staged reader owns a visible grammar prefix per run. Choice rolls it back with the cursor after any ordinary failure. See [the staged library and comparison](../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/operator-declarations).
+
 [Compare the complete authoring changes, costs and verification](Authoring.md).
 
-This ordinary public pcl client reads the [reduced input language](https://github.com/e-wrks/cod-effects/blob/eaa1ac6403e6e6000013d7d247849b2d96c3e4e0/papers/AuthoringComposableParsers.md#a-small-language-for-the-comparison).
+This staged pcl client reads the [reduced input language](https://github.com/e-wrks/cod-effects/blob/eaa1ac6403e6e6000013d7d247849b2d96c3e4e0/papers/AuthoringComposableParsers.md#a-small-language-for-the-comparison).
 The [baseline](https://github.com/e-wrks/cod-seed/tree/119ffe1/workloads/level-3/operator-declarations) uses the public loop from d1b01a6 and the installed checker at 18d11f6.
 This revision uses the same compiler with the candidate library. Use the root build and selfcheck, GHC with Megaparsec 9.8.3, Python 3,
 Bash and GNU patch. From the repository root, with a local cod-effects checkout

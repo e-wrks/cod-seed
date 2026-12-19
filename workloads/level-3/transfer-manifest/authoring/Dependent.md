@@ -106,25 +106,20 @@ None of these observers is required in a production.
   Neither the receiver nor the indexed read runs, even with no line row.
   The earlier expectation survives. A callback assertion skips the pending
   assignment and runs cleanup in the enclosing full scope once.
-- In a fresh right arm after trying the limit 3 on `4`, the previous
-  outcome is also empty failure. Begin that arm with `succeed(run)`
-  before continuing with the limit 4. This accepts at 1 with EOF. The
-  existing `match_chunk(run, source, "")` works too. Omitting both stops
-  at 0. The author still marks this distinction. A successful head such
-  as the manifest keyword already establishes the sequence.
+- The [private library](../../parser-backtracking) starts each arm with
+  empty success. On `4` the smaller policy fails. The continuation in
+  the right arm reaches 1 with or without a leading `succeed(run)`.
 - [CheckDecimalHint](../CheckDecimalHint.cod) offers 12 once even when a
-  consumer attempt rewinds to 2 and leaves an error at 3. The digit and
-  consumer expectations both survive. [Trivia](trivia.expected) checks
-  the adjacent error at 32 against the colon alone at 43 after a gap.
-- The [15 observations](https://github.com/e-wrks/cod-effects/blob/30faf9b25b9efaac6a04a83b9b598708a0956e6f/papers/examples/dependent-rules/probe.expected)
-  include deliberately different scopes. Ending the attempt before the
-  bracket commits at 15 on an alias. Through the bracket it falls back
-  at 0 and the statement accepts at 23. Trying the entire frame hides
-  failures at 11 and 13. A trailing byte at 10 leaves the rule successful
-  but prevents statement publication. The observer reads accepted
-  payloads after closing P, including the empty interval, a leading space
-  and all three UTF-8 bytes of 界. The source is still live. Failure
-  leaves the previous payload end at 17.
+  consumer attempt rewinds to 2 and leaves an error at 3. The digit hint
+  at 2 stays out of the later error. [Trivia](trivia.expected) checks the
+  adjacent error at 32 against the colon alone at 43 after a gap.
+- Compare the [15 current observations](probe.expected) to the [earlier
+  probes](https://github.com/e-wrks/cod-effects/blob/3194180/papers/examples/dependent-rules/probe.expected).
+  The alias reaches 23. A rejected count or short body now reaches the
+  fallback at 0 in both historical positions. The rule accepts a payload
+  ending at 10 even when a trailing byte prevents statement publication.
+  The observer reads accepted payloads after closing P, including the
+  empty interval, a leading space and all three UTF-8 bytes of 界.
 
 ## Alternatives retained for review
 

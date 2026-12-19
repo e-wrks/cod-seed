@@ -10,13 +10,16 @@ trap 'rm -r -- "$stage"' EXIT
 export TMPDIR=$stage
 ulimit -s 65536
 booter=$PWD/build/checked/bin/cod-booter
+# These two rejected spellings use the original consumption comparison.
+prior=7da160a5b6419cfb4b3288d5c620f2781052b30f:workloads/level-3/transfer-manifest/authoring
 for trial in first exits; do
     src=$stage/$trial
     mkdir "$src"
     git archive 16e6c8e workloads/level-3/transfer-manifest | tar -xC "$src" --strip-components=3
     python3 "$here/../../../pinned-clauses.py" "$src"
-    cp "$here"/{Rules,Exits}.cod "$here/../Observe.cod" "$src/"
-    patch -s -p1 -d "$src" --fuzz=0 < "$here/../limits.diff"
+    cp "$here"/{Rules,Exits}.cod "$src/"
+    git show "$prior/Observe.cod" > "$src/Observe.cod"
+    git show "$prior/limits.diff" | patch -s -p1 -d "$src" --fuzz=0
     patch -s -p1 -d "$src" --fuzz=0 < "$here/$trial.diff"
     "$booter" --check-declarations "$src/Observe.cod"
     "$booter" --run "$src/Observe.cod" | python3 "$here/../probe.py" > "$stage/rows"

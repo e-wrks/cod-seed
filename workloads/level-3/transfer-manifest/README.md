@@ -1,8 +1,10 @@
 # Transfer manifest parser comparison
 
+> **Current private replay.** Run IndexedManifest under the private stage. Its fourth marker is 526. The name bytes after the matched keywords fail at 5 and 26. Failed recovery retains the deeper frame error and the entry expectation for route. See [the staged library and comparison](../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/transfer-manifest).
+
 A manifest declares inline byte frames, aliases for previously named frames, and routes to named frames. For `frame notice [5]:a;b=c`, the count selects the five bytes following the colon. A frame can have zero bytes, and a multibyte UTF-8 character contributes its encoded byte count. A payload ends before the line feed. An alias uses `frame dispatch = notice`. A route uses `route daily -> dispatch`. Name resolution belongs to the layer that interprets the parsed declarations.
 
-The inline and alias forms share the `frame` keyword and name. The speculative inline head backtracks on the absent `[`. After `[`, an invalid length or a short payload belongs to the inline declaration. Recovery skips the rest of that line and retains the original error. An unrecognized declaration leaves the expected keyword set from the two alternatives. The comparison uses half-open spans in bytes, including for the UTF-8 payload. [Parser routing contract](https://github.com/e-wrks/cod-lang/blob/3bf4aef3dcd47259a678b0cbe39628c4a0f9752a/design/ParserCombinatorLibSupport.md#how-the-combinators-route-control)
+The inline and alias forms share the `frame` keyword and name. A failed inline declaration now retries the alias from entry. After `[`, an invalid length or a short payload gives the farthest diagnostic, even after the alias and route rules have run. Recovery skips the rest of that line and retains the original error. An unrecognized declaration leaves the expected keyword set from the two alternatives. The comparison uses half-open spans in bytes, including for the UTF-8 payload. [Parser routing contract](https://github.com/e-wrks/cod-lang/blob/3bf4aef3dcd47259a678b0cbe39628c4a0f9752a/design/ParserCombinatorLibSupport.md#how-the-combinators-route-control)
 
 Run the independent Megaparsec 9.8.3 reference with `cabal run ./Reference.hs -- valid.manifest recover.manifest oversize.manifest boundary.manifest`. It produces five declarations for the valid manifest. The recovered manifest reports errors at byte offsets 14, 39, 54 and 55 and produces the route spanning `[75,95)`. The oversized count produces the custom error `payload length exceeds 65535 bytes` at byte 22 and preserves the later route. The boundary case rejects two declarations with keyword prefixes followed by identifier bytes and accepts a route ending at EOF. Pass `--lookahead valid.manifest` to preview the alias across the first LF and then replay the inline frame from offset zero. Pass `--backtrack valid.manifest` to report an error at byte 47 after two declarations and replay from offset zero.
 
@@ -103,12 +105,13 @@ cat >"$stage/link" <<'SH'
 exec "$PCL_WORKLOAD_CLANG" -ffunction-sections -fdata-sections -Wl,--gc-sections "$@"
 SH
 chmod +x "$stage/link"
+bash workloads/level-3/parser-backtracking/stage.sh "$stage"
 cd workloads/level-3/transfer-manifest
-CC="$stage/link" TMPDIR="$stage" "$repo/build/checked/bin/cod-booter" \
+CC="$stage/link" TMPDIR="$stage" "$stage/bin/cod-booter" \
     --run IndexedManifest.cod "$stage/source-driver.a"
 ```
 
-Expect twenty lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `21` encodes the two keyword-boundary errors at bytes 0 and 21. `25` reports the leading digit in a frame name, with accepted names `item_2` and `next_3` around the error. `6` reports the missing frame name at EOF. `16` and `17` locate the adjacent and spaced failures after a length. `5473` encodes both short-payload LF errors and the route at `[74,94)` survives. `19` reports EOF inside a partial payload. The next `1` confirms that the space and `#` after the colon are counted payload bytes in ` #x` at `[15,18)`. `37` locates the trailing-junk error after a complete frame prefix and confirms that the preceding frame survives. `1919` checks the two messages at byte 19 and recovery with the combined report. The second `1` checks the rendering of printable and escaped bytes, EOF, and a literal and label with the same spelling. The rendered bytes remain readable after the input region closes. `31` checks the tabbed route and its recovered successor. The `15` checks the colon-only diagnostic and the following route at `[24,44)`. `5213147` combines the four sequence diagnostics above. The `13` checks both error locations, 0 and 13, in the indentation case. The last two `14` results check the different expectations after the space and LF endings. [Name-token input](names.manifest) · [Missing name input](name-at-eof.manifest) · [Short payload at EOF](payload-at-eof.manifest) · [Marked payload](marked-payload.manifest)
+Expect twenty lines. `123201423601` encodes the four checked byte positions on valid input. `14395455` encodes the four ordinary error offsets. `22` is the custom failure offset. `526` encodes the two keyword-boundary errors at bytes 5 and 26. `25` reports the leading digit in a frame name, with accepted names `item_2` and `next_3` around the error. `6` reports the missing frame name at EOF. `16` and `17` locate the adjacent and spaced failures after a length. `5473` encodes both short-payload LF errors and the route at `[74,94)` survives. `19` reports EOF inside a partial payload. The next `1` confirms that the space and `#` after the colon are counted payload bytes in ` #x` at `[15,18)`. `37` locates the trailing-junk error after a complete frame prefix and confirms that the preceding frame survives. `1919` checks the two messages at byte 19 and recovery with the combined report. The second `1` checks the rendering of printable and escaped bytes, EOF, and a literal and label with the same spelling. The rendered bytes remain readable after the input region closes. `31` checks the tabbed route and its recovered successor. The `15` checks the colon-only diagnostic and the following route at `[24,44)`. `5213147` combines the four sequence diagnostics above. The `13` checks both error locations, 0 and 13, in the indentation case. The last two `14` results check the different expectations after the space and LF endings. [Name-token input](names.manifest) · [Missing name input](name-at-eof.manifest) · [Short payload at EOF](payload-at-eof.manifest) · [Marked payload](marked-payload.manifest)
 
 [ReadonlySession.cod](ReadonlySession.cod) must reject a write through a readonly session even with a free `move_cursor` available. [ReadonlySnapshotOwner.cod](ReadonlySnapshotOwner.cod) must reject `issue.snapshot_failure()` because the readonly input needs a fresh header and the caller lacks allocation authority in P.
 
@@ -133,15 +136,12 @@ The fixture checks the renderer's text separately from the structured Megaparsec
 ```
 
 [CheckDependent.cod](CheckDependent.cod) expects 41. A failed prefix skips
-the number and the byte read, even without an index row. To start an
-independent branch with a continuation, first call `succeed(run)`. On
-input `4` the attempted smaller policy rewinds. The larger policy reaches
-EOF at 1 with either `succeed(run)` or the older `match_chunk(run, source, "")`.
-With neither, the continuation sees the failed prefix and stops at 0. A failed action
-under a successful number commits the parse. A thrown assertion skips the
-pending assignment and drains the enclosing full scope once. The
-[paired productions](authoring/README.md) include the separate note syntax
-and a control for the scope of the attempt.
+the number and the byte read, even without an index row. On input `4` the smaller policy
+rejects. The next arm starts afresh and the larger policy reaches
+EOF at 1 with or without a leading `succeed(run)`. Within a sequence,
+a failed continuation preserves prior consumption. A thrown assertion
+skips the pending assignment and drains the enclosing full scope once.
+See the [paired productions](authoring/README.md) for the note syntax.
 
 ## Counted payload cost
 

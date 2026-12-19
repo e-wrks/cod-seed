@@ -1,3 +1,4 @@
+using "pcl" GrammarMark;
 using "pcl" {
     CustomMessage, Diagnostic, DiagnosticBundle, Expectation, ExpectedItem, Hints, ParseError, ParseOutcome, ParseSession, ParseState,
     ParseRun, SourceBytes, SourceLines, SourcePosition, fresh_run,
@@ -105,11 +106,12 @@ proc observe_chunks(source:const SourceBytes in S, ref session:ParseSession in P
 proc check_chunks(source:const SourceBytes in S, width:UInt64) -> bool where [const owner S] {
     own region run:CursorRun <- make region(width -> ptr_bits) {
         session = make ParseSession {
-            state <- make ParseState { offset <- 0:UInt64; published <- 0:UInt64; registered <- 0:UInt64 }
+            state <- make ParseState { visible <- 0:GrammarMark; offset <- 0:UInt64; published <- 0:UInt64; registered <- 0:UInt64 }
             history = null
             hints <- make Hints { expected <- 0:UInt8; offset <- 0:UInt64 }
+            retry = null;
             continuation = null
-            error <- make ParseError { offset <- 0:UInt64; expected <- 0:UInt8 }
+            error <- make ParseError { recovery <- 0:UInt64; offset <- 0:UInt64; expected <- 0:UInt8 }
             outcome <- EmptySuccess:ParseOutcome
         }
     };
@@ -318,13 +320,13 @@ func check_diagnostic(ref issue:const Diagnostic in P, source:const SourceBytes 
             spelling_matches(source, offset, issue.unexpected_past, "x") && labelled(issue, "closing payload bracket")
     };
     if (mode == (Boundaries:ManifestCase)) {
-        if (offset == 0:UInt64) {
-            return position == 101:UInt64 && spelling_matches(source, offset, issue.unexpected_past, "route") &&
-                issue.expects_only(Token:Expectation, "frame")
-        };
-        return offset == 21:UInt64 && position == 201:UInt64 &&
-            spelling_matches(source, offset, issue.unexpected_past, "frame") &&
-            issue.expects_only(Token:Expectation, "route")
+        # The spelling matched, but its continuation was a name byte.
+        if (issue.unexpected != (UnexpectedBytes:UnexpectedKind) ||
+            (case issue.expected of { null -> false; _ -> true })) return false;
+        if (offset == 5:UInt64) return position == 106:UInt64 &&
+            spelling_matches(source, offset, issue.unexpected_past, "_");
+        return offset == 26:UInt64 && position == 206:UInt64 &&
+            spelling_matches(source, offset, issue.unexpected_past, "x")
     };
     if (offset == 14:UInt64) {
         return position == 115:UInt64 && spelling_matches(source, offset, issue.unexpected_past, "x") &&
@@ -357,11 +359,20 @@ proc check_failed_recovery(inline:const InlineFrameRule in G, alias:const Refere
             run, issue
         )
     }}, run, issue);
-    if (run.outcome != (ConsumedSuccess:ParseOutcome) || run.state.registered != 0:UInt64 ||
-        (case run.continuation of { null -> false; _ -> true })) return false;
+    # Observing the restored choice keeps the route miss at entry.
+    # The returned diagnostic still points at the deeper frame error.
+    if (run.outcome != (EmptySuccess:ParseOutcome) || run.state.registered != 0:UInt64 ||
+        run.hints.offset != 0:UInt64) return false;
+    case run.continuation of {
+        null -> { return false };
+        ref hint:const ExpectedItem in P -> {
+            if (hint.kind != (Token:Expectation) || !spelling_matches(hint.bytes, 0:UInt64, hint.bytes.size, "route") ||
+                (case hint.next of { null -> false; _ -> true })) return false
+        }
+    };
     return case observed of {
         null -> false;
-        ref saved:const Diagnostic in P -> run.state.offset == saved.offset && check_diagnostic(saved, source, lines, mode)
+        ref saved:const Diagnostic in P -> run.state.offset == 0:UInt64 && check_diagnostic(saved, source, lines, mode)
     }
 }
 
@@ -449,7 +460,7 @@ proc check_recovery_report(ref run:const ParseSession in P, ref bundle:const Dia
             route.target.first == 47:UInt64 && route.target.past == 52:UInt64
     };
     if (mode == (Boundaries:ManifestCase)) {
-        return registered == 2:UInt64 && offsets == 21:UInt64 &&
+        return registered == 2:UInt64 && offsets == 526:UInt64 &&
             route.declaration.first == 34:UInt64 && route.declaration.past == 54:UInt64 &&
             route.name.first == 40:UInt64 && route.name.past == 45:UInt64 &&
             route.target.first == 49:UInt64 && route.target.past == 54:UInt64
@@ -701,7 +712,7 @@ proc check_indentation(inline:const InlineFrameRule in G, reference:const Refere
     source:const SourceBytes in S, lines:const SourceLines in S, width:UInt64,
     frame:InlineFrame in N, alias:FrameReference in N, route:Route in N)
     -> bool where [const owner G, const owner S, const owner N] {
-    # Only the unindented failure may fall back to the raw word at entry.
+    # Both retry from entry. Only the first starts with the raw word.
     own region probe:ParseRun <- fresh_run(width);
     const ref cursor = probe.session;
     const ref failure = probe.issue;
@@ -717,11 +728,11 @@ proc check_indentation(inline:const InlineFrameRule in G, reference:const Refere
             }},
             cursor, failure
         );
-        if (retries != 1:UInt64 || cursor.state.published != 0:UInt64) return false;
+        if (retries != row + 1:UInt64 || cursor.state.published != 0:UInt64) return false;
         if (row == 0:UInt64) {
             if (cursor.outcome != (ConsumedSuccess:ParseOutcome) || cursor.state.offset != 5:UInt64) return false
         } else {
-            if (cursor.outcome != (ConsumedFailure:ParseOutcome) || cursor.state.offset != 13:UInt64 ||
+            if (cursor.outcome != (EmptyFailure:ParseOutcome) || cursor.state.offset != lines[row].first ||
                 cursor.error.offset != 13:UInt64 || !check_diagnostic(failure, source, lines, Leading:ManifestCase)) return false
         }
     };
@@ -767,7 +778,7 @@ proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S,
     if (mode == (Leading:ManifestCase) && !check_indentation(grammar.frame, grammar.alias, grammar.route,
         source, lines, width, frame, alias, route)) return false;
     if (mode == (SequenceBoundaries:ManifestCase)) {
-        # Check commitment before the enclosing declaration and recovery can change it.
+        # Check choice exhaustion and direct consumption before the enclosing declaration and recovery can change it.
         own region boundary_run:ParseRun <- fresh_run(width);
         own region boundary_output:DeclarationArena <- fresh_declarations(width);
         const ref cursor = boundary_run.session;
@@ -779,8 +790,12 @@ proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S,
             } else {
                 parse_route(grammar.route, source, cursor, failure, boundary_output.route)
             };
-            if (cursor.outcome != (ConsumedFailure:ParseOutcome) || cursor.state.offset != failure.offset ||
-                cursor.error.offset != failure.offset || !check_diagnostic(failure, source, lines, mode)) return false
+            if (row < 2:UInt64) {
+                if (cursor.outcome != (EmptyFailure:ParseOutcome) || cursor.state.offset != lines[row].first) return false
+            } else {
+                if (cursor.outcome != (ConsumedFailure:ParseOutcome) || cursor.state.offset != failure.offset) return false
+            };
+            if (cursor.error.offset != failure.offset || !check_diagnostic(failure, source, lines, mode)) return false
         }
     };
     if (mode == (PublicationBoundary:ManifestCase)) {
@@ -809,8 +824,8 @@ proc check_with_run(source:const SourceBytes in S, lines:const SourceLines in S,
                 LengthSpaced -> 17:UInt64;
                 _ -> 14:UInt64
             };
-            if (probe_session.outcome != (ConsumedFailure:ParseOutcome) || probe_session.error.offset != expected_offset ||
-                probe_session.state.offset != expected_offset || prefix.alias.name.past != 0:UInt64) return false;
+            if (probe_session.outcome != (EmptyFailure:ParseOutcome) || probe_session.error.offset != expected_offset ||
+                probe_session.state.offset != 0:UInt64 || probe_session.error.recovery != expected_offset) return false;
             probe_session.restore_choice_entry(0:UInt64);
             if (!check_failed_recovery(grammar.frame, grammar.alias, grammar.route, source, lines, probe_session, probe_issue,
                 frame, alias, route, mode)) return false;
@@ -950,7 +965,7 @@ proc observe_revision(source:const SourceBytes in S, lines:const SourceLines in 
         if (check_frame_choices(source, lines, 32:UInt64, mode) && check_frame_choices(source, lines, 64:UInt64, mode))
             return case mode of {
                 Oversize -> 22:UInt64;
-                Boundaries -> 21:UInt64;
+                Boundaries -> 526:UInt64;
                 Names -> 25:UInt64;
                 NameAtEof -> 6:UInt64;
                 LengthAdjacent -> 16:UInt64;

@@ -1,5 +1,7 @@
 # Changing a manifest grammar
 
+> **Current private replay.** The current limits patch removes the rewind from the pinned input. Both frame orders work. Only the archived baseline still reinstates a rewind. The new CoD probe lives beside the driver. See [the staged library and comparison](../../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/transfer-manifest/authoring).
+
 [Borrowing the parser context](views/README.md) compares an explicit
 lexical record with a view symbol in both complete productions.
 

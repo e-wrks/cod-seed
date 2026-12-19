@@ -1,5 +1,7 @@
 # Borrowing two different readers
 
+> **Current private replay.** The frame needs no author rewind. The expression fallback can now accept an isolated infixl as a name. See [the staged library and comparison](../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/reader-adapters).
+
 The manifest reads a byte count and then consumes exactly that many bytes.
 The operator file reads a rank, then a parenthesized spelling. Both need
 a checked decimal value and an exact token. They disagree on what to
