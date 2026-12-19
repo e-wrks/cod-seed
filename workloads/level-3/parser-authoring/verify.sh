@@ -111,8 +111,16 @@ python3 "$author/rows.py" cod < "$tmp/raw" > "$tmp/actual"
 "$tmp/hs/copy" "$here/fields.manifest" | python3 "$author/rows.py" hs > "$tmp/outer"
 diff -u <(for _ in 32 64; do head -1 "$direct/order.expected"; cat "$tmp/outer"; done) "$tmp/actual"
 echo "Eight grammars on six inputs at both widths, visits and reentry passed"
-python3 -B "$here/presentations.py" "$tool" "$app"
-for variant in Qualified Parenthesized Colon Forward DirectView Ordered; do
+# Vary the invocation and forwarding independently of the grammar edits.
+sed 's/Parsing::action parse = plan/action parse = plan/' "$here/Reader.cod" > "$app/DirectView.cod"
+sed 's/parse(target)/parse(target) where [S, P, N]/' "$here/Reader.cod" > "$app/Ordered.cod"
+sed 's/action countedFrame = frameLength/action saved = frameLength\
+    action again = saved\
+    action countedFrame = again/' "$here/Reader.cod" > "$app/Forward.cod"
+grep -Fxq '    action parse = plan' "$app/DirectView.cod"
+grep -Fq 'parse(target) where [S, P, N]' "$app/Ordered.cod"
+grep -Fq 'action countedFrame = again' "$app/Forward.cod"
+for variant in Forward DirectView Ordered; do
     link "$variant"
     for input in "$author"/{changes,trivia}.manifest "$direct/order.manifest" "$here"/{group,fields,visits}.manifest; do
         run "$variant" "$input"

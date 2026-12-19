@@ -21,7 +21,7 @@ proc receive(plan:const Plan in G, source:const SourceBytes in S, candidate:Node
              ref past:UInt64 in A, ref kind:UInt64 in B, ref empty:bool in C) -> void
     ∀[const owner G, const owner S, const owner P, const owner N, const owner A, const owner B, const owner C] {
     effect @reject = () => { return }
-    action parse with Parsing = plan
+    Parsing::action parse = plan
     view target := destination(source, candidate, node)
     view entry := parse(target) where [N -> N, S -> S, P -> P]
     past <- entry.past

@@ -32,7 +32,7 @@ cases = [
     ("Escape", "input -> input, root -> root", "input -> input, scratch -> root", "scratch -> root", "code 5"),
 ]
 for leaf in ("noteLength", "frameLength", "message", "payload", "isEmpty", "reference", "copy", "route"):
-    cases.append(("Bare" + leaf, f"action {leaf} with Parsing", f"action {leaf}", f"action {leaf} =", "code 2"))
+    cases.append(("Bare" + leaf, f"Parsing::action {leaf}", f"action {leaf}", f"action {leaf} =", "code 2"))
 for name, old, new, marker, reason in cases:
     assert source.count(old) == 1, old
     code = source.replace(old, new)
