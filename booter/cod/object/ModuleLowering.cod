@@ -143,7 +143,7 @@ using "./../syntax/ParserStorage.cod" ExprPayload {
 };
 using "./../syntax/ParserStorage.cod" {
     AstRow, ExprNodes, len as syntax_len, published_syntax_id, no_node,
-    inspect_assignment, AssignmentSites, inspect_augmented_transfer, AugmentedTransferSites,
+    inspect_assignment, AssignmentSites,
     inspect_construction, ConstructionSites,
     syntax_first, SequenceEntry, inspect_sequence_entry, first_sequence_entry, signature_formals, block_tail,
     DirectCallSites, inspect_invocation, DeferSites, inspect_defer,
@@ -3208,7 +3208,7 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
             right_operand <- ordinary_argument_value(nodes, state.syntax_used, state.syntax_revision, second);
             operator_at <- first; arithmetic <- builtin_arithmetic_operation(facts, at); relation <- Equal
         };
-        lower_binary(nodes, names, links, interfaces, facts, sites, code, plan, state, at, binary, false);
+        lower_binary(nodes, names, links, interfaces, facts, sites, code, plan, state, at, binary, false, false);
         return
     };
     if (arithmetic_call_kind(facts, at) == selected_arithmetic_call() &&
@@ -3218,7 +3218,7 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
         val borrowed_right <- if (borrowed_second == no_node()) { no_node() }
             else { ordinary_argument_value(nodes, state.syntax_used, state.syntax_revision, borrowed_second) };
         lower_selected_arithmetic(nodes, names, links, interfaces, facts, sites, code, plan, state, at,
-            borrowed_left, borrowed_right);
+            borrowed_left, borrowed_right, false);
         return
     };
     val order <- invocation_argument_order(nodes, links, state.syntax_used, at);
@@ -3531,7 +3531,7 @@ func prepare_array_slot_address(names:const NameBindings in B, facts:const Opera
 func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
                       facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
                       plan:NativePlan in P, state:LoweringState in R, at:UInt64,
-                      place:UInt64, input:UInt64, rebind:bool) -> void
+                      place:UInt64, input:UInt64, rebind:bool, augmented:bool) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R] {
     if (rebind && facts[place].kind == string_kind()) {
         ref target = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
@@ -3703,18 +3703,26 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
         if (!state.live) return;
         require_target(nodes, facts, sites, code, plan, state, place);
         if (!state.live) return;
+        # An augmented operation reads the place slot to prepare its left
+        # argument. Retain the original destination independently until
+        # the operation returns, even if the right operand moves backing.
+        val prepared_place <- slot(place);
+        if (augmented) {
+            prepared_place <- new_slot(plan);
+            emit(code, plan, copy_word(), prepared_place, slot(place))
+        };
         val record_bytes <- selected_record_scalar(facts, state, place);
         if (record_bytes != 0:UInt64) {
             val owner_site <- facts[place].owner;
             val field_controller <- direct_record_controller(facts, code, plan, state, place);
-            retain_storage_address_from(facts, code, plan, state, owner_site, field_controller, slot(place));
-            lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
+            retain_storage_address_from(facts, code, plan, state, owner_site, field_controller, prepared_place);
+            lower_assignment_input(nodes, names, links, interfaces, facts, sites, code, plan, state, place, input, augmented);
             if (!state.live || plan.diagnostic != 0:UInt8) return;
-            resolve_storage_range_from(facts, code, plan, state, owner_site, field_controller, slot(place), record_bytes, record_bytes);
+            resolve_storage_range_from(facts, code, plan, state, owner_site, field_controller, prepared_place, record_bytes, record_bytes);
             val field_value <- extend_arithmetic_operand(facts, code, plan, input, facts[place].kind);
-            transfer_record_scalar(code, plan, state, slot(place), field_value,
+            transfer_record_scalar(code, plan, state, prepared_place, field_value,
                 record_place_controller(facts, code, plan, state, place), record_bytes, true);
-            emit(code, plan, copy_word(), slot(at), slot(place));
+            emit(code, plan, copy_word(), slot(at), prepared_place);
             return
         };
         val index_owner <- no_node();
@@ -3738,12 +3746,12 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
                 _ -> {}
             }
         };
-        retain_storage_address(facts, code, plan, state, target_owner, slot(place));
-        lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
+        retain_storage_address(facts, code, plan, state, target_owner, prepared_place);
+        lower_assignment_input(nodes, names, links, interfaces, facts, sites, code, plan, state, place, input, augmented);
         if (!state.live || plan.diagnostic != 0:UInt8) return;
-        val destination <- slot(place);
+        val destination <- prepared_place;
         if (moving_array_owner(state, index_owner)) {
-            (destination <- resolve_span_place(code, plan, state, facts, index_owner, slot(place), target_width)):void
+            (destination <- resolve_span_place(code, plan, state, facts, index_owner, prepared_place, target_width)):void
         } else { resolve_storage_address(facts, code, plan, state, target_owner, destination, target_width) };
         val stored <- extend_arithmetic_operand(facts, code, plan, input, facts[place].kind);
         if (has_byte_place(facts, place)) { emit(code, plan, store_byte(), destination, stored) }
@@ -3855,37 +3863,34 @@ func route_input_fault(code:NativeCommands in C, plan:NativePlan in P, state:Low
     return
 }
 
-func lower_augmented_transfer(
-    nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
-    facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
-    plan:NativePlan in P, state:LoweringState in R, at:UInt64,
-    transfer:const AugmentedTransferSites in U)
+func lower_assignment_input(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, place:UInt64, input:UInt64, augmented:bool)
     -> void ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
-                   owner C, owner P, owner R, const owner U] {
-    val destination <- transfer.destination;
-    val input <- transfer.input;
-    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, destination);
-    if (!state.live || plan.diagnostic != 0:UInt8) return;
-    require_target(nodes, facts, sites, code, plan, state, destination);
-    if (!state.live) return;
-    val left <- new_slot(plan);
-    val place <- slot(destination);
-    val reserved <- facts[destination].reservation;
-    storage_operation(code, plan, load_target(), left, place, reserved, destination);
-    lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
-    if (!state.live || plan.diagnostic != 0:UInt8) return;
-    val output <- slot(at);
-    lower_arithmetic(code, plan, state, output, left, slot(input),
-                     native_arithmetic(transfer.operation, scalar_u64()), transfer.operator_at);
-    storage_operation(code, plan, store_target(), place, output, reserved, destination);
-    emit(code, plan, copy_word(), output, place);
-    return
+        owner C, owner P, owner R] {
+    if (!augmented) {
+        lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
+        return
+    };
+    ref binary = make BinarySites {
+        left_operand <- no_node(); right_operand <- no_node(); operator_at <- no_node(); arithmetic <- Addition; relation <- Equal
+    };
+    if (inspect_binary(nodes, state.syntax_revision, state.syntax_used, input, binary) != ArithmeticBinary ||
+        binary.left_operand != place) {
+        plan.diagnostic <- invalid_native_module();
+        return
+    };
+    lower_binary(nodes, names, links, interfaces, facts, sites, code, plan, state, input, binary, false, true);
+    if (state.live && plan.diagnostic == 0:UInt8 && facts[input].reception != independent_value()) {
+        require_target(nodes, facts, sites, code, plan, state, input);
+        if (state.live) { read_scalar_place(facts, code, plan, state, input) }
+    }
 }
 
 func lower_arithmetic_operand(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64,
-    words:UInt64, layout:UInt64, formal:UInt8, owner_role:UInt8) -> UInt64
+    words:UInt64, layout:UInt64, formal:UInt8, owner_role:UInt8, selected_place:bool) -> UInt64
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R] {
     if (owner_role != 0:UInt8) {
@@ -3896,7 +3901,7 @@ func lower_arithmetic_operand(nodes:const ExprNodes in N, names:const NameBindin
             plan.diagnostic <- native_unsupported();
             return no_node()
         };
-        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, at);
+        if (!selected_place) { lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, at) };
         if (!state.live || plan.diagnostic != 0:UInt8) return no_node();
         val target <- new_slot(plan);
         storage_operation(code, plan, copy_word(), target, slot(at), facts[at].reservation, at);
@@ -3904,7 +3909,8 @@ func lower_arithmetic_operand(nodes:const ExprNodes in N, names:const NameBindin
         return target
     };
     if (words == 0:UInt64) {
-        lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, at);
+        if (selected_place) { read_scalar_place(facts, code, plan, state, at) }
+        else { lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, at) };
         if (!state.live || plan.diagnostic != 0:UInt8) return no_node();
         return extend_arithmetic_operand(facts, code, plan, at, formal)
     };
@@ -3918,7 +3924,7 @@ func lower_arithmetic_operand(nodes:const ExprNodes in N, names:const NameBindin
 
 func lower_selected_arithmetic(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
-    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64, left:UInt64, right:UInt64)
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64, left:UInt64, right:UInt64, selected_left:bool)
     -> void ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R] {
     val left_words <- 0:UInt64;
@@ -3939,7 +3945,7 @@ func lower_selected_arithmetic(nodes:const ExprNodes in N, names:const NameBindi
     val left_role <- arithmetic_left_owner(facts, at);
     val right_role <- arithmetic_right_owner(facts, at);
     val first <- lower_arithmetic_operand(nodes, names, links, interfaces, facts, sites,
-        code, plan, state, left, left_words, left_layout, facts[at].arithmetic_left_kind, left_role);
+        code, plan, state, left, left_words, left_layout, facts[at].arithmetic_left_kind, left_role, selected_left);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     val first_view <- no_node();
     if (left_role != 0:UInt8) {
@@ -3951,7 +3957,7 @@ func lower_selected_arithmetic(nodes:const ExprNodes in N, names:const NameBindi
     val second_view <- no_node();
     if (right != no_node()) {
         second <- lower_arithmetic_operand(nodes, names, links, interfaces, facts, sites,
-            code, plan, state, right, right_words, right_layout, facts[at].arithmetic_right_kind, right_role);
+            code, plan, state, right, right_words, right_layout, facts[at].arithmetic_right_kind, right_role, false);
         if (!state.live || plan.diagnostic != 0:UInt8) return;
         if (right_role == 2:UInt8) {
             second_view <- new_slot(plan);
@@ -4022,7 +4028,7 @@ func lower_target_pair(nodes:const ExprNodes in N, names:const NameBindings in B
 
 func lower_binary(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
                   facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
-                  plan:NativePlan in P, state:LoweringState in R, at:UInt64, operands:const BinarySites in I, compare:bool) -> void
+                  plan:NativePlan in P, state:LoweringState in R, at:UInt64, operands:const BinarySites in I, compare:bool, selected_left:bool) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R, const owner I] {
     val left <- operands.left_operand;
     val right <- operands.right_operand;
@@ -4074,11 +4080,12 @@ func lower_binary(nodes:const ExprNodes in N, names:const NameBindings in B, lin
         return
     };
     if (arithmetic_call_kind(facts, at) == selected_arithmetic_call()) {
-        lower_selected_arithmetic(nodes, names, links, interfaces, facts, sites, code, plan, state, at, left, right);
+        lower_selected_arithmetic(nodes, names, links, interfaces, facts, sites, code, plan, state, at, left, right, selected_left);
         return
     };
     val kind <- if (compare) { facts[at].arithmetic_argument_kind } else { scalar_representation(facts, at) };
-    lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, left);
+    if (selected_left) { read_scalar_place(facts, code, plan, state, left) }
+    else { lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, left) };
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     val left_word <- extend_arithmetic_operand(facts, code, plan, left, kind);
     lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, right);
@@ -11449,11 +11456,12 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
     if (declaration < at && links[declaration].value_place_target != no_node()) {
         val field_bytes <- selected_record_scalar(facts, state, at);
         val alias_bytes <- if (field_bytes != 0:UInt64) { field_bytes } else { region_scalar_bytes(facts, at) };
-        if (alias_bytes == 0:UInt64) { plan.diagnostic <- native_unsupported(); return };
         if (names[declaration].runtime_state == GuardsInitialization) {
             storage_operation(code, plan, use_local(), 0:UInt64, 0:UInt64, declaration, at)
         };
         emit(code, plan, copy_word(), slot(at), slot(declaration));
+        if (facts[links[declaration].value_place_target].reception == local_place()) return;
+        if (alias_bytes == 0:UInt64) { plan.diagnostic <- native_unsupported(); return };
         resolve_storage_range_from(facts, code, plan, state, facts[at].owner,
             direct_record_controller(facts, code, plan, state, at), slot(at), alias_bytes, alias_bytes);
         return
@@ -13217,23 +13225,10 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
     ref assignment = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- 0:UInt64; };
     val mode <- inspect_assignment(nodes, state.syntax_revision, state.syntax_used, at, assignment);
     if (mode == InvalidAssignment) { plan.diagnostic <- invalid_native_module(); return; };
-    if (mode == AugmentedPlaceTransfer) {
-        ref transfer = make AugmentedTransferSites {
-            destination <- no_node(); input <- no_node(); operator_at <- 0:UInt64; operation <- Addition
-        };
-        if (!inspect_augmented_transfer(nodes, state.syntax_revision, state.syntax_used,
-                                        at, transfer)) {
-            plan.diagnostic <- invalid_native_module();
-            return
-        };
-        lower_augmented_transfer(nodes, names, links, interfaces, facts, sites, code, plan, state,
-                                 at, transfer);
-        return
-    };
-    if (mode == PlaceTransfer || mode == PlaceRebind || mode == FieldTransfer) {
+    if (mode == PlaceTransfer || mode == PlaceRebind || mode == FieldTransfer || mode == AugmentedPlaceTransfer) {
         lower_assignment(nodes, names, links, interfaces, facts, sites, code, plan, state, at,
-                         assignment.destination, assignment.input, mode == PlaceRebind);
-        return;
+            assignment.destination, assignment.input, mode == PlaceRebind, mode == AugmentedPlaceTransfer);
+        return
     };
     ref construction = make ConstructionSites {
         requested <- no_node(); queried_operand <- no_node(); placement <- no_node();
@@ -13331,8 +13326,10 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
         lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, alias_target);
         if (!state.live || plan.diagnostic != 0:UInt8) return;
         emit(code, plan, copy_word(), slot(at), slot(alias_target));
-        retain_storage_address_from(facts, code, plan, state, facts[at].owner,
-            direct_record_controller(facts, code, plan, state, at), slot(at));
+        if (facts[alias_target].reception != local_place()) {
+            retain_storage_address_from(facts, code, plan, state, facts[at].owner,
+                direct_record_controller(facts, code, plan, state, at), slot(at))
+        };
         if (names[at].runtime_state == GuardsInitialization) {
             storage_operation(code, plan, bind_local(), 0:UInt64, 0:UInt64, at, at)
         };
@@ -13412,7 +13409,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
         return
     };
     if (binary_form == ArithmeticBinary || binary_form == ComparisonBinary) {
-        lower_binary(nodes, names, links, interfaces, facts, sites, code, plan, state, at, binary, binary_form == ComparisonBinary);
+        lower_binary(nodes, names, links, interfaces, facts, sites, code, plan, state, at, binary, binary_form == ComparisonBinary, false);
         return;
     };
     ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node(); };

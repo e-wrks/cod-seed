@@ -3244,8 +3244,9 @@ class BodyExtraction {
     }
 
     template<typename Bind>
-    std::optional<ScalarOperands> bind_builtin_comparison(const Expression &expr, Bind bind) {
-      if (expr.children.size() != 2 || !builtin_comparison(expr.text)) return {};
+    std::optional<ScalarOperands> bind_builtin_integer_peer(const Expression &expr, Bind bind) {
+      if (expr.children.size() != 2 || !(builtin_comparison(expr.text) || arithmetic_operation_name(expr.text)))
+        return {};
       const auto left = bare_integer(*expr.children[0]);
       const auto right = bare_integer(*expr.children[1]);
       if (left.has_value() == right.has_value()) return {};
@@ -3253,7 +3254,7 @@ class BodyExtraction {
       const size_t typed = 1 - literal;
       ScalarOperands operands{{}, 2};
       // A bare integer has no evaluation effects. Bind its peer to learn
-      // the comparison type while retaining the written runtime order.
+      // the operand type while retaining the written runtime order.
       operands.inputs[typed] = bind(*expr.children[typed]);
       const auto &source = *expr.children[literal];
       if (const auto *ready = std::get_if<const CheckedOperation *>(&operands.inputs[typed]);
@@ -3279,7 +3280,7 @@ class BodyExtraction {
       require_scalar_builtin(expr);
       if (const auto pair = arithmetic_numeral_pair(expr, expr.text))
         return builtin_arithmetic_pair(expr, expr.text, *pair);
-      if (const auto inputs = bind_builtin_comparison(expr, [&](const Expression &input) -> BoundOperand {
+      if (const auto inputs = bind_builtin_integer_peer(expr, [&](const Expression &input) -> BoundOperand {
             return &extract(input);
           }))
         return scalar_node(expr, *inputs, [](const BoundOperand &operand) -> const CheckedOperation & {
@@ -5671,7 +5672,8 @@ class BodyExtraction {
         for (size_t i = 0; i < expr.children.size(); ++i) {
           const auto &source = expr.children[i];
           const auto literal = pair ? std::optional{(*pair)[i]} : bare_numeral(*source);
-          if (literal && (pair || !candidates.empty() || builtin_comparison(operation))) {
+          if (literal && (pair || !candidates.empty() || builtin_comparison(operation) ||
+              (arithmetic_operation_name(operation) && std::holds_alternative<IntegerNumeral>(*literal)))) {
             numerals.emplace(i, *literal);
             operands.push_back(nullptr);
             types.emplace_back(Type::integer);
@@ -5700,7 +5702,9 @@ class BodyExtraction {
           if (pair) return builtin_arithmetic_pair(expr, operation, *pair);
           for (const auto &[ordinal, numeral] : numerals) {
             const auto &source = *expr.children[ordinal];
-            if (builtin_comparison(operation) && types.size() == 2 && numerals.size() == 1 &&
+            if (types.size() == 2 && numerals.size() == 1 &&
+                (builtin_comparison(operation) ||
+                 (arithmetic_operation_name(operation) && std::holds_alternative<IntegerNumeral>(numeral))) &&
                 fits_numeric_formal(numeral, types[1 - ordinal]))
               types[ordinal] = contextual_numeric_operand(source, types[1 - ordinal])->type;
             else types[ordinal] = ordinary_operand(source, OperandUse::ordinary_argument).type;
@@ -12245,10 +12249,10 @@ class BodyExtraction {
           require_scalar_builtin(expr);
           if (const auto pair = arithmetic_numeral_pair(expr, expr.text))
             return &remember(expr, builtin_arithmetic_pair(expr, expr.text, *pair), false, use);
-          if (const auto comparison = bind_builtin_comparison(expr, [&](const Expression &input) {
+          if (const auto inputs = bind_builtin_integer_peer(expr, [&](const Expression &input) {
                 return bind_scalar_value(input, recipes);
               }))
-            return finish_scalar_node(expr, recipes, *comparison);
+            return finish_scalar_node(expr, recipes, *inputs);
         }
         const auto operand_use = grouped && (use == OperandUse::case_subject || use == OperandUse::array_view ||
                                              use == OperandUse::raw_slot || use == OperandUse::reference_binding ||

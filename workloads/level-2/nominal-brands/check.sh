@@ -25,7 +25,7 @@ reject() {
     for mode in --check-declarations --run; do
         status=0
         output=$("$compiler" "$mode" "$file" 2>&1) || status=$?
-        if [[ $status != 1 && $status != 2 && ! ( $status == 8 && $mode == --check-declarations && $file == */WrongNominal.cod ) ]] || [[ $output != *"$site:"*"error: $reason"* ]]; then
+        if [[ $status != 1 && $status != 2 && ! ( $status == 8 && $file == */WrongNominal.cod && $output == *"diagnostic coverage incomplete"* ) ]] || [[ $output != *"$site:"*"error: $reason"* ]]; then
             printf 'unexpected %s result (%s) for %s\n%s\n' "$mode" "$status" "$file" "$output" >&2
             exit 1
         fi

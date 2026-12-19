@@ -324,8 +324,8 @@ using "./NameResolution.cod" {
 using "./../syntax/ParserStorage.cod" { ReadinessAssertionSites, inspect_ref_readiness_assertion, inspect_place_assertion };
 using "./../syntax/ParserStorage.cod" ExprPayload { PrecedingArithmetic, PrecedingNamedMethod };
 using "./../syntax/ParserStorage.cod" ExprPayload {
-    AnnotatedBinding, ArgumentItem, BlockSyntax, Conditional, LocalBinding, Formal, ValueResult,
-    ArithmeticExpression, ComparisonExpression, Negation, Conjunction, Disjunction
+    AnnotatedBinding, ArgumentItem, BlockSyntax, Conditional, LocalBinding, Formal, ValueResult, ModuleItem, ModuleSyntax,
+    ArithmeticExpression, AugmentedTransfer, ComparisonExpression, Negation, Conjunction, Disjunction
 };
 using "./../syntax/ParserStorage.cod" { completion_syntax, CompletionSyntax { ReturnCompletion, ContinueCompletion } };
 using "./ExceptionTypes.cod" { ExceptionType, resolve_exception_type, resolve_exception_loan, exception_type_covers, bounds_constructor_callee, first_bounds_argument };
@@ -422,6 +422,7 @@ export data CallableEvidence = NoCallableEvidence {} |
     # its failed comparison, using the already selected formal or result.
     RejectedInput { operand:UInt64, expected:InterfaceRow, position:UInt64, } |
     RejectedOutput { operand:UInt64, result:UInt64, } |
+    RejectedArithmetic { operand:UInt64, diagnostic:UInt8, } |
     ViewOwnerPair { role:UInt64, actual:UInt64, } |
     ImportedViewOwners { first:UInt64, second:UInt64, } |
     UnaryFunctionValue { method:InterfaceRow } |
@@ -3988,8 +3989,11 @@ func check_value_place_alias(nodes:const ExprNodes in N, names:const NameBinding
         RegionRootField { val stored <-, } -> !stored;
         _ -> false
     });
-    if ((!direct_field && facts[origin].product_field == no_node()) ||
-        !scalar_kind(facts[target].kind) || facts[target].reception != borrowed_ref() ||
+    val local_value <- names[target].kind == local_binding() && facts[target].reception == local_place() &&
+        facts[target].reservation == no_node();
+    val field_value <- (direct_field || facts[origin].product_field != no_node()) &&
+        facts[target].reception == borrowed_ref();
+    if ((!local_value && !field_value) || !scalar_kind(facts[target].kind) ||
         facts[target].target_presence != present_target() || facts[target].owner >= used ||
         case_place_requires_read(facts, target)) return 190:UInt8;
     ref binding = make BindingSites {
@@ -4009,6 +4013,7 @@ func check_value_place_alias(nodes:const ExprNodes in N, names:const NameBinding
             return wrong_operand_type()
     };
     copy_fact(facts, at, target);
+    facts[at].reception <- borrowed_ref();
     facts[at].selection <- origin;
     if (binding.readonly) { (facts[at].target_readonly <- 1:UInt8):void };
     return 0:UInt8
@@ -6443,21 +6448,12 @@ func check_augmented_transfer(nodes:const ExprNodes in N, facts:OperandFacts in 
     val selected <- ungrouped(nodes, revision, used, destination);
     if (name_syntax(nodes, used, selected) != OrdinaryName) {
         ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
-        if (selected != destination || !inspect_field_selection(nodes, revision, used, selected, field) ||
-            facts[field.receiver].kind != lexical_view_place()) return unsupported_transfer_signature()
+        if (selected != destination || !inspect_field_selection(nodes, revision, used, selected, field))
+            return unsupported_transfer_signature()
     };
-    val diagnostic <- check_transfer_destination(nodes, facts, destination);
-    if (diagnostic != 0:UInt8) return diagnostic;
-    diagnostic <- require_bits(nodes, facts, destination);
-    if (diagnostic != 0:UInt8) return diagnostic;
-    if (facts[input].kind == never_result()) {
-        set_result(facts, at, never_result());
-        return 0:UInt8
-    };
-    diagnostic <- require_bits(nodes, facts, input);
-    if (diagnostic != 0:UInt8) return diagnostic;
-    remember_transfer(facts, at, destination);
-    return 0:UInt8
+    # The input is the completed ordinary operation, including any
+    # overload or builtin context. Its result must transfer to this place.
+    return check_transfer(nodes, facts, at, destination, input)
 }
 
 export func ordinary_argument_value(nodes:const ExprNodes in N, used:UInt64, revision:UInt64, argument:UInt64) -> UInt64
@@ -6598,7 +6594,7 @@ func complete_destination_integer(nodes:const ExprNodes in N, facts:OperandFacts
 }
 
 func complete_integer_operand(facts:OperandFacts in F, operand:UInt64, kind:UInt8) -> UInt8 ∀[owner F] {
-    return complete_contextual_integer(facts, operand, kind, false)
+    return complete_contextual_integer(facts, operand, kind, facts[operand].identity != 0:UInt64)
 }
 
 func receipt_loan_signature(nodes:const ExprNodes in N, links:const NameWork in L,
@@ -8291,7 +8287,7 @@ func fits_builtin_integer_formal(facts:const OperandFacts in F, actual:UInt64, f
     ∀[const owner F] {
     val kind <- facts[formal].kind;
     return facts[formal].reception == local_place() && fixed_integer_kind(kind) &&
-        positive_integer_fits(facts[actual].value_bits, interface_scalar(kind))
+        integer_literal_fits(facts[actual].value_bits, facts[actual].identity != 0:UInt64, interface_scalar(kind))
 }
 
 func exact_value_match(facts:const OperandFacts in F, actual:UInt64, formal:UInt64) -> bool ∀[const owner F] {
@@ -12553,6 +12549,7 @@ export func reported_operand(facts:const OperandFacts in F, at:UInt64) -> UInt64
     return case facts[at].callable of {
         RejectedInput { val operand <-, } -> operand;
         RejectedOutput { val operand <-, } -> operand;
+        RejectedArithmetic { val operand <-, } -> operand;
         _ -> at
     }
 }
@@ -12560,6 +12557,7 @@ export func reported_operand(facts:const OperandFacts in F, at:UInt64) -> UInt64
 export func rejected_operand_code(facts:const OperandFacts in F, at:UInt64) -> UInt8 ∀[const owner F] {
     return case facts[at].callable of {
         RejectedInput -> wrong_operand_type();
+        RejectedArithmetic { val diagnostic <-, } -> diagnostic;
         _ -> wrong_return_type()
     }
 }
@@ -20630,7 +20628,7 @@ func fixed_scalar_applicability(facts:const OperandFacts in F, at:UInt64, formal
     -> UInt8 ∀[const owner F] {
     val kind <- facts[at].kind;
     if (kind == formal) return 2:UInt8;
-    if (kind == unresolved_integer() && positive_integer_fits(facts[at].value_bits, interface_scalar(formal))) return 2:UInt8;
+    if (kind == unresolved_integer() && integer_literal_fits(facts[at].value_bits, facts[at].identity != 0:UInt64, interface_scalar(formal))) return 2:UInt8;
     if (widens_unsigned(kind, formal)) return 1:UInt8;
     return 0:UInt8
 }
@@ -36608,9 +36606,9 @@ func complete_nominal_scalar_backing(links:const NameWork in L, interfaces:const
 # Only a fixed signature survives this rejection. A lexical scope can
 # enclose the bad comparison without being the declaration that owns it.
 func rejected_comparison_body(nodes:const ExprNodes in N, names:const NameBindings in B,
-    facts:const OperandFacts in F, at:UInt64, past:UInt64, used:UInt64, revision:UInt64,
-    diagnostic:UInt8, callable:CallableSites in S) -> UInt64
-    ∀[const owner N, const owner B, const owner F, owner S] {
+    facts:OperandFacts in F, at:UInt64, past:UInt64, used:UInt64, revision:UInt64,
+    diagnostic:UInt8, site:UInt64, callable:CallableSites in S) -> UInt64
+    ∀[const owner N, const owner B, owner F, owner S] {
     val scope <- names[at].scope;
     val outer <- no_node();
     while (scope > at && scope < past && is_scope_block(nodes, scope)) {
@@ -36619,7 +36617,15 @@ func rejected_comparison_body(nodes:const ExprNodes in N, names:const NameBindin
         (scope <- outer):void
     };
     if (scope <= at || scope >= past || operand_has_omitted_result(facts, scope)) return no_node();
-    if (!(case facts[at].callable of {
+    val arithmetic <- case nodes[at:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            ArithmeticExpression -> diagnostic == wrong_operand_type() || diagnostic == ambiguous_value_call();
+            AugmentedTransfer -> diagnostic == wrong_operand_type() || diagnostic == expected_writable_place();
+            _ -> false
+        };
+        _ -> false
+    };
+    if (!arithmetic && !(case facts[at].callable of {
         RejectedInput -> diagnostic == wrong_operand_type();
         RejectedOutput { val operand <-, } -> diagnostic == wrong_return_type() &&
             facts[scope].kind == string_brand_type() && facts[operand].kind == string_brand_type();
@@ -36627,6 +36633,14 @@ func rejected_comparison_body(nodes:const ExprNodes in N, names:const NameBindin
     })) return no_node();
     if (inspect_callable(nodes, revision, used, scope, callable) != ModuleCallable ||
         callable.body <= at || callable.body >= scope || callable.signature >= at) return no_node();
+    if (arithmetic) {
+        # Retain the failing span and reason, never a selected callee.
+        facts[at].call_definition <- no_node();
+        facts[at].object_callee <- no_node();
+        facts[at].imported_arithmetic <- (no_node()):InterfaceRow;
+        set_arithmetic_call(facts, at, 0:UInt64);
+        (facts[at].callable <- make RejectedArithmetic { operand <- site; diagnostic <- diagnostic }):void
+    };
     return scope
 }
 
@@ -37281,6 +37295,7 @@ proc check_operand_range(source:const SourceBytes in S,
     val pending_arm <- no_node();
     val rejected_definition <- no_node();
     val failed_body <- no_node();
+    val failed_site <- no_node();
     val full <- false;
     val blocked <- false;
     ref guard = make UInt64 { no_node() };
@@ -37318,7 +37333,13 @@ proc check_operand_range(source:const SourceBytes in S,
             full <- recovery.maximum != 0:UInt64 && recovery.rejected >= recovery.maximum;
             blocked <- rejected_definition != no_node() &&
                 blocked_return_operand(recovery_sites, facts, at, guard);
-            if (full && (!blocked || (guard != no_node() && !prepared_conditional_guard(nodes, facts, guard)))) {
+            # The object walk also visits the module spine. Its wrappers
+            # perform no new operand checks after the final declaration.
+            if (full && (!blocked || (guard != no_node() && !prepared_conditional_guard(nodes, facts, guard))) &&
+                !(case nodes[at:AstRow] of {
+                    Occupied { val syntax <- node, } -> case syntax.payload of { ModuleItem -> true; ModuleSyntax -> true; _ -> false };
+                    _ -> false
+                })) {
                 recovery.budget_stopped <- true;
                 recovery.operand_past <- at;
                 return true
@@ -37405,15 +37426,16 @@ proc check_operand_range(source:const SourceBytes in S,
                             failed_return_body(nodes, names, facts, at, past, used, revision, callable)
                         } else { no_node() };
                         scalar_failure <- failed_body != no_node();
+                        failed_site <- if (report.diagnostic == diagnostic && report.node < at) {
+                            (report.node)
+                        } else { at };
                         if (!scalar_failure && recovery.maximum != 0:UInt64 && context == no_node() &&
                             rejected_definition == no_node()) {
                             (failed_body <- rejected_comparison_body(nodes, names, facts, at, past, used, revision,
-                                diagnostic, callable)):void
+                                diagnostic, failed_site, callable)):void
                         };
                         if (failed_body == no_node() || (statement != no_node() && failed_body != statement_owner))
-                            return operand_problem(report, if (report.diagnostic == diagnostic && report.node < at) {
-                                (report.node)
-                            } else { at }, diagnostic);
+                            return operand_problem(report, failed_site, diagnostic);
                         facts[at].kind <- rejected_operand_result();
                         recovery.rejected <- recovery.rejected + 1:UInt64;
                         report.node <- no_node();
@@ -37753,9 +37775,13 @@ func collect_result_path(nodes:const ExprNodes in N, names:const NameBindings in
         return
     };
     if (kind == 0:UInt8) return;
+    if (transfer == AugmentedPlaceTransfer) {
+        append_result_path(paths, at, assignment.input, no_node());
+        return
+    };
     if (!selected_indexed_transfer(links, at) &&
         (transfer == PlaceTransfer || transfer == FieldTransfer || transfer == PlaceRebind ||
-        transfer == FieldRebind || transfer == AugmentedPlaceTransfer)) {
+        transfer == FieldRebind)) {
         append_result_path(paths, at, assignment.destination, assignment.input);
         return
     };

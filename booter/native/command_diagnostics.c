@@ -123,6 +123,10 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fprintf(stderr, ": error: %s is outside the supported compiler profile\n", unsupported);
     else if (diagnostic->stage == 4 && diagnostic->code == 2)
         fputs(": error: operand checking failed (code 2). The operand does not match the required type\n", stderr);
+    else if (diagnostic->stage == 4 && diagnostic->code == 6)
+        fputs(": error: operand checking failed (code 6). The actual owner disagrees with the required owner\n", stderr);
+    else if (diagnostic->stage == 4 && diagnostic->code == 7)
+        fputs(": error: operand checking failed (code 7). A writable place is required\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 10)
         fputs(": error: operand checking failed (code 10). The result does not match the required return type\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 255)

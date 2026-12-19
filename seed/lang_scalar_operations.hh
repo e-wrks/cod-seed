@@ -112,8 +112,8 @@ inline std::optional<std::uint64_t> integer_literal_bits(IntegerNumeral numeral,
       type == Type::int32 ? std::uint64_t{INT32_MAX} + numeral.negative :
       type == Type::int8_backing ? std::uint64_t{INT8_MAX} + numeral.negative :
       std::numeric_limits<std::uint64_t>::max();
-  if (numeral.magnitude > limit || (numeral.negative && type != Type::integer &&
-                                     type != Type::int32 && type != Type::int8_backing)) return {};
+  if (numeral.magnitude > limit || (numeral.negative && numeral.magnitude != 0 &&
+      type != Type::integer && type != Type::int32 && type != Type::int8_backing)) return {};
   const auto bits = numeral.negative ? std::uint64_t{0} - numeral.magnitude : numeral.magnitude;
   return type == Type::int32 ? static_cast<std::uint32_t>(bits) : bits;
 }

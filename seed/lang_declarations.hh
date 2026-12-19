@@ -1360,7 +1360,7 @@ class ModuleBinder {
           const auto digits = std::string_view(token.text);
           const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), member.code);
           if (error != std::errc{} || end != digits.data() + digits.size() ||
-              (source.negative ? !signed_backing || member.code > maximum + 1 : member.code > maximum))
+              (source.negative && member.code != 0 ? !signed_backing || member.code > maximum + 1 : member.code > maximum))
             fail(token.at, "enum member code is outside the range of '" + type_name(backing) + "'");
           if (source.negative) member.code = std::uint64_t{0} - member.code;
         } else if (previous) {

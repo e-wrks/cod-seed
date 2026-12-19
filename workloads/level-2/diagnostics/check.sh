@@ -58,13 +58,13 @@ fail() {
     exit 1
 }
 check() {
-    local file=$1 site=$2 text=$3 coverage=$4 mode status expected
+    local file=$1 site=$2 text=$3 coverage=$4 hosted=${5:-$4} mode status expected
     for mode in --check-declarations --emit-c-provider --run; do
         status=0
         expected=$coverage
         local cmd=("$booter" "$mode" "$file.cod")
         if [[ $mode == --emit-c-provider ]]; then cmd+=(provider); fi
-        if [[ $mode == --run ]]; then expected=1; fi
+        if [[ $mode == --run ]]; then expected=$hosted; fi
         "${cmd[@]}" > result 2>&1 || status=$?
         [[ $status == "$expected" && $(grep -c ': error:' result) == 1 ]] || fail
         grep -Fq "$file.cod:$site: error:" result || fail
@@ -100,8 +100,9 @@ check bin-keys/Renamed 5:30 'parameter 2 expects Key \(.*/Bin.cod::AsciiBinCode\
 check container-counts/Snapshot 8:12 'a function cannot invoke a procedure' 1
 check container-membership/Visibility 10:23 'a function cannot invoke a procedure' 1
 check modules/CheckAmounts 12:35 'return expects UInt64, got Int64' 1
-check path-resolution/Join 15:30 'catch IOException or declare it' 8
-check argument-defaults/Expired 16:27 'region custody is unproved at this use after consuming call entry' 8
+# Completion and custody keep their existing first-rejection object path.
+check path-resolution/Join 15:30 'catch IOException or declare it' 8 1
+check argument-defaults/Expired 16:27 'region custody is unproved at this use after consuming call entry' 8 1
 # A single rejection must not hide the next independent statement.
 head -3 bin-keys/Mixed.cod > bin-keys/Four.cod
 cat >> bin-keys/Four.cod <<'COD'
@@ -137,7 +138,6 @@ sites() {
         cmd=("$booter" "$mode" "$file.cod")
         if [[ $mode == --emit-c-provider ]]; then cmd+=(provider); fi
         if ((limit)); then cmd+=(--max-diagnostics "$limit"); fi
-        if [[ $mode == --run ]]; then expected=1; set -- "$1"; fi
         "${cmd[@]}" > result 2>&1 || status=$?
         [[ $status == "$expected" && ! -e provider/cod_providers.h && ! -e provider/cod_providers.c ]] || fail
         diff -u <(printf '%s\n' "$@") <(sed -nE 's|^.*\.cod:([0-9]+:[0-9]+): error:.*|\1|p' result) || fail
