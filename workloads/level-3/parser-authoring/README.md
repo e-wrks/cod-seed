@@ -38,7 +38,23 @@ proc run(source:const SourceBytes in S, lines:const SourceLines in S) -> void �
 
 The factory takes just the limit. It never borrows the input, parser session or result node. The runner keeps the grammar live until both borrows end. The [visit probe](visits.diff) prints 9 once after the owner returns, before any leaf runs. The [storage observer](../declarative/observe_storage.c) sees both scratch and result pairs released before the single grammar release. This is a RAM example. It makes no claim about persistent compatibility or a root requirement on scratch. See [Give a region named entry points](https://github.com/e-wrks/cod-lang/blob/54c8d502f4a78e098eeee7af21918889dcfd6cd3/docs/IdiomaticCoD.md#give-a-region-named-entry-points), [v0.5.0 Regions § Root access and owner roles](https://github.com/e-wrks/cod-lang/blob/v0.5.0/spec/Regions.md#root-access-and-owner-roles) and the [authoring question](https://github.com/e-wrks/cod-effects/issues/10#issuecomment-7865010946).
 
-[Add copy](copy.diff) by giving the rule a receiver and a position in the grammar. The [reordered reference](reverse.diff) can read the same prefix as an inline frame. The [limit edit](small.diff) changes the supplied maximum and the error message. Full source and support costs follow.
+[Add copy](copy.diff) by giving the rule a receiver and a position in the grammar. The [reordered reference](reverse.diff) can read the same prefix as an inline frame. The [limit edit](small.diff) changes only `prepare_grammar(65535)` to `prepare_grammar(3)`.
+
+## Give the limit once
+
+In [InlineFrame](Reader.cod#L25-L34), the same number controls acceptance and the overflow message.
+
+```cod
+lexeme("[")
+cut()
+val n <- byte_count(self.maximum, "payload length")
+described("closing payload bracket") {{ lexeme("]") }}
+return n
+```
+
+At limit 3, both runs reject the length 4 at bytes 14 and 56 of [the example](frames.manifest) with `payload length exceeds 3 bytes`. At 1 the message ends in `1 byte`. The reader accepts zero, recovers at the next line and never publishes a partial frame. A missing digit still expects `payload length`. If digits run directly into an unexpected token, the diagnostic retains the digit hint alongside the closing bracket label.
+
+[Note](Reader.cod#L20-L24) uses `byte_count(3, "note length", "note")`. The third argument names the subject for `note exceeds 3 bytes` while preserving the label `note length`. For custom wording use [`number(1, "length", "overflow")`](cut/Frames.cod#L17). The [old example](https://github.com/e-wrks/cod-seed/blob/b8a5210daa8a34477bc8831aab01ba1e1422fc1f/workloads/level-3/parser-authoring/Reader.cod#L31) kept a second literal in the diagnostic. Changing just its factory argument to 3 still printed 65535.
 
 ## Boundaries and costs
 
@@ -56,11 +72,27 @@ The driver calls the real [view-taking plan](Reader.cod#L85-L121) with fresh S, 
 | Add bounded notes | 222 (+13/−3) |
 | Add copy | 229 (+8/−1) |
 | Reorder, reverse or right-group from copy | 229 (+1/−1) |
-| Smaller maximum from copy | 229 (+2/−2)  |
+| Smaller maximum from copy | 229 (+1/−1)  |
 
-The copy reader has 229 nonblank lines and 9,859 bytes. Moving the plan and factory beside the leaves and composing each bind directly with its map saves two intermediate bindings from [3b3d3a7](https://github.com/e-wrks/cod-seed/tree/3b3d3a7/workloads/level-3/parser-authoring). The first 78 nonblank lines comprise 16 for imports and naming, 44 for leaves and 18 for the plan and factory. Result transport takes 36 more, observation 46, the runner 47, the owner handoff five and opening input 17. Add two lines for Node and 127 boundary, 59 provider, 14 requirement and seven mapping/re-export lines, giving 438 CoD lines in all. The display and checks stay outside the grammar. The [review command](../../pcl.sh) takes 67 nonblank lines, [shared staging](stage.sh) 21 and [display](show.py) 28. These counts exclude the existing trace decoders and the compiler build.
+The copy reader has 229 nonblank lines and 9,817 bytes. Moving the plan and factory beside the leaves and composing each bind directly with its map saves two intermediate bindings from [3b3d3a7](https://github.com/e-wrks/cod-seed/tree/3b3d3a7/workloads/level-3/parser-authoring). The first 78 nonblank lines comprise 16 for imports and naming, 44 for leaves and 18 for the plan and factory. Result transport takes 36 more, observation 46, the runner 47, the owner handoff five and opening input 17. Add two lines for Node and 139 boundary, 59 provider, 14 requirement and seven mapping/re-export lines, giving 450 CoD lines above the shared primitives. The display and checks stay outside the grammar. The [review command](../../pcl.sh) takes 67 nonblank lines, [shared staging](stage.sh) 22 and [display](show.py) 28. These counts exclude the existing trace decoders and the compiler build.
 
-The [storage observer](../declarative/observe_storage.c) counts 17 reservations for 301 bytes in the grammar, 328 bytes used with a four-byte root or 336 with an eight-byte root. The linked inputs use 801,859 and 801,939 bytes of object `.text` respectively. Each result node takes one 48-byte request. On the 21 changes the two scratch widths now use 259 requests for 5,574 or 7,462 bytes including retries and retained expectations. See the [earlier measurement](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/parser-authoring#boundaries-and-costs) for the 198 requests with consumption-based choice. The source and C runtime are outside these counts.
+The [storage observer](../declarative/observe_storage.c) counts 17 reservations for 301 bytes in the grammar, 328 bytes used with a four-byte root or 336 with an eight-byte root. The linked inputs use 814,147 and 814,227 bytes of object `.text` respectively. Each result node takes one 48-byte request. On the 21 changes the two scratch widths now use 259 requests for 5,574 or 7,462 bytes including retries and retained expectations. See the [earlier measurement](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/parser-authoring#boundaries-and-costs) for the 198 requests with consumption-based choice. The source and C runtime are outside these counts.
+
+### Byte-count support and replay
+
+Use a [prepared private driver](../private-profile#build-and-verify) from the repository root. These two commands need no reference library or sibling checkout.
+
+```bash
+bash workloads/pcl.sh "$driver"
+bash workloads/level-3/parser-authoring/verify.sh "$driver" --byte-limit
+```
+
+The [focused check](ByteCount.cod) compares the message bytes, first unconsumed offset and destination, including the 20-digit overflow above UInt64. The [driver](verify.sh) links a complete reader with limit 1 and compares the generated and literal wording paths. The [custom reader](pcl/Boundary.cod#L65-L72) remains available.
+
+* Against [b8a5210](https://github.com/e-wrks/cod-seed/tree/b8a5210daa8a34477bc8831aab01ba1e1422fc1f/workloads/level-3/parser-authoring), changing the import and two calls saves 42 source bytes. The private boundary adds 12 nonblank lines and the [staged byte reader](byte-count.diff) adds 38 net. The scanner still checks the quotient and remainder before each digit. Formatting occurs only on overflow. The other token readers keep their chosen wording.
+* The private library writes the number to one local builder using [v0.5.1 String § Building and rendering](https://github.com/e-wrks/cod-lang/blob/v0.5.1/spec/libraries/String.md#building-and-rendering). Only the completed message is copied into the diagnostic. The generated reader adds 12,288 bytes of object `.text` at either grammar width. Parse-region requests and bytes match the earlier reader on the changes file.
+* The optional [Linux observer](observe_format.c) counts builder calls and malloc, calloc and realloc requests from linked objects. Byte totals include buffer growth and do not measure peak memory. Across two runs of `frame a [2]:xy` with limit 1, the literal control used 10 requests for 599 bytes and the generated text used 20 for 935. Each failure added one builder, one finished string and five requests totaling 168 bytes. Success with zero and failure without digits added none. The script compares raw results and all regional counts on each input.
+* At 65535, one overflow added 10 requests for 341 bytes. The [chained concatenation control](https://github.com/e-wrks/cod-effects/issues/10#issuecomment-7871604777), adapted to the same single diagnostic, used four builders and 16 extra requests for 557 bytes. This comparison used `frame a [65536]:` with a final newline against the original literal reader. Transient formatting costs depend on the spelling and the number of digits.
 
 <details>
 <summary>Separate compiler checks, historical controls and Megaparsec replay</summary>
@@ -165,7 +197,7 @@ The [2202ca0 correction](https://github.com/e-wrks/cod-seed/commit/2202ca07ebe95
 | Add bounded notes | 222 (+13/−3) | 313 (+21/−9) |
 | Add copy | 229 (+8/−1) | 320 (+8/−1) |
 | Reorder, reverse or right-group from copy | 229 (+1/−1) | 320 (+1/−1) |
-| Smaller maximum from copy | 229 (+2/−2) | 320 (+1/−1) |
+| Smaller maximum from copy | 229 (+1/−1) | 320 (+1/−1) |
 
 Separate probes include 127 lines for Edges, 61 for reentry, 23 for callbacks, 17 for cap presentation, 35 for generic forwarding and nine for numbers. The 320-line Haskell file includes 202 lines of reporting, drivers and additional controls.
 
@@ -173,7 +205,7 @@ Every grammar runs on [changes](../transfer-manifest/authoring/changes.manifest)
 
 * In [both orders](reverse.diff), the same [first four lines](frames.manifest) give a frame [0,20), a reference [21,43), a short payload at 60 and another frame [61,74). The former author retry edit disappears. Before either delimiter, ordinary rejection admits the next arm. After the cut the reader reports the selected error. A successful choice stays closed when a later operation fails.
 * On `frame dispatch ?` followed by a copy, both associations expect `=` and `[` at 15 and recover [17,42). On `ab`, [Edges](Edges.cod) visits all three children once in order. Both groupings restore 0 and report `!` at 2. An empty miss on `m` followed by a pure zero stops without entering the third arm. A subsequent miss on `y` preserves both expectations at 0.
-* [Limits](limits.diff) adds notes capped at three bytes. `note short 3:界` succeeds. [Reducing the frame limit](small.diff) changes both the argument and its diagnostic. A missing closing bracket immediately after digits preserves the decimal hint. With intervening space only the bracket remains. Horizontal space before the colon is trivia. Space after it is payload.
+* [Limits](limits.diff) adds notes capped at three bytes. `note short 3:界` succeeds. [Reducing the frame limit](small.diff) updates the diagnostic from the same argument. A missing closing bracket immediately after digits preserves the decimal hint. With intervening space only the bracket remains. Horizontal space before the colon is trivia. Space after it is payload.
 * The [instrumented reader](visits.diff) turns the pure mapper into a procedure to print visits. The first event follows delivery of the grammar. For `note zero 0:` and `note valid 2:xy` it observes length, body, cleanup, mapper, then true or false respectively. Both stop there. For `4:ABCD` and a missing length only the length reader enters. For `2:x` the body enters and cleans up, and mapping is skipped. Every recovered failure checks the previous published end. The successful fallback cases visit three, four and five rules respectively.
 * In Edges the producer consumes `a`, prepares zero, then its finally clause throws. The trace ends with 50, 51, 52, 41, 1 for entry, cleanup, the checked handler, the original pending value and cursor. Neither continuation nor fallback enters. The [nested run](nested.inc) reuses the outer plan at a nonzero cursor with a second source, fresh scratch and a separate result tree. It returns through reordered owner labels, closes scratch and observes the live root and source after writes of 77 and 90. The saved end stays 20. The outer cursor and remaining rows agree with a run without reentry.
 

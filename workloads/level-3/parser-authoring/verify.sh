@@ -18,10 +18,7 @@ lib=$tmp/lib/cod
 tool=$tmp/bin/cod-booter
 bash "$here/stage.sh" "$build" "$tmp"
 mkdir -p "$app"
-cp "$here"/{Tree,Edges}.cod "$app/"
-bash "$here/reference.sh" "$tmp/hs"
-ghc -v0 -O0 -Wall -Werror -package megaparsec-9.8.3 -outputdir "$tmp/group" "$direct/Grouping.hs" -o "$tmp/groups"
-diff -u <(printf '%s\n' '(1,1,"r")' '(1,1,"r")' '(1,2,"!")') <("$tmp/groups")
+cp "$here"/{Tree,Edges,ByteCount}.cod "$app/"
 check() {
     local provider=$tmp/provider-$1
     mkdir "$provider"
@@ -45,16 +42,16 @@ adjust() {
         sed -i '/^error | 343 |/cerror | 347' "$path"
     fi
 }
-check Edges
-"$tool" --run "$app/Edges.cod" > "$tmp/edges"
-diff -u <(echo "9 10 20 30 0 2 33 10 20 30 0 2 33 20 109 121 50 51 52 41 1") <(paste -sd ' ' "$tmp/edges")
-echo "Grouping and cancelled delivery passed"
 link() {
     local name=$1
     local -a observer=()
     if [[ $name != nested ]]; then
         observer=("-Wl,--wrap=cod_lang_graph_region_acquire,--wrap=cod_lang_region_release,--wrap=cod_lang_region_reserve"
                   "$direct/observe_storage.c")
+    fi
+    if [[ $name == one || $name == literal ]]; then
+        observer+=("-Wl,--wrap=cod_lang_lexical_builder_create,--wrap=cod_lang_lexical_builder_finish"
+                   "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc" "$here/observe_format.c")
     fi
     check "$name"
     "$tool" "$app/$name.cod" "$tmp/$name.o"
@@ -69,6 +66,46 @@ run() {
 edit() {
     patch --batch --fuzz=0 -s -d "$app" -p1 "${@:2}" < "$here/$1.diff"
 }
+# No reference program is needed to check a one-line limit change.
+check ByteCount
+"$tool" --run "$app/ByteCount.cod" > "$tmp/bytes"
+diff -u <(echo "3 4 0 0 65535 18446744073709551615 1 0 2") <(paste -sd ' ' "$tmp/bytes")
+sed 's/prepare_grammar(65535)/prepare_grammar(1)/' "$here/Reader.cod" > "$app/one.cod"
+link one
+run one "$here/frames.manifest"
+sed '1cerror | 14 | !payload length exceeds 1 byte
+3cerror | 56 | !payload length exceeds 1 byte' "$here/frames.expected" > "$tmp/one.expected"
+python3 "$author/rows.py" cod < "$tmp/raw" > "$tmp/actual"
+diff -u <(cat "$tmp/one.expected" "$tmp/one.expected") "$tmp/actual"
+echo "Byte counts, singular limit and recovery passed"
+if [[ ${2:-} == --byte-limit ]]; then
+    # Supply the same text literally through the existing custom reader.
+    sed 's/lexeme, byte_count,/lexeme, number, byte_count,/;
+         s/byte_count(self.maximum, "payload length")/number(self.maximum, "payload length", "payload length exceeds 1 byte")/' \
+        "$app/one.cod" > "$app/literal.cod"
+    link literal
+    for text in 'frame a [0]:' 'frame a []:' 'frame a [2]:xy'; do
+        echo "$text" > "$tmp/sample"
+        for program in literal one; do
+            run "$program" "$tmp/sample"
+            cp "$tmp/raw" "$tmp/$program.raw"
+            grep '^[PNG],' "$tmp/store" > "$tmp/$program.regions"
+            echo "$program $text $(tail -1 "$tmp/store")"
+        done
+        cmp "$tmp/literal.raw" "$tmp/one.raw"
+        cmp "$tmp/literal.regions" "$tmp/one.regions"
+    done
+    sha256sum --quiet -c "$build/preserve"
+    exit 0
+fi
+
+bash "$here/reference.sh" "$tmp/hs"
+ghc -v0 -O0 -Wall -Werror -package megaparsec-9.8.3 -outputdir "$tmp/group" "$direct/Grouping.hs" -o "$tmp/groups"
+diff -u <(printf '%s\n' '(1,1,"r")' '(1,1,"r")' '(1,2,"!")') <("$tmp/groups")
+check Edges
+"$tool" --run "$app/Edges.cod" > "$tmp/edges"
+diff -u <(echo "9 10 20 30 0 2 33 10 20 30 0 2 33 20 109 121 50 51 52 41 1") <(paste -sd ' ' "$tmp/edges")
+echo "Grouping and cancelled delivery passed"
 # Start with the complete shipped example. Check the reverse and the
 # forward patches against each other before building each full program.
 cp "$here/Reader.cod" "$app/Reader.cod"

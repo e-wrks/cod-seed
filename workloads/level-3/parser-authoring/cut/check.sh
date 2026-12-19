@@ -105,11 +105,12 @@ reject Missing 'Missing.cod:3:1: error: this scalar symbol supply is unproved'
 sed '/^    val var cuts -> @active.run.cuts;/d;s/^    cuts <-:+ 1;/    @active.run.cuts <-:+ 1;/' \
     "$here/../pcl/Boundary.cod" > "$boundary"
 cp "$tmp/Free.cod" "$tmp/Direct.cod"
-reject Direct 'Boundary.cod:132:5: error: selected transfer form is outside the supported compiler profile'
+line=$(grep -nF '    val var cuts -> @active.run.cuts;' "$here/../pcl/Boundary.cod" | cut -d: -f1)
+reject Direct "Boundary.cod:$line:5: error: selected transfer form is outside the supported compiler profile"
 for kind in Inferred RefSlot; do
     if [[ $kind == Inferred ]]; then prefix=var; code=12; else prefix='ref var'; code=19; fi
     sed "s/^    val var cuts ->/    $prefix cuts ->/" "$here/../pcl/Boundary.cod" > "$boundary"
     cp "$tmp/Free.cod" "$tmp/$kind.cod"
-    reject "$kind" "Boundary.cod:132:9: error: source read failed (code $code)"
+    reject "$kind" "Boundary.cod:$line:9: error: source read failed (code $code)"
 done
 sha256sum --quiet -c "$build/preserve"

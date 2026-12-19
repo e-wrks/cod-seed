@@ -44,7 +44,7 @@ The [shared checkpoint](../../parser-backtracking/pcl.diff) snapshots one UInt64
 
 Both `during` and `with_recovery` save the enclosing count and restore it on exit. The inner item can start from that number because choices compare against their own entry. [Boundary](../pcl/Boundary.cod) supplies the local rejection destination with `item`. The count belongs to the active session, so free children must use that same session. This does not undo arbitrary writes or specify counter exhaustion or a new policy for optional or explicit lookahead.
 
-The [earlier view](https://github.com/e-wrks/cod-seed/blob/7ad90581fb7e42ccbbf6f868ba0e68b55f0d3a12/workloads/level-3/parser-authoring/pcl/Boundary.cod#L141-L142) ran the literal `@active.cuts <-:+ 1` with `default UInt64`. A free choice could not see that view-local count and entered the fallback. With the session field, `@active.run.cuts <-:+ 1` stops at the selected transfer (132:5). Even the smaller direct reference symbol below stops at product storage (5:22).
+The [earlier view](https://github.com/e-wrks/cod-seed/blob/7ad90581fb7e42ccbbf6f868ba0e68b55f0d3a12/workloads/level-3/parser-authoring/pcl/Boundary.cod#L141-L142) ran the literal `@active.cuts <-:+ 1` with `default UInt64`. A free choice could not see that view-local count and entered the fallback. With the session field, `@active.run.cuts <-:+ 1` stops at the selected transfer (144:5). Even the smaller direct reference symbol below stops at product storage (5:22).
 
 ```cod
 default UInt64;
@@ -64,9 +64,9 @@ export proc cut() -> void {
 }
 ```
 
-The shorter `var cuts -> @active.run.cuts` stops at 132:9 during reading (code 12). `ref var` would require a reference slot. Here the field holds UInt64 directly and the private reader stops at 132:9 (code 19). These stops precede a static check of that distinction. A separate `ref cuts = @active.run.cuts` binding also ran successfully. The working version makes aliasing the existing slot explicit. Without the local UInt64 default the increment by bare 1 in the earlier view control failed operand checking.
+The shorter `var cuts -> @active.run.cuts` stops at 144:9 during reading (code 12). `ref var` would require a reference slot. Here the field holds UInt64 directly and the private reader stops at 144:9 (code 19). These stops precede a static check of that distinction. A separate `ref cuts = @active.run.cuts` binding also ran successfully. The working version makes aliasing the existing slot explicit. Without the local UInt64 default the increment by bare 1 in the earlier view control failed operand checking.
 
-## Cost against [611017b](https://github.com/e-wrks/cod-seed/tree/611017b8039414bce710cdf2067e5f3431ddc667/workloads/level-3/parser-authoring)
+## [Cut delivery](https://github.com/e-wrks/cod-seed/tree/b8a5210daa8a34477bc8831aab01ba1e1422fc1f/workloads/level-3/parser-authoring) cost against [611017b](https://github.com/e-wrks/cod-seed/tree/611017b8039414bce710cdf2067e5f3431ddc667/workloads/level-3/parser-authoring)
 
 * The grammar adds one imported name and two statements. The boundary grows from 117 to 127 nonblank lines. The staged Choice source changes by +30/−16 lines. Session and Run add one line each. Eleven hand-built sessions initialize the same field. The capacity-refusal control adds eight bytes to each limit to keep refusing the next diagnostic.
 * On the 21 changes, scratch requests drop from 343 to 259 as the reader skips abandoned siblings. Requested bytes fall from 7,306 to 5,574 at 32 bits and from 9,866 to 7,462 at 64 bits. The grammar retains 17 requests for 301 bytes. Each result still uses one 48-byte node.
