@@ -13,7 +13,16 @@ mkdir -p "$out"/{bin,lib}
 export TMPDIR=$out
 ln -sfn "$PWD/booter/library" "$out/lib/cod"
 ln -sfn "$sdk/bin/clang" "$out/bin/"
-ln -sf "$previous"/lib/{libcod-llvm.a,libcod-runtime.a} "$out/lib/"
+ln -sf "$previous/lib/libcod-runtime.a" "$out/lib/"
+# Compile the private emitter from the assembled shared sources. Replace
+# the archive by rename so even a previous build's symlink is safe.
+for name in cod_llvm_commands cod_llvm_object; do
+    "$sdk/bin/clang" -std=c11 -O1 -Wall -Wextra -Werror -pedantic-errors \
+        -Ibooter/shared -Ibooter/shared/include -I"$sdk/include" \
+        -c "booter/shared/native/llvm/$name.c" -o "$out/$name.o"
+done
+"$sdk/bin/llvm-ar" rcs "$out/bridge.a" "$out"/cod_llvm_{commands,object}.o
+mv -f "$out/bridge.a" "$out/lib/libcod-llvm.a"
 flags=(-L"$sdk/lib" -Wl,-rpath,"$sdk/lib")
 z=$out/bin/cod-seed
 "$sdk/bin/clang++" -std=c++20 -O0 -Iseed/shared -Iseed/shared/include -I"$sdk/include" seed/main.cc \

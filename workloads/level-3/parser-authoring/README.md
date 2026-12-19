@@ -77,6 +77,37 @@ git -C ../cod-effects show 386ff77e0897add442b05ab4e27b26ccc5c1a643:papers/examp
 TMPDIR="$trial" bash "$level/composition/check.sh" "$trial/examples"
 ```
 
+## Outward callback cleanup
+
+The [callback regression](idioms.py) keeps [Callbacks.cod](Callbacks.cod) intact and changes just the single-brace supplier in `outward`. Both spellings pass declaration checking and provider generation and run directly with the private driver.
+
+```cod
+return apply(parameter(1) -> b, parameter(2) -> a) {
+    defer { behave @print(8) }
+    return 41:UInt64
+}
+```
+
+```cod
+return apply(() => { defer { behave @print(8) }; return 41:UInt64 },
+             parameter(1) -> b, parameter(2) -> a)
+```
+
+The full output is `1 2 3 4 5 6 10 1 2 3 6 8 41`. The first call returns from the double-brace body to the helper. In the second, the return belongs to the supplier. The helper drains 6 and the outer procedure drains 8 before delivering 41. A second registration gives 9 then 8. Changing the return source to a variable and printing its new value during cleanup gives 9 then the pending 41. A Boolean sent to b fails in either spelling and leaves no provider. See v0.5.0 [Direct lexical access](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Calls.md#direct-lexical-access) and [Deferred failures and return state](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/ResultsAndCleanup.md#deferred-failures-and-return-state).
+
+At [a03c600](https://github.com/e-wrks/cod-seed/tree/a03c6007d9475b085bc04bfa3d1445ba4b57bda8/workloads/level-3/parser-authoring) the first two commands succeeded but both hosted links failed. Dynamic defer storage referenced the runtime archive, whose source reporter calls `cod_lang_exception_site`. A defer-only object lacked that definition. The private LLVM emitter now supplies the ordinary null-context definition at validated record allocation. The existing helper emits it once. No change to callback lowering, exception policy or the runtime. The two objects reference only allocation and release among CoD runtime operations. Each now defines one hook. No caller adapter or other operation supplies it.
+
+For just the small controls after building, use an empty scratch directory. The symbol check uses `nm` on this Linux host.
+
+```bash
+checks=$(mktemp -d "$trial/callback.XXXXXXXX")
+python3 -B "$level/parser-authoring/idioms.py" "$trial/build/bin/cod-booter" "$checks"
+```
+
+The private bridge takes two C compilations and an archive step, measured together at 0.8 seconds here. The archive stayed at 172,160 bytes. On identical input paths the original callback object remained byte-identical. For the added defer, trailing object text went from 5,181 to 5,187 bytes and inline from 5,197 to 5,203. Each object grew by 96 bytes including metadata. These measurements concern ordinary native objects on this host.
+
+The correction repeated the 258 small commands, both symbol checks and the 25 private controls on a fresh build. Relinking the original driver object with only the corrected bridge produced the same callback objects as that build. With source paths fixed, all 17 grammar and control objects matched a03c600 byte for byte, covering the eight full grammars, Edges, visits, reentry and the six additional reader variants. The row comparisons below reuse that verified run.
+
 ## What the edits do
 
 Every grammar runs on [changes](../transfer-manifest/authoring/changes.manifest), [trivia](../transfer-manifest/authoring/trivia.manifest), [order](../declarative/order.manifest), [group](group.manifest), [fields](fields.manifest) and [visits](visits.manifest). There are 54 declarations per grammar, including an unterminated final line. The CoD driver builds one plan per file and repeats with fresh 32-bit and 64-bit parser and result regions. All 864 rows matched the Haskell observations across 96 runs. The observer also checks the distinct owner releases.
@@ -112,12 +143,12 @@ The linked copy object measured 917,776 bytes against 916,824 for the previous s
 
 ## Compiler verification
 
-The [private compiler patch](../private-profile/compiler.patch) changes five CoD files by +343/−71 against the assembled e2260f3 compiler. Executable driver object `.text` grew from 132,088,799 to 132,384,687 bytes. No seed or native primitive changed.
+The [private compiler patch](../private-profile/compiler.patch) changes five CoD files by +343/−71 against the assembled e2260f3 compiler. Executable driver object `.text` grew from 132,088,799 to 132,384,687 bytes. The later [callback correction](#outward-callback-cleanup) also changes private native object emission. The seed and runtime remain unchanged.
 
 1. ExpressionParser keeps statement starts separate from postfix expressions. NameResolution resolves the requested cap, propagates the lexical scope of a trailing supplier and delays contextual integer typing. OperandChecking uses the resolved builtin print identity, the checked view component or the UInt64 range peer.
 2. NativeDeclarations admits a single bool in its own aligned regional word on this little-endian profile. Abstract conformance adds no storage. Packed neighbours and embedded storage retain their prior restrictions. No portable packed layout change is implied.
 3. GenericInterfaces publishes the unique local scalar operator of a placed construction and records the first supplied body in its formal position. OperandChecking keeps the checked recipe through copies while giving each local its own storage. Scoped invocation reads the method's ordered readonly roles after excluding the receiver. The scalar inference path covers the demonstrated niladic and unary UInt64 and bool cases and a single checked departure. General signatures and cap export remain open.
 4. The reader uses declaration checking, C provider generation, object emission and linking with the checkout's file providers. A bare hosted file reader lacks those implementations. Edges uses hosted execution. The [22 reader negatives and limits](negative.py) run through declarations, provider generation and hosting. The wrong bind retains a later independent error in both checking modes. Incomplete coverage remains explicit where reported. No rejected provider was emitted.
-5. The 234 small checks and six parser-cap limit checks run separately. [Native bind](../native-bind) retained 259 commands and 31 links, plus 25 private controls. The previous e2260f3 suite also passed against this compiler. All 50 installation hashes matched.
+5. The 234 original small checks plus 24 callback checks, two object inspections and six parser-cap limit checks run separately. [Native bind](../native-bind) retained 259 commands and 31 links, plus 25 private controls. The earlier e2260f3 suite passed on the a03c600 compiler. All 50 installation hashes matched.
 
-Reassembling in a fresh directory reproduced the compiler inputs and driver code size. The working build reused the baseline seed and identical bundled sources. The clean seed build, 25 private controls, 234 small checks and linked copy also passed. Executable bytes depend on the source root. Ten immediates in the two driver text sections differed by the SizeClassReuse discriminator. The seed [uses the defining file and name](../../../seed/lang_nominal_layouts.hh#L457-L459) for it. The text sections agreed after accounting for those ten occurrences.
+At a03c600, reassembling in a fresh directory reproduced the compiler inputs and driver code size. The working build reused the baseline seed and identical bundled sources. The clean seed build, 25 private controls, 234 small checks and linked copy also passed. Executable bytes depend on the source root. Ten immediates in the two driver text sections differed by the SizeClassReuse discriminator. The seed [uses the defining file and name](../../../seed/lang_nominal_layouts.hh#L457-L459) for it. The text sections agreed after accounting for those ten occurrences.

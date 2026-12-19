@@ -94,7 +94,36 @@ compare("SilentThree", silent.replace("    behave @print(y())", "    behave @pri
 named = raw.replace(head + " = make Item(40) in g", "const ref item = make Item(40) in g\n    " + head + " = item")
 compare("Named", named, failure="outside the supported compiler profile", at=head)
 compare("TypedNamed", named.replace(head, "action x:[-> UInt64] with Price in g"), "42")
-compare("Callbacks", (here / "Callbacks.cod").read_text(), "1 2 3 4 5 6 10 1 2 3 6 41")
+
+callbacks = (here / "Callbacks.cod").read_text()
+compare("Callbacks", callbacks, "1 2 3 4 5 6 10 1 2 3 6 41")
+
+# A defer in a single-brace supplier registers in the supplier's scope.
+# The helper's cleanup (6) runs before that registration (8). The same
+# call with double braces returns locally and still visits 5.
+arguments = "parameter(1) -> b, parameter(2) -> a"
+body = "{ defer { behave @print(8) }; return 41:UInt64 }"
+original = f"apply({arguments}) {{ return 41:UInt64 }}"
+assert callbacks.count(original) == 1
+for name, call in [("Trailing", f"apply({arguments}) {body}"),
+                   ("Inline", f"apply(() => {body}, {arguments})")]:
+    code = callbacks.replace(original, call)
+    compare(name, code, "1 2 3 4 5 6 10 1 2 3 6 8 41")
+    obj = app / (name + ".o")
+    subprocess.run([tool, app / (name + ".cod"), obj], check=True, timeout=30)
+    symbols = subprocess.check_output(["nm", "-g", obj], text=True).splitlines()
+    runtime = sorted(row.split()[-2:] for row in symbols if "cod_lang_" in row)
+    assert runtime == [["T", "cod_lang_exception_site"], ["U", "cod_lang_defer_allocate"],
+                       ["U", "cod_lang_defer_free"]], runtime
+    print(name, obj.stat().st_size, "bytes, standalone defer with one context hook")
+    compare(name + "Wrong", code.replace(call, call.replace("parameter(1)", "true")),
+            failure="code 2", at="true -> b")
+    held = code.replace("proc outward() -> UInt64 {", "proc outward() -> UInt64 {\n    val pending <- 41:UInt64")
+    held = held.replace("behave @print(8)", "pending <- 9; behave @print(pending)").replace("return 41:UInt64", "return pending")
+    compare(name + "Held", held, "1 2 3 4 5 6 10 1 2 3 6 9 41")
+    twice = code.replace("return 41:UInt64", "defer { behave @print(9) }; return 41:UInt64")
+    compare(name + "Twice", twice, "1 2 3 4 5 6 10 1 2 3 6 9 8 41")
+
 prepare = here.parents[1] / "level-2/nominal-layouts/Prepare.cod"
 compare("Prepare", prepare.read_text().replace("where [", "∀["), "1 41 0 2 41 8 3 2 41 7 3 9 37")
 numbers = (here / "Numbers.cod").read_text()
