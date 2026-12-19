@@ -14,11 +14,13 @@ mkdir -p workloads/level-3/ops provider
 ln -s "$repo/booter" booter
 "$clang" -c -DTRACE_MOVES "$here/../fixity-expressions/observe_move.c" -o move.o
 reader=workloads/level-3/ops
-git -C "$repo" show 7da160a5b6419cfb4b3288d5c620f2781052b30f:workloads/level-3/operator-declarations/Reader.cod > "$reader/Captured.cod"
+# Only the 25 declaration clauses in this frozen input have the old spelling.
+git -C "$repo" show 7da160a5b6419cfb4b3288d5c620f2781052b30f:workloads/level-3/operator-declarations/Reader.cod > "$reader/Original.cod"
+sed 's/where \[\(const owner\|owner\)/∀[\1/g' "$reader/Original.cod" > "$reader/Captured.cod"
 # Vary only how the row reaches the statement and the spelling of its suppliers.
 {
     sed '/^proc line(/,$d' "$reader/Captured.cod"
-    sed -n '/^proc read_row(/,/^region Result /{ /^region Result /!p; }' "$here/../operator-declarations/Reader.cod" | sed 's/∀\[/where [/g'
+    sed -n '/^proc read_row(/,/^region Result /{ /^region Result /!p; }' "$here/../operator-declarations/Reader.cod"
     sed -n '/^region Result /,$p' "$reader/Captured.cod"
 } > "$reader/Formal.cod"
 for version in Captured Formal; do

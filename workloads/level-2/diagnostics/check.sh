@@ -105,7 +105,7 @@ check argument-defaults/Expired 16:27 'region custody is unproved at this use af
 # A single rejection must not hide the next independent statement.
 head -3 bin-keys/Mixed.cod > bin-keys/Four.cod
 cat >> bin-keys/Four.cod <<'COD'
-func mixed(text:const String in O) -> bool where [const owner O] {
+func mixed(text:const String in O) -> bool forall[const owner O] {
     matches(text:Bin, text:Other):void;
     matches(text:Other, text:Bin):void;
     return (2:Int64)
@@ -174,7 +174,7 @@ cat > bin-keys/Aliases.cod <<'COD'
 using "./Bin.cod" { AsciiBinCode as Bin, AsciiBinCode as SKU }
 using "./Replica.cod" { AsciiBinCode as Other, AsciiBinCode as AlsoOther }
 using "./Stock.cod" matches
-func scan(text:const String in O) -> ref const SKU in O where [const owner O] {
+func scan(text:const String in O) -> ref const SKU in O forall[const owner O] {
     return text:AlsoOther
 }
 COD

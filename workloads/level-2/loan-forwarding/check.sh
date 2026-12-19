@@ -47,7 +47,7 @@ for role in owner 'const owner'; do
     for body in relay direct; do
         for extra in '' 'region Spare {}' 'data Point { n:UInt64 }'; do
             echo "$role $body $extra"
-            sed "s/where \[owner /where [$role /" "$here/Write.cod" > Write.cod
+            sed "s/forall\[owner /forall[$role /" "$here/Write.cod" > Write.cod
             if [[ $body == direct ]]; then
                 sed -i '1d;s/put(value)/(value <- 41:UInt64):void/' Write.cod
             fi
@@ -71,7 +71,7 @@ for entry in "$visits/ExitVisit.cod" BorrowedTrace.cod Direct.cod LocalTrace.cod
     check "$entry" $'12\n41\n12\n41'
 done
 check CatchTotal.cod $'5\n5'
-sed -e 's/first(width:UInt64) -> UInt64 {/first(width:UInt64, ref fallback:UInt64 in T) -> ref UInt64 in T where [const owner T] {/' \
+sed -e 's/first(width:UInt64) -> UInt64 {/first(width:UInt64, ref fallback:UInt64 in T) -> ref UInt64 in T forall[const owner T] {/' \
     -e 's/return 9:UInt64/return fallback/' -e '/^behave/d' CatchTotal.cod > Escape.cod
 sed 's/return total/return fallback/' Escape.cod > Safe.cod
 check Safe.cod ''

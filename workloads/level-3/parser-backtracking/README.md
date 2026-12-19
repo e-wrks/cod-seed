@@ -6,7 +6,7 @@ Use the [agreed Parser sections on choice and transactional state](https://githu
 
 ## Run a caller privately
 
-From the repository root with the checked build and SDK present, stage the checked legacy driver with its own library. This copies the bundled library and applies [five file edits](pcl.diff). Only temporary paths are written. Use a fresh destination, since copying over an installed library link would change other consumers.
+From the repository root with the checked build and SDK present, stage the regular checked driver with its own library. This copies the bundled library and applies [five file edits](pcl.diff). Only temporary paths are written. Use a fresh destination, since copying over an installed library link would change other consumers.
 
 ```bash
 set -euo pipefail
@@ -19,7 +19,7 @@ tool=$testdir/checked/bin/cod-booter
 "$tool" --run "$level/parser-backtracking/Layers.cod"
 ```
 
-Expect 6 and 1. This route serves callers using the installed declaration syntax. For the generic operator and the five-rule grammar use the [private profile](../private-profile) instead. Its preparation applies the same patch before converting the frozen declaration clauses. The active compiler patch, LLVM, runtime and public installation are unchanged.
+Expect 6 and 1. This route uses v0.5.2 declarations. For the generic operator and the five-rule grammar use the [private profile](../private-profile) instead. Its preparation uses the [earlier patch](https://github.com/e-wrks/cod-seed/blob/9656f0d/workloads/level-3/parser-backtracking/pcl.diff) on the frozen sources. The active compiler patch, LLVM, runtime and public installation are unchanged.
 
 ## Replay
 

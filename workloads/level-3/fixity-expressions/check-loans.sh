@@ -44,7 +44,7 @@ for path in original capture move mutable rebind; do
         printf 'behave @print(check(32:UInt64));\nbehave @print(check(64:UInt64));\n' >> "$src/CheckSpan.cod"
         cat > "$stage/growth" <<'COD'
 array Growth[UInt64]:UInt8
-proc expand(ref run:ParseSession in P) -> void where [owner P] {
+proc expand(ref run:ParseSession in P) -> void ∀[owner P] {
     const ref growth = make Growth(1048576:UInt64, 7:UInt8) in P;
     assert growth[1048575:UInt64] == 7:UInt8
 }

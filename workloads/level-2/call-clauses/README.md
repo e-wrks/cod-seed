@@ -1,6 +1,6 @@
 # Call clauses and lexical placement
 
-These checks use the working language after v0.4.0, [cod-lang #65](https://github.com/e-wrks/cod-lang/commit/9e12d921ef3ab76260c5e14c7c3490eee0233af3). Run from the repository root after `./build.sh selfcheck`.
+These checks exercise [v0.5.2 declaration and call clauses](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Calls.md#declaration-and-call-clauses). Run from the repository root after `./build.sh selfcheck`.
 
 ```sh
 bash workloads/level-2/call-clauses/check.sh build/bin/cod-booter

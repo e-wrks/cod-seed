@@ -122,7 +122,7 @@ check Choice.cod 'reject:Rank.cod:3:49: error:'
 
 cat >Deferred.cod <<'COD'
 export func exact(a:UInt8, b:UInt8) -> bool { return a == b }
-export func alternate(value:T) -> bool where [T] { return value.missing() }
+export func alternate(value:T) -> bool ∀[T] { return value.missing() }
 COD
 cat >Demand.cod <<'COD'
 using "./Deferred.cod" { exact, alternate }

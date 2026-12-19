@@ -112,7 +112,7 @@ done
 file=$tmp/__main__.cod
 # A copied value may widen. An alias must still refer to the actual type.
 cat > "$file" <<'END'
-func overwrite(ref p:Float64 in O) -> void where [const owner O] { (p <- 7.0:Float64):void }
+func overwrite(ref p:Float64 in O) -> void forall[const owner O] { (p <- 7.0:Float64):void }
 val source <- 1:UInt32;
 overwrite(source);
 END
@@ -173,7 +173,7 @@ sed -i 's/16777217:Float32/(16777217:UInt64):Float32/' "$file"
 check_program "$file" 16777216
 
 cat > "$file" <<'END'
-func write(ref n:Float64 in O) -> void where [const owner O] { (n <- 7.0:Float64):void }
+func write(ref n:Float64 in O) -> void forall[const owner O] { (n <- 7.0:Float64):void }
 val value <- 5:UInt32;
 write(value);
 END

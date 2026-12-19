@@ -48,6 +48,7 @@ struct SyntaxErrorReference {
 };
 
 enum class TokenKind { identifier, symbol, integer, real, string, multiline_string, punctuation, invalid, end };
+inline constexpr char universal_token[] = "∀";
 inline constexpr char bottom_result_token[] = "⊥";
 inline constexpr char bottom_result_description[] = "bottom type (`⊥`): never returns normally";
 struct Token {
@@ -117,6 +118,11 @@ inline std::vector<Token> tokenize(const std::shared_ptr<const IndexedSource> &r
       continue;
     }
     const auto offset = cursor;
+    if (source.substr(cursor).starts_with(universal_token)) {
+      cursor += std::string_view(universal_token).size();
+      emit(TokenKind::punctuation, universal_token, offset);
+      continue;
+    }
     if (source.substr(cursor).starts_with(bottom_result_token)) {
       cursor += std::string_view(bottom_result_token).size();
       emit(TokenKind::punctuation, bottom_result_token, offset);
@@ -1165,6 +1171,15 @@ class Parser {
     ++cursor_;
     return true;
   }
+  bool declaration_intro(size_t ahead = 0) const {
+    return is(universal_token, ahead) || (is("forall", ahead) && is("[", ahead + 1));
+  }
+  bool take_declaration_intro() {
+    if (is("where") && is("[", 1)) fail(peek().at, "generic declarations use 'forall' or '∀' before '['");
+    if (!declaration_intro()) return false;
+    ++cursor_;
+    return true;
+  }
   Token expect(const std::string &text) {
     if (!is(text)) fail(peek().at, "expected '" + text + "'");
     return tokens_[cursor_++];
@@ -1424,9 +1439,10 @@ class Parser {
   }
 
   void parse_nominal_arguments(Type &type) {
-    if (!take("[")) return;
+    if (!is("[")) return;
     if (type.kind != Type::named)
       fail(peek().at, "type arguments require a nominal type name");
+    ++cursor_;
     do { type.parameters.push_back(parse_nominal_argument()); } while (take(","));
     expect("]");
   }
@@ -1678,6 +1694,7 @@ class Parser {
       } while (take(","));
       expect(")");
     }
+    if (inline_here && declaration_intro()) fail(peek().at, "explicit call arguments use 'where'");
     if (inline_here && take("where")) {
       expect("[");
       do {
@@ -1687,6 +1704,7 @@ class Parser {
         expr.explicit_arguments.push_back({std::move(actual), std::move(label), at});
       } while (take(","));
       expect("]");
+      if (declaration_intro()) fail(peek().at, "explicit call arguments use 'where'");
       if (is("where")) fail(peek().at, "a call has only one where clause");
     }
   }
@@ -1702,7 +1720,7 @@ class Parser {
     return type;
   }
   Type signature_type(bool &read_only, std::string &mode, bool native_handles = false) {
-    if (is("ptr") || is("ref") || is("val") || (native_handles && is("handle") && !is("in", 1) && !is("where", 1) &&
+    if (is("ptr") || is("ref") || is("val") || (native_handles && is("handle") && !is("in", 1) && !declaration_intro(1) &&
         (!is("throws", 1) || is("in", 2)) &&
         tokens_[cursor_ + 1].kind == TokenKind::identifier)) mode = tokens_[cursor_++].text;
     read_only = take("const");
@@ -1834,7 +1852,7 @@ class Parser {
     expect("->");
     expect(bottom_result_token);
     form.result_type = Type::never;
-    if (take("where")) generic_clause(form);
+    if (take_declaration_intro()) generic_clause(form);
   }
 
   Parameter here_parameter() {
@@ -2104,8 +2122,8 @@ class Parser {
       if (pipeline->reversed) std::swap(form.parameters[0], form.parameters[1]);
       form.name = pipeline->canonical_spelling();
     }
-    const bool preceding_where = take("where");
-    if (preceding_where) generic_clause(form);
+    const bool preceding_clause = take_declaration_intro();
+    if (preceding_clause) generic_clause(form);
     if (is("yields")) generator_contract(form);
     else if (take("->")) {
       form.result_type = result_signature_type(form.result_const, form.result_kind, true);
@@ -2115,8 +2133,8 @@ class Parser {
     }
     result_kind(form.result_kind, form.result_owner, form.at);
     if (take("throws")) form.throws_types.push_back(parse_type());
-    if (take("where")) {
-      if (preceding_where) fail(form.at, "a callable declares its generic parameters in one where clause");
+    if (take_declaration_intro()) {
+      if (preceding_clause) fail(form.at, "a callable declares its generic parameters in one clause");
       generic_clause(form);
     }
     if (take("throws")) {
@@ -4195,7 +4213,8 @@ public:
           return;
         }
         const auto selected = ordinary_name();
-        expect("where"); expect("[");
+        if (!take_declaration_intro()) fail(peek().at, "expected a declaration clause starting with '∀' or 'forall'");
+        expect("[");
         const bool const_owner = take("const");
         expect("owner");
         const auto owner = ordinary_name();
@@ -4278,7 +4297,7 @@ public:
                 declaration->result_type = result_signature_type(declaration->result_const, declaration->result_kind);
                 if (take("in")) declaration->result_owner = ordinary_name().text;
                 result_kind(declaration->result_kind, declaration->result_owner, declaration->at);
-                if (take("where")) generic_clause(*declaration);
+                if (take_declaration_intro()) generic_clause(*declaration);
                 if (take("throws")) declaration->throws_types.push_back(parse_type());
                 expect(";");
                 append(std::move(declaration));
@@ -4302,7 +4321,7 @@ public:
               declarations.back().first->span.first = start.at.span.first;
             if (form->exporting && is(",")) fail(peek().at, "export requires a single named symbol declaration");
           } while (take(","));
-          if (take("where")) {
+          if (take_declaration_intro()) {
             expect("["); expect("region");
             auto owner = ordinary_name();
             type_separator();
@@ -4315,7 +4334,7 @@ public:
             }
           } else {
             for (const auto &[declaration, owner] : declarations)
-              if (!owner.empty()) fail(declaration->at, "symbol owner requires a where [region ...] declaration");
+              if (!owner.empty()) fail(declaration->at, "symbol owner requires a ∀[region ...] declaration");
           }
           expect(";");
           for (const auto &[declaration, name] : declarations)
@@ -4345,7 +4364,7 @@ public:
           head.prerequisite = parse_type();
           if (head.prerequisite->parameters.empty()) fail(form->at, "expected a knowhow application");
         }
-        if (take("where")) generic_clause(*form);
+        if (take_declaration_intro()) generic_clause(*form);
         expect("{");
         while (!take("}")) {
           skip_member_doclet();

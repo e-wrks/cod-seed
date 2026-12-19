@@ -39,7 +39,7 @@ must fail at admission. Changing just the return in the driver to
 ## Count through a map bound
 
 The [map interface](../../../booter/library/containers/interfaces/__modu__.cod)
-declares `const proc map[K,V].len() -> UInt64 where [K,V]`.
+declares `const proc map[K,V].len() -> UInt64 ∀[K,V]`.
 
 Check and run [CheckCounts](CheckCounts.cod) with both booter widths.
 Expect 3, 2, 3, 2, 3 twice. The [same report](CountMap.cod) asks each

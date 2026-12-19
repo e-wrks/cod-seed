@@ -1,6 +1,18 @@
 # Generic declaration migration
 
-The [#77 caller](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7814441306) exercises the working language after v0.4.0. [Source § Generic clause introducers](https://github.com/e-wrks/cod-lang/blob/5fde2e3d727fc4ca69844b30dc2b1ef594bea69a/spec/Source.md#generic-clause-introducers) and [Calls § Declaration and call clauses](https://github.com/e-wrks/cod-lang/blob/5fde2e3d727fc4ca69844b30dc2b1ef594bea69a/spec/Calls.md#declaration-and-call-clauses) govern this build. [The companion edits](https://github.com/e-wrks/cod-effects/commit/3a216d650ad85b4903732c9e2be8f623d2ae66b0) spell the same distinction in the papers. They introduce no additional compiler features here.
+CoD v0.5.2 [Source § Generic clause introducers](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Source.md#generic-clause-introducers) and [Calls § Declaration and call clauses](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Calls.md#declaration-and-call-clauses) govern this comparison. Introduce declaration parameters and requirements with `∀[…]` or `forall […]`. Keep `where […]` on calls. The word `forall` remains available as a name.
+
+## Regular bootstrap
+
+After the root build and selfcheck, run the existing caller matrix directly against both compiler generations.
+
+```sh
+ulimit -s 65536
+python3 -B workloads/level-3/generic-declaration-migration/check.py "$PWD"
+bash workloads/level-2/call-clauses/check.sh build/checked/bin/cod-booter
+```
+
+The regular bootstrap reads its own sources. The matrix checks parsing, translation, provider output, diagnostics and execution separately. [Identity.cod](Identity.cod) still exposes the generic call limit. [Loan.cod](Loan.cod) exercises inferred and explicit owner arguments on an executable identity function. [Indexed.cod](Indexed.cod) uses an array named `forall`. The tests also check public labels, nested declarations, requirement-only clauses, later errors and the absence of rejected provider files.
 
 [Dictionary.cod](Dictionary.cod) inserts A and B, then updates A and reads the dictionary length. Either declaration of the bundled method produces 2.
 
@@ -10,7 +22,9 @@ export const func dict[K,V].len() -> UInt64 ∀[K,V] { return index_length(self.
 
 Writing `forall [K,V]` gives the other spelling. Removing it leaves `UInt64 [K,V]`. The seed points at the bracket, and each booter points at UInt64 and reports an invalid type application. The check edits a private copy of the real library, including a newline or a comment before the bracket. It verifies the diagnostics through the importing client.
 
-## Replay
+## Historical staged replay
+
+Use [the pre-switch tree](https://github.com/e-wrks/cod-seed/tree/9656f0d/workloads/level-3/generic-declaration-migration) for the earlier [#77 comparison](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7814441306) below. It has its own frozen sources and test edits.
 
 Use a new directory on the bootstrap host with the repository's pinned SDK already available. Run one bootstrap at a time. From the primary checkout run
 

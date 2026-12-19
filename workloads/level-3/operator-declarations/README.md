@@ -19,7 +19,7 @@ The complete file has 413 nonblank lines. Imports take 16, node and row setup 77
 <details>
 <summary>Independent controls, historical edits and adapters</summary>
 
-The installed regression caller uses the earlier declaration introducer. Its script adapts only `∀[` to `where [` on temporary sources and edits. The short review compiles the checked-in CoD directly.
+The current regression and short review use the checked-in declaration spelling. For the earlier caller use the [pre-migration revision](https://github.com/e-wrks/cod-seed/tree/9656f0d/workloads/level-3/operator-declarations).
 
 [Compare the complete authoring changes, costs and verification](Authoring.md).
 

@@ -91,12 +91,12 @@ check_rejected 'func item() -> Rune { return 97:Rune }' 'a Rune literal requires
 check_rejected 'func equal() -> bool { return ("1":Rune) == 49:UInt32 }' 'operand checking failed (code 2)'
 check_rejected 'func item() -> Rune { return ("1":Rune) + ("2":Rune) }' 'operand checking failed (code 2)'
 check_rejected 'using "string" String;
-func read(text:const String in O) -> bool where [const owner O] {
+func read(text:const String in O) -> bool forall[const owner O] {
     view cursor := iter(text);
     return cursor.has_current()
 }' 'name binding failed (code 1)'
 check_rejected 'using "string" repr;
-func read(text:const String in O) -> bool where [const owner O] {
+func read(text:const String in O) -> bool forall[const owner O] {
     view cursor := text.iter();
     return cursor.has_current()
 }' 'operand checking failed (code 11)'
@@ -127,7 +127,7 @@ for other in 'Named' 'array[Rune, Axis]' 'array[UInt32]'; do
     check_rejected "array Named[UInt32]:Rune;
 type Axis =: UInt32;
 $rune_cursor
-func cursor(items:const $other in O) -> Cursor[O] where [const owner O] {
+func cursor(items:const $other in O) -> Cursor[O] forall[const owner O] {
     return { items -> items, 0:UInt64 -> index }
 }" 'operand checking failed (code 2)'
 done
@@ -189,14 +189,14 @@ view='view Cursor[owner L, T, owner R] {
     val offset:UInt64,
 }'
 factory='func cursor(left:const String in A, right:const String in B)'
-roles='where [const owner A, const owner B]'
+roles='forall[const owner A, const owner B]'
 ordered='{ offset_value -> offset, right -> right, left -> left }'
 valid_factory="$view
 $factory -> Cursor[A, String, B] $roles { val offset_value <- 0:UInt64; return $ordered }"
 check_accepted "$valid_factory"
 check_rejected "$valid_factory" 'lexical record is outside the supported compiler profile' --run
 check_accepted "$view
-func shared(text:const String in A) -> Cursor[A, String, A] where [const owner A] {
+func shared(text:const String in A) -> Cursor[A, String, A] forall[const owner A] {
     return { 0:UInt64 -> offset, text -> right, text -> left }
 }"
 check_accepted "$view
@@ -205,7 +205,7 @@ func cursor(left:const CString in A, right:const String in B) -> Cursor[A, Strin
 }"
 nullable_view='view Cursor[owner O] { const ptr source:const UInt64 in O }'
 check_accepted "$nullable_view
-func cursor(source:const UInt64 in O) -> Cursor[O] where [const owner O] {
+func cursor(source:const UInt64 in O) -> Cursor[O] forall[const owner O] {
     return { null in O -> source }
 }"
 check_rejected "$nullable_view
@@ -228,11 +228,11 @@ $factory -> Cursor[A, String, B] $roles {
 }" 'operand checking failed (code 2)'
 writable_view='view Cursor[owner O] { ref source:UInt64 in O }'
 check_accepted "$writable_view
-func cursor(ref value:UInt64 in O) -> Cursor[O] where [owner O] {
+func cursor(ref value:UInt64 in O) -> Cursor[O] forall[owner O] {
     return { value -> source }
 }"
 check_rejected "$writable_view
-func cursor(value:const UInt64 in O) -> Cursor[O] where [const owner O] {
+func cursor(value:const UInt64 in O) -> Cursor[O] forall[const owner O] {
     return { value -> source }
 }" 'operand checking failed (code 7)'
 check_rejected "$view
@@ -266,7 +266,7 @@ func left(view it:const Cursor[A, String, B]) -> ref const String in A $roles {
 func right(view it:const Cursor[A, String, B]) -> ref const String in B $roles {
     return it.right
 }
-func shared(view it:const Cursor[A, String, A]) -> ref const String in A where [const owner A] {
+func shared(view it:const Cursor[A, String, A]) -> ref const String in A forall[const owner A] {
     return it.right
 }"
 check_rejected "$view
@@ -274,7 +274,7 @@ func left(view it:const Cursor[A, String, B]) -> ref const String in A $roles {
     return it.right
 }" 'borrowed text result does not retain its declared owner'
 check_rejected "$view
-func inspect(source:const String in A, view it:const Cursor[A, String, A]) -> UInt64 where [const owner A] {
+func inspect(source:const String in A, view it:const Cursor[A, String, A]) -> UInt64 forall[const owner A] {
     return 7:UInt64
 }" 'lexical record is outside the supported compiler profile' --run
 check_rejected "$view
@@ -297,25 +297,25 @@ proc advance(view it:Counter) -> void {
 }' 'operand checking failed (code 7)'
 mutable_target='view Slot[owner O] { const ref cell:UInt64 in O }'
 check_accepted "$mutable_target
-proc store(view it:Slot[O]) -> void where [const owner O] {
+proc store(view it:Slot[O]) -> void forall[const owner O] {
     it.cell <- 7:UInt64;
     return
 }"
 check_rejected "$mutable_target
-proc store(view it:const Slot[O]) -> void where [const owner O] {
+proc store(view it:const Slot[O]) -> void forall[const owner O] {
     it.cell <- 7:UInt64;
     return
 }" 'operand checking failed (code 7)'
 check_accepted "$mutable_target
-proc allocate(view it:Slot[O]) -> void where [owner O] {
+proc allocate(view it:Slot[O]) -> void forall[owner O] {
     return
 }"
 check_rejected "$mutable_target
-proc allocate(view it:const Slot[O]) -> void where [owner O] {
+proc allocate(view it:const Slot[O]) -> void forall[owner O] {
     return
 }" 'allocation through an owner requires a writable-target input or declared result under that owner'
 check_rejected "$mutable_target
-proc inspect(view it:const Slot[O]) -> void where [const owner O, const owner Other] {
+proc inspect(view it:const Slot[O]) -> void forall[const owner O, const owner Other] {
     return
 }" 'an owner requires an input that selects it'
 typed_cell='view Cell[T] { val stored:T }'
@@ -324,7 +324,7 @@ func read(view cell:const Cell[UInt8]) -> UInt8 { return cell.stored }"
 check_rejected "$typed_cell
 func inspect(view cell:const Cell[String]) -> UInt64 { return 7:UInt64 }" 'requires a fixed-size bits type'
 check_rejected "$view
-func inspect(source:const String in A, view it:const Cursor[Float64, String, A]) -> UInt64 where [const owner A] {
+func inspect(source:const String in A, view it:const Cursor[Float64, String, A]) -> UInt64 forall[const owner A] {
     return 7:UInt64
 }" 'name binding failed (code 1)'
 check_rejected "$view
@@ -338,81 +338,81 @@ proc read(left:const String in A, right:const String in B) -> void $roles {
 check_rejected 'func inspect(view it:const UInt64) -> UInt64 { return 7:UInt64 }' 'this binding requires a lexical record type'
 check_rejected 'func inspect() -> void { view it:UInt64 := 7:UInt64; return }' 'this binding requires a lexical record type'
 named_text_member='using "std:text-storage" utf8_size;
-func (const String in O).count_bytes() -> UInt64 where [const owner O] {
+func (const String in O).count_bytes() -> UInt64 forall[const owner O] {
     return utf8_size(self)
 }'
 check_accepted "$named_text_member"
-check_rejected 'export func (const String in O).count_bytes() -> UInt64 where [const owner O] { return 0:UInt64 }' \
+check_rejected 'export func (const String in O).count_bytes() -> UInt64 forall[const owner O] { return 0:UInt64 }' \
     'public String method requires a published String type view' --run
 check_rejected "$named_text_member
-func use_bare(text:const String in T) -> UInt64 where [const owner T] {
+func use_bare(text:const String in T) -> UInt64 forall[const owner T] {
     return count_bytes(text)
 }" 'name binding failed (code 1)'
 check_rejected 'using "std:text-storage" utf8_size;
-func (const String in O).count_bytes() -> UInt64 where [owner O] {
+func (const String in O).count_bytes() -> UInt64 forall[owner O] {
     return utf8_size(self)
 }' 'allocation through an owner requires a writable-target input or declared result under that owner'
 check_accepted 'data Marker { value:UInt64 }
-func (const String in O).read_marker(marker:Marker in O) -> UInt64 where [owner O] {
+func (const String in O).read_marker(marker:Marker in O) -> UInt64 forall[owner O] {
     return marker.value
 }'
 check_rejected 'using "std:text-storage" utf8_size;
-func (const String in O).count_bytes() -> UInt64 where [const owner O] {
+func (const String in O).count_bytes() -> UInt64 forall[const owner O] {
     self = "replacement";
     return utf8_size(self)
 }' 'operand checking failed (code 7)'
 check_rejected 'view Cursor[owner O] { const ref source:const String in O }
-func (const String in O).iter(text:const String in T) -> Cursor[T] where [const owner O, const owner T] {
+func (const String in O).iter(text:const String in T) -> Cursor[T] forall[const owner O, const owner T] {
     return { self -> source }
 }' 'operand checking failed (code 5)'
 
 iterator='view Cursor[owner O] { const ref source:const String in O }
-func (const String in O).iter() -> Cursor[O] where [const owner O] {
+func (const String in O).iter() -> Cursor[O] forall[const owner O] {
     return { self -> source }
 }'
 check_rejected "$iterator
-proc use(left:const CString in L, right:const String in R) -> void where [const owner L, const owner R] {
+proc use(left:const CString in L, right:const String in R) -> void forall[const owner L, const owner R] {
     view selected:Cursor[R] := left.iter();
     return
 }" 'operand checking failed (code 5)'
 check_rejected "$iterator
 func use(left:const CString in L, right:const String in R) -> ref const String in R
-    where [const owner L, const owner R] {
+    forall[const owner L, const owner R] {
     view selected := left.iter();
     return selected.source
 }" 'borrowed text result does not retain its declared owner'
 
 view_and_text="$iterator
 func read(view it:const Cursor[O], expected:const String in O) -> ref const String in O
-    where [const owner O] { return it.source }"
+    forall[const owner O] { return it.source }"
 check_accepted "$view_and_text
-func use(left:const String in L) -> ref const String in L where [const owner L] {
+func use(left:const String in L) -> ref const String in L forall[const owner L] {
     view selected := left.iter();
     return read(selected, left)
 }"
 check_rejected "$view_and_text
 func use(left:const String in L, right:const String in R) -> ref const String in L
-    where [const owner L, const owner R] {
+    forall[const owner L, const owner R] {
     view selected := left.iter();
     return read(selected, right)
 }" 'operand checking failed (code 5)'
 check_rejected "$iterator
 func read(expected:const String in O, view it:const Cursor[O]) -> ref const String in O
-    where [const owner O] { return it.source }
+    forall[const owner O] { return it.source }
 func use(left:const String in L, right:const String in R) -> ref const String in L
-    where [const owner L, const owner R] {
+    forall[const owner L, const owner R] {
     view selected := left.iter();
     return read(right, selected)
 }" 'operand checking failed (code 5)'
 
 check_rejected "$iterator
-proc advance(view it:Cursor[O]) -> void where [const owner O] { return }
-proc read(view it:const Cursor[O]) -> void where [const owner O] {
+proc advance(view it:Cursor[O]) -> void forall[const owner O] { return }
+proc read(view it:const Cursor[O]) -> void forall[const owner O] {
     advance(it);
     return
 }" 'operand checking failed (code 7)' --run
 check_rejected "$iterator
-proc allocate(view it:Cursor[O]) -> void where [owner O] { return }" \
+proc allocate(view it:Cursor[O]) -> void forall[owner O] { return }" \
     'allocation through an owner requires a writable-target input or declared result under that owner' --run
 
 check_rejected 'view Cursor { val offset:UInt64 }
@@ -420,12 +420,12 @@ func Cursor.advance() -> void { self.offset <- self.offset + 1:UInt64; return }
 func advance(view it:const Cursor) -> void { return }
 func use(view it:const Cursor) -> void { it.advance() }' 'operand checking failed (code 7)' --run
 check_rejected "$iterator
-func Cursor[O].advance() -> void where [owner O] { self.offset <- self.offset + 1:UInt64; return }" \
+func Cursor[O].advance() -> void forall[owner O] { self.offset <- self.offset + 1:UInt64; return }" \
     'allocation through an owner requires a writable-target input or declared result under that owner' --run
 
 array_iterator='array AllowedBytes[UInt64]:UInt8;
 view Cursor[owner O] { const ref items:const AllowedBytes in O, val index:UInt64 }
-func (const AllowedBytes in O).iter() -> Cursor[O] where [const owner O] {
+func (const AllowedBytes in O).iter() -> Cursor[O] forall[const owner O] {
     return { self -> items, 0:UInt64 -> index }
 }'
 check_rejected "$array_iterator
@@ -447,44 +447,44 @@ proc use() -> void {
 cursor_result='using "std:text-storage" utf8_size;
 using symbol "std:io" @print;
 view Cursor[owner O] { const ref source:const String in O, val offset:UInt64 }'
-open_cursor='func open(text:const String in O) -> UInt64 where [const owner O] {
+open_cursor='func open(text:const String in O) -> UInt64 forall[const owner O] {
     view cursor := text.iter();
     return cursor.offset
 }
 behave @print(open(""));
 behave @print(42:UInt64);'
 check_rejected "$cursor_result
-func (const String in O).iter() -> Cursor[O] where [const owner O] {
+func (const String in O).iter() -> Cursor[O] forall[const owner O] {
     return { self -> source, 1:UInt64 / utf8_size(self) -> offset }
 }
 $open_cursor" 'division by zero' --run
 check_rejected "$cursor_result
-func (const String in O).iter() -> Cursor[O] where [const owner O] {
+func (const String in O).iter() -> Cursor[O] forall[const owner O] {
     defer { (1:UInt64 / utf8_size(self)):void; };
     return { self -> source, 0:UInt64 -> offset }
 }
 $open_cursor" 'division by zero' --run
 
-c_string_member='func (const CString in O).count_bytes() -> bool where [const owner O] { return true }'
-free_text_family='func count_bytes(text:const String in O) -> bool where [const owner O] { return false }'
+c_string_member='func (const CString in O).count_bytes() -> bool forall[const owner O] { return true }'
+free_text_family='func count_bytes(text:const String in O) -> bool forall[const owner O] { return false }'
 check_accepted "$named_text_member
 $c_string_member
-func use(text:const CString in O) -> bool where [const owner O] { return text.count_bytes() }"
+func use(text:const CString in O) -> bool forall[const owner O] { return text.count_bytes() }"
 check_accepted "$c_string_member
 $free_text_family
-func use(text:const String in O) -> bool where [const owner O] { return text.count_bytes() }"
+func use(text:const String in O) -> bool forall[const owner O] { return text.count_bytes() }"
 check_rejected "$named_text_member
-func (const String in O).count_bytes() -> UInt64 where [const owner O] { return 7:UInt64 }
+func (const String in O).count_bytes() -> UInt64 forall[const owner O] { return 7:UInt64 }
 $free_text_family
-func use(text:const String in O) -> bool where [const owner O] { return text.count_bytes() }" \
+func use(text:const String in O) -> bool forall[const owner O] { return text.count_bytes() }" \
     'ambiguous ordinary method selection'
 cat >"$stage/FirstText.cod" <<'COD'
 export String;
-export func (const String in O).rank() -> UInt64 where [const owner O] { return 41:UInt64 }
+export func (const String in O).rank() -> UInt64 forall[const owner O] { return 41:UInt64 }
 COD
 cat >"$stage/SecondText.cod" <<'COD'
 export String;
-export func (const String in O).weight() -> UInt64 where [const owner O] { return 7:UInt64 }
+export func (const String in O).weight() -> UInt64 forall[const owner O] { return 7:UInt64 }
 COD
 cat >"$stage/RankFacade.cod" <<'COD'
 using "./FirstText.cod" String as Ranked;
@@ -492,7 +492,7 @@ export Ranked;
 COD
 cat >"$stage/ConflictingText.cod" <<'COD'
 export String;
-export func (const String in O).rank() -> UInt64 where [const owner O] { return 9:UInt64 }
+export func (const String in O).rank() -> UInt64 forall[const owner O] { return 9:UInt64 }
 COD
 cat >"$stage/Accepted.cod" <<'COD'
 using "./FirstText.cod" String as First;
@@ -500,10 +500,10 @@ using "./SecondText.cod" String as Second;
 using "./RankFacade.cod" Ranked;
 using symbol "std:io" @print;
 
-func (const CString in O).rank() -> UInt64 where [const owner O] { return 5:UInt64 }
-func rank(text:const String in O) -> UInt64 where [const owner O] { return 3:UInt64 }
+func (const CString in O).rank() -> UInt64 forall[const owner O] { return 5:UInt64 }
+func rank(text:const String in O) -> UInt64 forall[const owner O] { return 3:UInt64 }
 func read(text:const CString in A, left:const First in B, right:const Second in C) -> UInt64
-    where [const owner A, const owner B, const owner C] {
+    forall[const owner A, const owner B, const owner C] {
     return text.rank() * 1000:UInt64 + right.rank() * 100:UInt64 + left.weight() * 10:UInt64 + rank(right)
 }
 
@@ -553,7 +553,7 @@ view PrivateCursor[owner O] {
     val index:UInt64,
 }
 
-func (const String in O).iter() -> PrivateCursor[O] where [const owner O] {
+func (const String in O).iter() -> PrivateCursor[O] forall[const owner O] {
     return { self -> source, 0:UInt64 -> index }
 }
 COD

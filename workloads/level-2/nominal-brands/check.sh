@@ -241,7 +241,7 @@ for name in hash stock; do
 done
 run_case "$d/Foldhash.cod" 41
 run_case "$d/Foldstock.cod" '41 41'
-sed 's/const func Code.hash() -> UInt64/func (const Code in S).hash() -> UInt64 where [const owner S]/' \
+sed 's/const func Code.hash() -> UInt64/func (const Code in S).hash() -> UInt64 forall[const owner S]/' \
     "$d/Foldhash.cod" >"$d/Loan.cod"
 run_case "$d/Loan.cod" 41
 sed 's/(const Code in S)/(Code in S)/' "$d/Loan.cod" >"$d/WriteHash.cod"

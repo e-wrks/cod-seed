@@ -12,8 +12,7 @@ mkdir -p "$stage/workloads/level-3/input" "$stage/bin" "$stage/lib"
 ln -s "$PWD/booter" "$stage/booter"
 bash "$here/../parser-backtracking/stage.sh" "$stage" "${3:-build/checked/bin/cod-booter}"
 src=$stage/workloads/level-3/input
-# The installed regression compiler predates the declaration introducer.
-sed 's/∀\[/where [/g' "$here/Reader.cod" > "$src/Reader.cod"
+cp "$here/Reader.cod" "$src/Reader.cod"
 build() {
     local version=$1
     "$stage/bin/cod-booter" --check-declarations "$src/Reader.cod"
@@ -50,7 +49,7 @@ if [[ ${2:-} == --shared || ${2:-} == --labelled || ${2:-} == --whole ]]; then
     fi
 fi
 build before
-sed 's/∀\[/where [/g' "$edits/inherit.diff" | patch -s -d "$src" -p1 --fuzz=0
+patch -s -d "$src" -p1 --fuzz=0 < "$edits/inherit.diff"
 build after
 bash "$controls/compare.sh" "$stage/before" "$stage/after"
 for version in before after; do

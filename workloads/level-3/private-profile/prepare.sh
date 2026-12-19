@@ -14,7 +14,8 @@ test -d "$out" && test -z "$(ls -A "$out")" || exit 1
     } > "$out/preserve"
 )
 git archive ab42fc5e934a5a11307a87476581e8ef5c9e55c8 seed booter | tar -xC "$out"
-patch -s --batch --fuzz=0 -d "$out/booter/library/pcl" -p1 < "$here/../parser-backtracking/pcl.diff"
+git show 9656f0d467ffcec18a5bde8086ba739c455a315e:workloads/level-3/parser-backtracking/pcl.diff |
+    patch -s --batch --fuzz=0 -d "$out/booter/library/pcl" -p1
 # Only these frozen booter and bundled library inputs use this spelling
 # exclusively on declarations. Never apply the substitution to a client.
 find "$out/booter" -type f -name '*.cod' -exec sed -i 's/where \[/∀[/g' {} +

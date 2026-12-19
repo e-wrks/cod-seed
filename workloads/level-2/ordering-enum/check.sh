@@ -105,7 +105,7 @@ check_command '1 2 3 71'
 sed 's/\bInt64/Int8/g; s/checked(255:/checked(4:/' "$suite/Decode.cod" > "$main"
 check_command '1 2 3 71'
 for width in UInt32 UInt64; do
-    sed "s/input:UInt64/input:$width/g; s/) -> UInt64 where/) -> $width where/; s/:UInt64));/:$width));/" "$suite/Advance.cod" > "$main"
+    sed "s/input:UInt64/input:$width/g; s/) -> UInt64 forall/) -> $width forall/; s/:UInt64));/:$width));/" "$suite/Advance.cod" > "$main"
     check_command '3 41 41 41 71'
     sed -i "s/(input:Step)/((259:$width):Step)/" "$main"
     reject "$main" 'no such member'

@@ -58,7 +58,7 @@ refuse Other 'operand checking failed (code 2)'
 sed 's/52:UInt8);/52:UInt8) in parsing;/' Imported.cod > Same.cod
 cursor Same 1
 sed 's/{Input, input, read}/{Input as Group, input, read}/
-     /^proc exercise/i\proc relay(view p:Group[S,P]) -> void where [const owner S, owner P] { read(p) }
+     /^proc exercise/i\proc relay(view p:Group[S,P]) -> void ∀[const owner S, owner P] { read(p) }
      s/    read(it)/    relay(it)/' Imported.cod > Through.cod
 cursor Through 1
 sed 's/Group\[S,P\]/Group[P,P]/;s/const owner S, owner P/owner P/' Through.cod > Solo.cod
@@ -75,7 +75,7 @@ sed 's/    read(it);/    it.bytes[0:UInt64] <- 51:UInt8;/' Imported.cod > WriteS
 refuse WriteSource 'operand checking failed (code 7)'
 sed 's/    read(it);/    effect return consume(it);/
      /return parsing.session.state.offset/d
-     /proc exercise/i\proc consume(view p:Input[S,P]) -> UInt64 where [const owner S, owner P] { read(p); return 1:UInt64 }' Imported.cod > Escape.cod
+     /proc exercise/i\proc consume(view p:Input[S,P]) -> UInt64 ∀[const owner S, owner P] { read(p); return 1:UInt64 }' Imported.cod > Escape.cod
 refuse Escape 'cannot prove this call can enter after cleanup'
 
 # The session is the second slot. Its offset belongs to state inside

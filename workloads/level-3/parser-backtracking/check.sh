@@ -51,20 +51,20 @@ probe() {
     "$stage/$2" "$here/$1.input" > "$stage/$2.out"
     diff -u "$here/$2.expected" "$stage/$2.out"
 }
-git show 7da160a5b6419cfb4b3288d5c620f2781052b30f:workloads/level-3/operator-declarations/Reader.cod > "$src/Reader.cod"
+git show 7da160a5b6419cfb4b3288d5c620f2781052b30f:workloads/level-3/operator-declarations/Reader.cod |
+    sed 's/where \[\(const owner\|owner\)/∀[\1/g' > "$src/Reader.cod"
 build original
 cp "$src/Reader.cod" "$stage/plain"
 probe replay baseline
 patch -s --fuzz=0 -p1 -d "$stage/lib/cod/pcl" < "$here/pcl.diff"
-# The installed regression compiler predates the declaration introducer.
-sed 's/∀\[/where [/g' "$reader/Reader.cod" > "$src/Reader.cod"
+cp "$reader/Reader.cod" "$src/Reader.cod"
 build before
 cp "$src/Reader.cod" "$stage/plain"
 probe replay replay
 probe nested nested
 probe repeat repeat
 cp "$stage/plain" "$src/Reader.cod"
-sed 's/∀\[/where [/g' "$reader/inherit.diff" | patch -s --fuzz=0 -p1 -d "$src"
+patch -s --fuzz=0 -p1 -d "$src" < "$reader/inherit.diff"
 build after
 size -A "$stage"/{original,before}.o | grep -E '(\.o |^\.text )'
 # The operator reader acquires result N followed by scratch P. The

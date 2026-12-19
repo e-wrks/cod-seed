@@ -39,10 +39,10 @@ cp "$d"/{Map,Paired,Checks,Models,Vendor}.cod "$k/composed/"
 cat >> "$k/composed/Paired.cod" <<'EOF'
 
 export knowhow Inspect[T] {
-    export proc inspect(a:const T in L, b:const T in R) -> bool where [const owner L, const owner R]
-    export proc reject(a:const T in L, b:const T in R) -> bool where [const owner L, const owner R]
+    export proc inspect(a:const T in L, b:const T in R) -> bool forall[const owner L, const owner R]
+    export proc reject(a:const T in L, b:const T in R) -> bool forall[const owner L, const owner R]
 }
-knowhow Within[T] reduces to Inspect[T] where [T] { one = reject, two = inspect }
+knowhow Within[T] reduces to Inspect[T] forall[T] { one = reject, two = inspect }
 EOF
 sed -i 's/Within/Inspect/g;s/func one/func reject/;s/func two/func inspect/' "$k/composed"/{Checks,Map}.cod
 run_case "$k/composed/Map" 41
@@ -172,6 +172,6 @@ for edge in SealMatch SameSeal; do
     reject "$d/Vendor"
 done
 sed '/^knowhow SameSeal/,$d' "$tmp/original" > "$d/Vendor.cod"
-echo 'knowhow SameSeal[T] reduces to SameSeal[T] where [T] { same_seal = same_seal }' >> "$d/Vendor.cod"
+echo 'knowhow SameSeal[T] reduces to SameSeal[T] forall[T] { same_seal = same_seal }' >> "$d/Vendor.cod"
 reject "$d/Vendor"
 printf 'knowhow relations passed %s checks\n' "$checks"

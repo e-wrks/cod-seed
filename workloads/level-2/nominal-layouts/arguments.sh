@@ -56,7 +56,7 @@ reject() {
 }
 
 # A constructor and a field initializer both leave a completed lexical target.
-sed '/^proc read/i func id(key:const Key in O) -> UInt64 where [const owner O] { return key.id }
+sed '/^proc read/i func id(key:const Key in O) -> UInt64 forall[const owner O] { return key.id }
 s/return base.id/return id(base)/' "$src/Shadow.cod" > "$tmp/Base.cod"
 sed 's/id(base)/id(key)/' "$tmp/Base.cod" > "$tmp/Child.cod"
 sed '/^data TaggedKey/,/^}/d; /const ref base/d; /if (base.id/d; /key.id <-/d
@@ -68,12 +68,12 @@ check Fields 7
 check Exact 1111
 check Base 711
 check Child 711
-sed '/^proc read/i func relay(key:const TaggedKey in O) -> UInt64 where [const owner O] { return id(key) }
+sed '/^proc read/i func relay(key:const TaggedKey in O) -> UInt64 forall[const owner O] { return id(key) }
 s/return id(key) \*/return relay(key) */' "$tmp/Child.cod" > "$tmp/Relay.cod"
 check Relay 711
 
 # A borrow through Key updates the second field of the very same Label.
-sed '/^proc test/i func read(key:const Label in O) -> UInt64 where [const owner O] { return key.id }\nproc bump(key:Key in O) -> void where [const owner O] { (key.id <- key.id + 1:UInt64):void }
+sed '/^proc test/i func read(key:const Label in O) -> UInt64 forall[const owner O] { return key.id }\nproc bump(key:Key in O) -> void forall[const owner O] { (key.id <- key.id + 1:UInt64):void }
 s/    (base.id <- .*/    bump(label);\n    if (read(label) != base.id) return 3;/' "$src/Branch.cod" > "$tmp/Deep.cod"
 check Deep 673 783 893
 sed 's/bump(label)/bump(base)/' "$tmp/Deep.cod" > "$tmp/ThroughBase.cod"
@@ -102,7 +102,7 @@ reject Depart 'cannot prove this call can enter after cleanup'
 sed 's/key:const Key in O/key:const Key in O, other:const Key in O/
 s/return id(key)/return id(key, key)/' "$tmp/Flat.cod" > "$tmp/Shared.cod"
 check Shared 7
-sed '/^proc read/i func relay(key:const Key in O) -> UInt64 where [const owner O] { const ref inner = make Key(3); return id(inner, key) }
+sed '/^proc read/i func relay(key:const Key in O) -> UInt64 forall[const owner O] { const ref inner = make Key(3); return id(inner, key) }
 s/return id(key, key)/return relay(key)/' "$tmp/Shared.cod" > "$tmp/OtherOwner.cod"
 reject OtherOwner 'code 5)'
 
@@ -111,9 +111,9 @@ reject OtherOwner 'code 5)'
 sed 's/^data Key/export data Key/' "$src/Issued.cod" > "$tmp/Parent.cod"
 cat >> "$tmp/Parent.cod" <<'COD'
 
-export func id(key:const Key in O) -> UInt64 where [const owner O] { return key.id }
+export func id(key:const Key in O) -> UInt64 forall[const owner O] { return key.id }
 using symbol "std:io" @print
-export proc bump(key:Key in O) -> void where [const owner O] {
+export proc bump(key:Key in O) -> void forall[const owner O] {
     behave @print(key.id);
     (key.id <- key.id + 1:UInt64):void
 }
@@ -132,7 +132,7 @@ reject Foreign 'code 2)'
 
 # With the original private Key, call a local formal on the imported Ticket.
 cp "$src/Issued.cod" "$tmp/"
-sed '/^proc read/i func amount(key:const Ticket in O) -> UInt64 where [const owner O] { return key.id * 10:UInt64 + key.tag }
+sed '/^proc read/i func amount(key:const Ticket in O) -> UInt64 forall[const owner O] { return key.id * 10:UInt64 + key.tag }
 s/previous <- key.id .*key.tag/previous <- amount(key)/' "$src/Read.cod" > "$tmp/Ticket.cod"
 check Ticket 79 41 41
 
@@ -157,7 +157,7 @@ done
 # Even with no name for the parent in the client, only the successful
 # construction reaches the provider's Key reader.
 cat >> "$tmp/Parent.cod" <<'COD'
-export proc number(key:const Key in O) -> UInt64 where [const owner O] {
+export proc number(key:const Key in O) -> UInt64 forall[const owner O] {
     behave @print(key.id);
     return key.id
 }
@@ -179,10 +179,10 @@ sed 's/key:const Key in O/key:const Key in O, other:const Key in O/
 reject Pair 'code 6)'
 sed 's/in extra)/in work)/' "$tmp/Pair.cod" > "$tmp/Same.cod"
 check Same 7
-sed '/^proc read/i func pass(base:Key in O) -> UInt64 where [const owner O] { return id(make Key(7) in O) }
+sed '/^proc read/i func pass(base:Key in O) -> UInt64 forall[const owner O] { return id(make Key(7) in O) }
      s/return id(key)/return pass(key)/' "$tmp/FlatWork.cod" > "$tmp/Denied.cod"
 reject Denied 'const owner cannot supply allocation access'
-sed '/^proc read/i func escape(base:const Key in O) -> ref const Key in O where [const owner O] { own region inner:Desk <- make region() {}; return make Key(7) in inner }
+sed '/^proc read/i func escape(base:const Key in O) -> ref const Key in O forall[const owner O] { own region inner:Desk <- make region() {}; return make Key(7) in inner }
      s/return id(key)/return id(escape(key))/' "$tmp/FlatWork.cod" > "$tmp/Escape.cod"
 reject Escape 'code 10)'
 sed 's/id:UInt64/id:UInt8/;s/raw:UInt64/raw:UInt8/;s/return key.id/return key.id:UInt64/' \
@@ -230,7 +230,7 @@ check Capacity 41
 sed 's/id <- raw }/id <- raw; val copy <- grow(id); assert copy == raw }/;s/return grow(key.id)/return key.id/' \
     "$tmp/Capacity.cod" > "$tmp/During.cod"
 reject During 'code 5)'
-sed '/^array Growth/,/^}/cfunc grow(ref arg:const UInt64 in A) -> UInt64 where [const owner A] { return arg }' \
+sed '/^array Growth/,/^}/cfunc grow(ref arg:const UInt64 in A) -> UInt64 forall[const owner A] { return arg }' \
     "$tmp/During.cod" > "$tmp/Observe.cod"
 check Observe 7
 cat "$tmp/growth" > "$tmp/Allocating.cod"

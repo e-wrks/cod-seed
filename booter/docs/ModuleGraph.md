@@ -546,7 +546,7 @@ A standalone named-array helper can use the same source with either placement. I
 
 ```cod
 proc grow_visits(ref var modules:Visits in G, used:UInt64, capacity:UInt64) -> void
-    where [owner G] {
+    ∀[owner G] {
     assert used <= modules.size;
     assert used <= capacity;
     ref replacement = make Visits(capacity, make Vacant {}) in G;
@@ -1227,7 +1227,7 @@ the compatibility baseline.
 
 #### Checking an imported native operation with two handle loans
 
-The released object-writer input calls `construct_native_graph(graph, @llvmSession)` immediately after successful session installation. Its imported ordinary C procedure declares `handle graph:NativeGraph in G` and `handle session:LLVMSession in L`, with `where [const owner G, owner L]`, and returns an independent `UInt8`. The two argument loans last through this synchronous call. The effect scope retains session custody. This input exercises the source checker through its normal module graph. [Native handle borrowing](LLVMInterop.md#declaring-and-borrowing-native-handles) · [Owning native handle effects](LLVMInterop.md#owning-native-handle-effects)
+The released object-writer input calls `construct_native_graph(graph, @llvmSession)` immediately after successful session installation. Its imported ordinary C procedure declares `handle graph:NativeGraph in G` and `handle session:LLVMSession in L`, with `∀[const owner G, owner L]`, and returns an independent `UInt8`. The two argument loans last through this synchronous call. The effect scope retains session custody. This input exercises the source checker through its normal module graph. [Native handle borrowing](LLVMInterop.md#declaring-and-borrowing-native-handles) · [Owning native handle effects](LLVMInterop.md#owning-native-handle-effects)
 
 Use the selected native operation's checked defining module, declaration and published interface. Before indexing its rows, validate the interface kind, ordered parameter extent against the published prefix, arity and owner-role indices. Reuse the native argument matcher in written order. Prove each handle's defining CType identity, live actual owner, target access and permitted owner access. The lexical graph operand supplies its existing formal loan. Resolve the selected symbolic variable at the second operand using the current effective installation on each reaching path. Its published name and type alone do not establish a live writable session. An acquisition failure follows its existing completion before this call.
 
@@ -1321,7 +1321,7 @@ For example, a procedure delivering a finished key range can use the following s
 ```cod
 proc with_keys(here finish(keys:const SourceBytes in G, used:UInt64) -> CompilerStatus,
                keys:const SourceBytes in G, used:UInt64) -> CompilerStatus
-    where [const owner G] {
+    ∀[const owner G] {
     return finish(keys, used);
 }
 

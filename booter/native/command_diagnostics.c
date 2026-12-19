@@ -228,6 +228,12 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: bottom type (`⊥`): never returns normally\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 183)
         fputs(": error: bottom type (`⊥`): never returns normally. Only scalar and void returns can be prepared in a bottom body\n", stderr);
+    else if (diagnostic->stage == 1 && diagnostic->code == 158)
+        fputs(": error: generic declarations use 'forall' or '∀' before '['. Use 'where' at a call.\n", stderr);
+    else if (diagnostic->stage == 1 && diagnostic->code == 159)
+        fputs(": error: explicit call arguments use 'where' before '['. Use '∀' or 'forall' on a declaration.\n", stderr);
+    else if (diagnostic->stage == 1 && diagnostic->code == 160)
+        fputs(": error: expected a nonempty bracketed list of generic parameters or requirements\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 156)
         fputs(": error: write 'const func' on a readonly instance method\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 157)

@@ -39,7 +39,11 @@ bad_syntax() {
         cat out >&2
         exit 1
     fi
-    reject "$1" 'source read failed'
+    case "$1" in
+        Old|Single) reject "$1" 'generic declarations use' ;;
+        Empty) reject "$1" 'expected a nonempty bracketed list' ;;
+        *) reject "$1" 'source read failed' ;;
+    esac
 }
 
 echo 'Declaration and invocation syntax'
@@ -47,9 +51,9 @@ echo 'Declaration and invocation syntax'
 "$seed" --parse Indexed.cod
 # The first unresolved name is the explicit argument on the indexed result.
 reject Indexed '2:37:'
-sed 's/where \[K <: Key, const owner O\]/where {K <: Key, const owner O}/' HashOf.cod > Old.cod
-sed 's/where \[K <: Key, const owner O\]/where K/' HashOf.cod > Single.cod
-sed 's/where \[K <: Key, const owner O\]/where []/' HashOf.cod > Empty.cod
+sed 's/forall\[K <: Key, const owner O\]/where {K <: Key, const owner O}/' HashOf.cod > Old.cod
+sed 's/forall\[K <: Key, const owner O\]/where K/' HashOf.cod > Single.cod
+sed 's/forall\[K <: Key, const owner O\]/forall[]/' HashOf.cod > Empty.cod
 sed 's/where \[String -> K\]/where {String -> K}/' Digest.cod > OldCall.cod
 sed 's/where \[String -> K\]/where [String] where [String]/' Digest.cod > Repeated.cod
 sed 's/String -> K/-> K/' Digest.cod > Missing.cod
@@ -134,7 +138,7 @@ sed '/^proc relay/i region Stock { n:UInt64 }
      /const ref sample/i\    own region stock:Stock <- make region { n <- 1:UInt64 };
      s/here -> there/stock -> there/' Placement.cod > Regional.cod
 reject Regional 'code 5)'
-sed '/^proc relay/i func wrong() -> UInt64 where [owner there] { const ref other = make PriceCard in there { cents <- 3 }; return other.cents }' Placement.cod > Authority.cod
+sed '/^proc relay/i func wrong() -> UInt64 forall[owner there] { const ref other = make PriceCard in there { cents <- 3 }; return other.cents }' Placement.cod > Authority.cod
 reject Authority 'allocation through an owner'
 sed '/^    once()/c\    effect return build(230)
      /^    return build(71)/d' Placement.cod > Tail.cod
