@@ -1,0 +1,125 @@
+--- a/Expressions.cod
++++ b/Expressions.cod
+@@ -547,7 +547,7 @@
+ }
+
+ enum ExpressionAction:UInt8 {
+-    ReadAtom, SaveLeft, BuildBinary, BuildGroup, BeginCall, AddArgument, BuildCall,
++    ReadAtom, SaveLeft, BuildBinary, BuildGroup, BeginCall, AddArgument, BuildCall, OfferGap,
+ }
+
+ # An atom publishes a node or consumes a named opener and sets call
+@@ -565,6 +565,18 @@
+     step.name_past <- name_past;
+     step.call <- true;
+     (step.trailing_comma <- allow_trailing):void
++}
++
++# Only offer a slot at the start of an argument. An allowed closer
++# belongs to the list itself, including the empty list.
++func argument_gap(ref level:const Level in P, ref source:const SourceBytes in S,
++    ref session:const ParseSession in P, ref issue:const Diagnostic in P) -> bool ∀[const owner P, const owner S] {
++    val at <- session.state.offset
++    if (level.boundary != (Arguments:Boundary) || !empty_failure(session) ||
++        at != level.next || at != issue.offset || at >= source.size) return false
++    if (case issue.custom of { null -> false; _ -> true }) return false
++    if (case issue.expected of { null -> true; _ -> false }) return false
++    return source[at] == 44:UInt8 || (!level.can_close && source[at] == 41:UInt8)
+ }
+
+ # Delimiters start a new exit. An operator shares its enclosing exit.
+@@ -687,6 +699,7 @@
+     };
+     val want_term <- true;
+     val closed_without_item <- false;
++    val filled <- false;
+     val delimiters <- 0:UInt64;
+     while (true) {
+         case current of {
+@@ -709,7 +722,23 @@
+                         build(step);
+                         if (expression_rejected(session) || (!step.call && !step.ready)) {
+                             if (!expression_rejected(session)) { missing_result(session, issue) };
+-                            if (level.boundary == (Arguments:Boundary) && level.can_close && empty_failure(session)) {
++                            if (!step.ready && !step.call && argument_gap(level, source, session, issue)) {
++                                step.action <- OfferGap:ExpressionAction
++                                build(step)
++                            }
++                            if (missing_argument(step) && step.ready) {
++                                # The owning list consumes its delimiter before append.
++                                if (session.state.offset != level.next || !empty_failure(session)) {
++                                    missing_result(session, issue)
++                                    commit(session)
++                                    return
++                                }
++                                session.move_cursor(level.next + 1)
++                                session.outcome <- ConsumedSuccess:ParseOutcome
++                                session.register_diagnostic(issue)
++                                filled <- true;
++                                (want_term <- false):void
++                            } else if (level.boundary == (Arguments:Boundary) && level.can_close && empty_failure(session)) {
+                                 if (!close_empty_arguments(source, session, issue, exit, "closing parenthesis", step.first)) {
+                                     reset_exit(exit, step.first);
+                                     return
+@@ -745,7 +774,7 @@
+                         }
+                     }
+                 } else {
+-                    if (!closed_without_item) {
++                    if (!closed_without_item && !filled) {
+                         start_scan(session, token);
+                         scan(token, table);
+                         if (admits(token, level.rank, level.mode)) {
+@@ -802,16 +831,18 @@
+                                     step.ready <- false;
+                                     build(step);
+                                     if (!step.ready) { missing_result(session, issue); commit(session); return };
+-                                    if (consume_comma(source, session)) {
++                                    if ((filled && source[level.next] == 44:UInt8) ||
++                                        (!filled && consume_comma(source, session))) {
+                                         trivia();
+                                         level.can_close <- level.trailing_comma;
+                                         level.next <- session.state.offset;
+                                         level.last_mode <- 0:UInt64;
+                                         (want_term <- true):void
+                                     } else {
+-                                        if (!finish_arguments(source, session, issue, exit, "closing parenthesis")) return
++                                        if (!filled && !finish_arguments(source, session, issue, exit, "closing parenthesis")) return
+                                     }
+                                 };
++                                filled <- false;
+                                 closed_without_item <- false;
+                                 (step.action <- BuildCall:ExpressionAction):void
+                             };
+@@ -959,6 +990,12 @@
+         null -> { signal_empty(step) };
+         ref value:const T in N -> { signal_ready(step) }
+     }
++}
++
++# Handle this event before build_terms. It checks the output slot
++# for a node. Leaving the slot empty keeps the original rejection.
++export func missing_argument(ref step:const ExpressionStep in P) -> bool ∀[const owner P] {
++    return step.action == (OfferGap:ExpressionAction)
+ }
+
+ # Invoke after build_terms for a grammar with named calls. Start receives
+--- a/__modu__.cod
++++ b/__modu__.cod
+@@ -15,7 +15,7 @@
+ };
+ using "./Fixities.cod" { Associativity, Fixities, Fixity, InfixTable, infix_table };
+ using "./Expressions.cod" {
+-    ExpressionDrafts, build_terms, build_arguments, open_call, ExpressionStep, expression_line, expression_line_sites, expression_phrase,
++    ExpressionDrafts, build_terms, build_arguments, missing_argument, open_call, ExpressionStep, expression_line, expression_line_sites, expression_phrase,
+     OperatorSpan, ResultSlot, classify_operator, expression_arguments, expression_end,
+     expression_exit, infix_expression, infix_expression_line, infix_phrase, parenthesized_expression,
+ };
+@@ -105,6 +105,7 @@
+ export ExpressionDrafts;
+ export build_terms;
+ export build_arguments;
++export missing_argument;
+ export open_call;
+ export ExpressionStep;
+ export expression_phrase;

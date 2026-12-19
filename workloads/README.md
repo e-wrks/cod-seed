@@ -38,6 +38,8 @@ plan = make Plan in g { read = rule }
 
 [Follow one file](level-3/parser-backtracking/damaged.input) through [statement choice and recovery](level-3/operator-declarations/Reader.cod#L234-L292). The malformed definition of `**` leaves `+` available. The next use of `**` fails. A later valid declaration makes `x ** y ** z` group to the right. After the bad list `f(x,)`, the reader accepts `ok()` and prints a two-argument call. Compare `x + y ** z` with `(x + y) ** z` in that final tree. The [tree walk](level-3/operator-declarations/Reader.cod#L402-L426) runs after the session closes.
 
+[Keep omitted arguments](level-3/operator-declarations/missing/) with one additional branch in the expression builder. The strict grammar drops `f(a,,g(x,y),,z)` at byte 4. The tolerant version keeps all five positions, reports missing terms at 4 and 12 and continues to `ok()`. The tree remains invalid. Allowing a trailing comma is a separate choice.
+
 **Further checks.** [Manifest costs and limits](level-3/parser-authoring#boundaries-and-costs) · [Operator construction](level-3/operator-declarations) · [Backtracking, diagnostics and independent comparisons](level-3/parser-backtracking) · [Earlier workload index](https://github.com/e-wrks/cod-seed/blob/3b3d3a78dd1661558f9177a6223914d532fe2d3d/workloads/README.md#writing-a-grammar-with-pcl)
 
 ## Other compiler checks

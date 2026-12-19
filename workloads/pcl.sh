@@ -67,4 +67,17 @@ python3 "$operators/render.py" "$tmp/Operators" "$input.input" > "$tmp/trees"
 diff -u "$input.expected" "$tmp/trees"
 sed -E '/^error/!{s/@[0-9]+(\.\.[0-9]+)?//g; s/#[0-9]+//g; s/,/, /g; s/Lft/left/; s/Rgt/right/;}' "$tmp/trees" |
     paste "$input.input" - | awk -F '\t' '{printf "%-31s %s\n", $1, $2}'
+
+# Apply the grammar's opt-in to the same strict reader.
+gaps=$operators/missing
+echo
+echo "Keep omitted arguments in a damaged call"
+python3 "$operators/render.py" "$tmp/Operators" "$gaps/calls.input" > "$tmp/strict"
+diff -u <(printf 'error at 4 expected term\ntree ok@16..18()@20\n') "$tmp/strict"
+patch --batch --fuzz=0 -s "$app/Operators.cod" < "$gaps/reader.diff"
+link Operators
+python3 "$operators/render.py" "$tmp/Operators" "$gaps/calls.input" > "$tmp/recovered"
+diff -u "$gaps/calls.expected" "$tmp/recovered"
+printf 'Input      %s\nStrict     %s\n' "$(head -1 "$gaps/calls.input")" "$(head -1 "$tmp/strict")"
+sed -E 's/@[0-9]+\.\.[0-9]+//g; s/\)@[0-9]+/)/g; s/,/, /g; 1s/^/Tolerant   /; 2s/^/Next       /' "$tmp/recovered"
 sha256sum --quiet -c "$driver/preserve"

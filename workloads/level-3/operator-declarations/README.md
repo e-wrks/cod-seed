@@ -12,6 +12,8 @@ with_line_recovery(input, lines, run, issue) {{
 
 [Expression construction](Reader.cod#L142-L164) supplies the application's tree and list operations to the library. Compare the arguments in the final `f(x + y ** z, (x + y) ** z)`. The second group changes which operator is at the root. [Report](Reader.cod#L402-L426) reads those results after parser scratch closes.
 
+[Keep missing arguments](missing/) compares this strict reader with the grammar-supplied recovery node, independent trailing-comma policy and the diagnostics retained after retry.
+
 The complete file has 413 nonblank lines. Imports take 16, node and row setup 77, tokens and productions 119, statement handling and recovery 55, result storage and tracing 101, and the file driver 45. The [numeric trace renderer](render.py) is separate. The visible prefix is a [GrammarMark](../parser-backtracking) for one append-only table. Other writes, allocated drafts and I/O do not roll back.
 
 <details>

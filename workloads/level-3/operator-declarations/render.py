@@ -11,6 +11,12 @@ def render(source, number):
         return f"{source[first:past]}@{first}..{past}"
 
     def tree(kind):
+        if kind == 5:
+            at = number()
+            offset, label = next(diagnostics)
+            assert at == offset and label == "term"
+            gaps.append(f"expected {label} at {at}")
+            return f"missing@{at}"
         first, past = number(), number()
         if kind == 3:
             return f"group@{first}..{past}({tree(number())})"
@@ -41,13 +47,19 @@ def render(source, number):
     successes = number()
     while (kind := number()) != 9:
         first, past, old, end, rank, direction = (number() for _ in range(6))
-        if kind < 3:
+        if kind < 3 or kind == 7:
             successes -= 1
         else:
             at, expected = next(diagnostics)
             assert first == at
-        if kind == 0:
-            print("tree", tree(number()))
+        if kind in (0, 7):
+            gaps = []
+            value = tree(number())
+            assert bool(gaps) == (kind == 7)
+            if gaps:
+                print("invalid", value, *gaps, sep=" | ")
+            else:
+                print("tree", value)
         elif kind == 1:
             print("define", site(first, past), ("Lft", "Rgt", "Non")[direction], rank)
         elif kind in (2, 4):
