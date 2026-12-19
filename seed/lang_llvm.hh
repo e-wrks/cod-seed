@@ -2445,6 +2445,12 @@ class LLVMEmission {
   static bool uses_here_activation(const CheckedOperation::SuppliedHere &body, const HereEntry &entry) {
     return entry.group || !body.places.empty() || !body.owners.empty() || !body.lexical_here.empty();
   }
+  llvm::Value *pack_regional_slot(const CheckedOperation &operand) {
+    if (!operand.binding) throw std::logic_error("regional record capture lacks its binding");
+    const auto &loan = bindings_.at(*operand.binding).regional_loan;
+    if (!loan || !loan->shared_slot) throw std::logic_error("regional record capture lacks its offset slot");
+    return pack_address(loan->shared_slot);
+  }
   llvm::Value *prepare_here(const CheckedOperation::SuppliedHere &body, const Location &at) {
     const auto &entry = here_entries_.at(body.instance);
     auto *value = b_.CreateInsertValue(llvm::UndefValue::get(here_), entry.entry, 0);
@@ -2466,12 +2472,18 @@ class LLVMEmission {
     const auto first_capture = inputs.here_reception->selected.size();
     for (size_t i = 0; i < body.places.size(); ++i) {
       const auto &place = *body.places[i];
+      const auto &formal = instance.frame.inputs.at(first_capture + i);
+      auto *field = b_.CreateStructGEP(entry.activation, activation, entry.group + i);
+      if (formal.regional_slot_owner) {
+        b_.CreateStore(pack_regional_slot(checked_.at(&place)), field);
+        continue;
+      }
       const auto projection = inputs.live_bindings.contains(first_capture + i) ? Projection::slot : Projection::target;
       auto *address = emit_expression(place, projection);
-      auto *selection = instance.frame.inputs.at(first_capture + i).regional_loan_owner
+      auto *selection = formal.regional_loan_owner
           ? b_.CreateInsertValue(empty_scalar(), regional_locator(selected_owner(place), address), 0)
           : pack_view(address, place);
-      b_.CreateStore(selection, b_.CreateStructGEP(entry.activation, activation, entry.group + i));
+      b_.CreateStore(selection, field);
     }
     for (size_t i = 0; i < body.owners.size(); ++i)
       b_.CreateStore(owner_identity(body.owners[i], at), b_.CreateStructGEP(entry.activation, activation, entry.group + body.places.size() + i));
@@ -5487,12 +5499,7 @@ class LLVMEmission {
         return reachable() ? encode_adaptive_text(saved.first, saved.second, argument.type) : nullptr;
       }
     }
-    if (formal && formal->regional_slot_owner) {
-      if (!operand.binding) throw std::logic_error("regional record capture lacks its binding");
-      const auto &loan = bindings_.at(*operand.binding).regional_loan;
-      if (!loan || !loan->shared_slot) throw std::logic_error("regional record capture lacks its offset slot");
-      return pack_address(loan->shared_slot);
-    }
+    if (formal && formal->regional_slot_owner) return pack_regional_slot(operand);
     if (span_header(child)) return b_.CreateInsertValue(empty_scalar(), load(span_header(child)), 0);
     using Preparation = CheckedArgument::ReferencePreparation;
     if (argument.reference == Preparation::scalar_temporary) {

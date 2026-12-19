@@ -1761,17 +1761,26 @@ class BodyExtraction {
     const bool retained_regional_record = body.native_here_body() && source.fixed &&
         source.type.kind == Type::product && !source.nullable &&
         supplier.frame.region_controllers.contains(original.owner);
-    const bool live_view = source.type.kind == Type::array || feedback_loan || receiving_loan || direct_bits ||
+    const auto placement = supplier_body.input_placements.find(original.owner);
+    // A synchronous supplier observes the same live slot across entries.
+    // The owner's backing can move between the capture and either read.
+    const bool ordinary_here = outlined.here && outlined.here->handoff == HereHandoff::ordinary &&
+        !outlined.delayed_defer;
+    const bool regional_record_slot = (direct || ordinary_here) && source.type.kind == Type::product &&
+        source.retained_regional_target && !source.value_binding &&
+        (supplier.frame.region_controllers.contains(original.owner) ||
+         (placement != supplier_body.input_placements.end() && placement->second == OwnerPlacement::region));
+    const bool live_view = (ordinary_here && regional_record_slot) || source.type.kind == Type::array ||
+        feedback_loan || receiving_loan || direct_bits ||
         (!retained_regional_record && (supplying || outlined.source->implicit_scope) && source.type.kind == Type::product &&
          declarations_.declarations_.bits_payload(source.type));
     const bool saved_reference = supplier.frame.saved_reference_owners.contains(original.owner);
     const bool local_region = (direct || outlined.delayed_defer || feedback_loan || receiving_loan ||
-        retained_regional_record || (outlined.here && source.type.kind == Type::array)) &&
+        retained_regional_record || regional_record_slot || (outlined.here && source.type.kind == Type::array)) &&
         supplier.frame.region_controllers.contains(original.owner);
     std::optional<OwnerPlacement> captured_aggregate;
-    if (retained_regional_record) captured_aggregate = OwnerPlacement::region;
+    if (retained_regional_record || regional_record_slot) captured_aggregate = OwnerPlacement::region;
     else if ((source.fixed || direct) && reference_aggregate(source.type)) {
-      const auto placement = supplier_body.input_placements.find(original.owner);
       if (local_region) captured_aggregate = OwnerPlacement::region;
       else if ((supplying || direct) && !original.owner) captured_aggregate = OwnerPlacement::lexical;
       else if (placement != supplier_body.input_placements.end() &&
@@ -1787,7 +1796,6 @@ class BodyExtraction {
     const bool handle = source.type.kind == Type::native_handle && (!source.type.owned || native_attachment_owner);
     const bool text = text_type(source.type) && source.read_only;
     const bool builder = outlined.source->implicit_scope && declarations_.declarations_.builder_type(source.type);
-    const auto placement = supplier_body.input_placements.find(original.owner);
     const bool lexical_text = outlined.source->implicit_scope && text &&
         (!original.owner || original.owner == static_literal_owner || (direct && placement != supplier_body.input_placements.end() &&
                              placement->second == OwnerPlacement::lexical));
@@ -1820,14 +1828,12 @@ class BodyExtraction {
     // mutability when the receiving outline has ordinary lexical access.
     const bool live_aggregate_slot = direct_aggregate && !source.fixed;
     const bool live_handle_slot = native_lexical_loan && !source.fixed;
-    const bool regional_record_slot = direct && source.type.kind == Type::product &&
-        source.retained_regional_target && !source.value_binding &&
-        (local_region || (placement != supplier_body.input_placements.end() && placement->second == OwnerPlacement::region));
     if (live_handle_slot || ((live_view || delayed_ref || live_aggregate_slot) && !source.value_binding)) {
       parameter.caller_place = Parameter::CallerPlace::reference_slot;
       if (regional_record_slot) source.regional_record_slot = true;
       else expose_reference_slot(declarations_.declarations_, source);
-      if (live_handle_slot || outlined.delayed_defer || outlined.handler || feedback_loan || receiving_loan || direct ||
+      if (live_handle_slot || regional_record_slot || outlined.delayed_defer || outlined.handler ||
+          feedback_loan || receiving_loan || direct ||
           (outlined.here && source.type.kind == Type::array))
         parameter.fixed_binding = source.fixed;
     }
