@@ -1,8 +1,10 @@
 # Authoring a manifest reader
 
-[Run both examples](../../README.md#writing-a-grammar-with-pcl) with `bash workloads/pcl.sh`. Compare the [seven lines](frames.manifest) with the [rule bodies](Reader.cod#L20-L61). A length of zero is a successful read. The body takes exactly three bytes for `界`, and a short body leaves the previous result intact.
+[Run both examples](../../README.md#writing-a-grammar-with-pcl) with `bash workloads/pcl.sh`. Compare the [seven lines](frames.manifest) with the [rule bodies](Reader.cod#L20-L63). A length of zero is a successful read. The body takes exactly three bytes for `界`, and a short body leaves the previous result intact.
 
-The [working grammar](Reader.cod#L63-L81) uses the [local action decision in #77](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7864852763). Write `Parsing::action` when presenting a receiver under Parsing. Write `action` alone when the initializer already establishes the action. The first eight locals and the [scoped plan](Reader.cod#L170-L179) infer their invocation signatures. The three composed locals retain the selected operations. This private grammar still uses a nominal Parsing marker.
+Call [`cut()`](cut) once the delimiter distinguishes an inline frame from a reference. Returning a length through `>>=` keeps that decision in force while the body reads the payload. The next line gets a fresh choice.
+
+The [working grammar](Reader.cod#L65-L83) uses the [local action decision in #77](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7864852763). Write `Parsing::action` when presenting a receiver under Parsing. Write `action` alone when the initializer already establishes the action. The first eight locals and the [scoped plan](Reader.cod#L172-L181) infer their invocation signatures. The three composed locals retain the selected operations. This private grammar still uses a nominal Parsing marker.
 
 ```cod
 Parsing::action frameLength = make InlineFrame(limit) in g
@@ -18,13 +20,13 @@ action rule = note <|> frame <|> reference <|> copy <|> route
 
 ## One owner with a plan root
 
-[The factory](Reader.cod#L63-L81) builds all five rules under a construction-local owner `g`. Its last initializer stores the completed choice in the actual plan and binds the required root. The caller receives one owner. It can find the entry point after every local in the factory has gone out of scope.
+[The factory](Reader.cod#L65-L83) builds all five rules under a construction-local owner `g`. Its last initializer stores the completed choice in the actual plan and binds the required root. The caller receives one owner. It can find the entry point after every local in the factory has gone out of scope.
 
 ```cod
 region Grammar { ref plan:const Plan }
 ```
 
-[The caller](Reader.cod#L219-L223) lends the same plan for each run. The widths below belong to each run's scratch and result regions. Neither controls the width of the grammar.
+[The caller](Reader.cod#L221-L225) lends the same plan for each run. The widths below belong to each run's scratch and result regions. Neither controls the width of the grammar.
 
 ```cod
 proc run(source:const SourceBytes in S, lines:const SourceLines in S) -> void ∀[const owner S] {
@@ -44,21 +46,21 @@ The private [boundary](pcl/Boundary.cod) owns session installation, sequencing, 
 
 The [guarded provider](../private-profile/guarded/pcl/Alternative.cod) has a [private edit](passage.diff) for the argument relation and trailing suppliers. [Monad](monad/__modu__.cod) re-exports the operations and implements mapping via the selected bind. The actual mapper is a receiver-bound pure function. Its private parameter accepts an action, so the narrower general mapping contract remains open. See v0.5.0 [Monad, Proposed capabilities for composition](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/libraries/Monad.md#proposed-capabilities-for-composition) and [Calls, Passability at an action parameter](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Calls.md#passability-at-an-action-parameter).
 
-The driver calls the real [view-taking plan](Reader.cod#L83-L119) with fresh S, P and N. It receives `Parsed[S,N]` with a live readonly source and node, saved end, kind and emptiness. Inside the plan, niladic operations use the installed session and draft. Two scalar delivery slots support guarded bind. The mixed view crosses the plan call. It does not traverse a generic choice payload. The nested test explicitly forwards the three scalar fields and re-exposes the caller's two targets after the handler returns. All five alternatives share the draft, stored plan and per-line handler. Passing the mixed action through every driver formal remains outside the earlier multi-argument call profile. See [Calls, Owners bound at action invocation](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Calls.md#owners-bound-at-action-invocation).
+The driver calls the real [view-taking plan](Reader.cod#L85-L121) with fresh S, P and N. It receives `Parsed[S,N]` with a live readonly source and node, saved end, kind and emptiness. Inside the plan, niladic operations use the installed session and draft. Two scalar delivery slots support guarded bind. The mixed view crosses the plan call. It does not traverse a generic choice payload. The nested test explicitly forwards the three scalar fields and re-exposes the caller's two targets after the handler returns. All five alternatives share the draft, stored plan and per-line handler. Passing the mixed action through every driver formal remains outside the earlier multi-argument call profile. See [Calls, Owners bound at action invocation](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Calls.md#owners-bound-at-action-invocation).
 
 [Counts](costs.py) include imports, comments and every nonblank line. Each edit is relative to the indicated preceding version.
 
 | Complete edit | CoD reader |
 | --- | ---: |
-| Three rules | 210 |
-| Add bounded notes | 220 (+13/−3) |
-| Add copy | 227 (+8/−1) |
-| Reorder, reverse or right-group from copy | 227 (+1/−1) |
-| Smaller maximum from copy | 227 (+2/−2)  |
+| Three rules | 212 |
+| Add bounded notes | 222 (+13/−3) |
+| Add copy | 229 (+8/−1) |
+| Reorder, reverse or right-group from copy | 229 (+1/−1) |
+| Smaller maximum from copy | 229 (+2/−2)  |
 
-The copy reader has 227 nonblank lines and 9,834 bytes. Moving the plan and factory beside the leaves and composing each bind directly with its map saves two intermediate bindings from [3b3d3a7](https://github.com/e-wrks/cod-seed/tree/3b3d3a7/workloads/level-3/parser-authoring). The first 76 nonblank lines comprise 16 for imports and naming, 42 for leaves and 18 for the plan and factory. Result transport takes 36 more, observation 46, the runner 47, the owner handoff five and opening input 17. Add two lines for Node and 117 boundary, 59 provider, 14 requirement and seven mapping/re-export lines, giving 426 CoD lines in all. The display and checks stay outside the grammar. The [review command](../../pcl.sh) takes 67 nonblank lines, [shared staging](stage.sh) 21 and [display](show.py) 28. These counts exclude the existing trace decoders and the compiler build.
+The copy reader has 229 nonblank lines and 9,859 bytes. Moving the plan and factory beside the leaves and composing each bind directly with its map saves two intermediate bindings from [3b3d3a7](https://github.com/e-wrks/cod-seed/tree/3b3d3a7/workloads/level-3/parser-authoring). The first 78 nonblank lines comprise 16 for imports and naming, 44 for leaves and 18 for the plan and factory. Result transport takes 36 more, observation 46, the runner 47, the owner handoff five and opening input 17. Add two lines for Node and 127 boundary, 59 provider, 14 requirement and seven mapping/re-export lines, giving 438 CoD lines in all. The display and checks stay outside the grammar. The [review command](../../pcl.sh) takes 67 nonblank lines, [shared staging](stage.sh) 21 and [display](show.py) 28. These counts exclude the existing trace decoders and the compiler build.
 
-The [storage observer](../declarative/observe_storage.c) counts 17 reservations for 301 bytes in the grammar, 328 bytes used with a four-byte root or 336 with an eight-byte root. The linked inputs use 796,435 and 796,515 bytes of object `.text` respectively. Each result node takes one 48-byte request. On the 21 changes the two scratch widths now use 343 requests for 7,306 or 9,866 bytes including retries and retained expectations. See the [earlier measurement](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/parser-authoring#boundaries-and-costs) for the 198 requests with consumption-based choice. The source and C runtime are outside these counts.
+The [storage observer](../declarative/observe_storage.c) counts 17 reservations for 301 bytes in the grammar, 328 bytes used with a four-byte root or 336 with an eight-byte root. The linked inputs use 801,859 and 801,939 bytes of object `.text` respectively. Each result node takes one 48-byte request. On the 21 changes the two scratch widths now use 259 requests for 5,574 or 7,462 bytes including retries and retained expectations. See the [earlier measurement](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/parser-authoring#boundaries-and-costs) for the 198 requests with consumption-based choice. The source and C runtime are outside these counts.
 
 <details>
 <summary>Separate compiler checks, historical controls and Megaparsec replay</summary>
@@ -159,17 +161,17 @@ The [2202ca0 correction](https://github.com/e-wrks/cod-seed/commit/2202ca07ebe95
 
 | Complete edit | CoD reader | Haskell reference |
 | --- | ---: | ---: |
-| Three rules | 210 | 301 |
-| Add bounded notes | 220 (+13/−3) | 313 (+21/−9) |
-| Add copy | 227 (+8/−1) | 320 (+8/−1) |
-| Reorder, reverse or right-group from copy | 227 (+1/−1) | 320 (+1/−1) |
-| Smaller maximum from copy | 227 (+2/−2) | 320 (+1/−1) |
+| Three rules | 212 | 301 |
+| Add bounded notes | 222 (+13/−3) | 313 (+21/−9) |
+| Add copy | 229 (+8/−1) | 320 (+8/−1) |
+| Reorder, reverse or right-group from copy | 229 (+1/−1) | 320 (+1/−1) |
+| Smaller maximum from copy | 229 (+2/−2) | 320 (+1/−1) |
 
 Separate probes include 127 lines for Edges, 61 for reentry, 23 for callbacks, 17 for cap presentation, 35 for generic forwarding and nine for numbers. The 320-line Haskell file includes 202 lines of reporting, drivers and additional controls.
 
 Every grammar runs on [changes](../transfer-manifest/authoring/changes.manifest), [trivia](../transfer-manifest/authoring/trivia.manifest), [order](../declarative/order.manifest), [group](group.manifest), [fields](fields.manifest) and [visits](visits.manifest). There are 54 declarations per grammar, including an unterminated final line. The CoD driver builds one plan per file and repeats with fresh 32-bit and 64-bit parser and result regions. The seven complete readers produce 756 projected rows. Two-step forwarding, a direct view call and positional owner arguments add 324. [Verification](verify.sh) first checks the independent Haskell projection, then accounts for [two diagnostic differences](../parser-backtracking) on the CoD side. For the reversed grammar the reference uses its own explicit `try`. The observer also checks distinct owner releases.
 
-* In [both orders](reverse.diff), the same [first four lines](frames.manifest) give a frame [0,20), a reference [21,43), a short payload at 60 and another frame [61,74). The former author retry edit disappears. An ordinary failure anywhere inside an arm admits the next arm. A successful choice stays closed when a later operation fails.
+* In [both orders](reverse.diff), the same [first four lines](frames.manifest) give a frame [0,20), a reference [21,43), a short payload at 60 and another frame [61,74). The former author retry edit disappears. Before either delimiter, ordinary rejection admits the next arm. After the cut the reader reports the selected error. A successful choice stays closed when a later operation fails.
 * On `frame dispatch ?` followed by a copy, both associations expect `=` and `[` at 15 and recover [17,42). On `ab`, [Edges](Edges.cod) visits all three children once in order. Both groupings restore 0 and report `!` at 2. An empty miss on `m` followed by a pure zero stops without entering the third arm. A subsequent miss on `y` preserves both expectations at 0.
 * [Limits](limits.diff) adds notes capped at three bytes. `note short 3:界` succeeds. [Reducing the frame limit](small.diff) changes both the argument and its diagnostic. A missing closing bracket immediately after digits preserves the decimal hint. With intervening space only the bracket remains. Horizontal space before the colon is trivia. Space after it is payload.
 * The [instrumented reader](visits.diff) turns the pure mapper into a procedure to print visits. The first event follows delivery of the grammar. For `note zero 0:` and `note valid 2:xy` it observes length, body, cleanup, mapper, then true or false respectively. Both stop there. For `4:ABCD` and a missing length only the length reader enters. For `2:x` the body enters and cleans up, and mapping is skipped. Every recovered failure checks the previous published end. The successful fallback cases visit three, four and five rules respectively.

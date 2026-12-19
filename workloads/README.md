@@ -20,7 +20,7 @@ Use a checkout with Git history, Python 3 and GNU patch. The [runner](pcl.sh) bu
 
 ### Change a manifest grammar
 
-[Read the rules and factory](level-3/parser-authoring/Reader.cod#L10-L81) alongside [seven lines of input](level-3/parser-authoring/frames.manifest). The length selects how many **bytes** to read. The empty test maps the result without retrying a successful false.
+[Read the rules and factory](level-3/parser-authoring/Reader.cod#L10-L83) alongside [seven lines of input](level-3/parser-authoring/frames.manifest). The length selects how many **bytes** to read. The empty test maps the result without retrying a successful false.
 
 ```cod
 action note = (noteLength >>= message) <&> isEmpty
@@ -30,8 +30,8 @@ plan = make Plan in g { read = rule }
 ```
 
 * [Add copy](level-3/parser-authoring/copy.diff) with a rule, a receiver and a place in the choice (+8/−1 nonblank lines). The error at byte 90 becomes `spare -> first`.
-* [Try the reference first](level-3/parser-authoring/reverse.diff) by exchanging two operands on one line. A shared `frame` prefix needs no special rewind. [Lower the maximum](level-3/parser-authoring/small.diff) by editing the argument and its message. The four-byte frame now fails at 14. The reference, empty payload and three-byte `界` still succeed.
-* [Reuse the plan](level-3/parser-authoring/Reader.cod#L199-L223) from the delivered grammar owner. Each run has its own scratch and result. A short body leaves the last published value alone. After scratch closes the caller can still read the result and its source.
+* [Try the reference first](level-3/parser-authoring/reverse.diff) by exchanging two operands on one line. Both rules can try the shared `frame` prefix. After `[` or `=`, [`cut()`](level-3/parser-authoring/cut) keeps a malformed frame in the recognized rule, even across `>>=`. [Lower the maximum](level-3/parser-authoring/small.diff) by editing the argument and its message. The four-byte frame now fails at 14. The reference, empty payload and three-byte `界` still succeed.
+* [Reuse the plan](level-3/parser-authoring/Reader.cod#L201-L225) from the delivered grammar owner. Each run has its own scratch and result. A short body leaves the last published value alone. After scratch closes the caller can still read the result and its source.
 
 ### Learn operators while reading
 
