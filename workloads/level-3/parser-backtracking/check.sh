@@ -56,14 +56,15 @@ build original
 cp "$src/Reader.cod" "$stage/plain"
 probe replay baseline
 patch -s --fuzz=0 -p1 -d "$stage/lib/cod/pcl" < "$here/pcl.diff"
-cp "$reader/Reader.cod" "$src/"
+# The installed regression compiler predates the declaration introducer.
+sed 's/∀\[/where [/g' "$reader/Reader.cod" > "$src/Reader.cod"
 build before
 cp "$src/Reader.cod" "$stage/plain"
 probe replay replay
 probe nested nested
 probe repeat repeat
 cp "$stage/plain" "$src/Reader.cod"
-patch -s --fuzz=0 -p1 -d "$src" < "$reader/inherit.diff"
+sed 's/∀\[/where [/g' "$reader/inherit.diff" | patch -s --fuzz=0 -p1 -d "$src"
 build after
 size -A "$stage"/{original,before}.o | grep -E '(\.o |^\.text )'
 # The operator reader acquires result N followed by scratch P. The

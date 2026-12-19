@@ -1,6 +1,23 @@
 # A declaration changes the next expression
 
-> **Current private replay.** The staged reader owns a visible grammar prefix per run. Choice rolls it back with the cursor after any ordinary failure. See [the staged library and comparison](../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/operator-declarations).
+[Run the two CoD readers](../../README.md#writing-a-grammar-with-pcl) with `bash workloads/pcl.sh`. Read the [input](../parser-backtracking/damaged.input) in order. Only successful declarations change the vocabulary available to the next line.
+
+```cod
+with_line_recovery(input, lines, run, issue) {{
+    statement(file, input, lines, run, issue, row)
+}};
+```
+
+[Statement](Reader.cod#L234-L267) tries a declaration and an expression. The declaration writes a fixity and advances `run.state.visible` before checking the end of the line. On line two the trailing junk invalidates that provisional definition. [Recovery](Reader.cod#L268-L292) restores the prior visible prefix, records the error at 27 and skips the line. No explicit undo appears in the grammar. The next `**` is unknown, `+` still works and a later clean declaration of `**` succeeds.
+
+[Expression construction](Reader.cod#L142-L164) supplies the application's tree and list operations to the library. Compare the arguments in the final `f(x + y ** z, (x + y) ** z)`. The second group changes which operator is at the root. [Report](Reader.cod#L402-L426) reads those results after parser scratch closes.
+
+The complete file has 413 nonblank lines. Imports take 16, node and row setup 77, tokens and productions 119, statement handling and recovery 55, result storage and tracing 101, and the file driver 45. The [numeric trace renderer](render.py) is separate. The visible prefix is a [GrammarMark](../parser-backtracking) for one append-only table. Other writes, allocated drafts and I/O do not roll back.
+
+<details>
+<summary>Independent controls, historical edits and adapters</summary>
+
+The installed regression caller uses the earlier declaration introducer. Its script adapts only `∀[` to `where [` on temporary sources and edits. The short review compiles the checked-in CoD directly.
 
 [Compare the complete authoring changes, costs and verification](Authoring.md).
 
@@ -34,9 +51,8 @@ from the previous left operand. The expected first sites are 112 and 133.
 It turns off the digit hint and accepts the spelling before copying the
 rank into the draft. A wrong `(rank:bool)` receiver is rejected at 196:111.
 
-Read `statement` for publication and `line` for recovery. Each statement gets
-a draft. A declaration can only change the visible prefix after its terminator
-has succeeded. The expression entry consumes its own terminator. A binary node
+Read `statement` for publication and `read_row` for recovery. Each statement gets
+a draft. A failed terminator rolls back the provisional visible prefix. The expression entry consumes its own terminator. A binary node
 retains both the operator span and its definition offset. The baseline needed a backwards scan
 over tighter operators and balanced parentheses to report both sites on
 ambiguity. Here `expression_line_sites` supplies the actual earlier span at
@@ -61,3 +77,5 @@ original input. It normalizes the closing parenthesis label to the reference
 literal, checks the order of registered diagnostics and accounts for published
 rows. It does no parsing, operator selection or error recovery. See
 [CoD v0.4.0 Parser](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/libraries/Parser.md).
+
+</details>

@@ -30,10 +30,10 @@ for root, suffix in [(app, 'cod'), (stage / 'hs', 'hs')]:
         print(variant, change(lines(root / f'{parent}.{suffix}'), lines(root / f'{variant}.{suffix}')))
 
 reader = lines(here / 'Reader.cod')
-points = ('using "pcl" { ByteSpan', 'data Note', 'view Destination', 'region Grammar {',
+points = ('using "pcl" { ByteSpan', 'data Note', 'data Plan', 'view Destination',
           '# File driver', 'using symbol "pcl/Boundary.cod"', 'proc run(', 'proc check(')
 cuts = [next(i for i, line in enumerate(reader) if line.startswith(mark)) for mark in points]
-print('Reader imports and naming, leaves, result, assembly, reporting, runner, handoff, input',
+print('Reader imports and naming, leaves, assembly, result, reporting, runner, handoff, input',
       *(b-a for a, b in zip(cuts, cuts[1:] + [len(reader)])))
 for path in ('pcl/Boundary.cod', 'pcl/Alternative.cod', 'monad/__modu__.cod', 'monad/Core.cod'):
     print(path, len(lines(stage / 'lib/cod' / path)))

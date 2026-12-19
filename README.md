@@ -17,16 +17,13 @@ The first build downloads a pinned micromamba executable and installs an explici
 
 ## Run a workload
 
-The `pcl.cod` workload publishes stored expression rules and an ordered choice, reopens both grammars readonly and parses into independent AST owners. Run it in a fresh directory because the program creates its own grammar images.
+After the selfcheck, run the [two CoD grammar examples](workloads/README.md#writing-a-grammar-with-pcl) from the repository root.
 
 ```sh
-repo=$PWD
-run_dir=$(mktemp -d)
-(cd "$run_dir" && "$repo/build/checked/bin/cod-booter" --run \
-    "$repo/workloads/level-3/stored-expression-rule/__main__.cod")
+bash workloads/pcl.sh
 ```
 
-Expect `101 105 202 400 300 41` twice for the stored expression rule, followed by `101 111 202` twice for ordered choice. Each grammar runs at both owner pointer widths. [Workload and expected results](workloads/level-3/stored-expression-rule/README.md)
+The command builds a temporary private compiler from this repository’s history. It uses Python 3 and GNU patch alongside the build tools. The first reader shows how changing rules affects a manifest. The second learns operators, recovers from errors and prints the resulting trees. The [stored expression rule](workloads/level-3/stored-expression-rule/README.md) remains a separate persistence check.
 
 ## Sources
 

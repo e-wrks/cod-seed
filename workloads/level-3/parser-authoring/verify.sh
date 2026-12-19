@@ -16,17 +16,8 @@ export TMPDIR=$tmp
 app=$tmp/workloads/level-3/manifest
 lib=$tmp/lib/cod
 tool=$tmp/bin/cod-booter
-mkdir -p "$app" "$tmp/bin" "$tmp/lib"
-ln -s "$build/booter" "$tmp/booter"
-ln "$build/build/bin/cod-booter" "$tool"
-ln -s "$build/build/bin/clang" "$tmp/bin/"
-ln -s "$build/build/lib/"*.a "$tmp/lib/"
-cp -a "$build/booter/library" "$lib"
-cp "$level/private-profile/guarded/monad/__modu__.cod" "$lib/monad/Core.cod"
-cp "$level/private-profile/guarded/pcl/Alternative.cod" "$lib/pcl/"
-cp "$here"/pcl/*.cod "$lib/pcl/"
-cp "$here"/monad/*.cod "$lib/monad/"
-patch --batch --fuzz=0 -s -p1 -d "$lib" < "$here/passage.diff"
+bash "$here/stage.sh" "$build" "$tmp"
+mkdir -p "$app"
 cp "$here"/{Tree,Edges}.cod "$app/"
 bash "$here/reference.sh" "$tmp/hs"
 ghc -v0 -O0 -Wall -Werror -package megaparsec-9.8.3 -outputdir "$tmp/group" "$direct/Grouping.hs" -o "$tmp/groups"
@@ -156,12 +147,12 @@ echo "Seven grammars on six inputs at both widths, visits and reentry passed"
 # Vary the invocation and forwarding independently of the grammar edits.
 sed 's/Parsing::action parse = plan/action parse = plan/' "$here/Reader.cod" > "$app/DirectView.cod"
 sed 's/parse(target)/parse(target) where [S, P, N]/' "$here/Reader.cod" > "$app/Ordered.cod"
-sed 's/action countedFrame = frameLength/action saved = frameLength\
+sed 's/action frame = (frameLength/action saved = frameLength\
         action again = saved\
-        action countedFrame = again/' "$here/Reader.cod" > "$app/Forward.cod"
+        action frame = (again/' "$here/Reader.cod" > "$app/Forward.cod"
 grep -Fxq '    action parse = plan' "$app/DirectView.cod"
 grep -Fq 'parse(target) where [S, P, N]' "$app/Ordered.cod"
-grep -Fq 'action countedFrame = again' "$app/Forward.cod"
+grep -Fq 'action frame = (again' "$app/Forward.cod"
 for variant in Forward DirectView Ordered; do
     link "$variant"
     for input in "$author"/{changes,trivia}.manifest "$direct/order.manifest" "$here"/{group,fields,visits}.manifest; do

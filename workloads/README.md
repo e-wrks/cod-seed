@@ -4,15 +4,48 @@
 | --- | --- |
 | [1](level-1/) | Focused language operations and small module examples. |
 | [2](level-2/) | Compiler storage and native-provider interfaces, with their C observers and companion modules. |
-| [3](level-3/) | Multi-module application scenarios such as audit entry construction, sheet dispatch, startup effects and parsing a saved expression rule. |
+| [3](level-3/) | Multi-module application scenarios such as audit entry construction, sheet dispatch, startup effects and writing a grammar. |
 
 An observer or helper stays with the source it serves. A hosted command starts at its entry module. Some component workloads expose functions or C providers and are exercised by their associated caller.
+
+## Writing a grammar with `pcl`
+
+From the repository root after [bootstrap and selfcheck](../README.md#build-on-linux-x86-64), run both examples with one command.
+
+```bash
+bash workloads/pcl.sh
+```
+
+Use a checkout with Git history, Python 3 and GNU patch. The [runner](pcl.sh) builds the private compiler in scratch and checks the CoD results before displaying them. No reference compiler or sibling checkout is needed. With a matching [prepared driver](level-3/private-profile#build-and-verify), pass its directory as the sole argument to skip rebuilding.
+
+### Change a manifest grammar
+
+[Read the rules and factory](level-3/parser-authoring/Reader.cod#L10-L81) alongside [seven lines of input](level-3/parser-authoring/frames.manifest). The length selects how many **bytes** to read. The empty test maps the result without retrying a successful false.
+
+```cod
+action note = (noteLength >>= message) <&> isEmpty
+action frame = (frameLength >>= payload) <&> isEmpty
+action rule = note <|> frame <|> reference <|> copy <|> route
+plan = make Plan in g { read = rule }
+```
+
+* [Add copy](level-3/parser-authoring/copy.diff) with a rule, a receiver and a place in the choice (+8/−1 nonblank lines). The error at byte 90 becomes `spare -> first`.
+* [Try the reference first](level-3/parser-authoring/reverse.diff) by exchanging two operands on one line. A shared `frame` prefix needs no special rewind. [Lower the maximum](level-3/parser-authoring/small.diff) by editing the argument and its message. The four-byte frame now fails at 14. The reference, empty payload and three-byte `界` still succeed.
+* [Reuse the plan](level-3/parser-authoring/Reader.cod#L199-L223) from the delivered grammar owner. Each run has its own scratch and result. A short body leaves the last published value alone. After scratch closes the caller can still read the result and its source.
+
+### Learn operators while reading
+
+[Follow one file](level-3/parser-backtracking/damaged.input) through [statement choice and recovery](level-3/operator-declarations/Reader.cod#L234-L292). The malformed definition of `**` leaves `+` available. The next use of `**` fails. A later valid declaration makes `x ** y ** z` group to the right. After the bad list `f(x,)`, the reader accepts `ok()` and prints a two-argument call. Compare `x + y ** z` with `(x + y) ** z` in that final tree. The [tree walk](level-3/operator-declarations/Reader.cod#L402-L426) runs after the session closes.
+
+**Further checks.** [Manifest costs and limits](level-3/parser-authoring#boundaries-and-costs) · [Operator construction](level-3/operator-declarations) · [Backtracking, diagnostics and independent comparisons](level-3/parser-backtracking) · [Earlier workload index](https://github.com/e-wrks/cod-seed/blob/3b3d3a78dd1661558f9177a6223914d532fe2d3d/workloads/README.md#writing-a-grammar-with-pcl)
+
+## Other compiler checks
 
 The [stock label factory](level-2/keyed-factory/README.md) checks structural owner requirements and follows the chosen manager and key operations through growth and forwarding.
 
 The [conversion checks](level-2/explicit-conversions/README.md) compare the seed and both booters on enum codes, typed numeric pairs, direct rounding and cleanup on an inexact conversion. The [enum boundary checks](level-2/ordering-enum/README.md#native-calls-and-entries) link the same callers against C providers and test invalid inputs and replies before publication.
 
-The [private compiler profile](level-3/private-profile/README.md) assembles the checked implementation from one pinned archive and one patch. The [native bind checks](level-3/native-bind/README.md) run the unedited mixed view, value and loan clients. Its other controls cover [member identity](level-3/member-origin/Quote.cod), the [selected counter](level-3/bind-loan/PickBind.cod) and [parser commitment](level-3/shared-bind/Reader.cod). The [historical index](https://github.com/e-wrks/cod-seed/blob/ab42fc5e934a5a11307a87476581e8ef5c9e55c8/workloads/README.md) links the earlier comparisons and their replay instructions.
+The [private compiler profile](level-3/private-profile/README.md) assembles the checked implementation from a pinned archive and private patches. The [native bind checks](level-3/native-bind/README.md) run the unedited mixed view, value and loan clients. Its other controls cover [member identity](level-3/member-origin/Quote.cod), the [selected counter](level-3/bind-loan/PickBind.cod) and [parser fallback](level-3/shared-bind/Reader.cod). The [historical index](https://github.com/e-wrks/cod-seed/blob/ab42fc5e934a5a11307a87476581e8ef5c9e55c8/workloads/README.md) links the earlier comparisons and their replay instructions.
 
 The [generic declaration migration](level-3/generic-declaration-migration/README.md) builds both readers and their matching libraries in a private archive. It checks `∀[T]` and `forall [T]` on declarations and retains `where [UInt64]` on calls.
 
@@ -49,33 +82,3 @@ Run `bash workloads/level-2/booter-cli/check-view-declarations.sh build/bin/cod-
 [Operations on lexical records](level-2/knowhow/views) exercise free implementations selected by a constrained caller and forwarded through a second module.
 
 [Nominal brands](level-2/nominal-brands/README.md) cover selected methods, traversal, the first spelling of a stock key and the distinction between a knowhow head and its operation.
-
-## Writing a grammar with `pcl`
-
-[Sharing a decimal reader and exact tokens](level-3/reader-adapters) compares two independent grammars, including procedure methods on a dynamically supplied view, recovery differences and the marginal cost of a second reader.
-
-Compare [the same grammar edits in CoD and Megaparsec](level-3/operator-declarations/Authoring.md), including an input file that declares operators for later expressions.
-
-Start with the [cost grammar](level-3/fixity-expressions/README.md#cod-comparison).
-It reads indexed bytes, borrows a grammar built in memory and writes the AST to a
-separate result region. The same grammar parses a second file with a fresh run. The expression loop stores unfinished reductions and delimiters explicitly.
-Keep the source revision alive to interpret byte spans after the run closes.
-
-| Production | Megaparsec 9.8.3 | CoD using `"pcl"` |
-| --- | --- | --- |
-| Expression | [`makeExprParser`](level-3/authored-operators/Reference.hs#L117-L139) takes a recursive term and rows of `InfixL`, `InfixR` or `InfixN`. | [NumericTerms](level-3/authored-operators/NumericTerms.cod) calls `expression_line` with the runtime table, scanner and trivia. `build_terms` handles atoms, groups and binary construction with typed children. |
-| Call arguments | [`optional` and `sepBy`](level-3/fixity-expressions/Reference.hs#L151-L164) distinguish a name from a call. | [NamedTerm](level-3/fixity-expressions/NamedTerm.cod) makes only the opener optional. After it matches, [CostParser](level-3/fixity-expressions/CostParser.cod) supplies opening, append and finish actions to `build_arguments` inside `expression_phrase`. |
-| Counted bytes | [`try` and `count`](level-3/transfer-manifest/Reference.hs#L80-L89) allow alias fallback until `[` and then read the declared size. | [InlineFrame](level-3/transfer-manifest/InlineFrame.cod) limits `attempt` to the head. [The two-limit comparison](level-3/transfer-manifest/authoring/Dependent.md) binds `size` with `decimal_then` and feeds it to `line_bytes_after`. |
-| Malformed declaration | [`withRecovery recover`](level-3/fixity-expressions/Reference.hs#L189-L194) retains the error and skips to the next line. | [`with_line_recovery`](level-3/fixity-expressions/CostFile.cod) applies that policy. [Tooling](level-3/fixity-expressions/Tooling.cod) uses `with_recovery` inside the statement when it can insert a missing initializer. |
-
-For a new expression grammar, use one empty `ExpressionDrafts` per live invocation. The grammar supplies typed construction and decides when to publish. Use `expression_phrase` when tooling needs the expected set before finishing a line. The ordinary recursive `infix_phrase` and `expression_arguments` entries remain available. See the [authoring and measurement review](level-3/fixity-expressions/Evaluation.md) and [prebuilt reader](level-3/fixity-expressions/reader/README.md).
-
-These comparisons exercise the public entry points.
-
-- [Fixity](level-3/authored-operators/README.md#indexed-cod-formulas). For `1 <+> 2 <+> 3`, where `a <+> b` means `10*a+b`, the left and right trees yield 123 and 33. A nonassociative declaration rejects the second token at `[8,11)`. Explicit right grouping yields 33 in all four baseline vocabularies.
-- [Syntax errors](level-3/fixity-expressions/README.md). The three errors in `recover.cost` occur at bytes 16, 36 and 54. Both parsers retain the declaration at `[55,73)` with tree `+(*(a,b),c)`.
-- [Declarative choices](level-3/declarative/README.md). Compare a reusable manifest action, closed type-literal inputs and Megaparsec on the same edits, recovery and grouping.
-- [Executable choices and rejection](level-3/composition/README.md). Change just the five-rule expression to change the parse. Compare protected diagnostics and complaint IDs through bind and map.
-- [Rewind](level-3/transfer-manifest/README.md). An attempted parse returns to byte 0. Recovery registers the error at byte 47 once, resumes at byte 23 and leaves the alias at `[23,46)` for the next parse.
-
-The [stored expression rule](level-3/stored-expression-rule/README.md) exercises a separate image-based caller.
