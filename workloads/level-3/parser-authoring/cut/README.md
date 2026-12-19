@@ -44,7 +44,7 @@ The [shared checkpoint](../../parser-backtracking/pcl.diff) snapshots one UInt64
 
 Both `during` and `with_recovery` save the enclosing count and restore it on exit. The inner item can start from that number because choices compare against their own entry. [Boundary](../pcl/Boundary.cod) supplies the local rejection destination with `item`. The count belongs to the active session, so free children must use that same session. This does not undo arbitrary writes or specify counter exhaustion or a new policy for optional or explicit lookahead.
 
-The [earlier view](https://github.com/e-wrks/cod-seed/blob/7ad90581fb7e42ccbbf6f868ba0e68b55f0d3a12/workloads/level-3/parser-authoring/pcl/Boundary.cod#L141-L142) ran the literal `@active.cuts <-:+ 1` with `default UInt64`. A free choice could not see that view-local count and entered the fallback. With the session field, `@active.run.cuts <-:+ 1` stops at the selected transfer (144:5). Even the smaller direct reference symbol below stops at product storage (5:22).
+The [earlier view](https://github.com/e-wrks/cod-seed/blob/7ad90581fb7e42ccbbf6f868ba0e68b55f0d3a12/workloads/level-3/parser-authoring/pcl/Boundary.cod#L141-L142) ran the literal `@active.cuts <-:+ 1` with `default UInt64`. A free choice could not see that view-local count and entered the fallback. With the session field, `@active.run.cuts <-:+ 1` stops at the selected transfer (142:5). Even the smaller direct reference symbol below stops at product storage (5:22).
 
 ```cod
 default UInt64;
@@ -54,17 +54,26 @@ ref symbol @active:Counter in P ∀[owner P];
 proc cut() -> void { @active.cuts <-:+ 1; }
 ```
 
-The working procedure uses a [declared place alias](https://github.com/e-wrks/cod-lang/blob/v0.5.1/spec/Storage.md#payload-transfer-and-place-selection) for the session’s value slot. The [augmented transfer](https://github.com/e-wrks/cod-lang/blob/v0.5.1/spec/Source.md#symbolic-tokens-and-operations) selects it once. No mirrored counter, extra installation or compiler edit is needed.
+## Inferring the update
+
+The [working procedure](../pcl/Boundary.cod#L141-L144) uses one session field for both choice APIs.
 
 ```cod
-default UInt64;
 export proc cut() -> void {
-    val var cuts -> @active.run.cuts;
-    cuts <-:+ 1;
+    var cuts -> @active.run.cuts
+    cuts <-:+ 1
 }
 ```
 
-The shorter `var cuts -> @active.run.cuts` stops at 144:9 during reading (code 12). `ref var` would require a reference slot. Here the field holds UInt64 directly and the private reader stops at 144:9 (code 19). These stops precede a static check of that distinction. A separate `ref cuts = @active.run.cuts` binding also ran successfully. The working version makes aliasing the existing slot explicit. Without the local UInt64 default the increment by bare 1 in the earlier view control failed operand checking.
+The [declared place alias](https://github.com/e-wrks/cod-lang/blob/v0.5.1/design/CallableViewsAndCaptures.md#declared-place-aliases) takes its kind, owner and access from the selected slot. The path crosses a reference to the session and ends at a UInt64 value field. The alias selects that place once. [Places](Places.cod) prints `42 73 73 75 7`. Another write reaches the alias, and after replacing the receiver the saved place still updates the original counter to 75. The fresh counter remains 7.
+
+For [augmented transfer](https://github.com/e-wrks/cod-lang/blob/v0.5.1/spec/Source.md#symbolic-tokens-and-operations), the private checker uses [numeric context before defaulting](https://github.com/e-wrks/cod-lang/blob/v0.5.1/spec/Source.md#numeric-inference-and-text-literals). Built-in UInt64 addition supplies the context for 1. With a visible arithmetic family the ordinary selector first considers the literal by value. [Controls](inference.py) cover both default orders, grouped and signed literals, bounds, explicit operand types, incompatible ownership and readonly writes. The block reader recognizes the next augmented assignment even on the same line.
+
+[Arithmetic](Arithmetic.cod) isolates the remaining execution limit. Ordinary `n + 1` selects the visible method and returns 97. The previous augmented path silently produced 42 with `1:UInt64`. The private driver now stops at 5:5 for either spelling of the operand when a method wins. Its load, arithmetic and store sequence can emit only the built-in operation. A competing UInt64/UInt8 signature leaves bare 1 ambiguous. A UInt8/UInt8 method is inapplicable to the left operand and the built-in update gives 42. The same checks run with a local and an imported method. Selecting only an unrelated export leaves the alias update intact. Selecting the operator with either `using` or `import` blocks that update. Failed checks leave no provider.
+
+The [original helper](https://github.com/e-wrks/cod-seed/blob/c31893e0bbd4a09395e4abc2aa27273247805a9d/workloads/level-3/parser-authoring/pcl/Boundary.cod#L141-L146) needed three independent accommodations. Removing only `val` failed at 144:9, removing the default failed at 144:5 and removing the alias terminator failed at 145:5. The replay now gets `1 2 0` with no annotations and with each of `val var`, `default UInt64` and `1:UInt64` independently restored. This covers the existing value-place subset. A reference slot is outside that subset. Writing `ref var` stops in reading at 142:9 (code 19), before kind checking. The independent binding `ref cuts = @active.run.cuts` remains a separate [reference binding](https://github.com/e-wrks/cod-lang/blob/v0.5.1/spec/Storage.md#payload-transfer-and-place-selection).
+
+Against c31893e, the assembled private compiler changes four CoD files (+43/−10 lines). Its driver object gains 30,720 bytes of `.text` on the pinned SDK. The reduced counter through the first three observations uses 4,323 bytes of `.text` with either spelling. The helper loses two nonblank lines including a comment. The grammar still allocates 301 bytes in 17 requests and the 21 changes still use 259 scratch requests. The focused replay runs 213 commands covering declaration checks, provider generation and hosting.
 
 ## [Cut delivery](https://github.com/e-wrks/cod-seed/tree/b8a5210daa8a34477bc8831aab01ba1e1422fc1f/workloads/level-3/parser-authoring) cost against [611017b](https://github.com/e-wrks/cod-seed/tree/611017b8039414bce710cdf2067e5f3431ddc667/workloads/level-3/parser-authoring)
 

@@ -102,15 +102,24 @@ reject() {
 }
 printf 'using "pcl/Boundary.cod" cut;\nproc test() -> void { cut() }\ntest();\n' > "$tmp/Missing.cod"
 reject Missing 'Missing.cod:3:1: error: this scalar symbol supply is unproved'
-sed '/^    val var cuts -> @active.run.cuts;/d;s/^    cuts <-:+ 1;/    @active.run.cuts <-:+ 1;/' \
-    "$here/../pcl/Boundary.cod" > "$boundary"
-cp "$tmp/Free.cod" "$tmp/Direct.cod"
-line=$(grep -nF '    val var cuts -> @active.run.cuts;' "$here/../pcl/Boundary.cod" | cut -d: -f1)
-reject Direct "Boundary.cod:$line:5: error: selected transfer form is outside the supported compiler profile"
-for kind in Inferred RefSlot; do
-    if [[ $kind == Inferred ]]; then prefix=var; code=12; else prefix='ref var'; code=19; fi
-    sed "s/^    val var cuts ->/    $prefix cuts ->/" "$here/../pcl/Boundary.cod" > "$boundary"
-    cp "$tmp/Free.cod" "$tmp/$kind.cod"
-    reject "$kind" "Boundary.cod:$line:9: error: source read failed (code $code)"
+# Keep each annotation as an independent control on the real session.
+src=$here/../pcl/Boundary.cod
+for variant in Explicit Default Typed; do
+    case $variant in
+        Explicit) sed 's/^    var cuts ->/    val var cuts ->/' "$src" ;;
+        Default) sed '/^export proc cut()/i default UInt64;' "$src" ;;
+        Typed) sed 's/^    cuts <-:+ 1$/    cuts <-:+ 1:UInt64/' "$src" ;;
+    esac > "$boundary"
+    cp "$tmp/Free.cod" "$tmp/$variant.cod"
+    check "$variant" '1 2 0'
 done
+line=$(grep -nF '    var cuts -> @active.run.cuts' "$src" | cut -d: -f1)
+sed '/^    var cuts ->/d;s/^    cuts <-:+ 1$/    @active.run.cuts <-:+ 1/' "$src" > "$boundary"
+cp "$tmp/Free.cod" "$tmp/Direct.cod"
+reject Direct "Boundary.cod:$line:5: error: selected transfer form is outside the supported compiler profile"
+sed 's/^    var cuts ->/    ref var cuts ->/' "$src" > "$boundary"
+cp "$tmp/Free.cod" "$tmp/RefSlot.cod"
+reject RefSlot "Boundary.cod:$line:9: error: source read failed (code 19)"
+cp "$src" "$boundary"
+python3 -B "$here/inference.py" "$tool" "$tmp"
 sha256sum --quiet -c "$build/preserve"
