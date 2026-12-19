@@ -103,7 +103,7 @@ trace="10 21 22 23 1 10 21 22 23 0 10 99 10 21 22 99 10 99 10 20 30 0 10 20 30 4
 diff -u <(echo "9 $trace $trace") <(paste -sd ' ' "$tmp/raw")
 
 sed -e '/using symbol "pcl\/Boundary.cod" @reject/r '"$here"'/nested.inc' \
-    -e '/    last <- entry.past;/a\    if (run.state.published == 1:UInt64) { nested(plan,"frame first [4]:ABCD") };' \
+    -e '/    last <- entry.past/a\    if (run.state.published == 1) { nested(plan, "frame first [4]:ABCD") }' \
     "$here/Reader.cod" > "$app/nested.cod"
 link nested
 run nested "$here/fields.manifest"
@@ -111,6 +111,19 @@ python3 "$author/rows.py" cod < "$tmp/raw" > "$tmp/actual"
 "$tmp/hs/copy" "$here/fields.manifest" | python3 "$author/rows.py" hs > "$tmp/outer"
 diff -u <(for _ in 32 64; do head -1 "$direct/order.expected"; cat "$tmp/outer"; done) "$tmp/actual"
 echo "Eight grammars on six inputs at both widths, visits and reentry passed"
+python3 -B "$here/presentations.py" "$tool" "$app"
+for variant in Qualified Parenthesized Colon Forward DirectView Ordered; do
+    link "$variant"
+    for input in "$author"/{changes,trivia}.manifest "$direct/order.manifest" "$here"/{group,fields,visits}.manifest; do
+        run "$variant" "$input"
+        python3 "$author/rows.py" cod < "$tmp/raw" > "$tmp/actual"
+        "$tmp/hs/copy" "$input" | python3 "$author/rows.py" hs > "$tmp/expected"
+        diff -u <(cat "$tmp/expected" "$tmp/expected") "$tmp/actual"
+    done
+    echo "$variant object $(stat -c %s "$tmp/$variant.o")"
+done
 python3 -B "$here/costs.py" "$tmp"
+python3 -B "$here/idioms.py" "$tool" "$app"
 python3 -B "$here/negative.py" "$tool" "$app"
+python3 -B "$here/parser-cap.py" "$tool" "$app"
 sha256sum --quiet -c "$build/preserve"

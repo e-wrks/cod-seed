@@ -1,16 +1,54 @@
 # Authoring a manifest reader
 
-The [reader](Reader.cod#L98-L116) names the five alternatives in one expression. Each length flows to the corresponding body parser. Mapping the byte count produces a Boolean, which goes straight into the same ordered choice as the three reference rules.
+The [working grammar](Reader.cod#L103-L121) chooses Parsing once for each raw receiver. All eight invocation signatures, the [scoped plan](Reader.cod#L174-L182) and five intermediate or final compositions are inferred. This is a private implementation for [cod-effects #10](https://github.com/e-wrks/cod-effects/issues/10#issuecomment-7863540268) and [cod-lang #77](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7863536086). The [earlier reader and verification](https://github.com/e-wrks/cod-seed/tree/e2260f3d00573e091a476fc75a73abcf1158dad7/workloads/level-3/parser-authoring) remain available. Final author assessment and any change of syntax or public library are open.
 
 ```cod
-action counted = noteLength >>= message;
-action note = counted <&> isEmpty;
-action countedFrame = frameLength >>= payload;
-action frame = countedFrame <&> isEmpty;
-action rule = note <|> frame <|> reference <|> copy <|> route;
+action frameLength with Parsing = make InlineFrame(limit) in g
+action message with Parsing = make Body(true) in g
+action payload with Parsing = make Body(false) in g
 ```
 
-The [copy edit](copy.diff) and [reorder](reorder.diff) take the same number of changed lines as in Megaparsec 9.8.3. The extra work is visible in the typed receiver setup, the destination and result projections, and the [whole-arm retry](retry.diff). This is a private implementation for [cod-effects #10](https://github.com/e-wrks/cod-effects/issues/10) under the [implementation handoff](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7852272980). API and production decisions remain open.
+```cod
+action counted = noteLength >>= message
+action note = counted <&> isEmpty
+action countedFrame = frameLength >>= payload
+action frame = countedFrame <&> isEmpty
+action rule = note <|> frame <|> reference <|> copy <|> route
+```
+
+## What the author chooses
+
+[Calls § Asserting and forwarding a cap](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Calls.md#asserting-and-forwarding-a-cap) supplies the suffix. The three alternatives below are reader experiments. [Each variant](presentations.py) changes all nine declarations in the copy grammar, including the plan. Each runs through declaration checking, provider generation and a linked native reader on all six files at both widths. All four produce the same 108 rows per spelling.
+
+| Example with the same right side | Added semicolons | Copy object bytes |
+| --- | ---: | ---: |
+| `action frameLength with Parsing = …` | 0 | 917,776 |
+| `(Parsing) action frameLength = …` | 9 | 917,824 |
+| `Parsing action frameLength = …` | 0 | 917,808 |
+| `action:Parsing frameLength = …` | 0 | 917,792 |
+
+Sizes include diagnostic text and paths. All three candidates share the suffix's checked representation. At a statement boundary the private reader recognizes the complete prefix through the equals sign. At a postfix position a parenthesis can supply arguments to the preceding expression. Removing each of the nine separators individually makes the preceding region, initializer or installation fail. For example, `mark(Parsing) action y = x` calls mark with 48 and copies x. Neither a line break nor a comment changes this. A preceding right operand or placement name is consumed before looking for a new declaration. The [controls](idioms.py) also exercise `action` as a name in `mark(action:UInt64)`, spaces and comments around the colon, ordinary grouping and the full `action x:[-> UInt64] with Price in g` form.
+
+**Evidence.** The grammar uses the earlier private nominal marker `export type Parsing` and inferred session and rejection needs. The author picks that presentation explicitly. Omitting it from any one of the eight raw leaves fails even with the parent and later use. A bare `action saved = frameLength` can be forwarded again before binding. The plan also runs as `action parse = plan` for direct invocation alone, without a cap promise. Explicit positional [S, P, N] and [reordered public labels](nested.inc#L23-L31) preserve the independent owner roles. G remains fixed.
+
+[Presentation](Presentation.cod) instead uses real local caps. Construction before supply and bare forwarding give 42 under a later boost of 2. A silent method fits Quiet, Price and Other separately. The latter two still require boost at invocation and cannot replace each other on an established action. An insufficient ceiling fails at the unused presentation even with ambient supply. A second call operator stops at the binding with code 186, a conservative profile limit without a detailed overload diagnostic. A scalar receiver named before presentation still requires its written signature. [Replacing the parser marker itself](parser-cap.py) with an empty exported cap stops on the first leaf at 105:5. Publishing the rejection requirement stops at Alternative 36:50, inside the stored continuation. These are separate from the successful local cap cases.
+
+## Constructor, callback and literal choices
+
+[Storage § Nominal declarations and construction](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Storage.md#nominal-declarations-and-construction) guides the two single-line constructors. InlineFrame gets the caller's maximum. Body gets true for notes and false for frames. Each completes in g before any parser invocation. Fieldless leaves use empty initialization. A zero-field Note constructor still stops at its call. Plan stores an action and Node embeds imported ByteSpan products, outside these scalar constructors. The [ordering control](../../level-2/nominal-layouts/Prepare.cod) uses the current declaration introducer and preserves refused reservation, failed preparation, failed assertion and written send order.
+
+[Trailing callbacks](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/design/SymbolicDynamicScope.md#trailing-callback-arguments) fill the first here parameter, including in the boundary and guarded provider. With two suppliers, the second is written inside the call. The trailing block runs first on entry to ordered choice or bind. [Callbacks](Callbacks.cod) evaluates two reversed labelled arguments in written order. Double braces return 7 locally, run cleanup 4, resume at 5, clean up at 6 and deliver 10. A single brace returns 41 to the supplier, skipping 5 and retaining 6.
+
+```cod
+described("closing payload bracket") {{ lexeme("]") }}
+rewind() {{
+    named("frame", "frame name")
+    lexeme("=")
+    target("source frame", 2):void
+}}
+```
+
+The [smaller limit](small.diff) calls `grammar(source, lines, 3)`. [Numeric inference](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Source.md#numeric-inference-and-text-literals) leaves two integer annotations in the main reader, down from 37. The saved mutable end needs a UInt64 place. One conditional arm needs an anchor because this profile cannot propagate the print parameter into both branches. Byte-to-word conversions remain explicit. Related probes retain anchors for mutable counters, scalar installation and here returns where the private checker otherwise defaults to Int64. In [Numbers](Numbers.cod) 1 needs a discriminator, 256 selects UInt64 unaided, and 3 needs the Limit brand. Negative unsigned bounds fail before execution.
 
 ## Replay
 
@@ -53,29 +91,33 @@ Every grammar runs on [changes](../transfer-manifest/authoring/changes.manifest)
 
 The private [boundary](pcl/Boundary.cod) owns session installation, straight-line commitment, attempt, labels, guarded child entry, delimiters and recovery. Each child starts fresh. The existing ordered-choice and continuation operations retain their own checkpoints, consumption and hints. The closing delimiter succeeds before the [node](Tree.cod) is updated. The application keeps a scratch draft and one reusable result node per run. It streams observations of accepted declarations. Keeping every node for later inspection would need a different allocation policy.
 
-The [guarded provider](../private-profile/guarded/pcl/Alternative.cod) is reused with the [argument relation](passage.diff) on the method, selected implementation and stored continuation. [Monad](monad/__modu__.cod) re-exports the operations and implements the mapping spelling with the selected bind. The actual mapper is a receiver-bound pure function. Its private parameter accepts an action, so this does not enforce the narrower general mapping contract. Changing just that parameter to `func(A) -> B` fails at both mapped expressions. Parsing still uses the private nominal marker, with inferred needs and synchronous rejection. The declared cap head against that marker fails at Alternative 19:8. A nonempty exported parser cap with the rejection need reaches an unsupported generic type at the stored continuation. Neither path is counted as implementing general parser caps. See v0.5.0 [Monad, Proposed capabilities for composition](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/libraries/Monad.md#proposed-capabilities-for-composition) and [Calls, Passability at an action parameter](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Calls.md#passability-at-an-action-parameter).
+The [guarded provider](../private-profile/guarded/pcl/Alternative.cod) has a [private edit](passage.diff) for the argument relation and trailing suppliers. [Monad](monad/__modu__.cod) re-exports the operations and implements mapping via the selected bind. The actual mapper is a receiver-bound pure function. Its private parameter accepts an action, so the narrower general mapping contract remains open. See v0.5.0 [Monad, Proposed capabilities for composition](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/libraries/Monad.md#proposed-capabilities-for-composition) and [Calls, Passability at an action parameter](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Calls.md#passability-at-an-action-parameter).
 
-The driver calls the real [view-taking plan](Reader.cod#L60-L97) with fresh S, P and N. It receives `Parsed[S,N]` with a live readonly source and node, saved end, kind and emptiness. Inside the plan, niladic operations use the installed session and draft. Two scalar delivery slots support guarded bind. The mixed view crosses the plan call. It does not traverse a generic choice payload. The nested test explicitly forwards the three scalar fields and re-exposes the caller's two targets after the handler returns. The reader needs eight typed leaf bindings, a plan holding the final action, one mixed-owner call method and one rejection handler at the per-line call. All five alternatives share these adapters. Raw inferred `action noteLength = make Note in g {}` stopped at the binding. Passing the mixed action through every driver formal hit the generic-call limit at the first multi-argument step. Selecting it on the prepared plan works. See [Calls, Owners bound at action invocation](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Calls.md#owners-bound-at-action-invocation).
+The driver calls the real [view-taking plan](Reader.cod#L65-L102) with fresh S, P and N. It receives `Parsed[S,N]` with a live readonly source and node, saved end, kind and emptiness. Inside the plan, niladic operations use the installed session and draft. Two scalar delivery slots support guarded bind. The mixed view crosses the plan call. It does not traverse a generic choice payload. The nested test explicitly forwards the three scalar fields and re-exposes the caller's two targets after the handler returns. All five alternatives share the draft, stored plan and per-line handler. Passing the mixed action through every driver formal remains outside the earlier multi-argument call profile. See [Calls, Owners bound at action invocation](https://github.com/e-wrks/cod-lang/blob/d3b86b98b9bef20f91fae4e229f07281cb67e7df/spec/Calls.md#owners-bound-at-action-invocation).
 
 [Counts](costs.py) include imports, comments and every nonblank line. Each edit is relative to the indicated preceding version.
 
 | Complete edit | CoD reader | Haskell reference |
 | --- | ---: | ---: |
-| Three rules | 202 | 301 |
-| Add bounded notes | 212 (+13/−3) | 313 (+21/−9) |
-| Add copy | 219 (+8/−1) | 320 (+8/−1) |
-| Reorder, reverse or right-group from copy | 219 (+1/−1) | 320 (+1/−1) |
-| Retry from reverse | 222 (+6/−3) | 320 (+1/−1) |
-| Smaller maximum from copy | 219 (+2/−2) | 320 (+1/−1) |
+| Three rules | 209 | 301 |
+| Add bounded notes | 220 (+14/−3) | 313 (+21/−9) |
+| Add copy | 227 (+8/−1) | 320 (+8/−1) |
+| Reorder, reverse or right-group from copy | 227 (+1/−1) | 320 (+1/−1) |
+| Retry from reverse | 230 (+6/−3) | 320 (+1/−1) |
+| Smaller maximum from copy | 227 (+2/−2) | 320 (+1/−1) |
 
-The copy reader uses 16 lines for imports and naming, 39 for leaves, 37 for result transport, 19 for assembly, 47 for observation, 44 for the runner and 17 for opening input. Add two lines for Node. Private support adds 114 boundary, 54 provider, 14 requirement and seven mapping/re-export lines, giving 410 total. The 320-line Haskell file includes 202 lines of reporting, drivers and additional controls. Neither total includes the underlying parsing library, compiler, native file services, test generator or the independent fault and reentry probes. The earlier installed copy readers separately measured 191 configured, 195 mixed and 191 static application lines before shared support and observation.
+The copy reader uses 16 lines for imports and naming, 44 for leaves, 37 for result transport, 19 for assembly, 47 for observation, 47 for the runner and 17 for opening input. Add two lines for Node. Private support adds 121 boundary, 59 provider, 14 requirement and seven mapping/re-export lines, giving 430 total. Against e2260f3, the reader grew by eight lines including the two constructors. Boundary grew by seven and the provider by five, mainly to break out callbacks. The reader dropped from 98 semicolons to 14. Separate probes add 129 lines for Edges, 61 for reentry, 23 for callback control, 17 for cap presentation and nine for numbers. The 320-line Haskell file includes 202 lines of reporting, drivers and additional controls. Neither total includes the underlying parsing library, compiler, native file services, test generator or the independent fault and reentry probes. The earlier installed copy readers separately measured 191 configured, 195 mixed and 191 static application lines before shared support and observation.
 
-The linked copy object measured 916,824 bytes. Preparing the graph in the default 32-bit owner took 17 requests for 287 bytes, versus 15 for 254 without copy. Earlier configured, mixed and static preparations took 13 requests for 166, 187 and 194 bytes. On the 21 changes the new result node took one 48-byte request per run. Parser scratch took 198 requests for 4,224 or 5,624 bytes respectively. These are requested bytes from the [storage observer](../declarative/observe_storage.c), excluding the source and C runtime.
+The linked copy object measured 917,776 bytes against 916,824 for the previous source. Preparing the graph in the default 32-bit owner took 17 requests for 301 bytes, versus 15 for 268 without copy. Two separately reserved one-word Body destinations account for the 14 requested bytes added to the previous 287-byte preparation. The allocation count is unchanged. Earlier configured, mixed and static preparations took 13 requests for 166, 187 and 194 bytes. On the 21 changes the new result node took one 48-byte request per run. Parser scratch took 198 requests for 4,224 or 5,624 bytes respectively. These are requested bytes from the [storage observer](../declarative/observe_storage.c), excluding the source and C runtime.
 
 ## Compiler verification
 
-The [private compiler patch](../private-profile/compiler.patch) changes four CoD files by +58/−1 against b8d3dc3. Executable driver object `.text` grew from 132,032,415 to 132,088,799 bytes. No native primitive changed.
+The [private compiler patch](../private-profile/compiler.patch) changes five CoD files by +343/−71 against the assembled e2260f3 compiler. Executable driver object `.text` grew from 132,088,799 to 132,384,687 bytes. No seed or native primitive changed.
 
-1. A procedure such as `keyword(word)` with an incoming requirement previously linked but stopped in declarations at 45. The declaration summary carried builtin void without typed input rows. ModuleGraph marks the affected families from the existing effect result. The ordinary typed publisher now supplies the checked parameters and operand result for supported fixed procedures before any summary. Passing the two typed spans into the draft constructor avoids a further owner-proof stop on an indirect subfield of the installed view.
-2. A saved scalar in a guarded continuation now checks the selected formal's mode, producer identity and direction of passage. The unchanged compiler stopped at the first marked bind. Borrowed and writable modes remain outside this scalar delegation. The separate [native bind](../native-bind) suite preserves the five inputs at 2396a80, including ordinary loans and views.
-3. The reader uses declaration checking, C provider generation, object emission and actual linking with the checkout's file providers. A bare hosted file reader lacks those provider implementations. Edges uses hosted execution. [Eight negatives](negative.py) run through declarations, provider generation and hosting, with no rejected output. Missing context and missing rejection supply are independent. The wrong bind retains the later return mismatch in both checking modes. Crossed owners and a scratch root fail at their uses. Incomplete diagnostic coverage remains explicit where reported.
+1. ExpressionParser keeps statement starts separate from postfix expressions. NameResolution resolves the requested cap, propagates the lexical scope of a trailing supplier and delays contextual integer typing. OperandChecking uses the resolved builtin print identity, the checked view component or the UInt64 range peer.
+2. NativeDeclarations admits a single bool in its own aligned regional word on this little-endian profile. Abstract conformance adds no storage. Packed neighbours and embedded storage retain their prior restrictions. No portable packed layout change is implied.
+3. GenericInterfaces publishes the unique local scalar operator of a placed construction and records the first supplied body in its formal position. OperandChecking keeps the checked recipe through copies while giving each local its own storage. Scoped invocation reads the method's ordered readonly roles after excluding the receiver. The scalar inference path covers the demonstrated niladic and unary UInt64 and bool cases and a single checked departure. General signatures and cap export remain open.
+4. The reader uses declaration checking, C provider generation, object emission and linking with the checkout's file providers. A bare hosted file reader lacks those implementations. Edges uses hosted execution. The [22 reader negatives and limits](negative.py) run through declarations, provider generation and hosting. The wrong bind retains a later independent error in both checking modes. Incomplete coverage remains explicit where reported. No rejected provider was emitted.
+5. The 234 small checks and six parser-cap limit checks run separately. [Native bind](../native-bind) retained 259 commands and 31 links, plus 25 private controls. The previous e2260f3 suite also passed against this compiler. All 50 installation hashes matched.
+
+Reassembling in a fresh directory reproduced the compiler inputs and driver code size. The working build reused the baseline seed and identical bundled sources. The clean seed build, 25 private controls, 234 small checks and linked copy also passed. Executable bytes depend on the source root. Ten immediates in the two driver text sections differed by the SizeClassReuse discriminator. The seed [uses the defining file and name](../../../seed/lang_nominal_layouts.hh#L457-L459) for it. The text sections agreed after accounting for those ten occurrences.

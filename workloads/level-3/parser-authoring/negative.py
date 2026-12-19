@@ -9,24 +9,35 @@ source = (Path(__file__).parent / "Reader.cod").read_text()
 missing = """using "pcl/Boundary.cod" keyword
 using symbol "pcl/Boundary.cod" @reject
 proc missing() -> void {
-    effect @reject = () => { return };
+    effect @reject = () => { return }
     keyword("note")
 }
 missing();
 """
 cases = [
     ("Context", source, missing, "missing();", "symbol supply is unproved"),
-    ("NoReject", "    effect @reject = () => { return };", "", "check(\"", "::@reject"),
-    ("Span", "identifier(@draft.name,name)", "identifier(word,name)", "identifier(word", "code 2"),
-    ("Text", "keyword(word)", "keyword(1:UInt64)", "keyword(1", "immutable String"),
+    ("NoReject", "    effect @reject = () => { return }", "", "check(\"", "::@reject"),
+    ("Span", "identifier(@draft.name, name)", "identifier(word, name)", "identifier(word", "code 2"),
+    ("Text", "keyword(word)", "keyword(1)", "keyword(1", "immutable String"),
     ("Bind", "noteLength >>= message", "noteLength >>= reference", "action counted =", "code 2"),
     ("Choice", "counted <&> isEmpty", "counted", "action rule =", "code 2"),
-    ("Cross", "parse(target)", "parse(target) where [S,N,P]", "parse(target)", "code 6"),
+    ("Cross", "parse(target)", "parse(target) where [S, N, P]", "parse(target)", "code 6"),
+    ("Unknown", "parse(target)", "parse(target) where [S -> G]", "parse(target)", "no parameter with this label"),
+    ("Stale", "parse(target)", "parse(target) where [N -> P]", "parse(target)", "code 6"),
+    ("Placement", "make InlineFrame(limit) in g", "make InlineFrame(limit) in S",
+     "make InlineFrame(limit)", "const owner cannot supply"),
+    ("Range", "grammar(source, lines, 65535)", "grammar(source, lines, -1)", "grammar(source, lines, -1)", "outside"),
+    ("Unanchored", "{ 2:UInt64 } else", "{ 2 } else", "behave @print(if", "code 4"),
+    ("EmptyCtor", "make Note in g {}", "make Note() in g", "make Note()", "ordinary construction"),
     ("Escape", "input -> input, root -> root", "input -> input, scratch -> root", "scratch -> root", "code 5"),
 ]
+for leaf in ("noteLength", "frameLength", "message", "payload", "isEmpty", "reference", "copy", "route"):
+    cases.append(("Bare" + leaf, f"action {leaf} with Parsing", f"action {leaf}", f"action {leaf} =", "code 2"))
 for name, old, new, marker, reason in cases:
     assert source.count(old) == 1, old
     code = source.replace(old, new)
+    if name == "EmptyCtor":
+        code = code.replace("data Note <: Parsing {}", "data Note <: Parsing {}\nfunc Note() {}")
     if name == "Bind":
         code = code.replace('check("changes', 'func later() -> UInt64 { return (2:Int64) }\ncheck("changes')
     line = code.count("\n", 0, code.index(marker)) + 1
