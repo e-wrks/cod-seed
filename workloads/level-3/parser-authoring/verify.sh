@@ -94,6 +94,25 @@ for name in base limits copy reorder reverse retry right small; do
         fi
     done
 done
+# Keep the input path lengths equal for the native object comparison.
+# Change the grammar owner width independently of input, scratch and result.
+git show ef2390bc6f519462031a0087fc1fc20276aab055:workloads/level-3/parser-authoring/Reader.cod > "$app/flat.cod"
+sed 's/make region g:Grammar/make region(64:UInt64 -> ptr_bits) g:Grammar/' "$here/Reader.cod" > "$app/wide.cod"
+for form in flat copy wide; do
+    case "$form" in
+        flat) root=G,32,1 ;;
+        copy) root=G,32,4 ;;
+        wide) root=G,64,8 ;;
+    esac
+    if [[ $form != copy ]]; then link "$form"; fi
+    run "$form" "$author/changes.manifest"
+    python3 "$author/rows.py" cod < "$tmp/raw" > "$tmp/actual"
+    diff -u <(cat "$author/changes.expected" "$author/changes.expected") "$tmp/actual"
+    diff -u <(printf '%s\n' P,32,8 N,32,4 P,64,16 N,64,8 "$root") <(cut -d, -f1-3 "$tmp/store")
+    echo "$form .text $(size -A "$tmp/$form.o" | awk '$1 == ".text" {print $2}')"
+    tail -1 "$tmp/store"
+done
+
 cp "$here/Reader.cod" "$app/Reader.cod"
 edit visits
 cp "$app/Reader.cod" "$app/visits.cod"
@@ -115,8 +134,8 @@ echo "Eight grammars on six inputs at both widths, visits and reentry passed"
 sed 's/Parsing::action parse = plan/action parse = plan/' "$here/Reader.cod" > "$app/DirectView.cod"
 sed 's/parse(target)/parse(target) where [S, P, N]/' "$here/Reader.cod" > "$app/Ordered.cod"
 sed 's/action countedFrame = frameLength/action saved = frameLength\
-    action again = saved\
-    action countedFrame = again/' "$here/Reader.cod" > "$app/Forward.cod"
+        action again = saved\
+        action countedFrame = again/' "$here/Reader.cod" > "$app/Forward.cod"
 grep -Fxq '    action parse = plan' "$app/DirectView.cod"
 grep -Fq 'parse(target) where [S, P, N]' "$app/Ordered.cod"
 grep -Fq 'action countedFrame = again' "$app/Forward.cod"

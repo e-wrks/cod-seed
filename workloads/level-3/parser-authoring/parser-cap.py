@@ -14,7 +14,7 @@ reader = (here / "Reader.cod").read_text().replace(" <: Parsing", "")
 assert original.count("export type Parsing;") == 1
 try:
     for name, declaration, site, reason in (
-        ("EmptyParser", "export cap Parsing;", "EmptyParser.cod:105:5", "code 2"),
+        ("EmptyParser", "export cap Parsing;", "EmptyParser.cod:107:9", "code 2"),
         ("RejectParser", 'using symbol "./Boundary.cod" @reject\nexport cap Parsing { using @reject }',
          "Alternative.cod:36:50", "generic type instantiation"),
     ):

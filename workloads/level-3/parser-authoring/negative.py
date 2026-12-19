@@ -14,7 +14,17 @@ proc missing() -> void {
 }
 missing();
 """
+root = "plan = make Plan in g { read = rule }"
+owner = "own region grammar:Grammar <- prepare_grammar(65535)"
 cases = [
+    ("MissingPlan", root, "", "make region g:Grammar", "missing a root initializer"),
+    ("WrongPlan", root, "plan = make InlineFrame(limit) in g", "make region g:Grammar", "code 2"),
+    ("UnknownRoot", root, "other = make Plan in g { read = rule }", "other = make", "no such initializer field"),
+    ("ReadonlyPlan", owner, owner + "\n    grammar.plan.read = grammar.plan.read", "grammar.plan.read =", "code 7"),
+    ("BinderScope", owner, owner + "\n    Parsing::action escaped = make InlineFrame(1) in g",
+     "make InlineFrame(1)", "name binding failed"),
+    ("ProductLocal", root, "plan = make Plan in g { Parsing::action extra = make Body(false) in g; read = rule }",
+     "Parsing::action extra", "ordinary construction"),
     ("Context", source, missing, "missing();", "symbol supply is unproved"),
     ("NoReject", "    effect @reject = () => { return }", "", "check(\"", "::@reject"),
     ("Span", "identifier(@draft.name, name)", "identifier(word, name)", "identifier(word", "code 2"),
@@ -24,9 +34,9 @@ cases = [
     ("Cross", "parse(target)", "parse(target) where [S, N, P]", "parse(target)", "code 6"),
     ("Unknown", "parse(target)", "parse(target) where [S -> G]", "parse(target)", "no parameter with this label"),
     ("Stale", "parse(target)", "parse(target) where [N -> P]", "parse(target)", "code 6"),
-    ("Placement", "make InlineFrame(limit) in g", "make InlineFrame(limit) in S",
-     "make InlineFrame(limit)", "const owner cannot supply"),
-    ("Range", "grammar(source, lines, 65535)", "grammar(source, lines, -1)", "grammar(source, lines, -1)", "outside"),
+    ("Placement", owner, "Parsing::action invalid = make InlineFrame(65535) in S\n    " + owner,
+     "make InlineFrame(65535)", "const owner cannot supply"),
+    ("Range", "prepare_grammar(65535)", "prepare_grammar(-1)", "prepare_grammar(-1)", "outside"),
     ("Unanchored", "{ 2:UInt64 } else", "{ 2 } else", "behave @print(if", "code 4"),
     ("EmptyCtor", "make Note in g {}", "make Note() in g", "make Note()", "ordinary construction"),
     ("Escape", "input -> input, root -> root", "input -> input, scratch -> root", "scratch -> root", "code 5"),
