@@ -84,6 +84,13 @@ control authored-operators/CheckRecoveryHints '1 1'
 control transfer-manifest/CheckDiagnosticHistory '1 1 1 1 1 1 1 1'
 control transfer-manifest/CheckDecimalHint '1 1'
 control transfer-manifest/CheckObserving '111111 111111'
+check "$here/Keyword.cod"
+"$tool" --run "$here/Keyword.cod" > "$stage/report"
+diff -u <(echo "0 0 1 1") <(paste -sd ' ' "$stage/report")
+check "$here/CustomTie.cod"
+"$tool" --run "$here/CustomTie.cod" > "$stage/report"
+diff -u <(echo "0 2 0 2 0 1 0 1") <(paste -sd ' ' "$stage/report")
+echo "The custom error selected its own recovery cursor and expected byte in both orders"
 check "$here/Entry.cod"
 "$tool" --run "$here/Entry.cod" > "$stage/report"
 # Empty fallback at entry, complete exhaustion, consuming success, then
