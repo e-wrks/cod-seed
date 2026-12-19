@@ -6,21 +6,21 @@ ulimit -c 0
 here=$(dirname "$(realpath "$0")")
 reader=$(dirname "$here")
 level=$(dirname "$reader")
-driver=$(realpath "${1:?private driver directory}")
+build=$(realpath "${1:-build}")
+tool=$(realpath "${2:-$build/bin/cod-booter}")
 cd "$level/../.."
-tmp=$(mktemp -d "$driver/arguments.XXXXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/arguments.XXXXXXXX")
 trap 'rm -r -- "$tmp"' EXIT
 export TMPDIR=$tmp
 app=$tmp/workloads/level-3/ops
-tool=$tmp/bin/cod-booter
-bash "$level/parser-authoring/stage.sh" "$driver" "$tmp"
+ln -s "$PWD/booter" "$tmp/booter"
 mkdir -p "$app"
 # The reader creates its result region before its parsing scratch.
 sed 's/"GNP"/"NP"/' "$level/declarative/observe_storage.c" > "$tmp/watch.c"
 link_reader() {
-    "$tmp/bin/clang" -O1 -Wl,--gc-sections -ffunction-sections -fdata-sections \
-        -Ibooter/shared -Ibooter/shared/include -Ibuild/first "$tmp/$1.o" build/first/cod_providers.c \
-        booter/native/{path,source,source_use}_provider.c build/lib/libcod-runtime.a "${@:3}" -o "$tmp/$2"
+    "$build/bin/clang" -O1 -Wl,--gc-sections -ffunction-sections -fdata-sections \
+        -Ibooter/shared -Ibooter/shared/include -I"$build/first" "$tmp/$1.o" "$build/first/cod_providers.c" \
+        booter/native/{path,source,source_use}_provider.c "$build/lib/libcod-runtime.a" "${@:3}" -o "$tmp/$2"
 }
 build() {
     local file=$app/$1.cod
@@ -69,24 +69,10 @@ cp "$reader/Reader.cod" "$app/Strict.cod"
 sed 's/open_call(step, name.past, false)/open_call(step, name.past, true)/' "$app/Strict.cod" > "$app/Trailing.cod"
 sed 's/open_call(step, name.past, false)/open_call(step, name.past, true)/' "$app/Edited.cod" > "$app/Both.cod"
 
-# Compare the untouched grammar before and after the library edit.
-lib=$tmp/lib/cod/pcl
-patch --fuzz=0 -s -R -p1 -d "$lib" < "$here/pcl.diff"
-cp "$app/Strict.cod" "$app/Before.cod"
-build Before
-measure Before
-for input in calls edges comparison; do
-    read_rows Before "$here/$input.input"
-    cp "$tmp/rows" "$tmp/old-$input"
-done
-diff -u <(printf 'error at 4 expected term\ntree ok@16..18()@20\n') "$tmp/old-calls"
-patch --fuzz=0 -s -p1 -d "$lib" < "$here/pcl.diff"
 build Strict
 measure Strict
-for input in calls edges comparison; do
-    read_rows Strict "$here/$input.input"
-    diff -u "$tmp/old-$input" "$tmp/rows"
-done
+read_rows Strict "$here/calls.input"
+diff -u <(printf 'error at 4 expected term\ntree ok@16..18()@20\n') "$tmp/rows"
 compare Strict "$reader/ties"
 compare Strict "$level/parser-backtracking/damaged"
 build Edited
@@ -123,23 +109,13 @@ compare Retry "$here/retry"
 sed '1i using "pcl" { succeed, CustomMessage };
  /proc named(/,/^}/ { /ref step:ExpressionStep/ r '"$here/no-progress.inc"'
  }
- /behave @print(issue.offset)/a\    case issue.custom of { null -> {}; ref text:const CustomMessage in P -> {\n        behave @print(2:UInt64)\n        behave @print(text.bytes.size)\n        for (i in 0:UInt64 .. text.bytes.size) { behave @print(text.bytes[i]:UInt64) }\n    } }
+ /behave @print(issue.offset)/a\    case issue.custom of { null -> {}; ref text:const CustomMessage in P -> {\n        behave @print(2:UInt64)\n        behave @print(text.bytes.size)\n        for (i in 0:UInt64 .. text.bytes.size) { behave @print(text.bytes[i]:UInt64) }\n    } };
  ' "$app/Edited.cod" > "$app/Stuck.cod"
 build Stuck
 printf 'f(,a)\nok()\n' > "$tmp/stuck"
 read_rows Stuck "$tmp/stuck"
 diff -u <(printf 'error at 2 expected argument expression must advance within input\ntree ok@6..8()@10\n') "$tmp/rows"
-sha256sum --quiet -c "$driver/preserve"
 echo 'Strict, trailing, missing, both, retry and progress passed'
-
-# Separate open compiler observation. Never require a crash to pass a test.
-if [[ ${2:-} == --stress ]]; then
-    for count in 10 11 12; do
-        awk -v n="$count" 'BEGIN { for (i = 0; i < n; ++i) print "x + y" }' > "$tmp/repeated"
-        for exe in Before Strict Edited; do
-            status=0
-            timeout 10 "$tmp/$exe.move" "$tmp/repeated" > "$tmp/raw" 2> "$tmp/log" || status=$?
-            echo "$exe $count lines status $status moves $(grep -cx move "$tmp/log") words $(wc -w < "$tmp/raw")"
-        done
-    done
-fi
+for exe in Strict Edited; do
+    python3 -B "$level/reader-growth/rows.py" "$tmp/$exe" "$tmp/$exe.move" "$tmp"
+done

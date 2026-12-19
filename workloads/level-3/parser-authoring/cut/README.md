@@ -40,7 +40,7 @@ Both operand orders and both associations give `41 9 2 41 40 1 2 2` with the del
 
 ## Shared storage and limits
 
-The [shared checkpoint](../../parser-backtracking/pcl.diff) snapshots one UInt64 on ParseSession. On rejection, restore the visible prefix and publication count. If this arm saw a cut, propagate its failure and recovery position, bypassing retry and any merge with an abandoned sibling. Otherwise perform normal backtracking. The incremental Boolean fold uses the same retry decision. Low-level clients without cuts still work without `@active`.
+The [shared checkpoint](https://github.com/e-wrks/cod-seed/blob/e8b6ea5e9aed3bbfbc7e7255019373c09736593d/workloads/level-3/parser-backtracking/pcl.diff) snapshots one UInt64 on ParseSession. On rejection, restore the visible prefix and publication count. If this arm saw a cut, propagate its failure and recovery position, bypassing retry and any merge with an abandoned sibling. Otherwise perform normal backtracking. The incremental Boolean fold uses the same retry decision. Low-level clients without cuts still work without `@active`.
 
 Both `during` and `with_recovery` save the enclosing count and restore it on exit. The inner item can start from that number because choices compare against their own entry. [Boundary](../pcl/Boundary.cod) supplies the local rejection destination with `item`. The count belongs to the active session, so free children must use that same session. This does not undo arbitrary writes or specify counter exhaustion or a new policy for optional or explicit lookahead.
 

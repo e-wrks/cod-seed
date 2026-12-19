@@ -547,7 +547,7 @@ func descend(ref outer:Level in P, boundary:Boundary, first:UInt64, past:UInt64)
 }
 
 enum ExpressionAction:UInt8 {
-    ReadAtom, SaveLeft, BuildBinary, BuildGroup, BeginCall, AddArgument, BuildCall,
+    ReadAtom, SaveLeft, BuildBinary, BuildGroup, BeginCall, AddArgument, BuildCall, MissingArgument,
 }
 
 # An atom publishes a node or consumes a named opener and sets call
@@ -556,6 +556,18 @@ export data ExpressionStep {
     action:ExpressionAction,
     first:UInt64, past:UInt64, name_past:UInt64,
     call:bool, ready:bool, trailing_comma:bool,
+}
+
+# Offer a missing slot only after a real term miss. The grammar can
+# supply a node in its existing result slot, or leave the miss intact.
+export func missing_argument(ref step:const ExpressionStep in P) -> bool ∀[const owner P] {
+    return step.action == (MissingArgument:ExpressionAction)
+}
+
+func argument_delimiter(ref source:const SourceBytes in S, first:UInt64, can_close:bool)
+    -> bool ∀[const owner S] {
+    if (first >= source.size) return false;
+    return source[first] == 44:UInt8 || (!can_close && source[first] == 41:UInt8)
 }
 
 # Select the list policy when the named opener succeeds. The default is
@@ -686,6 +698,7 @@ proc expression_loop(
         name_past <- 0:UInt64; call <- false; ready <- false; trailing_comma <- false
     };
     val want_term <- true;
+    val cuts <- session.cuts;
     val closed_without_item <- false;
     val delimiters <- 0:UInt64;
     while (true) {
@@ -706,7 +719,26 @@ proc expression_loop(
                         step.call <- false;
                         step.trailing_comma <- false;
                         step.ready <- false;
+                        cuts <- session.cuts;
                         build(step);
+                        if (empty_failure(session) && !step.ready && !step.call && session.cuts == cuts &&
+                            level.boundary == (Arguments:Boundary) && level.next == step.first &&
+                            session.state.offset == step.first && issue.offset == step.first &&
+                            (case issue.custom of { null -> true; _ -> false }) &&
+                            (case issue.expected of { null -> false; _ -> true }) &&
+                            argument_delimiter(source, step.first, level.can_close)) {
+                            step.action <- MissingArgument:ExpressionAction;
+                            step.past <- step.first;
+                            build(step);
+                            if (step.ready) {
+                                if (session.state.offset != step.first || session.cuts != cuts || !empty_failure(session)) {
+                                    commit(session);
+                                    return
+                                };
+                                session.register_diagnostic(issue);
+                                (session.outcome <- EmptySuccess:ParseOutcome):void
+                            }
+                        };
                         if (expression_rejected(session) || (!step.call && !step.ready)) {
                             if (!expression_rejected(session)) { missing_result(session, issue) };
                             if (level.boundary == (Arguments:Boundary) && level.can_close && empty_failure(session)) {
@@ -745,7 +777,7 @@ proc expression_loop(
                         }
                     }
                 } else {
-                    if (!closed_without_item) {
+                    if (!closed_without_item && !missing_argument(step)) {
                         start_scan(session, token);
                         scan(token, table);
                         if (admits(token, level.rank, level.mode)) {
@@ -797,7 +829,9 @@ proc expression_loop(
                                 (step.action <- BuildGroup:ExpressionAction):void
                             } else {
                                 if (!closed_without_item) {
-                                    if (!require_argument_progress(session, issue, level.next, source.size)) return;
+                                    # Only a supplied hole can be empty. The delimiter
+                                    # must still be consumed before another iteration.
+                                    if (!missing_argument(step) && !require_argument_progress(session, issue, level.next, source.size)) return;
                                     step.action <- AddArgument:ExpressionAction;
                                     step.ready <- false;
                                     build(step);

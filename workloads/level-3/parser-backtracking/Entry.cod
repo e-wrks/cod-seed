@@ -1,0 +1,104 @@
+using "pcl" {
+    ParseRun, ParseSession, ParseOutcome, Diagnostic, ExpectedItem, SourceBytes,
+    ordered_choice, continue_with, with_recovery, fresh_run, expect_chunk, succeed,
+}
+using symbol "std:io" @print;
+
+proc miss(bytes:const SourceBytes in S, run:ParseSession in P, issue:Diagnostic in P)
+    -> void ∀[const owner S, owner P] {
+    assert expect_chunk(run, bytes, issue, "z")
+    continue_with(run, issue) {{ expect_chunk(run, bytes, issue, "x"):void }}:void
+}
+
+proc report(issue:const Diagnostic in P) -> void ∀[const owner P] {
+    behave @print(issue.offset)
+    ptr next:const ExpectedItem in P = issue.expected
+    while (true) {
+        case next of {
+            null -> { return }
+            ref item:const ExpectedItem in P -> {
+                behave @print(item.bytes[0]:UInt64);
+                (next = item.next):void
+            }
+        }
+    }
+}
+
+# A pure final arm makes no parser call of its own.
+proc last(bytes:const SourceBytes in S, run:ParseSession in P, issue:Diagnostic in P,
+    mode:UInt64) -> void ∀[const owner S, owner P] {
+    if (mode == 1) { expect_chunk(run, bytes, issue, "v"):void }
+    if (mode == 2) { expect_chunk(run, bytes, issue, "z"):void }
+}
+
+proc trial(left:bool, mode:UInt64) -> void {
+    own region p:ParseRun <- fresh_run(64)
+    const ref bytes = make SourceBytes(1, 122)
+    const ref run = p.session
+    const ref issue = p.issue
+    if (left) {
+        ordered_choice(
+            () => {{
+                ordered_choice(
+                    () => {{ miss(bytes, run, issue) }},
+                    () => {{ expect_chunk(run, bytes, issue, "w"):void }}, run, issue)
+            }},
+            () => {{ last(bytes, run, issue, mode) }}, run, issue)
+    } else {
+        ordered_choice(
+            () => {{ miss(bytes, run, issue) }},
+            () => {{
+                ordered_choice(
+                    () => {{ expect_chunk(run, bytes, issue, "w"):void }},
+                    () => {{ last(bytes, run, issue, mode) }}, run, issue)
+            }}, run, issue)
+    }
+    if (mode == 1) {
+        assert run.outcome == (EmptyFailure:ParseOutcome)
+        assert run.state.offset == 0 && run.error.recovery == 1
+    }
+    continue_with(run, issue) {{ expect_chunk(run, bytes, issue, "y"):void }}:void;
+    report(issue)
+}
+
+# Test the session operation without requiring a dynamically installed
+# parser. Recovery restores the enclosing cut count on both exits.
+proc scope(prior:UInt64, fail:bool) -> void {
+    own region p:ParseRun <- fresh_run(64)
+    const ref bytes = make SourceBytes(1, 122)
+    const ref run = p.session
+    const ref issue = p.issue
+    run.cuts <- prior
+    val visits <- 0:UInt64
+    ordered_choice(
+        () => {{ miss(bytes, run, issue) }},
+        () => {{
+            with_recovery(
+                () => {{
+                    run.cuts <-:+ 1
+                    expect_chunk(run, bytes, issue, "q"):void
+                }},
+                (error) => {{
+                    assert error.offset == 0
+                    if (fail) { expect_chunk(run, bytes, issue, "w"):void }
+                }}, run, issue)
+            assert run.cuts == prior
+            run.cuts <-:+ 1
+            ordered_choice(
+                () => {{ expect_chunk(run, bytes, issue, "w"):void }},
+                () => {{ visits <-:+ 1; succeed(run) }}, run, issue)
+            expect_chunk(run, bytes, issue, "y"):void
+        }}, run, issue)
+    assert run.cuts == prior + 1 && visits == 1
+    report(issue)
+}
+
+proc test() -> void {
+    for (mode in 0:UInt64 .. 3:UInt64) {
+        trial(true, mode)
+        trial(false, mode)
+    };
+    scope(0, false)
+    scope(1, true)
+}
+test();

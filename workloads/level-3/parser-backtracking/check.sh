@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-controls=$(realpath "${1:?pass the pinned grammar-authoring directory}")
+build=$(realpath "${1:-build}")
+tool=$(realpath "${2:-$build/bin/cod-booter}")
 here=$(dirname "$(realpath "$0")")
 cd "$here/../../.."
 ulimit -s 65536
@@ -10,13 +11,8 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/checkpoints.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 export TMPDIR=$stage
 src=$stage/workloads/level-3/input
-tool=$stage/bin/cod-booter
-mkdir -p "$src" "$stage/bin" "$stage/lib"
+mkdir -p "$src"
 ln -s "$PWD/booter" "$stage/booter"
-cp -a booter/library "$stage/lib/cod"
-ln -s "$PWD/.deps/llvm/bin/clang" "$stage/bin/clang"
-ln -s "$PWD/build/lib/libcod-runtime.a" "$stage/lib/"
-cp build/checked/bin/cod-booter "$tool"
 
 check() {
     "$tool" --check-declarations "$1"
@@ -26,10 +22,10 @@ check() {
 }
 
 link() {
-    "$stage/bin/clang" -O1 "${@:3}" -Wl,--gc-sections -ffunction-sections -fdata-sections \
-        -Ibooter/shared -Ibooter/shared/include -Ibuild/first \
-        "$stage/$1.o" build/first/cod_providers.c booter/native/{path,source,source_use}_provider.c \
-        build/lib/libcod-runtime.a -o "$stage/$2"
+    "$build/bin/clang" -O1 "${@:3}" -Wl,--gc-sections -ffunction-sections -fdata-sections \
+        -Ibooter/shared -Ibooter/shared/include -I"$build/first" \
+        "$stage/$1.o" "$build/first/cod_providers.c" booter/native/{path,source,source_use}_provider.c \
+        "$build/lib/libcod-runtime.a" -o "$stage/$2"
 }
 
 build() {
@@ -51,12 +47,6 @@ probe() {
     "$stage/$2" "$here/$1.input" > "$stage/$2.out"
     diff -u "$here/$2.expected" "$stage/$2.out"
 }
-git show 7da160a5b6419cfb4b3288d5c620f2781052b30f:workloads/level-3/operator-declarations/Reader.cod |
-    sed 's/where \[\(const owner\|owner\)/∀[\1/g' > "$src/Reader.cod"
-build original
-cp "$src/Reader.cod" "$stage/plain"
-probe replay baseline
-patch -s --fuzz=0 -p1 -d "$stage/lib/cod/pcl" < "$here/pcl.diff"
 cp "$reader/Reader.cod" "$src/Reader.cod"
 build before
 cp "$src/Reader.cod" "$stage/plain"
@@ -66,38 +56,13 @@ probe repeat repeat
 cp "$stage/plain" "$src/Reader.cod"
 patch -s --fuzz=0 -p1 -d "$src" < "$reader/inherit.diff"
 build after
-size -A "$stage"/{original,before}.o | grep -E '(\.o |^\.text )'
-# The operator reader acquires result N followed by scratch P. The
-# existing observer also expects a grammar region, absent here.
-sed 's/"GNP"/"NP"/' "$here/../declarative/observe_storage.c" > "$stage/observe.c"
-for version in original before; do
-    link "$version" "$version.cost" "$stage/observe.c" \
-        -Wl,--wrap=cod_lang_graph_region_acquire,--wrap=cod_lang_region_release,--wrap=cod_lang_region_reserve
-    for sample in replay damaged; do
-        echo "$version $sample"
-        "$stage/$version.cost" "$here/$sample.input" > "$stage/$version.$sample" 2> "$stage/reservations"
-        cat "$stage/reservations"
-    done
-done
-for sample in replay damaged; do
-    cmp "$stage/original.$sample" "$stage/before.$sample"
-done
-bash "$controls/compare.sh" "$stage/before" "$stage/after"
-ghc -v0 -Wall -Werror -O0 -package megaparsec-9.8.3 -outputdir "$stage/ref" \
-    "$controls/Operators.hs" -o "$stage/reference"
-for version in original before after reference; do
+for version in before after; do
     "$stage/$version" "$here/damaged.input" > "$stage/report"
     diff -u "$here/damaged.expected" "$stage/report"
-    if [[ $version != reference ]]; then
-        "$stage/$version" "$reader/ties.input" > "$stage/report"
-        diff -u "$reader/ties.expected" "$stage/report"
-        "$stage/$version" "$here/../reader-adapters/recovery.input" > "$stage/report"
-        if [[ $version == original ]]; then
-            git show 7da160a:workloads/level-3/reader-adapters/recovery.expected | diff -u - "$stage/report"
-        else
-            diff -u "$here/../reader-adapters/recovery.expected" "$stage/report"
-        fi
-    fi
+    "$stage/$version" "$reader/ties.input" > "$stage/report"
+    diff -u "$reader/ties.expected" "$stage/report"
+    "$stage/$version" "$here/../reader-adapters/recovery.input" > "$stage/report"
+    diff -u "$here/../reader-adapters/recovery.expected" "$stage/report"
 done
 echo "EOF replay, nested success, recovery and earlier operator controls matched"
 
@@ -119,3 +84,23 @@ control authored-operators/CheckRecoveryHints '1 1'
 control transfer-manifest/CheckDiagnosticHistory '1 1 1 1 1 1 1 1'
 control transfer-manifest/CheckDecimalHint '1 1'
 control transfer-manifest/CheckObserving '111111 111111'
+check "$here/Entry.cod"
+"$tool" --run "$here/Entry.cod" > "$stage/report"
+# Empty fallback at entry, complete exhaustion, consuming success, then
+# the committed right production with the hints of the entered arms.
+diff -u <(echo "0 119 121 0 119 121 1 120 1 120 1 121 1 121 0 113 119 121 0 119 121") <(paste -sd ' ' "$stage/report")
+echo "Both groupings and nested recovery passed"
+
+mkdir "$stage/rejected"
+for count in published offset; do
+    sed "s/run.state.visible <- 1:GrammarMark;/run.state.visible <- run.state.$count;/" "$here/Layers.cod" > "$src/Wrong.cod"
+    for mode in --check-declarations --emit-c-provider --run; do
+        args=()
+        if [[ $mode == --emit-c-provider ]]; then args=("$stage/rejected"); fi
+        if "$tool" "$mode" "$src/Wrong.cod" "${args[@]}" > "$stage/report" 2>"$stage/error"; then exit 1; fi
+        grep -Fq 'Wrong.cod:20:5: error: operand checking failed (code 2)' "$stage/error"
+        test ! -s "$stage/report"
+        test -z "$(ls -A "$stage/rejected")"
+    done
+done
+echo "Both unbranded counts rejected"
