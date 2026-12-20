@@ -18,7 +18,7 @@ For the parser control, the script uses the earlier free-symbol Boundary
 caller in a temporary library beside the regular compiler. It changes the
 two declarations and qualifies their uses. Manifest exercises both spellings
 of the handler, reports the offset, preserves 41 on failure and restores the
-cut count on all three inputs. Here the ceiling is exercised through the
+cut count on all three inputs. This control exercises the ceiling through the
 ordinary symbol operations. Checking presentation and invocation of an
 action under that ceiling is a separate obligation.
 
@@ -29,3 +29,26 @@ Member access needs no new runtime descriptor. The matrix exercises explicit
 imports, aliases, two forms of republication and named and wildcard member
 selection. It does not test module defaults or general inheritance of knowhow
 implementations.
+
+## Admission and calls
+
+[Calls § Asserting and forwarding a cap](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Calls.md#asserting-and-forwarding-a-cap)
+gives the contract for the local bindings.
+
+* [Contracts](Contracts.cod) uses four presentations of one silent receiver.
+  The two empty caps give 82 together. A bare copy and a separately presented
+  action see 47 after a write. Two caps with the same ceiling still have
+  different identities.
+* [Bill](Bill.cod) prepares one receiver and calls it with the current fee.
+  The inner invocation gives 1150 and the saved selection gives 230 after
+  restoration. An idle price needs no current fee. Evaluating a receiver
+  initializer that reads the fee does need one.
+* [Read](Read.cod) gets 41 from the configured bias, session and draft.
+  Replacing the implementation with a silent one gives 31 and leaves
+  all three requirements in force at invocation.
+
+The script removes each required supply separately. It also checks that an
+ambient supply cannot admit an idle receiver under a narrower cap. A repeated
+direct member name fails at declaration. Distinct inherited members fail only
+when a selector would have to choose between them. Each diagnostic retains
+the competing origins.

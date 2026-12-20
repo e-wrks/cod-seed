@@ -75,7 +75,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check(joined)
         check(joined.replace('        refuse()', '        hidden()'), errors=("Hidden.cod::Hidden::@reject",))
         check(source.replace('cap Manifest extends Parsing', 'using "./Other.cod" Parsing as Hidden\n'
-                             + 'cap Manifest extends ' + parents), errors=("distinct visible cap members",))
+                             + 'cap Manifest extends ' + parents), errors=("distinct visible cap members", "Manifest::@reject",
+                                    "Library.cod::Parsing::@reject", "Other.cod::Parsing::@reject"))
     check(source.replace("cap Manifest extends Parsing",
                          "cap Sub extends Parsing {}\ncap Manifest extends Sub, Parsing"))
     shadow = source.replace("proc item", "val symbol @active:UInt64;\nproc item").replace(
@@ -98,6 +99,74 @@ with tempfile.TemporaryDirectory() as tmp:
     check(source.replace("Manifest extends Parsing", "Manifest extends Unknown"), errors=("cap dependency",))
     check(source.replace("Manifest extends Parsing", "Manifest extends Manifest"), errors=("cyclic",))
     check(source.replace("Manifest::@reject", "Parsing::@missing"), errors=("no visible member",))
+    # A repeated direct name is invalid before client use. Inherited
+    # names may coexist until a selector needs a unique visible origin.
+    for a, b in (("val @a:UInt64", "val @a:UInt64"),
+                 ("export here @a() -> ⊥", "here @a() -> ⊥"),
+                 ("val @a:UInt64", "export here @a() -> ⊥")):
+        for left, right in ((a, b), (b, a)) if a != b else ((a, b),):
+            check(f"cap Test {{\n    {left},\n    {right},\n}}\n",
+                  errors=("duplicate declaration", "Use.cod:2:", "Use.cod:3:", "Test::@a"))
+    (root / "Bad.cod").write_text("export cap Broken {\n    export val @fee:UInt64,\n    val @fee:UInt64,\n}\n")
+    check('using "./Bad.cod" Broken\n', errors=("duplicate declaration", "Bad.cod:2:", "Bad.cod:3:"))
+    inherited = """cap Parent { export val @fee:UInt64 }
+cap Other { export val @fee:UInt64 }
+cap Child extends Parent, Other {}
+"""
+    pay = """proc pay() -> void { effect Child::@fee <- 7:UInt64 }
+pay();
+"""
+    check(inherited, "")
+    for parents in ("Parent, Other", "Other, Parent"):
+        check(inherited.replace("Parent, Other", parents) + pay,
+              errors=("Child::@fee", "Parent::@fee", "Other::@fee"))
+    check(inherited.replace("extends Parent, Other {}", "extends Parent { using Parent::@fee }") + pay, "")
+
+    # The two caps with each ceiling really differ. Switching a saved
+    # selection to the other one fails even when there is no call.
+    contracts = (here / "Contracts.cod").read_text()
+    check(contracts, "82 47 47")
+    declarations = contracts.split("    behave @print(x()")[0] + "}\ncompare();\n"
+    check(declarations, "")
+    for old, new in (("y = raw", "y = x"), ("b = raw", "b = a"),
+                     ("action saved = a", "Quote::action saved = a")):
+        check(declarations.replace(old, new), errors=("operand checking failed",))
+    check(contracts.replace("action saved", "Price::action saved"), "82 47 47")
+    check(contracts.replace("Free::action", "Missing::action"), errors=("error:",))
+    check(contracts.replace("    effect @adjust <- 2:UInt64", ""), errors=("unproved",))
+    bare = declarations.replace("}\ncompare();", "    behave @print(saved())\n}\ncompare();")
+    check(bare, errors=("unproved",))
+    check(bare.replace("saved()", "y()"), "41")
+
+    bill = (here / "Bill.cod").read_text()
+    check(bill, "1150 230")
+    # Admission ignores the ambient supply. Invocation is never reached.
+    idle = bill.split("    action saved")[0] + "}\ndemo();\n"
+    check(idle, "")
+    idle = idle.replace("    Price::action", "    effect @fee <- 2:UInt64\n    Free::action")
+    check(idle, errors=("Free::action bill", "::@fee"))
+    check(bill.replace("    effect @fee <- 2:UInt64;", ";"), errors=("unproved",))
+    # Even an idle and silent selection has to prepare its receiver.
+    factory = idle.replace(" * @fee", "").replace("price <- 115:UInt64", "price <- @fee")
+    check(factory, "")
+    check(factory.replace("    effect @fee <- 2:UInt64", ""), errors=("unproved",))
+
+    read = (here / "Read.cod").read_text()
+    check(read, "41")
+    quiet = read.replace(" + number() + @draft.mark", "")
+    check(quiet, "31")
+    check(quiet.replace("    effect @draft = local", ""), errors=("unproved",))
+    handler = "    effect Manifest::@reject = () => { return }"
+    check(quiet.replace(handler, ""), errors=("Library.cod::Parsing::@reject",))
+    check(quiet.replace("during(8:UInt64)", ";"), errors=("Library.cod::Parsing::@active",))
+    check(quiet.replace("Manifest::action", "Parsing::action")
+          .replace("    effect @draft = local", ""), "31")
+    check(read.replace("Manifest::action", "Parsing::action").replace("return read()", "return 7:UInt64"),
+          errors=("Parsing::action read", "::@draft"))
+    check(read.replace("cap Manifest", "cap Silent {}\ncap Manifest")
+          .replace("Manifest::action", "Silent::action").replace("return read()", "return 7:UInt64"),
+          errors=("Silent::action read", "Library.cod::Parsing::@active"))
+
     # Keep the earlier client's algorithm identical. Change just the two
     # symbol declarations and qualify their uses in this temporary module.
     head, body = previous.read_text().split("view symbol @active:")

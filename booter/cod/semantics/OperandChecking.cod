@@ -1,3 +1,6 @@
+using "./../syntax/ParserStorage.cod" cap_qualifier
+using "./../graph/ModuleExports.cod" exit_symbol_shape
+using "./../graph/ModuleExportStorage.cod" CapHeads
 using "./../syntax/ParserStorage.cod" singleton_request;
 using "./CaseSchemas.cod" supplied_region_root;
 using "./NameResolution.cod" unsupported_structural_owner;
@@ -414,6 +417,7 @@ export enum MembershipPlan:UInt8 { KnownNonmember, KnownMember, PresentMember, C
 enum PayloadReadiness:UInt8 { ReadyPayload, RawArrayElements, RawElementPlace, }
 
 export data CallableEvidence = NoCallableEvidence {} |
+    CappedSelection { module:UInt64, identity:UInt64, } |
     # Rooted at a checked type application, literal or substituted result.
     # Children are full type terms, independent of their source spelling.
     WitnessBuiltin { kind:UInt8, } |
@@ -25510,6 +25514,112 @@ func write_functor_selection(nodes:const ExprNodes in N, names:const NameBinding
     return 0:UInt8
 }
 
+# Each binding carries its selected contract. The incoming set alone is
+# insufficient to distinguish two caps with equal ceilings.
+func cap_head_for(heads:const CapHeads in H, site:UInt64) -> UInt64 ∀[const owner H] {
+    for (i in 0:UInt64 .. heads.size) {
+        if (heads[i].site == site && heads[i].complete) return i
+    };
+    return no_node()
+}
+
+func retain_cap_symbols(members:ConcreteMembers in M, index:UInt64) -> UInt64 ∀[owner M] {
+    const ref heads = members.cap_heads;
+    if (index >= heads.size) return no_node();
+    val first <- heads[index].first;
+    val past <- heads[index].past;
+    if (past > members.cap_members.size || first > past) return no_node();
+    ref atoms = make TypeKeys(past - first, make TypeKey {
+        category <- ActionEffectMember; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
+    });
+    for (j in first .. past) {
+        store_type_key(atoms[j - first], ActionEffectMember, 0:UInt8,
+            if (members.cap_members[j].shape == exit_symbol_shape()) { 2:UInt8 } else { 0:UInt8 },
+            if (members.cap_members[j].module == 0:UInt64) { (members.local_module) } else { (members.cap_members[j].module) },
+            members.cap_members[j].identity)
+    };
+    return retain_action_effect_atoms(members, IncomingSymbolSet, atoms, 0:UInt64, past - first)
+}
+
+func present_nominal_action(names:const NameBindings in B, links:NameWork in L,
+    facts:OperandFacts in F, members:ConcreteMembers in M, rows:const ModuleInterfaces in I, published:UInt64,
+    selected:const SelectedExports in E, cap_name:UInt64, at:UInt64, input:UInt64, used:UInt64) -> UInt8
+    ∀[const owner B, owner L, owner F, owner M, const owner I, const owner E] {
+    val cap_site <- names[cap_name].declaration;
+    val cap <- cap_head_for(members.cap_heads, cap_site);
+    if (cap == no_node() || cap_site >= used) return unsupported_generic_type();
+    val home <- members.local_module;
+    val cap_module <- if (members.cap_heads[cap].imported) { (selected[cap_site:AstRow].origin_module) } else { home };
+    val cap_identity <- if (members.cap_heads[cap].imported) { (selected[cap_site:AstRow].identity) } else { cap_site };
+    val receiver <- facts[input].identity;
+    if (receiver >= used || names[receiver].kind != record_type() ||
+        (facts[input].identity_module != 0:UInt64 && facts[input].identity_module != home)) return unsupported_generic_type();
+    val definition <- links[receiver].first_receiver_method;
+    if (definition >= used || names[definition].kind != nominal_receiver_method_binding()) return 186:UInt8;
+    val header <- find_interface(rows, published, home, definition);
+    ref method = make NominalActionContract {
+        receiver_owner <- no_node(); argument <- no_node(); input_owner <- no_node(); result <- no_node();
+        effects_first <- no_node(); past <- no_node(); inputs <- 0:UInt64; niladic <- false
+    };
+    if (!read_nominal_action(rows, published, header:UInt64, receiver, method) ||
+        method.receiver_owner != no_node() || method.input_owner != no_node() ||
+        method.inputs > 1:UInt64 || method.effects_first != method.past) return 186:UInt8;
+    val result <- case rows[method.result:InterfaceRow].payload of {
+        RecipeBuiltin { val kind <-, } -> declared_scalar(kind);
+        _ -> 0:UInt8
+    };
+    if (!native_scalar(result)) return unsupported_generic_type();
+    val symbols <- retain_cap_symbols(members, cap);
+    if (symbols == no_node()) return unsupported_generic_type();
+    set_fact(facts, at, action_receiver_loan(), borrowed_ref(), facts[input].owner, 0:UInt64, 0:UInt8);
+    facts[at].scalar_backing <- result;
+    facts[at].action_declaration <- at;
+    facts[at].action_symbols <- symbols;
+    facts[at].callable <- make CappedSelection { module <- cap_module; identity <- cap_identity };
+    links[at].nominal_action_local <- true;
+    links[at].nominal_action_procedure <- rows[header].callable_kind == CheckedProcedure;
+    links[at].nominal_action_header <- header;
+    links[at].nominal_action_entry <- definition;
+    links[at].nominal_action_input <- method.argument;
+    return 0:UInt8
+}
+
+func forward_capped_action(names:const NameBindings in B, links:NameWork in L,
+    selected:const SelectedExports in E, facts:OperandFacts in F, members:const ConcreteMembers in M,
+    cap_name:UInt64, at:UInt64, input:UInt64) -> UInt8
+    ∀[const owner B, owner L, const owner E, owner F, const owner M] {
+    val source <- names[input].declaration;
+    if (source >= at || names[source].kind != action_local_binding()) return wrong_operand_type();
+    val site <- no_node();
+    val head <- no_node();
+    case facts[source].callable of {
+        CappedSelection { val module <-, val identity <-, } -> {
+            if (cap_name != no_node()) {
+                site <- names[cap_name].declaration;
+                head <- cap_head_for(members.cap_heads, site);
+                if (head >= members.cap_heads.size) return unsupported_generic_type();
+                if (members.cap_heads[head].imported) {
+                    if (selected[site:AstRow].origin_module != module || selected[site:AstRow].identity != identity)
+                        return wrong_operand_type()
+                } else {
+                    if (members.local_module != module || identity != site) return wrong_operand_type()
+                }
+            };
+            copy_fact(facts, at, source);
+            facts[at].action_declaration <- at;
+            facts[at].callable <- make CappedSelection { module <- module; identity <- identity };
+            links[at].nominal_action_local <- links[source].nominal_action_local;
+            links[at].nominal_action_procedure <- links[source].nominal_action_procedure;
+            links[at].nominal_action_header <- links[source].nominal_action_header;
+            links[at].nominal_action_entry <- links[source].nominal_action_entry;
+            links[at].nominal_action_input <- links[source].nominal_action_input;
+            (links[at].nominal_action_failure <- links[source].nominal_action_failure):void
+        };
+        _ -> { return wrong_operand_type() }
+    };
+    return 0:UInt8
+}
+
 func check_action_binding(nodes:const ExprNodes in N, names:const NameBindings in B, links:NameWork in L,
     selected:const SelectedExports in E, facts:OperandFacts in F, members:ConcreteMembers in M,
     interfaces:const ModuleInterfaces in I, published:UInt64, local_interfaces:const ModuleInterfaces in J, local_count:UInt64,
@@ -25530,6 +25640,12 @@ func check_action_binding(nodes:const ExprNodes in N, names:const NameBindings i
     if (!inferred && !inspect_receiver_signature(nodes, revision, used, binding.annotation, signature))
         return wrong_operand_type();
     val input <- action.initializer;
+    val qualifier <- cap_qualifier(nodes, at);
+    if (inferred && facts[input].kind == action_receiver_loan() && action.placement == no_node() && !action.function_form)
+        return forward_capped_action(names, links, selected, facts, members, qualifier, at, input);
+    if (qualifier != no_node() && (!inferred || action.placement != no_node() || qualifier >= at ||
+        (facts[input].kind != source_product_loan() && facts[input].kind != product_kind() &&
+         facts[input].kind != never_result()))) return unsupported_generic_type();
     val family <- named_action_family(nodes, names, selected, interfaces, published, input, used, revision);
     if (family != (no_node()):InterfaceRow) {
         val placement <- if (inferred) { (action.placement) } else { (signature.owner_name) };
@@ -25580,7 +25696,7 @@ func check_action_binding(nodes:const ExprNodes in N, names:const NameBindings i
         facts[at].action_declaration <- at;
         return 0:UInt8
     };
-    if (inferred && facts[input].kind != generic_member_loan()) return wrong_operand_type();
+    if (inferred && qualifier == no_node() && facts[input].kind != generic_member_loan()) return wrong_operand_type();
     val owner <- if (inferred) { (facts[input].owner) } else { (names[signature.owner_name].declaration) };
     facts[at].action_declaration <- at;
     if (owner >= used || owner != facts[input].owner ||
@@ -25594,6 +25710,11 @@ func check_action_binding(nodes:const ExprNodes in N, names:const NameBindings i
     val closed_receiver <- closed_nominal_receiver(names, facts, members, input, module, used);
     if ((facts[input].kind == source_product_loan() || facts[input].kind == product_kind() || closed_receiver) &&
         facts[input].reception == borrowed_ref() && facts[input].reservation == no_node()) {
+        if (qualifier != no_node()) {
+            report.invocation_symbol_needs <- true;
+            return present_nominal_action(names, links, facts, members, local_interfaces, local_count,
+                selected, qualifier, at, input, used)
+        };
         if (inferred) return unsupported_generic_type();
         val local <- closed_receiver || facts[input].identity_module == 0:UInt64 || facts[input].identity_module == module;
         val nominal_problem <- if (local) {

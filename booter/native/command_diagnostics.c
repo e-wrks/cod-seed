@@ -246,6 +246,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: cap dependency must name a visible cap and cannot be cyclic\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 232)
         fputs(": error: no visible member of this cap has the requested name\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 218)
+        fputs(": error: duplicate declaration of a cap member\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 233)
         fputs(": error: the name selects distinct visible cap members\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 162)
