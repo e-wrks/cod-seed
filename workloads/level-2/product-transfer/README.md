@@ -80,3 +80,13 @@ the reverse check shares the same scan. Repeated registration does not
 allocate. No entry is stored in a region or an image. This fixture tests
 previously initialized targets. It does not establish independent helper
 requirements or mixed intrinsic and written recursive walks.
+
+Written uses the [published Link procedure](https://github.com/e-wrks/cod-lang/blob/v0.6.0/design/GraphTransfer.md)
+instead of the short policy. The checker verifies a local same-type
+initializer with direct scalar field writes and one required edge.
+A saved child is looked up once. A hit can close that edge. A miss
+reserves in the destination, registers before descending, then connects
+the fresh target only on successful return. No pending payload read or
+early publication is admitted. This proof covers the two straight-line
+arms in the example. The written calls recurse on the native stack.
+The intrinsic walk uses an iterative work list.

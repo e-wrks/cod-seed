@@ -29,7 +29,7 @@ using "./../SourceStorage.cod" SourceBytes;
 using "./../SourceAccess.cod" same_bytes;
 using "./../syntax/Lexer.cod" source_spelling_is;
 using "./../syntax/ParserStorage.cod" {
-    AstRow, joint_limit, AstSlot { Occupied }, ExprPayload { IntegerLiteral, TypedIntegerLiteral, Formal, RegionDefinition, OwningRegionBinding, DiscardedExpression },
+    AstRow, joint_limit, initializing_reference, signature_formals, AstSlot { Occupied }, ExprPayload { IntegerLiteral, TypedIntegerLiteral, Formal, RegionDefinition, OwningRegionBinding, DiscardedExpression },
     ExprNodes, no_node, checked_ref_argument, block_tail, ungrouped, binds_local_storage, syntax_first, syntax_past, DeclarationSites, inspect_declaration,
     SumArmSites, inspect_sum_arm, first_sequence_entry, FormalSites, inspect_formal, formal_binding_is_fixed, formal_raw_target,
     BindingSites, inspect_binding, DeclarationSyntax { ArrayTypeDeclaration, NativeRecord, NominalRecord, NominalSum, GenericSumDeclaration, NamedRegion },
@@ -47,7 +47,7 @@ using "./../syntax/ParserStorage.cod" {
     OwnerConstraintSyntax { ReadonlyOwnerConstraint, WritableOwnerConstraint, NotOwnerConstraint },
     CaseSites, inspect_case, CaseArmSites, inspect_case_arm, case_pattern,
     MembershipSites, inspect_type_membership,
-    CasePatternSyntax { NamedCaseMember, ConstructorCaseTarget, AnyCaseTarget, ReferenceCaseTarget, ValueCaseTarget }, inspect_case_receiver,
+    CasePatternSyntax { NamedCaseMember, ConstructorCaseTarget, AnyCaseTarget, NullCaseTarget, ReferenceCaseTarget, ValueCaseTarget }, inspect_case_receiver,
     ConstructorCaseSites, inspect_constructor_case, CaseReceiverSites, inspect_case_field_receiver,
     CaseFieldMode { CaseFieldValue, CaseFieldConstRef },
     SequenceEntry, inspect_sequence_entry, SequenceSyntax { ArgumentSequence, BlockSequence, CaseReceiverSequence, FormalSequence },
@@ -143,6 +143,7 @@ export data ConstructorCaseFact =
     ConstructedProductReference { construction:UInt64, owner_site:UInt64, readonly:bool, } |
     StoredArrayElementReference { input:UInt64, value_type:DeclaredType, readonly:bool, } |
     AssertedArrayElement { value_type:DeclaredType, } |
+    JointPublication {} |
     SessionPart {} |
     SessionRequest { home:UInt64, key:UInt64, target:UInt64, } |
     ProductTransfer { destination:UInt64, input:UInt64, record:DeclaredType, } |
@@ -5403,6 +5404,164 @@ func unsupported_joint_use() -> UInt8 { return 204:UInt8 }
 
 array JointFields[UInt64]:bool
 
+func transfer_destination(nodes:const ExprNodes in N, method:UInt64, used:UInt64, revision:UInt64)
+    -> UInt64 ∀[const owner N] {
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false }
+    val first <- no_node()
+    if (inspect_callable(nodes, revision, used, method, callable) == ModuleCallable &&
+        signature_formals(nodes, revision, used, callable.signature, first) &&
+        initializing_reference(nodes, used, first)) return first;
+    return no_node()
+}
+
+# Take one statement from a checked block's tail. Explicit :void and
+# grouping on a write change neither its selected place nor its duty.
+func take_write(nodes:const ExprNodes in N, revision:UInt64, used:UInt64, tail:UInt64 in T)
+    -> UInt64 ∀[const owner N, owner T] {
+    ref entry = make SequenceEntry { item <- no_node(); previous <- no_node() }
+    if (inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence) return no_node();
+    tail <- entry.previous
+    val body <- case nodes[entry.item:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            DiscardedExpression { val value <- operand, } -> value.index;
+            _ -> entry.item
+        };
+        _ -> no_node()
+    }
+    return ungrouped(nodes, revision, used, body)
+}
+
+data EdgeDuty {
+    destination:UInt64, member:UInt64, field:UInt64, child:UInt64,
+}
+
+# Only direct edges to the original destination are allowed here. Neither
+# arm can inspect a pending peer or publish it through another place.
+func connects_peer(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    work:const NameWork in W, duty:const EdgeDuty in D, at:UInt64, peer:UInt64, used:UInt64, revision:UInt64)
+    -> bool ∀[const owner S, const owner N, const owner B, const owner W, const owner D] {
+    ref write = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- no_node() }
+    ref target = make FieldSelectionSites { receiver <- no_node(); field <- no_node() }
+    return inspect_assignment(nodes, revision, used, at, write) == PlaceRebind &&
+        inspect_field_selection(nodes, revision, used, write.destination, target) &&
+        names[target.receiver].declaration == duty.destination &&
+        find_named_field(source, nodes, work, duty.member, target.field, revision, used) == duty.field &&
+        name_syntax(nodes, used, write.input) == OrdinaryName && names[write.input].declaration == peer
+}
+
+func closes_edge(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    work:const NameWork in W, cases:const ConstructorCaseFacts in C, duty:const EdgeDuty in D,
+    arm:const CaseArmSites in A, used:UInt64, revision:UInt64) -> bool
+    ∀[const owner S, const owner N, const owner B, const owner W, const owner C, const owner D, const owner A] {
+    val tail <- no_node()
+    if (arm.guard != no_node() || !block_tail(nodes, revision, used, arm.body, tail)) return false;
+    val body <- take_write(nodes, revision, used, tail)
+    if (tail != no_node() || body == no_node()) return false;
+    if (case_pattern(nodes, used, arm.pattern) == ReferenceCaseTarget)
+        return connects_peer(source, nodes, names, work, duty, body, arm.pattern, used, revision);
+    if (case_pattern(nodes, used, arm.pattern) != NullCaseTarget ||
+        !block_tail(nodes, revision, used, body, tail)) return false;
+    val link <- take_write(nodes, revision, used, tail)
+    val recurse <- take_write(nodes, revision, used, tail)
+    val record <- take_write(nodes, revision, used, tail)
+    val fresh <- take_write(nodes, revision, used, tail)
+    if (tail != no_node() || fresh >= record || record >= recurse || recurse >= link ||
+        link >= body || joint_limit(nodes, used, fresh) != body ||
+        !connects_peer(source, nodes, names, work, duty, link, fresh, used, revision)) return false;
+    if (!(case cases[record] of {
+        SessionRequest { val key <-, val target <-, } -> target < record &&
+            names[key].declaration == duty.child && names[target].declaration == fresh;
+        _ -> false
+    })) return false;
+    ref call = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- no_node() }
+    return inspect_assignment(nodes, revision, used, recurse, call) == PlaceTransfer &&
+        name_syntax(nodes, used, call.destination) == OrdinaryName && names[call.destination].declaration == fresh &&
+        name_syntax(nodes, used, call.input) == OrdinaryName && names[call.input].declaration == duty.child
+}
+
+# Bounded induction for a local product with a single required back edge.
+# Every other component is initialized once from a source field. Lookup
+# must use the saved child. The ordinary checker independently proves all
+# field types, identities, argument modes and placements.
+func check_transfer_initialization(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:const NameBindings in B, work:const NameWork in W, cases:const ConstructorCaseFacts in C,
+    method:UInt64, used:UInt64, revision:UInt64, report:DeclaredExpressionResult in R) -> bool
+    ∀[const owner S, const owner N, const owner B, const owner W, const owner C, owner R] {
+    val dst <- transfer_destination(nodes, method, used, revision)
+    val input <- work[dst].next
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false }
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal }
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    }
+    ref schema = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    }
+    val tail <- no_node()
+    if (input >= method || work[input].next != no_node() ||
+        inspect_callable(nodes, revision, used, method, callable) != ModuleCallable ||
+        !block_tail(nodes, revision, used, callable.body, tail) ||
+        inspect_formal(nodes, revision, used, dst, formal) != OrdinaryFormal ||
+        inspect_binding(nodes, revision, used, formal.binding, binding) != TypedBinding)
+        return case_problem(report, dst, unsupported_joint_use());
+    val record <- names[binding.target_type].declaration
+    if (inspect_declaration(nodes, revision, used, record, schema) != NominalRecord || schema.parent_type != no_node())
+        return case_problem(report, dst, unsupported_joint_use());
+    val branch <- take_write(nodes, revision, used, tail)
+    val child <- take_write(nodes, revision, used, tail)
+    ref choice = make CaseSites { subject <- no_node(); items <- no_node() }
+    ref local = make LocalBindingSites {
+        binding <- no_node(); initializer <- no_node(); mode <- ValueLocal; declaration_const <- false
+    }
+    ref field = make FieldSelectionSites { receiver <- no_node(); field <- no_node() }
+    if (!inspect_case(nodes, revision, used, branch, choice) ||
+        !inspect_local_binding(nodes, revision, used, child, local) || local.mode != ReferenceLocal ||
+        !local.declaration_const || !inspect_field_selection(nodes, revision, used, local.initializer, field) ||
+        names[field.receiver].declaration != input || !(case cases[choice.subject] of {
+            SessionRequest { val key <-, val target <-, } -> target == no_node() && names[key].declaration == child;
+            _ -> false
+        })) return case_problem(report, dst, unsupported_joint_use());
+    val edge <- find_named_field(source, nodes, work, schema.entries, field.field, revision, used)
+    if (edge >= record || inspect_formal(nodes, revision, used, edge, formal) != OrdinaryFormal ||
+        formal.mode != ReferenceFormal) return case_problem(report, child, unsupported_joint_use());
+    ref done = make JointFields(record, false)
+    done[edge] <- true
+    val count <- local_bits_field_count(nodes, work, schema.entries, used, revision)
+    ref write = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- no_node() }
+    val site <- no_node()
+    val component <- no_node()
+    if (count == 0:UInt64 || count > record) return case_problem(report, dst, unsupported_joint_use());
+    for (step in 1:UInt64 .. count) {
+        site <- take_write(nodes, revision, used, tail)
+        if (site == no_node()) return case_problem(report, dst, incomplete_joint_target());
+        if (inspect_assignment(nodes, revision, used, site, write) != PlaceTransfer ||
+            !inspect_field_selection(nodes, revision, used, write.destination, field) ||
+            names[field.receiver].declaration != dst) return case_problem(report, site, unsupported_joint_use());
+        component <- find_named_field(source, nodes, work, schema.entries, field.field, revision, used)
+        if (component >= record || inspect_formal(nodes, revision, used, component, formal) != OrdinaryFormal ||
+            (formal.mode != ValueFormal && formal.mode != ExplicitValueFormal) ||
+            !inspect_field_selection(nodes, revision, used, write.input, field) ||
+            names[field.receiver].declaration != input) return case_problem(report, site, unsupported_joint_use());
+        if (done[component]) return case_problem(report, site, duplicate_joint_field());
+        done[component] <- true
+    }
+    if (tail != no_node()) return case_problem(report, dst, duplicate_joint_field());
+    ref duty = make EdgeDuty {
+        destination <- dst; member <- schema.entries; field <- edge; child <- child
+    }
+    tail <- choice.items
+    ref arm = make CaseArmSites { pattern <- no_node(); guard <- no_node(); body <- no_node(); arrow <- 0:UInt64 }
+    for (path in 0:UInt64 .. 2:UInt64) {
+        site <- take_write(nodes, revision, used, tail)
+        if (site == no_node() || !inspect_case_arm(nodes, revision, used, site, arm) ||
+            !closes_edge(source, nodes, names, work, cases, duty, arm, used, revision))
+            return case_problem(report, if (site == no_node()) { branch } else { site }, unsupported_joint_use());
+    }
+    if (tail != no_node()) return case_problem(report, branch, unsupported_joint_use());
+    return true
+}
+
 func check_joint_writes(source:const SourceBytes in S, nodes:const ExprNodes in N,
     names:const NameBindings in B, work:const NameWork in W, block:UInt64, declaration:UInt64, record:UInt64,
     used:UInt64, revision:UInt64, report:DeclaredExpressionResult in R) -> bool
@@ -5694,15 +5853,25 @@ func prepare_product_reference(source:const SourceBytes in S, nodes:const ExprNo
             return case_problem(report, binding.annotation, wrong_construction_type())
     };
     if (joint != no_node()) {
-        if (!reference_record || managed || !regional || owner_formal || type.defining_module != 0:UInt64 ||
+        if (!reference_record || managed || !regional || type.defining_module != 0:UInt64 ||
             lexical_graph || binding.readonly || shape != TypedBinding)
             return case_problem(report, at, unsupported_bits_construction());
-        if (!check_joint_writes(source, nodes, names, work, joint, at, type.identity, used, revision, report)) return false;
+        if (owner_formal) {
+            # The whole init method checks the register, recursive call
+            # and edge together, after resolving the remaining statements.
+            if (transfer_destination(nodes, enclosing_callable(nodes, names, names[at].scope), used, revision) == no_node())
+                return case_problem(report, at, unsupported_joint_use());
+        } else {
+            if (!check_joint_writes(source, nodes, names, work, joint, at, type.identity, used, revision, report)) return false;
+        }
+        # This block finishes the group as a statement. Its last edge
+        # write does not supply a value to an enclosing case expression.
+        facts[joint] <- make JointPublication {}
         # There are no initializer expressions on the make. The checked
         # block supplies all writes separately, including the back edges.
         facts[input] <- make ReferenceRecordConstruction {
             record <- type; owner_site <- owner_site; root_initializer <- false
-            formal_region <- false; field_count <- 0:UInt64; first_initializer <- no_node()
+            formal_region <- owner_formal; field_count <- 0:UInt64; first_initializer <- no_node()
             last_initializer <- no_node(); lexical_graph <- false; tag <- no_node()
         }
         facts[at] <- make ConstructedProductReference { construction <- input; owner_site <- owner_site; readonly <- false }
@@ -6636,6 +6805,9 @@ export func prepare_constructor_cases(source:const SourceBytes in S, nodes:const
         };
         if (!prepare_product_member_field(source, nodes, names, work, products, arrays, member_fields, module,
             spellings, spelling_used, interfaces, published, views, facts, at, used, revision, report)) return false;
+        if (names[at].kind == callable_binding() && names[at].declaration == at &&
+            transfer_destination(nodes, at, used, revision) != no_node() &&
+            !check_transfer_initialization(source, nodes, names, work, facts, at, used, revision, report)) return false;
         session_call(source, nodes, names, selected, facts, at, used, revision)
         prepare_stored_record_case_receiver(nodes, names, selected, work, facts, at, used, revision);
         prepare_stored_reference_field(source, nodes, names, selected, work, spellings, spelling_used,

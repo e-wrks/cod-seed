@@ -223,3 +223,23 @@ for pair in ('child, dst', 'src, copy'):
         'x = make Link in d', 'x = make Link in d; y = make Link in d').replace(
         'x.next = x', 'x.next = y; y.key <- 0:UInt64; y.next = x').replace('ref x:Link,', 'ref x:Link, y:Link,')
     check(conflict, '88 13 41')
+
+written = (here / 'Written.cod').read_text()
+check(written, '41 42 ' * 2)
+check(written.replace('root <- a', 'root <- b'), '42 41 ' * 2)
+check(written.replace('a.next = b', 'a.next = a').replace('a.next is b', 'a.next is a').replace(
+    'root.next is not root', 'root.next is root'), '41 41 ' * 2)
+check(written.replace('dst', 'result').replace('child', 'other').replace('fresh', 'found'), '41 42 ' * 2)
+for old, new in (
+        ('dst.next = peer', 'dst.key <- peer.key'),
+        ('@transfer.register(child, fresh)', ''),
+        ('fresh <- child', '@transfer.register(child, fresh)'),
+        ('fresh <- child', 'fresh <- child; fresh <- child'),
+        ('dst.next = fresh', 'dst.next = child'),
+        ('dst.next = fresh', 'dst.next = fresh; behave @print(fresh.key)')):
+    check(written.replace(old, new), error='joint initialization')
+check(written.replace('dst.key <- src.key', ''), error='uninitialized field')
+check(written.split('region Pool')[0].replace('dst.next = peer', 'dst.key <- peer.key'), error='joint initialization')
+check(written.replace('fresh = make Link in D', 'fresh = make Link in S'), error=': error:')
+check(written.replace('init dst', 'dst'), error='joint initialization')
+print('Written cycle, self-loop, renamed bindings and joint duties checked')
