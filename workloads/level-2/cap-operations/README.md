@@ -90,3 +90,22 @@ records the continuation. The 32- and 64-bit arena variants force movement
 after construction. The earlier ordinary producer is a separate control.
 The handoff here covers fixed unsigned values and a UInt64 loan in the
 receiver's owner. It does not establish a general view or loan ABI.
+
+### Receiving a view
+
+The next controls compare an explicit lexical reception with two imported
+calls of the same provider. They use the receiver owner for the one
+readonly Hit argument. The first reception saves 1, sees the selected
+tree's updated 5 after cleanup and scores 1150 after scaling. The next
+scores 750. Reading the first reception again after another write gives
+1190. A named helper taking the view and the Inspect receiver agrees with the
+direct method. Forwarding the two projected references as separate
+arguments still stops at the owner check. TreeIdentity exercises ordinary
+loans, including equal payloads at distinct targets and a shared actual
+for two different owner roles.
+
+Six more linked observations move the backing at either arena width
+between delivery and use or between construction and invocation. The
+failure controls observe 91, 41 and 5 with no scorer or scaler entry.
+These checks cover the explicit view and two concrete calls. The generic
+scoreAndScale helper and the standard infix route remain separate.

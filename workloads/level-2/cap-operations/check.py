@@ -408,4 +408,131 @@ cap Demand extends Left, Right {}""")
     if (write)""")
         linked(moved, "50 49 49 50 50 49", visits(1, 2, "move", 10, 11, 20, 1, 2, "move", 10, 11, 30), 2)
 
+    # Same bits in distinct trees. Two different owner formals can
+    # still refer to the same owner and even the same target.
+    identity = (here / "TreeIdentity.cod").read_text()
+    check(identity, trace="100 0 0")
+    check(identity.replace("a is b", "a is not b"), trace="0 100 100")
+    shared = identity.replace("Tree in H", "Tree in G").replace(", const owner H", "")
+    check(shared.split("    own region h:")[0] + "}\ndemo();", trace="100 0")
+    check(shared, "owner")
+
+    direct = (here.parents[1] / "level-3/bind-passability/Direct.cod").read_text().replace("where [", "∀[")
+    check(direct, trace="1150 750")
+    check(direct.replace("picked -> root", "self.chosen -> root"), trace="1150 750")
+
+    # Compare explicit reception with two concrete calls. The original
+    # helper is kept for a separate generic and infix check.
+    source = (here.parents[1] / "level-3/bind-passability/Concrete.cod").read_text()
+    prefix = 'using "./Ordinary.cod" { Ordinary, (>>=) }\n' + source.split("\n", 1)[1].split("proc scoreAndScale(")[0]
+    prefix += source[source.index("proc exercise("):source.index("    action report =")]
+    body = """    view item := x()
+    behave @print(h(k(item)))
+    view other := x()
+    behave @print(h(k(other)))
+    spare.past <- 9:UInt64
+    behave @print(h(k(item)))
+}
+exercise();
+"""
+    explicit = prefix + body
+    check(explicit, trace="1150 750 1190")
+    equal = explicit.replace("past <- 2:UInt64", "past <- 5:UInt64").replace("past <- 8:UInt64", "past <- 5:UInt64")
+    check(equal, trace="1150 750 1190")
+    check(equal.replace("spare = spare", "spare = original"), trace="150 1750 190")
+    check(prefix + "}\nexercise();")
+    twin = "view Twin[owner N] { val saved:UInt64, const ref root:const Tree in N }\n"
+    different = explicit.replace("data Reader", twin + "data Reader")
+    split = explicit.replace("    action x:", "    own region o:Arena <- make region {}\n    action x:")
+    for slot in ("-> Hit[g]", "view const Hit[g]"):
+        check(different.replace(slot, slot.replace("Hit", "Twin")), "required type")
+        check(split.replace(slot, slot.replace("[g]", "[o]")), "owner disagrees")
+    other = different.replace("view item:const Hit[G]", "view item:const Twin[G]").replace(
+        "view const Hit[g]", "view const Twin[g]")
+    check(other, "required type")
+
+    # This ordinary helper receives the original receiver and the same
+    # view role. The receiver must forward its controller as an owner view.
+    def forwarded(text):
+        method = text.index("proc (const Inspect")
+        start = text.index("    val tag <-", method)
+        end = text.index("\n}", start)
+        formal = "proc score(view item:const Hit[G], s:const Inspect in G) -> UInt64 ∀[const owner G] {\n"
+        return (text[:method] + formal + text[start:end].replace("self.spare", "s.spare") + "\n}\n" +
+                text[method:start] + "    return score(item, self)" + text[end:])
+
+    check(forwarded(explicit), trace="1150 750 1190")
+    check(explicit.replace("    val tag <-", "    const ref extra = make Tree in G { past <- 2:UInt64 }\n    val tag <-"),
+          "const owner cannot supply allocation")
+    split = explicit.replace("    action k:", """    own region s:Arena <- make region {}
+    const ref far = make Tree in s { past <- 5:UInt64 }
+    const ref away = make Inspect in s { spare = far }
+    action k:""").replace("Hit[g] -> UInt64] with Ordinary in g = inspector", "Hit[s] -> UInt64] with Ordinary in s = away")
+    check(split, "owner disagrees")
+
+    chain = prefix + """    action one = (>>=)(x,k)
+    action both = (>>=)(one,h)
+    behave @print(both())
+    behave @print(both())
+}
+exercise();
+"""
+    check(chain, trace="1150 750")
+    check(forwarded(chain), trace="1150 750")
+    check(chain.replace("x,k", "k -> k, x -> x").replace("one,h", "h -> k, one -> x"), trace="1150 750")
+
+    check(chain.replace("    action one = (>>=)(x,k)\n    action both = (>>=)(one,h)",
+                        "    action both = (>>=)((>>=)(x, k), h)"), trace="1150 750")
+    check(chain.replace("data Reader", twin + "data Reader").replace(
+        "view item:const Hit[G]", "view item:const Twin[G]").replace(
+        "view const Hit[g]", "view const Twin[g]"), "required type", incomplete=True)
+    check(explicit.replace("self.chosen -> root", "temporary -> root").replace(
+        "    return { self.saved", "    const ref temporary = make Tree { past <- 41:UInt64 }\n    return { self.saved"),
+        "code 5")
+    check(chain.replace("(self.saved <- 7:UInt64):void",
+                        "self.saved <- 7:UInt64; return { self.saved -> saved, self.chosen -> root }"),
+          trace="720 750")
+
+    def traced(text, boundary):
+        return (text.replace("region Arena", 'proc "C" mark(n:UInt64) -> UInt64;\nregion Arena')
+                .replace("    defer {", "    mark(10:UInt64):void; defer { mark(11:UInt64):void;")
+                .replace("    val tag <-", "    mark(20:UInt64):void; val tag <-")
+                .replace("{ return value *", "{ mark(30:UInt64):void; return value *")
+                .replace("    action x:", "    mark(1:UInt64):void; action x:")
+                .replace(boundary, boundary + ";\n    mark(2:UInt64):void;"))
+
+    # One move after the first delivery and another between construction
+    # and the first bound invocation. A repeated read keeps its target.
+    for text, separator, trace, order in [
+        (explicit, "    view item := x()", "1150 750 1190",
+         visits(1, 10, 11, 2, "move", 20, 30, 10, 11, 20, 30, 20, 30)),
+        (chain, "    action both = (>>=)(one,h)", "1150 750",
+         visits(1, 2, "move", 10, 11, 20, 30, 10, 11, 20, 30)),
+    ]:
+        tracked = traced(text, separator)
+        for bits in (32, 64):
+            moved = tracked.replace("region Arena", "array Growth[UInt64]:UInt8\nregion Arena")
+            moved = moved.replace("make region {}", f"make region(128:UInt64 -> capacity_hint, {bits}:UInt64 -> ptr_bits) {{}}")
+            moved = moved.replace("    mark(2:UInt64):void;", """    mark(2:UInt64):void;
+    const ref pad = make Growth(1048576:UInt64, 7:UInt8) in g;""")
+            linked(moved, trace, order, 1)
+
+        stop = tracked.split("    mark(2:UInt64):void;")[0].replace("    view item := x();", "")
+        stop = stop.replace("region Arena", helper + "region Arena")
+        stop = stop.replace("(self.saved <- 7:UInt64):void", "(self.saved <- 7:UInt64):void; interrupt()")
+        invoke = "view item := x(); (pending <- h(k(item))):void" if text == explicit else "(pending <- both()):void"
+        stop += """    mark(2:UInt64):void;
+    val pending <- 41:UInt64;
+    try {
+        """ + invoke + """
+    } catch (bad:const UnhandledDeferError) { behave @print(91) };
+    behave @print(pending)
+    behave @print(spare.past)
+}
+exercise();
+"""
+        plain = stop.replace('proc "C" mark(n:UInt64) -> UInt64;\n', "")
+        check(re.sub(r"mark\(\d+:UInt64\):void; *", "", plain), trace="91 41 5")
+        linked(stop, "91 41 5", visits(1, 2, 10, 11))
+
 print(checks, "cap operation commands passed")
