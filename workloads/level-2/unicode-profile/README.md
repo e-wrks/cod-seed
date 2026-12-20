@@ -17,7 +17,10 @@ bytes and prints each classification change. Its output digest is from
 the direct property-set calculation in [generate.py](generate.py),
 before page compression. [Lexemes](Lexemes.cod) uses the checked
 compiler to exercise predicate and literal calls, including a keyword
-before malformed input. Replacing a Rune predicate with a procedure
+before malformed input. On rejection each Rune predicate reports the
+whole unexpected scalar at its original byte offset. A malformed lead
+byte spans one byte and EOF spans none. A one-byte literal mismatch
+still reports one byte. Replacing a Rune predicate with a procedure
 must fail without writing either provider.
 
 [Source § Unicode names and operator characters](https://github.com/e-wrks/cod-lang/blob/v0.6.0/spec/Source.md#unicode-names-and-operator-characters)
