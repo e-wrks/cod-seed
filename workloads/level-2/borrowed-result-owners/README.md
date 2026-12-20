@@ -18,6 +18,10 @@ python3 -B workloads/level-2/borrowed-result-owners/check.py build/checked/bin/c
   The first targets in different regions can have equal offsets. Both runs
   print 43, 47, 53, 43, 43, 53 after edits. A separately linked executable
   forces both regions to move, at both regional pointer widths.
+* [MoveCleanup.inc](MoveCleanup.inc) forwards the original selection. During
+  cleanup a writable marker moves the same region and increments the selected
+  atom. The independently opened loan must still identify the original tree
+  and read 42 or 54. The linked control observes four more moves.
 * [Choices.inc](Choices.inc) distinguishes owner identity, target identity,
   selection of the cached target, guarded equality of atoms and the
   long-lived result. Four actual trees and two flags give 64 cases.

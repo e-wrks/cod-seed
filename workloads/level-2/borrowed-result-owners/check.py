@@ -99,6 +99,9 @@ def suite(home):
     expected = [43, 47, 53, 43, 43, 53] * 2
     check(home, 'Select', select)
     moved(home, check(home, 'Both', program, expected), expected)
+    cleanup_moves = start + support + read('MoveCleanup.inc')
+    after = [42, 54] * 2
+    moved(home, check(home, 'MoveCleanup', cleanup_moves, after), after)
     choices(home, start + compare + prefer + support)
     check(home, 'Cleanup', 'using "std:exceptions" UnhandledDeferError\n' +
           start + support + read('Cleanup.inc'), [47, 73])
@@ -167,6 +170,12 @@ def suite(home):
               errors=('code 5', later_error))
     check(home, 'CallerN', edit(program, 'Left = select(true, pair)',
           'Left = select(true, pair) where [red -> N]') + later, errors=('code 9', later_error))
+    check(home, 'MismatchedArguments', edit(program, 'Left = select(true, pair)',
+          'Left = select(true, pair) where [blue -> X, red -> Y]'), errors=('code 6',))
+    check(home, 'Nominal', edit(program, 'region Area',
+          'data Twig { ptr next:Twig, atom:UInt64 }\nregion Area').replace('a:const Tree in Left', 'a:const Twig in Left'),
+          errors=('code 2',))
+    check(home, 'MutableTarget', edit(program, 'a:const Tree in Left', 'a:Tree in Left'), errors=('code 7',))
     check(home, 'Readonly', edit(program, '(x.atom <- 43', '(a.atom <- 43'), errors=('code 7',))
     check(home, 'NoAllocator', edit(program, '    const ref storage =',
           '    const ref bad = make Tree in Left { next = null; atom <- 3:UInt64 }\n    const ref storage ='),
