@@ -2,6 +2,8 @@
 #pragma once
 
 #include "lang_source.hh"
+#include "lang_character_data.hh"
+#include "cod_utf8.h"
 
 #include "lang_text_literal.h"
 #include <algorithm>
@@ -49,6 +51,7 @@ struct SyntaxErrorReference {
 
 enum class TokenKind { identifier, symbol, integer, real, string, multiline_string, punctuation, invalid, end };
 inline constexpr char singleton_token[] = "℩";
+inline constexpr char existential_token[] = "∃";
 inline constexpr char universal_token[] = "∀";
 inline constexpr char bottom_result_token[] = "⊥";
 inline constexpr char bottom_result_description[] = "bottom type (`⊥`): never returns normally";
@@ -86,11 +89,33 @@ inline bool augmented_transfer_token(std::string_view spelling) {
       std::string_view("+-*/%").find(spelling.back()) != std::string_view::npos;
 }
 
+// Each Unicode page has 128 entries. Two classes occupy one nibble.
+// The generated data is shared with pcl/CharacterData.cod.
+inline unsigned character_class(uint32_t point) {
+  const auto page = point / 128;
+  if (page >= (sizeof(character_index) - 1) / 2) return 0;
+  const auto key = (character_index[page * 2] - 'A') * 16 + character_index[page * 2 + 1] - 'A';
+  const auto pair = character_pages[key * 64 + (point % 128) / 2] - 'A';
+  return point % 2 ? pair % 4 : pair / 4;
+}
+
+inline size_t character_width(std::string_view source, size_t at, uint32_t &point) {
+  if (at >= source.size()) return 0;
+  return cod_utf8_decode(reinterpret_cast<const uint8_t *>(source.data() + at), source.size() - at, &point);
+}
+
+inline size_t name_character_width(std::string_view source, size_t at, bool first) {
+  uint32_t point;
+  const auto width = character_width(source, at, point);
+  if (!width) return 0;
+  const auto kind = character_class(point);
+  return kind == 2 || (!first && kind == 1) ? width : 0;
+}
+
 inline size_t operator_character_width(std::string_view source, size_t at) {
-  if (std::string_view("!$%&*+-./:<=>\\|").find(source[at]) != std::string_view::npos) return 1;
-  if (static_cast<unsigned char>(source[at]) == 0xc2 && at + 1 < source.size() &&
-      static_cast<unsigned char>(source[at + 1]) == 0xb7) return 2;
-  return 0;
+  uint32_t point;
+  const auto width = character_width(source, at, point);
+  return width && character_class(point) == 3 ? width : 0;
 }
 
 inline std::vector<Token> tokenize(const std::shared_ptr<const IndexedSource> &revision,
@@ -106,10 +131,9 @@ inline std::vector<Token> tokenize(const std::shared_ptr<const IndexedSource> &r
     tokens.push_back({TokenKind::invalid, {}, at, reports.size()});
     reports.push_back({at, std::move(message)});
   };
-  auto identifier = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
   while (cursor < source.size()) {
     const char c = source[cursor];
-    if (std::isspace(static_cast<unsigned char>(c))) {
+    if (c == ' ' || (c >= '\t' && c <= '\r')) {
       ++cursor;
       continue;
     }
@@ -124,6 +148,11 @@ inline std::vector<Token> tokenize(const std::shared_ptr<const IndexedSource> &r
       emit(TokenKind::punctuation, singleton_token, offset);
       continue;
     }
+    if (source.substr(cursor).starts_with(existential_token)) {
+      cursor += std::string_view(existential_token).size();
+      emit(TokenKind::punctuation, existential_token, offset);
+      continue;
+    }
     if (source.substr(cursor).starts_with(universal_token)) {
       cursor += std::string_view(universal_token).size();
       emit(TokenKind::punctuation, universal_token, offset);
@@ -134,21 +163,18 @@ inline std::vector<Token> tokenize(const std::shared_ptr<const IndexedSource> &r
       emit(TokenKind::punctuation, bottom_result_token, offset);
       continue;
     }
-    if (c == '@' || std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
-      const bool symbol = c == '@';
-      if (symbol) {
-        ++cursor;
-        if (cursor == source.size() ||
-            !(std::isalpha(static_cast<unsigned char>(source[cursor])) || source[cursor] == '_')) {
-          emit_error(offset, "expected a symbol name after '@'");
-          continue;
-        }
-      }
-      const auto name_start = cursor;
-      while (cursor < source.size() && identifier(source[cursor]))
-        ++cursor;
+    const bool symbol = c == '@';
+    const auto name_start = cursor + (symbol ? 1 : 0);
+    if (auto width = name_character_width(source, name_start, true)) {
+      cursor = name_start + width;
+      while (auto next = name_character_width(source, cursor, false)) cursor += next;
       emit(symbol ? TokenKind::symbol : TokenKind::identifier,
            std::string(source.substr(name_start, cursor - name_start)), offset);
+      continue;
+    }
+    if (symbol) {
+      ++cursor;
+      emit_error(offset, "expected a symbol name after '@'");
       continue;
     }
     if (std::isdigit(static_cast<unsigned char>(c))) {
@@ -227,7 +253,8 @@ inline std::vector<Token> tokenize(const std::shared_ptr<const IndexedSource> &r
       else emit(TokenKind::punctuation, std::string(spelling), offset);
       continue;
     }
-    ++cursor;
+    uint32_t point;
+    cursor += std::max(size_t{1}, character_width(source, cursor, point));
     if (std::string_view("(){}[];,'").find(c) == std::string_view::npos)
       emit_error(offset, "unsupported character in CoD source");
     else emit(TokenKind::punctuation, std::string(1, c), offset);
@@ -874,7 +901,7 @@ inline bool expression_keyword(std::string_view name) {
   return name == "true" || name == "false" || name == "null" || name == "is" || name == "isa" || name == "not" ||
          name == "for" || name == "while" || name == "case" || name == "var" || name == "effect" ||
          name == "perform" || name == "behave" || name == "if" || name == "procedure" ||
-         name == "function" || name == "func" || name == "proc" || name == "global" || name == "symbol" ||
+         name == "function" || name == "func" || name == "proc" || name == "global" ||
          name == "try" || name == "catch" || name == "finally" || name == "throw" || name == "return" || name == "defer" ||
          name == "val" || name == "ref" || name == "make" || name == "touch" || name == "ptr" || name == "typeof" || name == "const";
 }
@@ -3363,7 +3390,8 @@ class Parser {
         return expr;
       }
       if (token.text == "true" || token.text == "false") return make(Expression::Kind::boolean, token);
-      if (token.text == "procedure" || token.text == "proc" || token.text == "function" || token.text == "global" || token.text == "symbol")
+      if (token.text == "procedure" || token.text == "proc" || token.text == "function" || token.text == "global" ||
+          (token.text == "symbol" && peek().kind == TokenKind::symbol))
         fail(token.at, "prototype declarations belong at module top level");
       const bool call = is("(") && !(pipeline_operand && here_header());
       auto expr = make(call ? Expression::Kind::call : Expression::Kind::name, token);

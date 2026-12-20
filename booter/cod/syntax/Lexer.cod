@@ -8,7 +8,8 @@ using "ASCII" ASCII {
 };
 using "./../SourceStorage.cod" { SourceBytes, Token };
 using "./../SourceAccess.cod" same_bytes;
-using "std:text-storage" { utf8_size, utf8_byte }
+using "std:text-storage" { utf8_size, utf8_byte, try_decode_utf8 }
+using "pcl/Characters.cod" { initial, following, symbol }
 
 export func end_of_source() -> UInt8 { return 0:UInt8; }
 export func identifier() -> UInt8 { return 1:UInt8; }
@@ -528,7 +529,7 @@ func digit(byte:UInt8) -> bool {
     return byte >= DIGIT_0 && byte <= DIGIT_9;
 }
 
-func name_start(byte:UInt8) -> bool {
+func ascii_initial(byte:UInt8) -> bool {
     # ASCII letters and underscore.
     return (byte >= UPPER_A && byte <= UPPER_Z) ||
         (byte >= LOWER_A && byte <= LOWER_Z) || byte == UNDERSCORE;
@@ -572,13 +573,32 @@ export func same_resource_name(left:const SourceBytes in L, first:UInt64, past:U
     return form != NoIndexedOperator:IndexedOperator && form == indexed_operator(right, other_first, other_past)
 }
 
+func initial_width(source:const SourceBytes in S, at:UInt64, past:UInt64) -> UInt64 ∀[const owner S] {
+    if (at >= past) return 0:UInt64;
+    val byte <- source[at]
+    if (byte < 128:UInt8) return if (ascii_initial(byte)) { 1:UInt64 } else { 0:UInt64 };
+    val rune <- "\u{0}":Rune
+    val width <- try_decode_utf8(rune, at, past, source)
+    return if (width != 0:UInt64 && initial(rune)) { width } else { 0:UInt64 }
+}
+
 func name_end(source:const SourceBytes in S, first:UInt64, past:UInt64) -> UInt64 ∀[const owner S] {
-    val byte <- 0:UInt8;
-    for (at in first .. past) {
-        byte <- source[at];
-        if (!(name_start(byte) || digit(byte))) return at;
+    val at <- first
+    val byte <- 0:UInt8
+    val rune <- "\u{0}":Rune
+    val width <- 0:UInt64
+    while (at < past) {
+        byte <- source[at]
+        if (byte < 128:UInt8) {
+            if (!(ascii_initial(byte) || digit(byte))) return at;
+            (at <- at + 1:UInt64):void
+        } else {
+            width <- try_decode_utf8(rune, at, past, source)
+            if (width == 0:UInt64 || !following(rune)) return at;
+            (at <- at + width):void
+        }
     };
-    return past;
+    return at
 }
 
 func digits_end(source:const SourceBytes in S, first:UInt64, past:UInt64) -> UInt64 ∀[const owner S] {
@@ -688,9 +708,10 @@ func operator_character_width(source:const SourceBytes in S, at:UInt64, past:UIn
     ∀[const owner S] {
     val byte <- source[at];
     if (ascii_operator_byte(byte)) return 1:UInt64;
-    # U+00B7 MIDDLE DOT is one operator character with a two-byte spelling.
-    if (byte == 194:UInt8 && past - at >= 2:UInt64 && source[at + 1:UInt64] == 183:UInt8) return 2:UInt64;
-    return 0:UInt64
+    if (byte < 128:UInt8) return 0:UInt64;
+    val rune <- "\u{0}":Rune
+    val width <- try_decode_utf8(rune, at, past, source)
+    return if (width != 0:UInt64 && symbol(rune)) { width } else { 0:UInt64 }
 }
 
 # The nonzero codes follow the order of ArithmeticOperation in ParserStorage.
@@ -730,15 +751,17 @@ export func scan_token(source:const SourceBytes in S, first:UInt64,
         return;
     } else {};
     val byte <- source[start];
-    if (name_start(byte)) {
+    val width <- initial_width(source, start, past)
+    if (width != 0:UInt64) {
         token.kind <- identifier();
-        token.past <- name_end(source, start + 1:UInt64, past);
+        token.past <- name_end(source, start + width, past);
         return;
     } else {};
     if (byte == AT) { # '@'
-        if (name_start(lookahead(source, start + 1:UInt64, past))) {
+        width <- initial_width(source, start + 1:UInt64, past)
+        if (width != 0:UInt64) {
             token.kind <- symbol_name();
-            token.past <- name_end(source, start + 2:UInt64, past);
+            token.past <- name_end(source, start + 1:UInt64 + width, past);
         } else {
             token.kind <- missing_symbol_name();
             token.past <- start + 1:UInt64;
@@ -781,7 +804,12 @@ export func scan_token(source:const SourceBytes in S, first:UInt64,
         byte == LEFT_BRACE || byte == RIGHT_BRACE || byte == COMMA || byte == SEMICOLON || byte == APOSTROPHE) {
         punctuation()
     } else { unsupported_byte() };
-    token.past <- start + 1:UInt64;
+    # Diagnose an excluded scalar once, without eating a following token.
+    if (byte >= 128:UInt8) {
+        val rune <- "\u{0}":Rune;
+        (width <- try_decode_utf8(rune, start, past, source)):void
+    };
+    token.past <- start + (if (width > 0:UInt64) { width } else { 1:UInt64 });
     return;
 }
 
