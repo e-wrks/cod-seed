@@ -1,7 +1,9 @@
+using "uuid" UUID
+using "./../graph/DefinitionIds.cod" { DefinitionDomains, definition_word, nominal_role, member_role, cap_role }
 using "./../graph/ModuleExportStorage.cod" {
     CapHeads, CapMembers, Ancestors, ParentInputs, OrderLinks, RecordMethodRows, KnowhowContributions, intrinsic_type_view_interface, InterfacePayload { AbstractView },
 };
-using "./NameResolution.cod" { abstract_type_binding, numeric_brand_type, string_brand_type };
+using "./NameResolution.cod" { abstract_type_binding, numeric_brand_type, string_brand_type, array_type };
 using "./../graph/BuiltinMemberViews.cod" nominal_backing;
 using "./NameResolution.cod" { builtin_string, builtin_c_string, builtin_rune, builtin_u8, builtin_u32, builtin_u64 };
 using "./../syntax/ParserStorage.cod" { no_node, FormalMode, FormalMode { ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal } };
@@ -158,6 +160,7 @@ export func find_generic_method(entries:const GenericMethodEntries in E, publish
 }
 
 export data Product {
+    definition:UUID,
     module:UInt64,
     declaration:UInt64,
     specialization:UInt64,
@@ -185,6 +188,7 @@ export data Product {
 }
 export array Products[UInt64]:Product;
 export data AbstractMember {
+    definition:UUID,
     module:UInt64,
     declaration:UInt64,
     arguments:UInt64,
@@ -210,6 +214,7 @@ export array MemberFields[UInt64]:MemberField;
 export data MemberInitializerWrite { field:UInt64, nested:UInt64, value:UInt64, argument:UInt64, }
 export array MemberInitializerWrites[UInt64]:MemberInitializerWrite;
 export data ArrayMember {
+    definition:UUID,
     module:UInt64,
     declaration:UInt64,
     arguments:UInt64,
@@ -220,6 +225,7 @@ export data ArrayMember {
 }
 export array ArrayMembers[UInt64]:ArrayMember;
 export data SumMember {
+    definition:UUID,
     module:UInt64, declaration:UInt64, arguments:UInt64, arity:UInt64,
     first_arm:UInt64, arm_count:UInt64, complete:bool, bits:bool, object_words:UInt64, backed:BackedLayout,
 }
@@ -243,7 +249,9 @@ export array LocalBrands[UInt64]:LocalBrand;
 export data BrandMethod { declaration:UInt64, definition:UInt64, first:UInt64, past:UInt64 }
 export array BrandMethods[UInt64]:BrandMethod;
 export array CapCandidates[UInt64]:InterfaceRow
+
 export data ConcreteMembers {
+    const ref domains:DefinitionDomains,
     mapping_header:UInt64,
     contest_head:UInt64, contest_module:UInt64, contest_cap:UInt64,
     contest_first:UInt64, contest_count:UInt64, ref contest_others:CapCandidates,
@@ -667,8 +675,94 @@ export func find_intrinsic_array_member(members:const ConcreteMembers in M, coun
     return no_node()
 }
 
-export func write_intrinsic_array_member(members:ConcreteMembers in M, member:UInt64, arguments:UInt64) -> void
+# v0.7.0 Storage, Values and member types. A member folds the defining
+# family and canonical argument UUIDs in order. Retain the exact terms
+# too. A digest match alone can never make two applications equivalent.
+func include_word(id:UUID in I, word:UInt64) -> void ∀[owner I] {
+    val high_mod <- 72057594037927931:UInt64
+    val low_mod <- 72057594037927909:UInt64
+    id.high <- (id.high * 131:UInt64 + word % high_mod) % high_mod;
+    (id.low <- (id.low * 251:UInt64 + word % low_mod) % low_mod):void
+}
+
+func include_member(id:UUID in I, argument:const UUID in A) -> bool ∀[owner I, const owner A] {
+    if (argument.high == 0:UInt64) return false;
+    include_word(id, argument.high)
+    include_word(id, argument.low)
+    return true
+}
+
+func include_argument(members:const ConcreteMembers in M, argument:const TypeKey in A, id:UUID in I,
+    depth:UInt64) -> bool ∀[const owner M, const owner A, owner I] {
+    if (depth >= 128:UInt64) return false;
+    val kind <- argument.category
+    val index <- argument.identity
+    include_word(id, argument.mode:UInt64)
+    if (kind == ConcreteProductType:TypeCategory)
+        return index < members.products.size && include_member(id, members.products[index].definition);
+    if (kind == ConcreteSumType:TypeCategory)
+        return index < members.sums.size && include_member(id, members.sums[index].definition);
+    if (kind == ConcreteArrayType:TypeCategory)
+        return index < members.arrays.size && include_member(id, members.arrays[index].definition);
+    if (kind == ConcreteAbstractType:TypeCategory)
+        return index < members.abstractions.size && include_member(id, members.abstractions[index].definition);
+    if (kind == ScalarType:TypeCategory || kind == BitsNominal:TypeCategory || kind == NonBitsNominal:TypeCategory ||
+        kind == ReceiverView:TypeCategory || kind == NominalActionCap:TypeCategory) {
+        if (argument.module >= members.domains.size || members.domains[argument.module] == no_node()) return false;
+        include_word(id, members.domains[argument.module])
+        val role <- if (kind == NominalActionCap:TypeCategory) { cap_role() } else { nominal_role() }
+        include_word(id, definition_word(if (argument.module == 0:UInt64) { argument.type_kind:UInt64 } else { index }, role))
+        return true
+    }
+    # Structural arguments keep their modes and nested contracts. The
+    # compact index of a pack, action or effect set is local to this table.
+    include_word(id, (kind:UInt8):UInt64)
+    if (action_effect_set(kind) || kind == ClosedActionType:TypeCategory || kind == FormalPackType:TypeCategory) {
+        if (index >= members.arguments.size || members.arguments[index].category != kind) return false;
+        val count <- members.arguments[index].identity
+        if (count >= members.arguments.size - index) return false;
+        include_word(id, count)
+        for (i in index + 1:UInt64 .. index + 1:UInt64 + count) {
+            if (!include_argument(members, members.arguments[i], id, depth + 1:UInt64)) return false
+        }
+        return true
+    }
+    if (kind == ActionEffectMember:TypeCategory) {
+        if (argument.module >= members.domains.size || members.domains[argument.module] == no_node()) return false;
+        include_word(id, members.domains[argument.module])
+    }
+    # For a slot this word is the owner role, not a module index.
+    if (kind == FormalPackSlot:TypeCategory) { include_word(id, argument.module) }
+    include_word(id, argument.type_kind:UInt64)
+    include_word(id, index)
+    return true
+}
+
+export func member_id(members:const ConcreteMembers in M, module:UInt64, declaration:UInt64,
+    arguments:UInt64, arity:UInt64, id:UUID in I) -> bool ∀[const owner M, owner I] {
+    if (module >= members.domains.size || members.domains[module] == no_node() ||
+        arguments > members.arguments.size || arity > members.arguments.size - arguments) return false;
+    id.high <- 0:UInt64
+    id.low <- 0:UInt64
+    include_word(id, members.domains[module])
+    val family <- if (module == 0:UInt64 && declaration == intrinsic_array_declaration()) {
+        array_type():UInt64
+    } else { declaration }
+    include_word(id, definition_word(family, nominal_role()))
+    include_word(id, arity)
+    for (i in arguments .. arguments + arity) {
+        if (!include_argument(members, members.arguments[i], id, 0:UInt64)) return false
+    }
+    # Disjoint from builtin, package, bundle and loose-root domains.
+    id.high <- id.high + 9223372036854775808:UInt64
+    id.low <- id.low * 256:UInt64 + member_role():UInt64
+    return true
+}
+
+export func write_intrinsic_array_member(members:ConcreteMembers in M, member:UInt64, arguments:UInt64) -> bool
     ∀[owner M] {
+    if (!member_id(members, 0:UInt64, intrinsic_array_declaration(), arguments, 2:UInt64,
+        members.arrays[member].definition)) return false;
     members.arrays[member].module <- 0:UInt64;
     members.arrays[member].declaration <- intrinsic_array_declaration();
     members.arrays[member].arguments <- arguments;
@@ -680,7 +774,8 @@ export func write_intrinsic_array_member(members:ConcreteMembers in M, member:UI
     store_type_key(members.arrays[member].index, members.arguments[axis].category,
         members.arguments[axis].type_kind, members.arguments[axis].mode,
         members.arguments[axis].module, members.arguments[axis].identity);
-    (members.arrays[member].complete <- true):void
+    members.arrays[member].complete <- true
+    return true
 }
 
 export func retain_intrinsic_array_member(members:ConcreteMembers in M, element:const TypeKey in E, index:const TypeKey in I) -> UInt64
@@ -694,7 +789,7 @@ export func retain_intrinsic_array_member(members:ConcreteMembers in M, element:
     if (arguments > members.arguments.size || members.arguments.size - arguments < 2:UInt64) return no_node();
     store_type_key(members.arguments[arguments], element.category, element.type_kind, element.mode, element.module, element.identity);
     store_type_key(members.arguments[arguments + 1:UInt64], index.category, index.type_kind, index.mode, index.module, index.identity);
-    write_intrinsic_array_member(members, member, arguments);
+    if (!write_intrinsic_array_member(members, member, arguments)) return no_node();
     members.argument_count <- arguments + 2:UInt64;
     members.array_count <- member + 1:UInt64;
     return member
