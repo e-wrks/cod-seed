@@ -1,3 +1,5 @@
+using "./../graph/ModuleExports.cod" { transfer_session_shape, transfer_session_identity }
+using "./NameResolution.cod" symbolic_selection
 using "./NameResolution.cod" { action_signature_type, action_local_binding, implicit_receiver_binding, named_member_binding, named_member_call_head, nominal_receiver_method_binding };
 using "./../graph/ModuleExportStorage.cod" { published_slice_product, InterfacePayload { StorageProduct } };
 using "./NameResolution.cod" fresh_policy_binding;
@@ -141,6 +143,8 @@ export data ConstructorCaseFact =
     ConstructedProductReference { construction:UInt64, owner_site:UInt64, readonly:bool, } |
     StoredArrayElementReference { input:UInt64, value_type:DeclaredType, readonly:bool, } |
     AssertedArrayElement { value_type:DeclaredType, } |
+    SessionPart {} |
+    SessionRequest { home:UInt64, key:UInt64, target:UInt64, } |
     ProductTransfer { destination:UInt64, input:UInt64, record:DeclaredType, } |
     BitsPlaceTransfer { destination:UInt64, input:UInt64, value_type:DeclaredType, } |
     BoundBitsArray {
@@ -3146,6 +3150,40 @@ func prepare_product_root_field(source:const SourceBytes in S, nodes:const ExprN
     return true
 }
 
+func session_call(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, facts:ConstructorCaseFacts in F, site:UInt64, used:UInt64, revision:UInt64)
+    -> void ∀[const owner S, const owner N, const owner B, const owner E, owner F] {
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() }
+    if (direct_invocation(nodes, revision, used, site, call) != DirectInvocationReady ||
+        names[call.callee].kind != named_member_call_head()) return;
+    ref head = make FieldSelectionSites { receiver <- no_node(); field <- no_node() }
+    if (!inspect_field_selection(nodes, revision, used, call.callee, head) ||
+        names[head.receiver].kind != symbolic_selection()) return;
+    val binding <- names[head.receiver].declaration
+    if (binding >= used || selected[binding:AstRow].shape != transfer_session_shape() ||
+        selected[binding:AstRow].identity != transfer_session_identity()) return;
+    val start <- syntax_first(nodes, used, head.field)
+    val past <- syntax_past(nodes, used, head.field)
+    val register <- source_spelling_is(source, start, past, "register")
+    if (!register && !source_spelling_is(source, start, past, "lookup")) return;
+    ref arg = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    if (inspect_sequence_entry(nodes, revision, used, call.arguments, arg) != ArgumentSequence ||
+        checked_ref_argument(nodes, call.arguments) || name_syntax(nodes, used, arg.item) != OrdinaryName) return;
+    val target <- no_node()
+    if (register) {
+        target <- arg.item
+        if (arg.previous >= call.arguments || checked_ref_argument(nodes, arg.previous) ||
+            inspect_sequence_entry(nodes, revision, used, arg.previous, arg) != ArgumentSequence ||
+            name_syntax(nodes, used, arg.item) != OrdinaryName) return;
+    }
+    if (arg.previous != no_node()) return;
+    facts[head.receiver] <- make SessionPart {}
+    facts[call.callee] <- make SessionPart {};
+    (facts[site] <- make SessionRequest {
+        home <- selected[binding:AstRow].origin_module; key <- arg.item; target <- target
+    }):void
+}
+
 # This row describes the receiver's field schema. Operand checking
 # establishes its type, owner, access and presence from the selected subject.
 func prepare_stored_record_case_receiver(nodes:const ExprNodes in N, names:const NameBindings in B,
@@ -3164,6 +3202,18 @@ func prepare_stored_record_case_receiver(nodes:const ExprNodes in N, names:const
     };
     if (!inspect_case_receiver(nodes, revision, used, pattern, binding) ||
         inspect_binding(nodes, revision, used, binding, receiver) != TypedBinding) return;
+    if (case facts[choice.subject] of { SessionRequest { val target <-, } -> target == no_node(); _ -> false }) {
+        ref peer = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() }
+        if (receiver.owner_name < pattern && names[receiver.owner_name].kind == owner_binding() &&
+            describe_type(nodes, names, selected, receiver.annotation, 0:UInt64, revision, used, peer) &&
+            peer.kind == record_type()) {
+            (facts[pattern] <- make StoredRecordCaseReceiver {
+                subject <- choice.subject; owner_site <- names[receiver.owner_name].declaration
+                target <- peer; formal_owner <- true; readonly <- receiver.readonly
+            }):void
+        }
+        return
+    }
     case facts[choice.subject] of {
         StoredProductReference { val target <-, val owner_site <-, val formal_owner <-, val readonly <-, val nullable <-, }
             | nullable -> {
@@ -6586,6 +6636,7 @@ export func prepare_constructor_cases(source:const SourceBytes in S, nodes:const
         };
         if (!prepare_product_member_field(source, nodes, names, work, products, arrays, member_fields, module,
             spellings, spelling_used, interfaces, published, views, facts, at, used, revision, report)) return false;
+        session_call(source, nodes, names, selected, facts, at, used, revision)
         prepare_stored_record_case_receiver(nodes, names, selected, work, facts, at, used, revision);
         prepare_stored_reference_field(source, nodes, names, selected, work, spellings, spelling_used,
             interfaces, published, aggregate, views, imported_fields, facts, at, used, revision);

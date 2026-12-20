@@ -15,7 +15,7 @@ using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, Symb
 using "./../graph/ModuleExportStorage.cod" { BackedLayout, InterfacePayload { DisplayPair } };
 using "./../semantics/OperandChecking.cod" { CallTarget, CallTargets, owner_parameter };
 using "./../semantics/OperandChecking.cod" {
-    static_function_value, CallableEvidence { ProductMethod, ReceiptInvocation, UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DirectTailInvocation, DisplayPairInvocation, DerivedEqualityInvocation, ProjectionComparison }
+    static_function_value, CallableEvidence { SessionRoot, SessionAccess, ProductMethod, ReceiptInvocation, UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DirectTailInvocation, DisplayPairInvocation, DerivedEqualityInvocation, ProjectionComparison }
 };
 using "./../semantics/NameResolution.cod" { enclosing_callable, implicit_receiver_binding, named_member_call_head };
 using "./../semantics/OperandChecking.cod" scalar_rune;
@@ -41,7 +41,7 @@ using "./../semantics/OperandChecking.cod" {
     prepared_slice_product_argument, signed_integer_kind, scalar_i32, declared_scalar, interface_scalar,
 };
 using "./../semantics/NameResolution.cod" { brand_type, selector_abstraction, slice_selector_type };
-using "./../graph/ModuleExports.cod" { invalid_slice_step_identity, record_export };
+using "./../graph/ModuleExports.cod" { transfer_session_identity, invalid_slice_step_identity, record_export };
 using "./../semantics/OperandChecking.cod" { builtin_prefix_operation, negation_float_width };
 using "./InitializationChecking.cod" publish_initialization_commands;
 using "./../semantics/GenericLayouts.cod" { stored_action_tag_offset, stored_action_size };
@@ -8165,6 +8165,152 @@ func lower_ordinary_field(code:NativeCommands in C, plan:NativePlan in P, state:
     }
 }
 
+# The current head is the transfer symbol's thread-local cell. Each
+# participating call retains its entry mark. A nested call to a different
+# destination sees an empty session. On failure discard only this call's
+# new registrations, also if the caller catches and continues.
+data SessionFrame {
+    cell:UInt64, saved:UInt64, base:UInt64, shared:UInt64,
+}
+
+func open_session(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    frame:SessionFrame in F, home:UInt64, controller:UInt64) -> void ∀[owner C, owner P, owner R, owner F] {
+    frame.cell <- symbol_cell(code, plan, home, transfer_session_identity())
+    frame.saved <- new_slot(plan)
+    frame.base <- new_slot(plan)
+    frame.shared <- new_slot(plan)
+    val active <- new_block(plan)
+    val same <- new_block(plan)
+    val done <- new_block(plan)
+    emit(code, plan, load_target(), frame.saved, frame.cell)
+    emit(code, plan, word_constant(), frame.base, 0:UInt64)
+    emit(code, plan, word_constant(), frame.shared, 0:UInt64)
+    command(code, plan, branch_equal(), frame.saved, 0:UInt64, done, active)
+    position(code, plan, state, active)
+    command(code, plan, compare_words(), frame.shared, descriptor_load(code, plan, frame.saved, 5:UInt64),
+        controller, equal_words())
+    command(code, plan, branch_equal(), frame.shared, 0:UInt64, done, same)
+    position(code, plan, state, same)
+    emit(code, plan, copy_word(), frame.base, frame.saved)
+    finish_block(code, plan, state, done)
+    position(code, plan, state, done)
+    emit(code, plan, store_target(), frame.cell, frame.base)
+}
+
+func leave_session(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    frame:const SessionFrame in F) -> void ∀[owner C, owner P, owner R, const owner F] {
+    if (frame.cell == no_node()) return;
+    val nested <- new_block(plan)
+    val discard <- new_block(plan)
+    val test <- new_block(plan)
+    val free <- new_block(plan)
+    val restore <- new_block(plan)
+    val done <- new_block(plan)
+    val head <- new_slot(plan)
+    val reached <- new_slot(plan)
+    command(code, plan, branch_equal(), frame.shared, 0:UInt64, discard, nested)
+    position(code, plan, state, nested)
+    command(code, plan, branch_equal(), pending_category(), 0:UInt64, done, discard)
+    position(code, plan, state, discard)
+    emit(code, plan, load_target(), head, frame.cell)
+    finish_block(code, plan, state, test)
+    position(code, plan, state, test)
+    command(code, plan, compare_words(), reached, head, frame.base, equal_words())
+    command(code, plan, branch_equal(), reached, 1:UInt64, restore, free)
+    position(code, plan, state, free)
+    val previous <- descriptor_load(code, plan, head, 0:UInt64)
+    emit(code, plan, release_defer_record(), head, 0:UInt64)
+    emit(code, plan, copy_word(), head, previous)
+    finish_block(code, plan, state, test)
+    position(code, plan, state, restore)
+    emit(code, plan, store_target(), frame.cell, frame.saved)
+    finish_block(code, plan, state, done)
+    position(code, plan, state, done)
+}
+
+# A record contains the previous head, source controller, defining module,
+# source and destination locators, destination controller and member type.
+# The destination controller is common to the current chain.
+func session_pair(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+    state:LoweringState in R, cell:UInt64, source:UInt64, target:UInt64,
+    owner_site:UInt64, result_slot:UInt64, located:UInt64) -> void
+    ∀[const owner F, owner C, owner P, owner R] {
+    val lookup <- target == no_node()
+    val from <- record_controller(facts, code, plan, state, facts[source].owner)
+    val into <- record_controller(facts, code, plan, state, owner_site)
+    if (from == no_node() || into == no_node()) { plan.diagnostic <- invalid_native_module(); return }
+    val module <- if (facts[source].identity_module == 0:UInt64) { (state.module) } else { (facts[source].identity_module) }
+    val member <- facts[source].identity
+    val head <- new_slot(plan)
+    val row <- new_slot(plan)
+    val same <- new_slot(plan)
+    val test <- new_block(plan)
+    val origin <- new_block(plan)
+    val typed <- new_block(plan)
+    val owner_match <- new_block(plan)
+    val compare <- new_block(plan)
+    val next <- new_block(plan)
+    val reverse <- if (lookup) { next } else { new_block(plan) }
+    val hit <- new_block(plan)
+    val miss <- new_block(plan)
+    val done <- new_block(plan)
+    emit(code, plan, load_target(), head, cell)
+    emit(code, plan, copy_word(), row, head)
+    finish_block(code, plan, state, test)
+    position(code, plan, state, test)
+    command(code, plan, branch_equal(), row, 0:UInt64, miss, origin)
+    position(code, plan, state, origin)
+    command(code, plan, branch_equal(), descriptor_load(code, plan, row, 2:UInt64), module, typed, next)
+    position(code, plan, state, typed)
+    command(code, plan, branch_equal(), descriptor_load(code, plan, row, 6:UInt64), member, owner_match, next)
+    position(code, plan, state, owner_match)
+    command(code, plan, compare_words(), same, descriptor_load(code, plan, row, 1:UInt64), from, equal_words())
+    command(code, plan, branch_equal(), same, 1:UInt64, compare, reverse)
+    position(code, plan, state, compare)
+    command(code, plan, compare_words(), same, descriptor_load(code, plan, row, 3:UInt64), slot(source), equal_words())
+    command(code, plan, branch_equal(), same, 1:UInt64, hit, reverse)
+    if (!lookup) {
+        val conflict <- new_block(plan)
+        position(code, plan, state, reverse)
+        command(code, plan, compare_words(), same, descriptor_load(code, plan, row, 4:UInt64), slot(target), equal_words())
+        command(code, plan, branch_equal(), same, 1:UInt64, conflict, next)
+        position(code, plan, state, hit)
+        command(code, plan, compare_words(), same, descriptor_load(code, plan, row, 4:UInt64), slot(target), equal_words())
+        command(code, plan, branch_equal(), same, 1:UInt64, done, conflict)
+        position(code, plan, state, conflict)
+        source_failure(code, plan, assertion_failed_identity(), located)
+        finish_block(code, plan, state, state.exception_target)
+    } else {
+        position(code, plan, state, hit)
+        val one <- new_slot(plan)
+        emit(code, plan, word_constant(), one, 1:UInt64)
+        command(code, plan, region_address(), result_slot, into, descriptor_load(code, plan, row, 4:UInt64), one)
+        finish_block(code, plan, state, done)
+    }
+    position(code, plan, state, next)
+    emit(code, plan, load_target(), row, row)
+    finish_block(code, plan, state, test)
+    position(code, plan, state, miss)
+    if (lookup) { emit(code, plan, word_constant(), result_slot, 0:UInt64) }
+    else {
+        val tag <- new_slot(plan)
+        command(code, plan, acquire_defer_record(), row, 7:UInt64, new_slot(plan), 0:UInt64)
+        guard_word(code, plan, state, row, true, out_of_memory_identity(), located)
+        emit(code, plan, store_target(), row, head)
+        emit(code, plan, store_target(), descriptor_word(code, plan, row, 1:UInt64), from)
+        emit(code, plan, word_constant(), tag, module)
+        emit(code, plan, store_target(), descriptor_word(code, plan, row, 2:UInt64), tag)
+        emit(code, plan, store_target(), descriptor_word(code, plan, row, 3:UInt64), slot(source))
+        emit(code, plan, store_target(), descriptor_word(code, plan, row, 4:UInt64), slot(target))
+        emit(code, plan, store_target(), descriptor_word(code, plan, row, 5:UInt64), into)
+        emit(code, plan, word_constant(), tag, member)
+        emit(code, plan, store_target(), descriptor_word(code, plan, row, 6:UInt64), tag)
+        emit(code, plan, store_target(), cell, row)
+    }
+    finish_block(code, plan, state, done)
+    position(code, plan, state, done)
+}
+
 # Both controller arguments are fixed for this intrinsic walk. A row
 # therefore needs only the typed source locator and destination locator,
 # plus links for lookup and for work still to discover. The layout index
@@ -13168,6 +13314,20 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     if (at >= state.syntax_used) { plan.diagnostic <- invalid_native_module(); return; };
     plan.node <- at;
+    case facts[at].callable of {
+        SessionAccess { val home <-, val key <-, val target <-, } -> {
+            lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, key)
+            retain_storage_address(facts, code, plan, state, facts[key].owner, slot(key))
+            if (target != no_node()) {
+                lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, target)
+                retain_storage_address(facts, code, plan, state, facts[target].owner, slot(target))
+            }
+            session_pair(facts, code, plan, state, symbol_cell(code, plan, home, transfer_session_identity()),
+                key, target, if (target == no_node()) { (facts[at].owner) } else { (facts[target].owner) }, slot(at), syntax_first(nodes, state.syntax_used, at))
+            return
+        };
+        _ -> {}
+    }
     if (facts[at].kind == stateless_receiver() && facts[at].allocation_owner < state.syntax_used &&
         facts[at].allocation_owner == facts[at].owner && names[at].kind != local_binding()) {
         val controller <- stateless_controller(facts, code, plan, state, facts[at].owner);
@@ -16024,6 +16184,7 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
     open_effect_scope(code, plan, state, scope);
     initialize_defer_scope(names, sites, code, plan, state, scope);
     initialize_guarded_locals(names, code, plan, scope);
+    ref transfer_frame = make SessionFrame { cell <- no_node(); saved <- no_node(); base <- no_node(); shared <- no_node() }
     begin_lexical_owner(nodes, facts, code, plan, state, scope);
     if (module_scope) {
         if (program && initializer_used != 0:UInt64) {
@@ -16063,6 +16224,14 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
         val caller_owner <- if (caller_storage_result(facts, scope)) { (facts[scope].owner) } else { no_node() };
         receive_formals(nodes, links, facts, code, plan, state, callable.signature,
             first, first_argument, caller_owner, result_destination, view_receiver);
+        case facts[scope].callable of {
+            SessionRoot { val home <-, val destination <-, val input <- source, } -> {
+                open_session(code, plan, state, transfer_frame, home, record_controller(facts, code, plan, state, facts[destination].owner))
+                session_pair(facts, code, plan, state, transfer_frame.cell, input, destination,
+                    facts[destination].owner, no_node(), syntax_first(nodes, tree.used, scope))
+            };
+            _ -> {}
+        }
         lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, body);
     };
     if (plan.diagnostic != 0:UInt8) return;
@@ -16085,6 +16254,7 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
     forward_return(code, plan, state, returned, cleanup, no_node(), no_node(), return_ready);
     position(code, plan, state, cleanup);
     drain_scope(nodes, names, links, interfaces, facts, sites, code, plan, state, scope);
+    leave_session(code, plan, state, transfer_frame)
     restore_effects(code, plan, state, scope);
     release_lexical_owner(facts, code, plan, state, scope);
     if (state.pending_region_return != no_node()) {

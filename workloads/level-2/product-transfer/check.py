@@ -193,3 +193,33 @@ proc (<-)(dst:Link in D, src:const Link in S) -> void ∀[owner D, const owner S
     dst.key <- src.key
 }''')
 check(collision, error="duplicate signature")
+
+session = (here / 'Session.cod').read_text()
+check(session, '12 88 13 41')
+check(session.replace('var @transfer', 'var @transfer as @pairs').replace(
+    '@transfer.', '@pairs.').replace('x <- a', '(<-)(x, a)'), '12 88 13 41')
+successful = session.replace('30:UInt64) { fail()', '31:UInt64) { fail()')
+check(successful.replace('        @transfer.register(src, dst)\n', ''), '12 12 41')
+check(successful.replace('(x <- a):void', '(x <- a):void; (x <- a):void'), '12 12 12 12 41')
+check(successful.replace('const ref copy = make Link in D { key <- 19:UInt64; next = dst }', '''own region third:Pool <- make region {}
+            ref copy:Link, {
+                copy = make Link in third
+                copy.key <- 19:UInt64
+                copy.next = copy
+            }'''), '13 13 41')
+check(successful.replace('        @transfer.register(src, dst)', '''        if (src.key == 30:UInt64) { fail() }'''), '88 13 41')
+check(session.replace('register(src, dst)', 'register(src, src)'), error='required type')
+check(session.replace('lookup(src)', 'lookup(dst)'), error='owner equality')
+print('Written transfer, implicit root, nested destination, child success and rollback on body and cleanup failure matched')
+# A registration conflicts in either direction. The catch still sees
+# the implicit root, and the child's key is still absent.
+check(session.replace('copy <- child', '@transfer.register(src, copy)'), error='conflicts with the root')
+for pair in ('child, dst', 'src, copy'):
+    conflict = 'using "std:exceptions" AssertionFailedError\n' + session.replace(
+        'copy <- child', '@transfer.register(' + pair + ')').replace(
+        'catch (err:const NullPointerException)', 'catch (err:const AssertionFailedError)', 1).replace(
+        'const ref copy = make Link in D { key <- 19:UInt64; next = dst }',
+        'const ref copy = dst.next').replace(
+        'x = make Link in d', 'x = make Link in d; y = make Link in d').replace(
+        'x.next = x', 'x.next = y; y.key <- 0:UInt64; y.next = x').replace('ref x:Link,', 'ref x:Link, y:Link,')
+    check(conflict, '88 13 41')

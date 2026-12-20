@@ -61,3 +61,22 @@ an unbound or premature use, a missing or repeated write, a different
 owner and publication to an outside slot. The 48-byte limit control
 uses this runtime's 64-bit layout to fail the single new child reservation.
 The old root must still point to itself with key 7.
+
+### A written correspondence
+
+[CoD v0.6.0 transfer sessions](https://github.com/e-wrks/cod-lang/blob/v0.6.0/spec/Transfer.md#transfer-session)
+supply the implicit root before a participating procedure runs. Session
+looks up that root from its child, then fails in the child's finally.
+The parent catches the failure and sees no child mapping, but still
+writes 41 through its original root. The success control sees both
+registrations. A nested transfer to a different owner sees only its own
+root. The explicit call and the renamed intrinsic use the same checks.
+
+The checked path covers a local same-type procedure with two regional
+record loans, present named operands in their respective owner roles and
+a writable target. Each distinct pair costs seven transient words plus
+the existing cleanup allocator overhead. Lookup scans registrations and
+the reverse check shares the same scan. Repeated registration does not
+allocate. No entry is stored in a region or an image. This fixture tests
+previously initialized targets. It does not establish independent helper
+requirements or mixed intrinsic and written recursive walks.
