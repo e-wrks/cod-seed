@@ -174,3 +174,17 @@ work. The same observers used by the direct calls check the live entries,
 growth and cleanup failure. No source-level helper adapter is used.
 Other bodies, overloaded relays, and arbitrary higher-order calls are
 outside this specialization.
+
+### Checked exits on a stored selection
+
+[Monad](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Monad.md)
+describes the proposed union of the children's checked exits. In Exits.cod
+one invocation site sees four different source values. The first three
+throw the same payload under three different exception declarations.
+Their handlers print 81, 82 and 83 respectively. The fourth succeeds
+with 140. The isolated runner repeats this with twice, a saved grouped
+selection, reordered handlers, an outer catch and a separate child cap.
+Discarding a plan requires no handler. Removing any one handler while
+retaining the call rejects it before provider emission or execution.
+This exercises the stored result. A direct generic receiver method call
+still has only one checked exception slot.

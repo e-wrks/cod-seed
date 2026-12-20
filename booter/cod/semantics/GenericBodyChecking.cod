@@ -30,7 +30,7 @@ using "./NameResolution.cod" lexical_record_type;
 using "./NameResolution.cod" { NameWork, builtin_u8, builtin_u32, builtin_u64, builtin_bool, builtin_rune, builtin_string, builtin_c_string, numeric_brand_type, string_brand_type, builtin_void, builtin_f32, builtin_f64, record_type, array_type, source_call_scalar, native_scalar, callable_binding };
 using "./../syntax/ParserStorage.cod" { no_node, ArithmeticOperation, ComparisonRelation, ComparisonRelation { Equal, Unequal }, FormalMode, FormalMode { ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal, ViewFormal } };
 using "./GenericTypes.cod" {
-    Products, Product, ArrayMembers, TypeKeys, TypeKey, MemberFields, MemberField, TypeCategory, store_type_key,
+    retain_action_effect_atoms, Products, Product, ArrayMembers, TypeKeys, TypeKey, MemberFields, MemberField, TypeCategory, store_type_key,
     ActionRecipeShape, read_action_recipe, read_action_pattern, action_slot_past, packed_input_words,
     GenericMethodEntry, canonical_element_mode, same_underlying_type, type_argument_domain_choice,
     TypeCategory { UnknownType, ScalarType, BitsNominal, NonBitsNominal, ConcreteProductType, ConcreteArrayType, CheckedExceptionSet, IncomingSymbolSet, ActionEffectMember, ClosedActionType, FormalPackType, FormalPackSlot, ReceiverWordLoan, ReceiverView },
@@ -747,19 +747,24 @@ func receiver_call_field(rows:const ModuleInterfaces in I, first:UInt64, past:UI
     return no_node()
 }
 
-export data ReceiverCallEffects { incoming:UInt64, failure_module:UInt64, failure:UInt64, checked:UInt8, }
+export data ReceiverCallEffects { incoming:UInt64, throwing:UInt64 }
 
+# Keep incoming requirements in the regular command range. A single
+# checked exit role may denote the whole union from an earlier call.
 func record_receiver_effect(members:ConcreteMembers in M, atom:const TypeKey in A, incoming:bool,
-    next:UInt64 in N, effects:ReceiverCallEffects in E) -> bool
-    ∀[owner M, const owner A, owner N, owner E] {
+    next:UInt64 in N, effects:const ReceiverCallEffects in E, ref var failures:TypeKeys in T, count:UInt64 in N)
+    -> bool ∀[owner M, const owner A, owner N, const owner E, owner T] {
     if (!incoming) {
-        if (effects.failure != no_node() &&
-            (effects.failure != atom.identity || effects.failure_module != atom.module || effects.checked != atom.type_kind)) return false;
-        effects.failure <- atom.identity;
-        effects.failure_module <- atom.module;
-        (effects.checked <- atom.type_kind):void;
+        if (count == failures.size) {
+            if (count >= no_node() / 2:UInt64) return false;
+            ref grown = make TypeKeys(count * 2:UInt64 + 1:UInt64, atom) in T
+            for (i in 0:UInt64 .. count) { (grown[i] <- failures[i]):void };
+            (failures = grown):void
+        }
+        store_type_key(failures[count], atom.category, atom.type_kind, atom.mode, atom.module, atom.identity)
+        count <- count + 1:UInt64
         return true
-    };
+    }
     for (site in effects.incoming + 1:UInt64 .. next) {
         if (same_action_requirement(atom, members.arguments[site], IncomingSymbolSet)) return true
     };
@@ -779,6 +784,9 @@ export func prepare_receiver_call_effects(rows:const ModuleInterfaces in I, memb
         first <- first; past <- past; arguments <- product.arguments; arity <- product.arity; term <- effect_first
     };
     ref closed = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() };
+    if (past < effect_first || past > rows.size) return false;
+    ref failures = make TypeKeys(past - effect_first, closed)
+    ref count = make UInt64 { 0:UInt64 }
     effects.incoming <- members.argument_count;
     ref next = make UInt64 { effects.incoming + 1:UInt64 };
     val entry <- no_node();
@@ -786,25 +794,26 @@ export func prepare_receiver_call_effects(rows:const ModuleInterfaces in I, memb
     for (row in effect_first .. past) {
         if (!close_action_atom(rows, members.arguments, scope, row, closed)) return false;
         if (closed.category == ActionEffectMember) {
-            if (!record_receiver_effect(members, closed, closed.type_kind == 2:UInt8, next, effects)) return false
+            if (!record_receiver_effect(members, closed, closed.type_kind == 2:UInt8, next, effects, failures, count)) return false
         } else {
             incoming <- closed.category == IncomingSymbolSet;
             entry <- closed.identity;
             if ((!incoming && closed.category != CheckedExceptionSet) ||
                 !valid_action_set(members.arguments, entry, closed.category)) return false;
             for (item in entry + 1:UInt64 .. entry + 1:UInt64 + members.arguments[entry].identity) {
-                if (!record_receiver_effect(members, members.arguments[item], incoming, next, effects)) return false
+                if (!record_receiver_effect(members, members.arguments[item], incoming, next, effects, failures, count)) return false
             }
         }
     };
     if (next == effects.incoming + 1:UInt64) {
-        (effects.incoming <- no_node()):void;
-        return true
-    };
-    store_type_key(members.arguments[effects.incoming], IncomingSymbolSet, 0:UInt8, 0:UInt8, 0:UInt64,
-        next - effects.incoming - 1:UInt64);
-    (members.argument_count <- next):void;
-    return true
+        (effects.incoming <- no_node()):void
+    } else {
+        store_type_key(members.arguments[effects.incoming], IncomingSymbolSet, 0:UInt8, 0:UInt8, 0:UInt64,
+            next - effects.incoming - 1:UInt64);
+        (members.argument_count <- next):void
+    }
+    effects.throwing <- retain_action_effect_atoms(members, CheckedExceptionSet, failures, 0:UInt64, count)
+    return effects.throwing != no_node()
 }
 
 func action_value_result_slot(rows:const ModuleInterfaces in I, result:UInt64) -> bool ∀[const owner I] {

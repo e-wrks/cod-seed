@@ -19,6 +19,7 @@ width = (examples / "bind-widening/WidthBind.cod").read_text()
 pick = (examples / "bind-loan/PickBind.cod").read_text()
 boolean = (examples / "declarative/Booleans.cod").read_text()
 checks = 0
+unhandled = "this checked exception must be caught"
 
 
 def check(source, trace="", error="", *, status=None, later=False):
@@ -34,6 +35,9 @@ def check(source, trace="", error="", *, status=None, later=False):
         checks += 1
         case = (checks, result, source)
         if error:
+            if error == unhandled:
+                assert result.stderr.count(unhandled) == 1, case
+                status = 1 if mode == "--run" else 8
             assert result.returncode in ((status,) if status else (1, 2)) and error in result.stderr, case
             if later:
                 assert "return expects UInt64, got bool" in result.stderr and result.stderr.count(": error:") == 2, case
@@ -170,6 +174,51 @@ view Hit[owner N]""")
 view Hit[owner N]""").replace("item:const Hit[G]", "item:const Twin[G]").replace(
             "view const Hit[g]", "view const Twin[g]")
         check(failure + suffix + "proc late() -> UInt64 { return false }\n", error=mismatch, status=8, later=True)
+
+    # Three different exits at one invocation. The handlers spell different
+    # markers even though the thrown payloads are identical.
+    exits = (here / "Exits.cod").read_text()
+    helper = twice[twice.index("export proc twice("):twice.index("proc exercise()")]
+    generic = exits.replace("(x >>= k) >>= h", "twice(x, k, h)").replace("proc demo()", helper + "proc demo()")
+    handlers = [line for line in exits.splitlines() if "catch (bad:" in line]
+    invocation = "try { behave @print(report()) }"
+    for program in (exits, generic):
+        check(program, "81 82 83 140")
+        check(program.split("    for (i in")[0] + "}\ndemo();\n")
+        check(program.replace("\n".join(handlers), "\n".join(reversed(handlers))), "81 82 83 140")
+        check(program.replace("action report =", "action saved =").replace(
+            "    for (i in", "    action report = ((saved))\n    for (i in"), "81 82 83 140")
+        check(program.replace(invocation, "try { " + invocation + handlers[0] + " }").replace(
+            "\n" + handlers[0], ""), "81 82 83 140")
+        propagated = program.split("    for (i in")[0].replace(
+            "proc demo() -> void", "proc demo(n:UInt64) -> void throws Exception")
+        propagated += """    source.n <- n
+    try { behave @print(report()) }
+    catch (bad:const ReadFailed) { behave @print(81) }
+}
+proc outer() -> void {
+    for (i in 1:UInt64 .. 5:UInt64) {
+        try { demo(i) }
+        catch (bad:const AddFailed) { behave @print(82) }
+        catch (bad:const ScaleFailed) { behave @print(83) }
+        catch (bad:const Exception) { behave @print(0) }
+    }
+}
+outer();
+"""
+        check(propagated, "81 82 83 140")
+        check(program.replace(invocation, "try { defer { behave @print(99) }; behave @print(report()) }"),
+              "81 82 83 140 99 99 99 99")
+        for handler in handlers:
+            check(program.replace(handler, ""), error=unhandled)
+        repeated = program.replace("throwing AddFailed", "throwing ReadFailed").replace(
+            "throw AddFailed", "throw ReadFailed").replace(handlers[1], "")
+        check(repeated, "81 81 83 140")
+        check(repeated.replace(handlers[0], ""), error=unhandled)
+        charged = program.replace("region Arena", "cap Fee extends Ordinary { val @fee:UInt64 }\nregion Arena")
+        charged = charged.replace("with Ordinary", "with Fee").replace("n * 10:UInt64", "n * 10:UInt64 + Fee::@fee")
+        check(charged, error="supply is unproved")
+        check(charged.replace("    for (i in", outer + "    for (i in"), "81 82 83 143")
 
     # These two bodies distinguish the chosen operand. They do not implement
     # parser retry. At rank 600 the choice groups before the bind at 500.
