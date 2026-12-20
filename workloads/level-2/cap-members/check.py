@@ -244,6 +244,23 @@ behave @print(demo());
     # remains necessary even if the leaf returns a constant.
     plan = (here / "Plan.cod").read_text()
     check(plan, "1 8 7 2 8 7")
+    # A stored entry receives a locator and controller. The local procedure
+    # behind it still takes no implicit receiver and must run exactly once.
+    tiny = (here / "StoredFunctor.cod").read_text()
+    check(tiny, "41")
+    check(tiny.replace("action x in g = readCopy", "Test::action x = make ℩ readCopy in g"), "41")
+    instance = tiny.replace("action x in g = readCopy", "Test::action x = make readCopy in g {}")
+    check(instance, "41")
+    check(tiny.replace("cap Test {}", "cap Test { using @print }").replace(
+        "return false", "defer { behave @print(8) }; behave @print(6); return false"), "6 8 41")
+    check(tiny.replace("readCopy()", "readCopy(n:UInt64)"), errors=("outside",))
+    check(tiny.replace("-> bool { return false", "-> UInt64 { return 71"), errors=("required type",))
+    check(tiny.replace("cap Test {}", "cap Test {} cap Peer {}").replace(
+        "with Test", "with Peer"), errors=("required type",))
+    procedure = plan.replace("data Leaf { n:UInt64 }\nconst proc Leaf.(())()", "Manifest::functor readCopy()").replace(
+        "self.n", "3:UInt64").replace("Manifest::action x = make Leaf in g { n <- 3:UInt64 }", "action x in g = readCopy")
+    check(procedure, "1 8 7 2 8 7")
+    check(procedure.replace("    effect @draft = local", ""), errors=("unproved",))
     saved = plan.replace("    own region input", "    action saved = g.plan.read\n    own region input").replace(
         "read(g.plan)", "saved()")
     check(saved, "1 8 7 2 8 7")
@@ -262,6 +279,14 @@ behave @print(demo());
     swap = (here / "Replace.cod").read_text()
     answer = "41 73 79 41"
     check(swap, answer)
+    initial = swap.replace("data Leaf", "Manifest::functor choose() -> UInt64 { return 41 }\ndata Leaf").replace(
+        "Manifest::action x = make Leaf in g { value <- 41:UInt64 }", "action x in g = choose")
+    for original in (initial, swap):
+        replacement = original.replace(
+            "data Other", "Manifest::functor later() -> UInt64 { return 73 }\ndata Other").replace(
+            "Manifest::action y = target", "action y in grammar = later")
+        check(replacement, "41 73 73 41")
+    check(initial, answer)
     check(swap.replace("action saved =", "Manifest::action saved ="), answer)
     check(swap.replace("action saved =", "action saved:[-> UInt64] with Manifest in grammar ="), answer)
     check(swap.replace("action saved =", "action original =").replace(
@@ -315,13 +340,22 @@ proc demo()""").replace("    grammar.plan.read = y", """    try { grammar.plan.r
               errors=("unproved",))
     check(fee.split("    behave @print(saved())")[0] + "}\ndemo();", "")
 
-    (root / "Use.cod").write_text(swap)
     move = here.parents[1] / "level-3/fixity-expressions/observe_move.c"
-    subprocess.run([tool, "Use.cod", "main.o"], cwd=root, check=True)
-    subprocess.run([tool.parent / "clang", "-DTRACE_MOVES", "-Wl,--wrap=mremap", "main.o", move,
-                    lib / "libcod-runtime.a", "-o", "move"], cwd=root, check=True)
-    observed = subprocess.run([root / "move"], cwd=root, capture_output=True, text=True, check=True)
-    assert observed.stderr.splitlines() == ["large move"] and observed.stdout.split() == answer.split(), observed
+    requests = here.parent / "owned-callables/observe.c"
+    shared = here.parents[2] / "booter/shared"
+    twice = tiny.replace("readCopy\n        plan = make Plan", """readCopy;
+        action y in g = readCopy;
+        ref spare = make Plan in g { read = y }
+        plan = make Plan""").replace("    assert !g.plan.read()", "    assert !readCopy()\n    assert !g.plan.read()")
+    for program, output, events in [(swap, answer, ["large move"]), (initial, answer, ["new", "large move"]),
+                                    (instance, "41", []), (twice, "41", ["new", "reuse"])]:
+        (root / "Use.cod").write_text(program)
+        subprocess.run([tool, "Use.cod", "main.o"], cwd=root, check=True)
+        subprocess.run([tool.parent / "clang", "-I" + str(shared), "-I" + str(shared / "include"),
+                        "-DTRACE_MOVES", "-Wl,--wrap=mremap", "-Wl,--wrap=cod_lang_region_singleton",
+                        "main.o", requests, move, lib / "libcod-runtime.a", "-o", "move"], cwd=root, check=True)
+        observed = subprocess.run([root / "move"], cwd=root, capture_output=True, text=True, check=True)
+        assert observed.stderr.splitlines() == events and observed.stdout.split() == output.split(), observed
 
     # Keep the earlier client's algorithm identical. Change just the two
     # symbol declarations and qualify their uses in this temporary module.
