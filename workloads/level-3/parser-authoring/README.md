@@ -4,10 +4,10 @@
 
 [Regular.cod](Regular.cod) uses the bundled Parsing cap, adds the
 application draft in Manifest and constructs the configured frame and
-body receivers in one rooted grammar. This checkpoint stores the copy
-rule in Plan. It tests a file with two copies on either side of an
-unknown line. The caller receives Parsed through an ordinary call to
-read, without the earlier three-owner Destination adapter.
+body receivers in one rooted grammar. One Plan holds the five-way
+choice. The caller receives Parsed through an ordinary call to read.
+The proposed operator exports are staged only by the replay below.
+The public monad root keeps its existing meanings.
 
 Run from the repository root with a matching regular build.
 
@@ -17,7 +17,7 @@ python3 -B workloads/level-3/parser-authoring/regular.py build
 
 The replay checks declarations and providers, links the reader with
 the file primitives and compares every output field at both regional
-widths. The invalid line starts at byte 14 and the next copy at 22.
+widths. For a direct copy control it keeps just the copy rule. The invalid line starts at byte 14 and the next copy at 22.
 Two additional runs invoke message and payload independently from a
 temporary local owner. Each reads one byte, diagnoses a missing byte
 at 6 with its own label and reaches the next success at 7. No changes
@@ -36,6 +36,26 @@ With note first, the reader sees three bytes for 界, a missing note
 byte at 22 and a zero-length success starting at 23. With frame first,
 the error is at 28 and the zero-length frame starts at 29. Returning
 the right operand at each choice selects route for both lines.
+
+The full run uses the checked [parser providers](../../../booter/library/pcl/Rules.cod)
+and [ordinary choice](../../../booter/library/pcl/Choice.cod) under the
+[v0.5.2 operator proposal](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Monad.md).
+It compares [seven rows](frames.expected) at both widths. On the
+second line of [the input](frames.manifest), the inline rule has read
+the frame name before it misses the opening bracket. The reference
+rule retries from the beginning of the line. A cut after the opening
+bracket on the third line preserves the payload error at byte 60.
+The next frame has an empty payload. The grammar reports both copies
+and routes as successes even though the actions return false.
+
+[Crossing](Crossing.cod) checks the cut across a zero-valued bind.
+The inner choice retries in the continuation. In the outer choice a
+successful false ends the search, a committed rejection preserves 41
+and an ordinary rejection restores byte zero before fallback. The 9
+precedes all child entries. The replay also mutates the provider's
+constructor, result handling and checked exits with the plan unused.
+The current supplier bodies support scalar delivery. The separate
+Ordinary tests exercise view and loan handoffs.
 
 ## Earlier comparison
 

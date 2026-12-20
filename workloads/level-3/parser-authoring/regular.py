@@ -41,7 +41,12 @@ with tempfile.TemporaryDirectory() as directory:
     app.mkdir(parents=True)
     (work / "booter").symlink_to(repo / "booter")
     shutil.copy2(here / "Tree.cod", app)
-    reader = (here / "Regular.cod").read_text()
+    composed = (here / "Regular.cod").read_text()
+    # Keep testing the direct caller against the unchanged public monad.
+    grammar_start = composed.index("action note = ")
+    grammar_end = composed.index("        plan = make Plan")
+    reader = (composed[composed.index('using "pcl"'):grammar_start] +
+              "action rule in g = readCopy\n" + composed[grammar_end:])
     replay(reader, "copy a from b\nunknown\ncopy c from d\n",
            [2, 0, 13, 5, 6, 12, 13, 0, 14, 1, 4, *b"copy", 0, 2, 22, 35, 27, 28, 34, 35])
     # Invoke the two real unary leaves independently of operator selection.
@@ -76,10 +81,8 @@ with tempfile.TemporaryDirectory() as directory:
     base = library.read_text() + '\nimport "monad" { Monad, Alternative }\n'
     binding = (kit / "Ordinary.cod").read_text().split("export cap Ordinary;", 1)[1].replace("Ordinary", "Parsing")
     choice = (kit / "Select.cod").read_text().split("export cap Policy;", 1)[1].replace("Policy", "Parsing")
-    first = 'using "pcl/Parsing.cod" { Monad, Alternative }\nusing "monad" { (>>=), (<|>), (<&>) }\n'
-    grammar = first + reader.replace("action rule in g = readCopy", """action note = (readNote >>= message) <&> isEmpty
-        action frame = (frameLength >>= payload) <&> isEmpty
-        action rule = note <|> frame <|> readReference <|> readCopy <|> readRoute""")
+    grammar = composed.replace('"pcl/Rules.cod"', '"pcl/Parsing.cod"')
+    regular = library.read_text()
     library.write_text(base + binding + choice)
     replay(grammar, "note a 3:界\nnote b 1:\nnote c 0:\n",
            [1, 0, 12, 5, 6, 9, 12, 0, 22, 2, 9, *b"note byte", 0, 1, 23, 32, 28, 29, 32, 32])
@@ -87,4 +90,60 @@ with tempfile.TemporaryDirectory() as directory:
            [1, 0, 15, 6, 7, 12, 15, 0, 28, 2, 12, *b"payload byte", 0, 1, 29, 41, 35, 36, 41, 41])
     library.write_text(base + binding + choice.replace("return x", "return y"))
     replay(grammar, "route a -> b\nroute z -> c\n", [3, 0, 12, 6, 7, 11, 12, 3, 13, 25, 19, 20, 24, 25])
-print("Rooted copy, configured leaves and both selection providers matched at both widths")
+    # Exercise the checked providers. Only the isolated monad root differs
+    # from the build. Read the pin-independent rows as byte positions.
+    library.write_text(regular)
+    rows = []
+    for row in (here / "frames.expected").read_text().splitlines():
+        kind, *parts = row.split(" | ")
+        if kind == "error":
+            label = parts[1].encode()
+            rows += [0, int(parts[0]), 2, len(label), *label, 0]
+        else:
+            rows += [{"frame": 1, "alias": 2, "route": 3}[kind], *map(int, parts)]
+    replay(composed, (here / "frames.manifest").read_text(), rows)
+
+    focus = app / "Crossing.cod"
+    probe = (here / focus.name).read_text()
+    rules = library.with_name("Rules.cod")
+    accepted = rules.read_text()
+    paths = [9, 1, 2, 3, 0, 9, 1, 2, 3, 41, 9, 1, 2, 3, 4, 1]
+
+    def check_focus(source, expected=None, reason=None):
+        focus.write_text(source)
+        with tempfile.TemporaryDirectory(dir=work) as output:
+            emitted = Path(output)
+            for mode in ("--check-declarations", "--emit-c-provider", "--run"):
+                command = [driver, mode, focus]
+                if mode == "--emit-c-provider":
+                    command.append(emitted)
+                result = subprocess.run(command, text=True, capture_output=True)
+                if reason:
+                    assert result.returncode and reason in result.stderr, result
+                    assert not result.stdout and not list(emitted.iterdir()), result
+                else:
+                    assert result.returncode == 0 and not result.stderr, result
+                    assert result.stdout.split() == (list(map(str, expected)) if mode == "--run" else []), result
+                    if mode == "--emit-c-provider":
+                        for ext in ("h", "c"):
+                            assert (emitted / f"cod_providers.{ext}").stat().st_size
+
+    check_focus(probe, paths)
+    # The operation owns both entries, even if the client never invokes it.
+    idle = probe[:probe.index("proc enter(")] + "proc test() -> void { own region g:Grammar <- prepare(true, true) }\ntest();\n"
+    check_focus(idle, [])
+    rejected = "this method does not satisfy the required knowhow signature"
+    for before, after in (
+        ("second = right", "second = left"),
+        ("self.second()", "self.first()"),
+        ("other := self.second()", "other := self.second(); self.first():void"),
+        ("self.next(a)", "self.next(self.first())"),
+        ("delivered <- false", "delivered <- true"),
+        ("pending.delivered <- true", "pending.outward <- true"),
+        ("throwing X | Y", "throwing X"),
+    ):
+        assert before in accepted
+        rules.write_text(accepted.replace(before, after, 1))
+        check_focus(idle, reason=rejected)
+    rules.write_text(accepted)
+print("Rooted copy, configured leaves, both projections and five-way retry matched at both widths")

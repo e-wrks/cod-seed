@@ -46,7 +46,7 @@ using "./../graph/ModuleExportStorage.cod" {
     RecipeResultMode { ValueRecipe, ReferenceRecipe, PointerRecipe, FittedRecipe },
     InterfacePayload { RecipeParameter, RecipeApplication, RecipeTypeParameter, RecipeBuiltin, RecipeNominal,
         RecipeActionType, RecipeActionSlot, RecipeActionPack, RecipeActionException, RecipeActionSymbol, RecipeActionEffectParameter,
-        ReceiverCallMethod, RecipeReceiverInvoke, RecipeReceiverInvokeField, RecipeReceiverPackedArguments,
+        ReceiverCallMethod, RecipeReceiverSupply, RecipeReceiverInvoke, RecipeReceiverInvokeField, RecipeReceiverPackedArguments,
         RecipeFormal, RecipeFormalPack, RecipeHereFormal, RecipeHereOffer, RecipeOwner, RecipeResult, RecipeBodyOperand, RecipeBodyHereCall, RecipeBodyOfferField, RecipeBodyRawTarget, RecipeBodyPointerLocal, RecipeBodyLayoutMeasure, RecipeBodyCountedLayoutMeasure, RecipeBodyRetain, RecipeBodyManagedArray, RecipeBodyManagedProduct, RecipeBodyMake, RecipeBodyTextAssertion, RecipeBodyCopyString, RecipeBodyBoolean, RecipeBodyMakeOffer, RecipeBodyNominalField, RecipeBodyNominalStore, RecipeBodyInitialize, RecipeBodyStore,
         RawExtentField, RecordReferenceField, RecordConformance, RecipeBodyLoanCall,
         RecipeBodyCase, RecipeBodyCompare, RecipeBodyPredicate, RecipeBodyRelation, RecipeBodyShortCircuit, RecipeBodyNot, RecipeBodyConditionalWord, RecipeBodyWord, RecipeBodyRune, RecipeBodyEnum, RecipeBodyU64Assertion, RecipeBodyWordProjection, RecipeBodyArithmetic, RecipeBodyWordLocal, RecipeBodyWordStore, RecipeBodyBoundsRaise, RecipeBodyWhile, RecipeBodyRange, RecipeBodyIndexedWrite, RecipeBodyIndexedReturn, RecipeBodyIndex, RecipeBodyFitCase, RecipeBodyExtentReturn, RecipeBodyReturn, RecipeBodyRefArm, RecipeBodyEnd },
@@ -161,6 +161,7 @@ export data GenericBodyOperation =
     CaptureGenericReceiverAction {
         output:UInt64, offset32:UInt64, offset64:UInt64, extent32:UInt64, extent64:UInt64,
     } |
+    InvokeReturningSuppliers { callee:UInt64, alternatives:bool, owner_view:bool, } |
     InvokeGenericReceiverAction { action_slot:UInt64, argument:UInt64, output:UInt64, forwarded_words:UInt64, borrowed_argument:bool, read_word:bool, area_words:UInt64, } |
     ProjectGenericActionResult {
         output:UInt64, offset32:UInt64, offset64:UInt64, extent32:UInt64, extent64:UInt64, bytes:UInt64,
@@ -1044,6 +1045,18 @@ export func check_receiver_invocations(rows:const ModuleInterfaces in I, publish
     val short_circuit <- case rows[first:InterfaceRow].payload of { RecipeBodyShortCircuit -> true; _ -> false };
     if (short_circuit && (reference || expected.category != ScalarType || expected.type_kind != builtin_bool() ||
         input != no_node() || receiver_short_circuit_rhs(rows, first, body_past) == no_node())) return UnsupportedReceiver:ReceiverCheck;
+    val alternatives <- false
+    val supplied <- false
+    case rows[first:InterfaceRow].payload of {
+        RecipeReceiverSupply { val pair <- alternatives, } -> {
+            if (reference || function_body || expected.category != ScalarType || input != no_node() ||
+                (pair && receiver_short_circuit_rhs(rows, first, body_past) == no_node())) return UnsupportedReceiver:ReceiverCheck;
+            supplied <- true
+            alternatives <- pair;
+            (first <- first + 1:UInt64):void
+        };
+        _ -> {}
+    }
     val call <- if (short_circuit) { first + 1:UInt64 } else { first };
     val fields <- 0:UInt64;
     val unary <- false;
@@ -1101,6 +1114,9 @@ export func check_receiver_invocations(rows:const ModuleInterfaces in I, publish
         if (!close_action_atom(rows, arguments, field, returned + 1:UInt64, given) ||
             !receiver_covers_field_effects(rows, arguments, method, field, returned + 2:UInt64, field.term + 1:UInt64 + entries))
             return UnsupportedReceiver:ReceiverCheck;
+        if (supplied && (given.category != ScalarType || given.mode != 0:UInt8 ||
+            (continuation != no_node() && (word_input(arguments, continuation) || view_input(arguments, continuation)))))
+            return UnsupportedReceiver:ReceiverCheck;
         if (!passes_result(arguments, continuation, expected, given)) {
             if (continuation == no_node()) return UnsupportedReceiver:ReceiverCheck;
             if (word_input(arguments, continuation) && given.category == ReceiverWordLoan)
@@ -1109,7 +1125,7 @@ export func check_receiver_invocations(rows:const ModuleInterfaces in I, publish
         }
         call <- call + 1:UInt64 + fields;
         if (!unary) {
-            if (!short_circuit || call == body_past) return receiver_check(input == no_node() && call == body_past);
+            if ((!short_circuit && !alternatives) || call == body_past) return receiver_check(input == no_node() && call == body_past);
         } else {
             if (formal != no_node()) {
                 if (input != no_node() || call >= body_past) return UnsupportedReceiver:ReceiverCheck;
@@ -6608,6 +6624,49 @@ func plan_receiver_short_circuit(rows:const ModuleInterfaces in I, members:const
     return finish_action_receiver_plan(plan, operations, start, finish, 2:UInt64, 3:UInt64, false)
 }
 
+# Each supplier selects its field when reached. Keep the lexical return
+# record, the stored receiver and its controller distinct. The two
+# capture rows following the call describe the two outlined bodies.
+func capture_arm(rows:const ModuleInterfaces in I, members:const ConcreteMembers in M,
+    member:UInt64, at:UInt64, past:UInt64, operations:GenericBodyOperations in O,
+    target:UInt64) -> bool ∀[const owner I, const owner M, owner O] {
+    val declaration <- receiver_call_field(rows, at + 1:UInt64, past, members.products[member].specialization)
+    val field <- find_member_field(members.fields, members.products[member].first_field, declaration)
+    return field != no_node() && record_receiver_capture(operations, target, 2:UInt64,
+        members.products[member], members.fields[field])
+}
+
+func plan_returning_supplier(rows:const ModuleInterfaces in I, published:UInt64,
+    members:const ConcreteMembers in M, member:UInt64, first:UInt64, past:UInt64,
+    operations:GenericBodyOperations in O, start:UInt64, plan:GenericBodyPlan in P,
+    module:UInt64, operation:UInt64, alternatives:bool) -> bool
+    ∀[const owner I, const owner M, owner O, owner P] {
+    val helper <- find_interface(rows, published, module, operation)
+    if (past - first != 5:UInt64 || helper:UInt64 >= published ||
+        rows[helper].interface_kind != ordinary_here_interface()) return false;
+    val call <- if (alternatives) { start } else { start + 2:UInt64 }
+    val finish <- call + (if (alternatives) { 3:UInt64 } else { 2:UInt64 })
+    if (plan.emit_operations) {
+        val last <- helper:UInt64 + rows[helper].entry_count
+        if (finish >= operations.size || rows[helper].native_function == no_node() || last >= published ||
+            rows[(last - 1:UInt64):InterfaceRow].regional_owner_required ||
+            rows[(last - 1:UInt64):InterfaceRow].native_passes_owner > 1:UInt8) return false;
+        if (!capture_arm(rows, members, member, first + 1:UInt64, first + 3:UInt64, operations, call + 1:UInt64)) return false;
+        if (alternatives) {
+            if (!capture_arm(rows, members, member, first + 3:UInt64, past, operations, call + 2:UInt64)) return false;
+        } else {
+            if (!capture_arm(rows, members, member, first + 3:UInt64, past, operations, start) ||
+                !record_receiver_invocation(operations, start + 1:UInt64, 2:UInt64, no_node(), 3:UInt64,
+                    0:UInt64, false, false, 0:UInt64)) return false;
+        };
+        (operations[call] <- make InvokeReturningSuppliers {
+            callee <- rows[helper].native_function; alternatives <- alternatives;
+            owner_view <- rows[(last - 1:UInt64):InterfaceRow].native_passes_owner == 1:UInt8
+        }):void
+    }
+    return finish_action_receiver_plan(plan, operations, start, finish, 2:UInt64, 4:UInt64, false)
+}
+
 array ReceiverActionInputs[UInt64]:bool;
 
 # The binding already checked the method body. Close its selected physical
@@ -6661,6 +6720,9 @@ export func plan_checked_receiver_body(rows:const ModuleInterfaces in I, publish
         return finish_action_receiver_plan(plan, operations, start, start + 3:UInt64, selection_slot, answer_slot, false)
     };
     case rows[first:InterfaceRow].payload of {
+        RecipeReceiverSupply { val module <-, val operation <-, val alternatives <-, } ->
+            { return plan_returning_supplier(rows, published, members, member, first, past, operations, start,
+                plan, module, operation, alternatives) };
         RecipeBodyShortCircuit { val conjunction <-, } -> {
             return plan_receiver_short_circuit(rows, members, member, first, past, operations, start, plan, conjunction)
         };
