@@ -131,3 +131,5 @@ proc test()''').replace('assert heavy', 'assert cmp(a, b) == EQ\n    assert heav
                              ('wrong-contract', by_weight.replace('-> Ordering', '-> bool'), 'required knowhow signature')]:
         shipping.write_text(source('shipping') + data + 'export knowhow ' + bad)
         check(label, heads, reject='shipping.cod:17:17:', notes=(note,))
+
+    check("host-identities", source("Host"), "41\n")
