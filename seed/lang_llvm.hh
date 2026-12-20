@@ -8181,7 +8181,8 @@ class LLVMEmission {
         values[order.at(i)] = emit_expression(item.kind == Expression::Kind::named_argument ? *item.children.front() : item);
         if (!reachable()) return;
       }
-      for (size_t i = 0; i < values.size(); ++i) b_.CreateStore(values[i], field_address(i));
+      for (size_t i = 0; i < values.size(); ++i)
+        store_place(field_address(i), values[i], StorageFormat{schema.fields[i].type});
       return;
     }
     for (const auto &initializer : expr.initializer_items()) {

@@ -81,6 +81,8 @@ with tempfile.TemporaryDirectory() as directory:
     pair_output = '4822678189205111\n9843086184167632639\n3\n'
     ctor_output = '0\n18446744073709551615\n7\n3\n3\n7\n'
     modes(home, HERE / 'Constructor.cod', ctor_output)
+    modes(home, HERE / 'Retained.cod', '7\n5\n')
+    modes(home, HERE / 'Words.cod', '')
     ctor = (HERE / 'Constructor.cod').read_text()
     for bad in ('hi', 'lo', 'low'):
         reject(home, ctor.replace('-> high', '-> ' + bad), 'Reject.cod:13:')
@@ -100,7 +102,10 @@ with tempfile.TemporaryDirectory() as directory:
     print('observed Nil and Max inputs and checked host failure')
 
     if sys.argv[2:] == ['seed']:
-        for label, output in [('Constructor', ctor_output), ('Type', hash_output), ('Pair', pair_output), ('Host', host_output)]:
+        for label, output in [
+            ('Retained', '7\n5\n'), ('Words', ''), ('Constructor', ctor_output),
+            ('Type', hash_output), ('Pair', pair_output), ('Host', host_output),
+        ]:
             command = home / '__main__.cod'
             command.write_bytes((HERE / (label + '.cod')).read_bytes())
             llvm = home / 'command.ll'
