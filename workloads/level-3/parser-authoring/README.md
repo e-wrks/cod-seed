@@ -6,6 +6,14 @@
 application draft in Manifest and constructs the configured frame and
 body receivers in one rooted grammar. One Plan holds the five-way
 choice. The caller receives Parsed through an ordinary call to read.
+After `end_line()` succeeds the reader finishes the extent and
+publishes the three byte spans with `root <- scratch`. The [v0.6.0
+bits transfer](https://github.com/e-wrks/cod-lang/blob/v0.6.0/spec/Transfer.md#intrinsic-transfer)
+copies the six offsets into the caller's existing node. The replay
+follows `copy spare from first` with `copy x from y junk`. Both scratch
+names change on the second line. The failure at byte 36 leaves the
+first node intact, including after the parse region closes.
+
 The proposed operator exports are staged only by the replay below.
 The public monad root keeps its existing meanings.
 

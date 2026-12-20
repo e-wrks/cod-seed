@@ -120,6 +120,14 @@ with tempfile.TemporaryDirectory() as directory:
     manifest = (here / "frames.manifest").read_text()
     replay(composed, manifest, rows)
     prior_inputs(work / "reader")
+    # The failed line changes both scratch spans before end_line rejects.
+    # Check all fields of the surviving result after the session closes.
+    retained = composed.replace("    assert result.node.value.past <= source.size", """    assert result.node.extent.first == 0 && result.node.extent.past == 21
+    assert result.node.name.first == 5 && result.node.name.past == 10
+    assert result.node.value.first == 16 && result.node.value.past == 21""")
+    label = b"end of declaration"
+    replay(retained, "copy spare from first\ncopy x from y junk\n",
+           [2, 0, 21, 5, 10, 16, 21, 0, 36, 2, len(label), *label, 0])
     # Move the returned grammar before either session starts. Change the
     # graph width independently of the two run widths.
     moving = composed.replace("region Grammar {", "array Growth[UInt64]:UInt8\nregion Grammar {").replace(
