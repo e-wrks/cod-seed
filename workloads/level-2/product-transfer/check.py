@@ -45,3 +45,31 @@ check(bits.replace('    dst <- src', '    dst <- src.full'), error='does not mat
 check(bits.replace('print(dst.full.first)', 'print(dst.full.first);').replace(
     '    dst <- src', '    (dst <- src).tag <- 97:UInt8'), error='writable place')
 print('Nested payload, live destination, readonly use and incompatible input checked')
+check(bits.replace('    dst <- src', '''    const ref saved = (dst <- src)
+    dst.full.first <- 52:UInt64
+    assert saved.full.first == 52:UInt64'''), '41 43 41 43', trusted=True)
+
+through = (here / 'Through.cod').read_text()
+for source in (through, through.replace('ref left:', 'const ref left:')):
+    check(source, '20 20 20 20 ' * 2)
+check(through.replace('ref left:Tag', 'ref left:const Tag'), error='writable place')
+
+# A pointer is checked even if the fixture happens to supply a target.
+pointer = through.replace('ref left:', 'ptr left:').replace('ref right:', 'ptr right:')
+pointer = pointer[:pointer.index('    assert dst.left')] + pointer[pointer.index('    behave @print(a.code)'):]
+check(pointer, error='must be caught or declared')
+caught = 'using "std:exceptions" NullPointerException\n' + pointer.replace(
+    '    dst <- src', '    try { (dst <- src):void } catch (e:const NullPointerException) { behave @print(71) };')
+check(caught, '20 20 ' * 2)
+check(caught.replace('left = a', 'left = null').replace('left = b', 'left = null'), '71 10 20 ' * 2)
+check(caught.replace('right = a', 'right = null'), '71 20 20 ' * 2)
+print('Crossed aliases, fixed slots, readonly rejection and checked nulls matched')
+
+policy = (here / 'Policy.cod').read_text()
+check(policy, '41 43')
+marked = 'transfer Range { last, first }'
+for spelling in ('transfer Missing { first }', 'transfer Range { absent }',
+                 'transfer Range { first, first }', marked + '\n' + marked,
+                 'transfer Range { size }', 'transfer Range { }', 'transfer Range { first.code }'):
+    check(policy.replace(marked, spelling), error=': error:')
+print('Contextual transfer, local field selection and rejected policies checked')

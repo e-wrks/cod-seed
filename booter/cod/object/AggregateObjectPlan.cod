@@ -58,7 +58,7 @@ using "./../semantics/CaseSchemas.cod" {
         NoConstructorCase, CaseSumFormal, ConstructedSumLoan, GuardedSumField, ValueProductFormal, InlineProductFormal, WritableLocalProductFormal, DirectCaseSubject, FieldLoanCaseSubject, CaseConstructor,
         CaseFieldReceipt, LexicalSumReference, LexicalTextSumConstruction, PlacedSumMember, SumMemberInitializer, ConstructedProductReference, BoundBitsArray,
         StoredArrayElementReference, AssertedArrayElement,
-        FreshSumArgument, FreshSumInvocation, ImportedFreshSumInvocation, BitsConstruction, BitsFieldInitializer, BitsPlaceTransfer, InlineProductField,
+        FreshSumArgument, FreshSumInvocation, ImportedFreshSumInvocation, BitsConstruction, BitsFieldInitializer, ProductTransfer, BitsPlaceTransfer, InlineProductField,
         IndexedAggregateLoan, IndexedAggregateDestination, AggregateLoanInvocation,
         CaseProductField, CaseSumProjection, CaseSumReceipt, ReceiptCaseSubject, IndexedCaseSubject, LexicalSumRebind,
         BitsValueResult, BitsReturnSnapshot, ValueCaseSubject, BorrowedSumType, BorrowedRecordType,
@@ -188,6 +188,12 @@ export data ObjectAggregateOperation =
     BindReferenceArraySlot { destination:UInt64, source:UInt64, } |
     IndexArray { array:UInt64, index:UInt64, stride:UInt64, byte_stride:bool, backed_stride:UInt64, } |
     IndexValuePack { pack:UInt64, index:UInt64, } |
+    TransferProduct { destination:UInt64, input:UInt64, layout:UInt64, } |
+    ProductSteps { first:UInt64, past:UInt64, commands:UInt64, } |
+    TransferField {
+        offset:UInt64, offset32:UInt64, offset64:UInt64, through:bool, nullable:bool,
+        words:UInt64, size32:UInt64, size64:UInt64, layout:UInt64,
+    } |
     ReplaceBits { destination:UInt64, input:UInt64, words:UInt64, layout:UInt64, c_layout:UInt64, } |
     GenericOperationCopy { layout:UInt64, } |
     GenericOperationLayout { size32:UInt64, size64:UInt64, } |
@@ -381,6 +387,56 @@ func copy_layout(type:const DeclaredType in T, interfaces:const ModuleInterfaces
             prefixes.operations + prefixes.imported, interfaces, local_types, prefixes, plans);
     return complete_copy_layout(type.kind, type.defining_module, type.identity, interfaces, prefixes.imported,
         prefixes.operations, interfaces, local_types, prefixes, plans)
+}
+
+func plan_transfer_steps(type:const DeclaredType in T, table:const ModuleInterfaces in K,
+    count:UInt64, module:UInt64, base:UInt64, interfaces:const ModuleInterfaces in I,
+    local_types:const ModuleInterfaces in L, prefixes:const LayoutPrefixes in B, plans:ObjectAggregateSites in P) -> UInt64
+    ∀[const owner T, const owner K, const owner I, const owner L, const owner B, owner P] {
+    val header <- (find_interface(table, count, module, type.identity)):UInt64
+    if (header >= count || table[header:InterfaceRow].interface_kind != record_type()) return no_node();
+    val layout <- base + header
+    if (case plans[layout] of { ProductSteps -> true; _ -> false }) return layout;
+    val first <- header + 1:UInt64
+    val past <- first + table[header:InterfaceRow].entry_count
+    ref member = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() }
+    val commands <- 32:UInt64
+    val nested <- no_node()
+    val size <- 0:UInt64
+    val words <- 0:UInt64
+    val through <- false
+    for (field in first .. past) {
+        member.kind <- table[field:InterfaceRow].value_kind
+        member.defining_module <- table[field:InterfaceRow].type_module
+        member.identity <- table[field:InterfaceRow].type_identity
+        through <- table[field:InterfaceRow].field_mode == ReferenceFormal ||
+            table[field:InterfaceRow].field_mode == PointerFormal
+        size <- table[field:InterfaceRow].backed.size32
+        words <- table[field:InterfaceRow].object_words
+        nested <- no_node()
+        if (member.kind == record_type() || member.kind == sum_type()) {
+            nested <- copy_layout(member, interfaces, local_types, prefixes, plans)
+            if (nested == no_node()) return no_node();
+            case plans[nested] of {
+                CopyProduct { val bytes <- backed_size, } -> (size <- bytes):void;
+                CopySum { val bytes <- backed_size, } -> (size <- bytes):void;
+                _ -> { return no_node() }
+            }
+            commands <- add_commands(commands, 4:UInt64 * copy_command_count(plans, nested))
+        }
+        if (size == 0:UInt64 || words == 0:UInt64) return no_node();
+        commands <- add_commands(commands, 144:UInt64);
+        (plans[base + field] <- make TransferField {
+            offset <- table[field:InterfaceRow].object_offset
+            offset32 <- table[field:InterfaceRow].backed.offset32
+            offset64 <- table[field:InterfaceRow].backed.offset64
+            through <- through
+            nullable <- table[field:InterfaceRow].field_mode == PointerFormal
+            words <- words; size32 <- size; size64 <- size; layout <- nested
+        }):void
+    }
+    plans[layout] <- make ProductSteps { first <- base + first; past <- base + past; commands <- commands }
+    return layout
 }
 
 func collect_copy_fields(table:const ModuleInterfaces in K, first:UInt64, past:UInt64,
@@ -614,6 +670,12 @@ export func object_command_capacity(plans:const ObjectAggregateSites in P, facts
             InitializeFittedArray { val layout <-, } -> {
                 copy <- copy_command_count(plans, layout);
                 (commands <- add_commands(commands, add_commands(64:UInt64, add_commands(copy, copy)))):void
+            };
+            TransferProduct { val layout <-, } -> {
+                case plans[layout] of {
+                    ProductSteps { val cost <- commands, } -> (commands <- add_commands(commands, cost)):void;
+                    _ -> { return no_node() }
+                }
             };
             ReplaceBits { val input <-, val layout <-, } -> {
                 copy <- copy_command_count(plans, layout);
@@ -2556,6 +2618,9 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
             };
             StoredProductAlias { val input <-, } -> {
                 case cases[input] of {
+                    BitsPlaceTransfer { val target <- value_type, } -> {
+                        if (!plan_record_loan(target, layouts, interfaces, published, graph_target, plans, at, true)) return at
+                    };
                     StoredProductReference { val target <-, val nullable <-, } | !nullable -> {
                         # Retain the selected node across backing moves, independent of the field.
                         if (!plan_record_loan(target, layouts, interfaces, published, graph_target, plans, at, true)) return at
@@ -2686,6 +2751,15 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
             IndexedAggregateLoan { val array <-, val index <-, val element <-, } -> {
                 if (!record_array_index(interfaces, local_types, prefixes, c_layouts, layouts,
                     element, plans, at, array, index, uses_c_record_storage(facts, at))) return at
+            };
+            ProductTransfer { val destination <-, val input <-, val type <- record, } -> {
+                recipe <- if (type.defining_module == 0:UInt64) {
+                    plan_transfer_steps(type, local_types, local, module, used + published, interfaces, local_types, prefixes, plans)
+                } else {
+                    plan_transfer_steps(type, interfaces, published, type.defining_module, used, interfaces, local_types, prefixes, plans)
+                }
+                if (recipe == no_node()) return at;
+                (plans[at] <- make TransferProduct { destination <- destination; input <- input; layout <- recipe }):void
             };
             BitsPlaceTransfer { val destination <-, val input <-, val type <- value_type, } -> {
                 if (destination >= at || input >= at || uses_c_record_storage(facts, destination) ||

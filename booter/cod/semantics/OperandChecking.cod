@@ -1,7 +1,7 @@
 using "./CapOperations.cod" { cap_binder, applicable_cap, keep_origin, visible_cap }
 using "./ActionRequirements.cod" { ActionOperation, read_action_operation, returned_action_input }
 using "./GenericTypes.cod" TypeCategory { NominalActionCap, ReceiverWordLoan, ReceiverView }
-using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeCap }
+using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeCap, RecordReferenceField, FixedValueField }
 using "./../syntax/ParserStorage.cod" cap_qualifier
 using "./../graph/ModuleExports.cod" { exit_symbol_shape, print_cap_shape }
 using "./../graph/ModuleExportStorage.cod" CapHeads
@@ -302,7 +302,7 @@ using "./../graph/ModuleExports.cod" {
 };
 using "./../graph/ModuleExportStorage.cod" {
     enum_type, sum_type, constructor_type, ModuleExports, ModuleInterfaceRow, ModuleInterfaces, find_interface, write_interface_header,
-    CallableUseProofs, matches_source_call, matches_object_call, checked_aggregate_storage, AggregateStorage { CoDBitsAggregate, CLayoutBitsRecord, NonBitsAggregate, UnprovedAggregate },
+    CallableUseProofs, matches_source_call, matches_object_call, checked_aggregate_storage, AggregateStorage, AggregateStorage { CoDBitsAggregate, CLayoutBitsRecord, NonBitsAggregate, UnprovedAggregate },
     FamilyMembership { FixedMethods, PromiseOnly, VariadicMethod }, ScopedRoutineContracts,
     InterfacePayload { CallablePromise, OrdinaryValueFamily, MirroredSelectorFormal, CheckedTextReceiver, CheckedLocalTextRoutine, CheckedSourceLoanSignature, CheckedNiladicProcedureSignature, CheckedObjectCallExit, CheckedTextWriter, CheckedReadonlyProductSignature, CheckedSelectorProjection },
     InterfaceCallableKind { NoCallableKind, CheckedFunction, CheckedProcedure },
@@ -354,7 +354,7 @@ using "./CaseSchemas.cod" {
     ConstructorCaseFact { IndexedCaseSubject, DirectCaseSubject, ValueCaseSubject, FieldLoanCaseSubject, ReceiptCaseSubject, CaseSumFormal, ConstructedSumLoan, GuardedSumField, ValueProductFormal,
         CaseConstructor, CaseFieldReceipt, CaseProductField, CaseSumReceipt, CaseSumProjection, LexicalTextSumConstruction,
         InlineProductFormal, WritableLocalProductFormal, InlineProductField, ArrayFieldRecordFormal, StoredArrayField,
-        StoredArrayElementReference, AssertedArrayElement, BitsPlaceTransfer, BitsValueResult, BorrowedSumType,
+        StoredArrayElementReference, AssertedArrayElement, ProductTransfer, BitsPlaceTransfer, BitsValueResult, BorrowedSumType,
         IndexedAggregateLoan, IndexedAggregateDestination, LexicalSumReference, PlacedSumMember, SumMemberInitializer, ConstructedProductReference, LexicalSumRebind,
         FreshSumInvocation, AggregateLoanInvocation, FreshSumArgument, BitsConstruction, BitsFieldInitializer,
         DirectRegionAcquisition, PublishedRegionAcquisition, RegionPublication, RegionPublicationCallee, WorkspaceRegionLimit, RegionLocalAcquisition, RegionLocalTransfer, RegionParameter, ConstructionRegionOwner, RegionFactory, RegionFactoryCallee, RegionRootField, RegionalRootBorrow,
@@ -423,6 +423,7 @@ export enum MembershipPlan:UInt8 { KnownNonmember, KnownMember, PresentMember, C
 enum PayloadReadiness:UInt8 { ReadyPayload, RawArrayElements, RawElementPlace, }
 
 export data CallableEvidence = NoCallableEvidence {} |
+    ProductOperation { needs_presence:bool, maps_targets:bool, } |
     OutputInvocation {} |
     ReceiptInvocation { false_loan:bool, true_loan:bool, } |
     CappedSelection { module:UInt64, identity:UInt64, construction:UInt64, } |
@@ -7305,7 +7306,11 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
             val placed_record <- permits_scoped_loan && names[operand].kind == local_binding() &&
                 local_declaration < operand && local_declaration < cases.size &&
                 fixed_reference_local(nodes, revision, used, local_declaration) &&
-                facts[operand].reservation == no_node() && record_formal &&
+                facts[operand].reservation == no_node() &&
+                (record_formal || (formal < cases.size && case cases[formal] of {
+                    InlineProductFormal { val readonly <-, val c_storage <-, } -> readonly && !c_storage;
+                    _ -> false
+                })) &&
                 (case cases[local_declaration] of {
                     ConstructedProductReference { val owner_site <-, } -> owner_site == facts[operand].owner;
                     _ -> false
@@ -24612,6 +24617,73 @@ func check_indexed_bits_transfer(names:const NameBindings in B, facts:OperandFac
     return 0:UInt8
 }
 
+# A component is checked in its declaring module, with its full field mode.
+# A fixed reference can be written through. A fixed value cannot be replaced.
+func check_product_fields(rows:const ModuleInterfaces in R, count:UInt64, local:bool, module:UInt64, identity:UInt64,
+    imports:const ModuleInterfaces in I, published:UInt64, nullable:bool in P) -> UInt8 ∀[const owner R, const owner I, owner P] {
+    val head <- find_interface(rows, count, module, identity)
+    if (head >= count || rows[head].interface_kind != record_type() || rows[head].declared_c ||
+        rows[head].aggregate_storage != NonBitsAggregate) return unsupported_product_layout();
+    val past <- (head:UInt64) + 1:UInt64 + rows[head].entry_count
+    if (past > count) return invalid_operand_tree();
+    val field <- head
+    val kind <- 0:UInt8
+    val storage <- (UnprovedAggregate:AggregateStorage)
+    for (index in (head:UInt64) + 1:UInt64 .. past) {
+        field <- index:InterfaceRow
+        kind <- rows[field].value_kind
+        if (rows[field].target_readonly != 0:UInt8) return expected_writable_place();
+        if (rows[field].field_mode == ReferenceFormal || rows[field].field_mode == PointerFormal) {
+            if (rows[field].field_mode == PointerFormal) { (nullable <- true):void }
+            if (!(case rows[field].payload of { RecordReferenceField { val mapped <-, } -> !mapped; _ -> false }))
+                return unsupported_transfer_signature();
+        } else {
+            if (rows[field].field_mode != ValueFormal && rows[field].field_mode != ExplicitValueFormal)
+                return unsupported_transfer_signature();
+            if (case rows[field].payload of { FixedValueField -> true; _ -> false }) return expected_writable_place();
+        }
+        if (kind == record_type() || kind == sum_type()) {
+            storage <- if (local && rows[field].type_module == module) {
+                checked_aggregate_storage(rows, count, module, rows[field].type_identity, kind)
+            } else {
+                checked_aggregate_storage(imports, published, rows[field].type_module, rows[field].type_identity, kind)
+            }
+            if (storage != CoDBitsAggregate && storage != CLayoutBitsRecord) return unsupported_transfer_signature();
+        } else {
+            if (declared_scalar(kind) == 0:UInt8) return unsupported_transfer_signature();
+        }
+    }
+    return 0:UInt8
+}
+
+func check_product_transfer(facts:OperandFacts in F, at:UInt64, destination:UInt64,
+    input:UInt64, type:const DeclaredType in T, local:const ModuleInterfaces in L, count:UInt64, module:UInt64,
+    imports:const ModuleInterfaces in I, published:UInt64) -> UInt8
+    ∀[owner F, const owner T, const owner L, const owner I] {
+    if (input >= at || destination >= at) return invalid_operand_tree();
+    if (facts[destination].kind == never_result() || facts[input].kind == never_result()) {
+        set_result(facts, at, never_result())
+        return 0:UInt8
+    }
+    if (!record_loan_operand(facts, destination) || facts[destination].target_readonly != 0:UInt8 ||
+        facts[destination].target_presence != present_target() || facts[destination].owner == no_node())
+        return expected_writable_place();
+    if (facts[destination].identity_module != type.defining_module || facts[destination].identity != type.identity ||
+        !record_loan_operand(facts, input) || facts[input].identity_module != type.defining_module ||
+        facts[input].identity != type.identity || facts[input].target_presence != present_target() ||
+        facts[input].owner == no_node()) return wrong_operand_type();
+    ref nullable = make bool { false }
+    val issue <- if (type.defining_module == 0:UInt64) {
+        check_product_fields(local, count, true, module, type.identity, imports, published, nullable)
+    } else {
+        check_product_fields(imports, published, false, type.defining_module, type.identity, imports, published, nullable)
+    }
+    if (issue != 0:UInt8) return issue;
+    only_void(facts, at)
+    facts[at].callable <- make ProductOperation { needs_presence <- nullable; maps_targets <- false }
+    return 0:UInt8
+}
+
 func check_bits_place_transfer(facts:OperandFacts in F, at:UInt64, destination:UInt64,
     input:UInt64, type:const DeclaredType in T) -> UInt8 ∀[owner F, const owner T] {
     if (input >= at || destination >= at)
@@ -34826,6 +34898,24 @@ func immediate_record_target(nodes:const ExprNodes in N, names:const NameBinding
     return names[field.receiver].kind == formal_binding() || names[field.receiver].kind == local_binding()
 }
 
+# These projections resolve through checked, nonempty stored records. The
+# two operands are only loads. No callback can move a backing between them.
+func stored_identity_operand(names:const NameBindings in B, facts:const OperandFacts in F,
+    cases:const ConstructorCaseFacts in C, operand:UInt64) -> bool
+    ∀[const owner B, const owner F, const owner C] {
+    val at <- operand
+    while (at < cases.size && facts[at].kind == source_product_loan() &&
+           borrowed_reception(facts[at].reception) && facts[at].reservation == no_node()) {
+        if (names[at].kind == formal_binding() || names[at].kind == local_binding()) return true;
+        case cases[at] of {
+            StoredProductReference { val receiver <-, val target <-, } |
+                receiver < at && target.kind == record_type() -> (at <- receiver):void;
+            _ -> { return false }
+        }
+    }
+    return false
+}
+
 func check_reference_identity(nodes:const ExprNodes in N, names:const NameBindings in B, facts:OperandFacts in F,
     cases:const ConstructorCaseFacts in C, at:UInt64, left:UInt64, right:UInt64, negated:bool,
     used:UInt64, revision:UInt64) -> UInt8
@@ -34870,6 +34960,15 @@ func check_reference_identity(nodes:const ExprNodes in N, names:const NameBindin
             (facts[at].selection <- no_node()):void;
             return 0:UInt8
         };
+        if (facts[left].owner != no_node() && facts[left].owner == facts[right].owner &&
+            facts[left].identity == facts[right].identity && facts[left].identity_module == facts[right].identity_module &&
+            (case cases[left] of { StoredProductReference -> true; _ -> false } ||
+             case cases[right] of { StoredProductReference -> true; _ -> false }) &&
+            stored_identity_operand(names, facts, cases, left) && stored_identity_operand(names, facts, cases, right)) {
+            set_result(facts, at, scalar_bool())
+            facts[at].selection <- left
+            return 0:UInt8
+        }
         if (facts[left].identity == facts[right].identity &&
             immediate_record_target(nodes, names, facts, cases, left, used, revision) &&
             immediate_record_target(nodes, names, facts, cases, right, used, revision)) {
@@ -34892,8 +34991,12 @@ func check_reference_identity(nodes:const ExprNodes in N, names:const NameBindin
     };
     val literal <- if (left_null) { left } else { right };
     val reference <- if (left_null) { right } else { left };
-    val array_field <- case cases[reference] of { StoredArrayField { val nullable <-, } -> nullable; _ -> false };
-    if ((!array_field && names[reference].kind != local_binding() && names[reference].kind != formal_binding()) ||
+    val stored_field <- case cases[reference] of {
+        StoredArrayField { val nullable <-, } -> nullable;
+        StoredProductReference { val nullable <-, } -> nullable;
+        _ -> false
+    }
+    if ((!stored_field && names[reference].kind != local_binding() && names[reference].kind != formal_binding()) ||
         !borrowed_reception(facts[reference].reception) || facts[reference].reservation != no_node())
         return unproved_operand();
     val owner_site <- facts[reference].owner;
@@ -37155,6 +37258,10 @@ func check_operand(source:const SourceBytes in S,
             StoredArrayElementReference { val input <-, val readonly <-, } -> {
                 return check_stored_array_element_reference(nodes, names, selected, facts, views, members, interfaces, published, at, input,
                     readonly, used, revision, source_only)
+            };
+            ProductTransfer { val destination <-, val input <-, val record <-, } -> {
+                return check_product_transfer(facts, at, destination, input, record,
+                    local_interfaces, local_count, generic.module, interfaces, published)
             };
             BitsPlaceTransfer { val destination <-, val input <-, val type <- value_type, } -> {
                 return check_bits_place_transfer(facts, at, destination, input, type)

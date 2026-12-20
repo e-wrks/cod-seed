@@ -104,7 +104,7 @@ using "./AggregateObjectPlan.cod" {
         ReceiveActionReceiver, InvokeNominalAction,
         ReadProductRootReceiver, RetainRecordLoan, ReceiveBackedAggregate, ProjectStoredReference, ProjectStoredAbstract, ProjectTextField,
         InitializeStoredReference, InitializeTextPlace, InitializeBitsField, ReceiveCaseFields, ReceiveBitsField, ReceiveTextField, ReceiveStoredCaseReference, LexicalSumTag,
-        ProjectBitsField, ProjectRecordField, ConstructArray, ConstructReferenceArray, IndexReferenceArray, BindReferenceArraySlot, IndexArray, IndexValuePack, ReplaceBits, GenericOperationCopy, GenericOperationLayout, GenericRecordFieldLayout, GenericRecordLayout, GenericArrayLayout, GenericManagedArrayLayout, GenericElementRead, GenericElementWrite, CopyProduct, CopySum, CopyAlternative, CopyField, CopyCRecord, CopyCField, MeasureRawLayout, FitArrayExtent, FitFixedExtent
+        ProjectBitsField, ProjectRecordField, ConstructArray, ConstructReferenceArray, IndexReferenceArray, BindReferenceArraySlot, IndexArray, IndexValuePack, TransferProduct, TransferField, ProductSteps, ReplaceBits, GenericOperationCopy, GenericOperationLayout, GenericRecordFieldLayout, GenericRecordLayout, GenericArrayLayout, GenericManagedArrayLayout, GenericElementRead, GenericElementWrite, CopyProduct, CopySum, CopyAlternative, CopyField, CopyCRecord, CopyCField, MeasureRawLayout, FitArrayExtent, FitFixedExtent
     }
 };
 using "./../semantics/OperandChecking.cod" { integer_conversion_extent, scalar_representation, unresolved_integer, unresolved_decimal };
@@ -141,7 +141,7 @@ using "./../syntax/ParserStorage.cod" ExprPayload {
     HandleType, EnumDefinition, TypeSynonym, ScalarBrand,
     OwningHandleBinding, BorrowedHandleBinding,
     RecordDefinition, GenericRecordDefinition, LexicalRecordDefinition, DataConformance, AbstractType, OrderedAbstractType, GenericAbstractType, SumDefinition, ArrayDefinition, GenericArrayDefinition,
-    RegionDefinition, CapDefinition, Publication, ProcedureSymbol, ProcedureFamilySymbol, HereSymbol, PositionalHereSymbol, ValueSymbol, ViewSymbol, ReferenceSymbol, TextLiteral, NullLiteral,
+    RegionDefinition, TransferPolicy, CapDefinition, Publication, ProcedureSymbol, ProcedureFamilySymbol, HereSymbol, PositionalHereSymbol, ValueSymbol, ViewSymbol, ReferenceSymbol, TextLiteral, NullLiteral,
     BlockSyntax, ScopeSyntax, DiscardedExpression, CheckedTypeAssertion, RefReadinessAssertion, TypeMembership, PredicateAssertion, ProtectedBlock, CaseExpression,
     ReturningCondition, LabelledResult, LexicalRecordBinding,
     BreakValue, BreakVoid, ContinueValue, ContinueVoid, CaseFallthrough, CaseFailure, RaiseValue, RaisePending, NamedThrow,
@@ -8088,6 +8088,76 @@ func lower_host_argument_item(nodes:const ExprNodes in N, names:const NameBindin
     command(code, plan, host_argument_at(), slot(at), owner_word, slot(index), 0:UInt64)
 }
 
+func transfer_component(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    parent:UInt64, controller:UInt64, site:UInt64, located:UInt64) -> UInt64 ∀[owner C, owner P, owner R] {
+    val place <- new_slot(plan)
+    val absent <- no_node()
+    val present <- no_node()
+    case state.aggregates[site] of {
+        TransferField { val offset <-, val offset32 <-, val offset64 <-, val through <-,
+            val nullable <-, val words <-, val size32 <-, val size64 <-, } -> {
+            if (through) {
+                access_record_reference(code, plan, state, parent, place, no_node(), controller,
+                    offset, offset32, offset64, words * 8:UInt64, size32, size64, nullable)
+                if (nullable) {
+                    absent <- new_block(plan)
+                    present <- new_block(plan)
+                    command(code, plan, branch_equal(), place, 0:UInt64, absent, present)
+                    position(code, plan, state, absent)
+                    source_failure(code, plan, null_pointer_identity(), located)
+                    finish_block(code, plan, state, state.exception_target)
+                    position(code, plan, state, present)
+                }
+            } else { record_field_address(code, plan, state, place, parent, controller, offset, offset32, offset64) }
+        };
+        _ -> { (plan.diagnostic <- invalid_native_module()):void }
+    }
+    return place
+}
+
+# An ordinary step observes the storage left by every previous step.
+# Keep the outer selection stable, but do not snapshot the whole product.
+func lower_product_steps(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    target:UInt64, source:UInt64, destination_owner:UInt64, source_owner:UInt64, layout:UInt64, located:UInt64)
+    -> void ∀[owner C, owner P, owner R] {
+    val dst <- no_node()
+    val src <- no_node()
+    val value <- new_slot(plan)
+    case state.aggregates[layout] of {
+        ProductSteps { val first <-, val past <-, } -> {
+            for (site in first .. past) {
+                dst <- transfer_component(code, plan, state, target, destination_owner, site, located)
+                src <- transfer_component(code, plan, state, source, source_owner, site, located)
+                case state.aggregates[site] of {
+                    TransferField { val nested <- layout, val bytes <- size32, } -> {
+                        if (nested != no_node()) {
+                            copy_bits_between_placements(code, plan, state, dst, src, nested, destination_owner, source_owner)
+                        } else {
+                            transfer_record_scalar(code, plan, state, src, value, source_owner, bytes, false)
+                            transfer_record_scalar(code, plan, state, dst, value, destination_owner, bytes, true)
+                        }
+                    };
+                    _ -> { plan.diagnostic <- invalid_native_module(); return }
+                }
+            }
+        };
+        _ -> { (plan.diagnostic <- invalid_native_module()):void }
+    }
+}
+
+func lower_product_transfer(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    at:UInt64, destination:UInt64, input:UInt64, layout:UInt64) -> void
+    ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
+        owner C, owner P, owner R] {
+    lower_target_pair(nodes, names, links, interfaces, facts, sites, code, plan, state, destination, input, true)
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    lower_product_steps(code, plan, state, slot(destination), slot(input),
+        direct_record_controller(facts, code, plan, state, destination),
+        direct_record_controller(facts, code, plan, state, input), layout, syntax_first(nodes, state.syntax_used, at))
+}
+
 func lower_bits_replacement(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
@@ -13228,6 +13298,10 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                     offset, offset32, offset64, scalar_bytes, facts[at].reception == independent_value());
                 return
             };
+            TransferProduct { val destination <-, val input <-, val layout <-, } -> {
+                lower_product_transfer(nodes, names, links, interfaces, facts, sites, code, plan, state, at, destination, input, layout)
+                return
+            };
             ReplaceBits { val destination <-, val input <-, val words <-, val layout <-, val c_layout <-, } -> {
                 lower_bits_replacement(nodes, names, links, interfaces, facts, sites, code, plan, state,
                     destination, input, words, layout, c_layout);
@@ -13335,6 +13409,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                 ProcedureSymbol -> { return };
                 ProcedureFamilySymbol -> { return };
                 CapDefinition -> { return };
+                TransferPolicy -> { return };
                 HereSymbol -> { return };
                 PositionalHereSymbol -> { return };
                 ValueSymbol -> { return };
