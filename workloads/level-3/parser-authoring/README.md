@@ -57,6 +57,18 @@ constructor, result handling and checked exits with the plan unused.
 The current supplier bodies support scalar delivery. The separate
 Ordinary tests exercise view and loan handoffs.
 
+The movement control grows the returned grammar before either run,
+once per graph width. The [observer](../fixity-expressions/observe_move.c)
+requires a real move. Each plan must still give the seven expected
+rows twice. [Fresh](Fresh.cod) first catches a separate token miss.
+The next bind starts with an effect-free false and must still call
+the continuation, returning 7 at byte 1. [Hints](Hints.cod) compares
+both choice groupings. The later miss keeps w and y at entry, x at
+byte 1 on exhaustion and just y at byte 1 after consumption.
+[BoundCleanup](BoundCleanup.cod) throws during each of the producer,
+continuation and fallback cleanups in turn. Each handler must see 52
+and the old answer 41. Only ordinary rejection enters the fallback.
+
 ## Earlier comparison
 
 The [earlier private runner](https://github.com/e-wrks/cod-seed/blob/5d26a7b6a18ef4f497704210e0b4c5c9f6ff945f/workloads/pcl.sh) uses its matching checkout. Compare the [seven lines](frames.manifest) with the [rule bodies](Reader.cod#L20-L63). A length of zero is a successful read. The body takes exactly three bytes for `界`, and a short body leaves the previous result intact.

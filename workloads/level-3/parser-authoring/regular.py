@@ -12,7 +12,7 @@ build = Path(sys.argv[1]).resolve()
 driver = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else build / "bin/cod-booter"
 
 
-def replay(source, manifest, expected):
+def replay(source, manifest, expected, moved=False):
     client = app / "Regular.cod"
     client.write_text(source)
     (work / "changes.manifest").write_text(manifest)
@@ -27,13 +27,19 @@ def replay(source, manifest, expected):
     exe = work / "reader"
     subprocess.run([driver, client, obj], check=True)
     native = repo / "booter/native"
+    observer = ["-DTRACE_MOVES", "-Wl,--wrap=mremap", here.parent / "fixity-expressions/observe_move.c"] if moved else []
     subprocess.run([build / "bin/clang", "-O1", "-Wl,--gc-sections", "-ffunction-sections",
                     "-fdata-sections", "-I", repo / "booter/shared", "-I", repo / "booter/shared/include",
                     "-I", build / "first", obj, build / "first/cod_providers.c",
                     *(native / f"{name}_provider.c" for name in ("path", "source", "source_use")),
-                    build / "lib/libcod-runtime.a", "-o", exe], check=True)
+                    *observer, build / "lib/libcod-runtime.a", "-o", exe], check=True)
     result = subprocess.run([exe], cwd=work, text=True, capture_output=True, check=True)
-    assert not result.stderr and result.stdout.split() == list(map(str, expected * 2)), result
+    if moved:
+        events = result.stderr.splitlines()
+        assert events.count("large move") == 1 and set(events) <= {"large move", "move"}, result
+    else:
+        assert not result.stderr, result
+    assert result.stdout.split() == list(map(str, expected * 2)), result
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -91,7 +97,17 @@ with tempfile.TemporaryDirectory() as directory:
             rows += [0, int(parts[0]), 2, len(label), *label, 0]
         else:
             rows += [{"frame": 1, "alias": 2, "route": 3}[kind], *map(int, parts)]
-    replay(composed, (here / "frames.manifest").read_text(), rows)
+    manifest = (here / "frames.manifest").read_text()
+    replay(composed, manifest, rows)
+    # Move the returned grammar before either session starts. Change the
+    # graph width independently of the two run widths.
+    moving = composed.replace("region Grammar {", "array Growth[UInt64]:UInt8\nregion Grammar {").replace(
+        "    consume(grammar.plan, source, lines, 32)", """    const ref padding = make Growth(1048576:UInt64, 7:UInt8) in grammar
+    consume(grammar.plan, source, lines, 32)""")
+    for width in (32, 64):
+        replay(moving.replace("make region g:Grammar",
+                              f"make region(128:UInt64 -> capacity_hint, {width}:UInt64 -> ptr_bits) g:Grammar"),
+               manifest, rows, moved=True)
 
     focus = app / "Crossing.cod"
     probe = (here / focus.name).read_text()
@@ -119,6 +135,15 @@ with tempfile.TemporaryDirectory() as directory:
                             assert (emitted / f"cod_providers.{ext}").stat().st_size
 
     check_focus(probe, paths)
+    fresh = (here / "Fresh.cod").read_text()
+    check_focus(fresh, [7, 1])
+    check_focus(fresh.replace("        miss()\n", ""), [7, 1])
+    check_focus(fresh.replace("start >>= after", "make ℩ start in g >>= after"), [7, 1])
+    groups = (here / "Hints.cod").read_text()
+    for expression in ("initial <|> w <|> last", "initial <|> (w <|> last)"):
+        check_focus(groups.replace("initial <|> w <|> last", expression), [0, 119, 121, 1, 120, 1, 121])
+    check_focus((here / "BoundCleanup.cod").read_text(),
+                [1, 2, 0, 1, 51, 52, 41, 1, 2, 51, 52, 41, 1, 2, 3, 51, 52, 41])
     # The operation owns both entries, even if the client never invokes it.
     idle = probe[:probe.index("proc enter(")] + "proc test() -> void { own region g:Grammar <- prepare(true, true) }\ntest();\n"
     check_focus(idle, [])
@@ -127,6 +152,7 @@ with tempfile.TemporaryDirectory() as directory:
         ("second = right", "second = left"),
         ("self.second()", "self.first()"),
         ("other := self.second()", "other := self.second(); self.first():void"),
+        ("continue_result(entry, pending)", "continue_result(0:UInt64, pending)"),
         ("self.next(a)", "self.next(self.first())"),
         ("delivered <- false", "delivered <- true"),
         ("pending.delivered <- true", "pending.outward <- true"),
