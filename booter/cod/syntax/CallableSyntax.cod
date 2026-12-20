@@ -5,7 +5,7 @@ using "ASCII" ASCII {
 using "./Lexer.cod" {
     const_word, exception_word, func_word, handle_word, identifier, init_word, in_word, not_word, own_word, owner_word,
     ptr_word, raw_word, ref_word, region_word, reserved_lexical_binder, reserved_module_name, throws_word, val_word, var_word,
-    where_word, declaration_intro, within_word, bottom_token, action_word, throwing_word, bits_word, view_word,
+    where_word, declaration_intro, existential_token, cap_word, source_spelling_is, within_word, bottom_token, action_word, throwing_word, bits_word, view_word,
 };
 using "./ParserInput.cod" {
     ParseResult, append_syntax_node, append_qualified_type, exception_binder_width, parse_symbol,
@@ -29,9 +29,10 @@ using "./ParserStorage.cod" SignatureSyntax { SignatureHead };
 using "./ParserStorage.cod" NodeLink { NoLink, LinkTo };
 using "./ParserStorage.cod" ExprPayload {
     CallableHeader, ValueResult, BorrowedResult, PointerResult, FittedResult, ExceptionResult, OwningRegionResult, ThrowsClause, Formal, HereFormal, MirroredSliceFormal,
-    OwnerConstraint, TypeConstraint, KnowhowConstraint, ProcedureSymbol, ProcedureFamilySymbol, HereSymbol, PositionalHereSymbol, ProcedureTypeAnnotation, FunctionValueType,
+    ArgumentQualification, OwnerConstraint, TypeConstraint, KnowhowConstraint, ProcedureSymbol, ProcedureFamilySymbol, HereSymbol, PositionalHereSymbol, ProcedureTypeAnnotation, FunctionValueType,
     NameReference, ImplicitVoidType, AnnotatedBinding, OwnerQualifiedType,
 };
+using "./ParserStorage.cod" ParameterKind { OrdinaryParameter, CapParameter, ViewParameter }
 using "./ParserStorage.cod" FormalMode {
     ValueFormal, ExplicitValueFormal, ReferenceFormal, PointerFormal, PlaceFormal, InitializingPlaceFormal,
     HandleFormal, RetainedHandleFormal, ExceptionFormal, ReferenceSlotFormal, IdentityOnlyRefFormal,
@@ -58,14 +59,63 @@ export data ParameterPrefix {
     binding_const:bool, field:bool, raw_target:bool, variadic_at:UInt64,
 }
 
+# The private formal is scoped to this one parameter. Keep all three
+# names until the enclosing method's declarations are available.
+func parse_argument_qualification(source:const SourceBytes in S, tokens:const Tokens in T,
+    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> bool
+    ∀[const owner S, const owner T, owner A, owner R] {
+    val first <- tokens[result.next].first
+    if (tokens[result.next].kind == existential_token()) { (result.next <- result.next + 1:UInt64):void }
+    if (punct_at(source, tokens, result.next, past) != LEFT_BRACKET ||
+        result.next + 1:UInt64 >= past || !source_spelling_is(source, tokens[result.next + 1:UInt64].first,
+            tokens[result.next + 1:UInt64].past, "arg")) {
+        result.diagnostic <- expected_parameter_list()
+        return false
+    }
+    result.next <- result.next + 2:UInt64
+    if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return false;
+    val binder <- result.root
+    if (punct_at(source, tokens, result.next, past) != COMMA) {
+        result.diagnostic <- expected_parameter_list()
+        return false
+    }
+    result.next <- result.next + 1:UInt64
+    if (!parse_named_type(source, tokens, nodes, result, past)) return false;
+    val delivered <- result.root
+    if (!punct_pair_at(source, tokens, result.next, past, MINUS, GREATER_THAN)) {
+        result.diagnostic <- expected_type()
+        return false
+    }
+    result.next <- result.next + 1:UInt64
+    if (!parse_identifier(source, tokens, nodes, result, past, expected_name())) return false;
+    if (punct_at(source, tokens, result.next, past) != RIGHT_BRACKET ||
+        result.next + 1:UInt64 >= past || !action_word(source, tokens[result.next + 1:UInt64])) {
+        result.diagnostic <- expected_parameter_list()
+        return false
+    }
+    append_syntax_node(nodes, result, first, tokens[result.next].past, make ArgumentQualification {
+        binder <- make NodeId { revision <- result.revision; index <- binder }
+        source <- make NodeId { revision <- result.revision; index <- delivered }
+        target <- make NodeId { revision <- result.revision; index <- result.root }
+    })
+    result.next <- result.next + 1:UInt64
+    return result.diagnostic == 0:UInt8
+}
+
 export func parse_parameter_prefix(source:const SourceBytes in S, tokens:const Tokens in T,
                      nodes:ExprNodes in A, result:ParseResult in R,
                      past:UInt64, field:bool, prefix:ParameterPrefix in P) -> bool
     ∀[const owner S, const owner T, owner A, owner R, owner P] {
     val at <- result.next;
     if (at >= past) { result.diagnostic <- expected_name(); return false; } else {};
-    if (at + 1:UInt64 < past && action_word(source, tokens[at]) && tokens[at + 1:UInt64].kind == identifier()) {
-        if (!parse_action_binding(source, tokens, nodes, result, past, true, field)) return false;
+    val qualification <- no_node()
+    if (!field && (tokens[at].kind == existential_token() || punct_at(source, tokens, at, past) == LEFT_BRACKET)) {
+        if (!parse_argument_qualification(source, tokens, nodes, result, past)) return false;
+        (qualification <- result.root):void
+    }
+    if (qualification != no_node() ||
+        (at + 1:UInt64 < past && action_word(source, tokens[at]) && tokens[at + 1:UInt64].kind == identifier())) {
+        if (!parse_action_binding(source, tokens, nodes, result, past, true, field, qualification)) return false;
         prefix.binding <- result.root;
         prefix.first <- tokens[at].first;
         prefix.past <- syntax_past(nodes, result.used, result.root);
@@ -629,9 +679,15 @@ func parse_constraint(source:const SourceBytes in S, tokens:const Tokens in T,
         read_element_modes(source, tokens, result, past)
     } else { 0:UInt8 };
     if (result.diagnostic != 0:UInt8) return false;
+    val parameter <- OrdinaryParameter
+    if (modes == 0:UInt8 && at + 1:UInt64 < past && tokens[at + 1:UInt64].kind == identifier()) {
+        if (cap_word(source, tokens[at])) { (parameter <- CapParameter):void }
+        if (view_word(source, tokens[at])) { (parameter <- ViewParameter):void }
+        if (parameter != OrdinaryParameter) { (result.next <- at + 1:UInt64):void }
+    }
     val bits_at <- result.next;
     val after_bits <- bits_at + 1:UInt64;
-    val bits_required <- after_bits < past && bits_word(source, tokens[bits_at]) &&
+    val bits_required <- parameter == OrdinaryParameter && after_bits < past && bits_word(source, tokens[bits_at]) &&
         tokens[after_bits].kind == identifier();
     if (bits_required) { (result.next <- after_bits):void };
     if (!parse_module_name(source, tokens, nodes, result, past)) return false;
@@ -639,7 +695,7 @@ func parse_constraint(source:const SourceBytes in S, tokens:const Tokens in T,
     ref upper = make NoLink {};
     val pack_at <- no_node();
     if (ellipsis_at(source, tokens, result.next, past)) {
-        if (modes != 0:UInt8 || bits_required || tokens[at].kind != identifier()) {
+        if (modes != 0:UInt8 || bits_required || parameter != OrdinaryParameter || tokens[at].kind != identifier()) {
             result.diagnostic <- expected_type();
             return false
         };
@@ -656,9 +712,10 @@ func parse_constraint(source:const SourceBytes in S, tokens:const Tokens in T,
         upper = make LinkTo { node <- make NodeId { revision <- result.revision; index <- result.root } };
         {}
     };
-    val first <- if (bits_required) { tokens[bits_at].first } else { syntax_first(nodes, result.used, name) };
+    val first <- if (bits_required || parameter != OrdinaryParameter) { tokens[at].first } else { syntax_first(nodes, result.used, name) };
     append_syntax_node(nodes, result, first, tokens[result.next - 1:UInt64].past,
                        make TypeConstraint {
+        parameter <- parameter;
         previous <- make NodeId { revision <- result.revision; index <- previous; };
         type_name <- make NodeId { revision <- result.revision; index <- name; };
         modes <- modes;

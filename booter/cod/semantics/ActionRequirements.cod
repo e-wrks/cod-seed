@@ -1,0 +1,214 @@
+"""Read the two-action knowhow contracts independently of any use."""
+default {}
+
+using "./../syntax/ParserStorage.cod" {
+    no_node, FormalMode { ValueFormal }, ParameterKind { OrdinaryParameter, ViewParameter },
+}
+using "./../graph/ModuleExportStorage.cod" {
+    InterfaceRow, ModuleInterfaces, RecipeResultMode { ValueRecipe },
+    InterfacePayload {
+        RecipeFormal, RecipeOwner, RecipeParameter, RecipeResult, RecipeTypeParameter,
+        RecipeActionType, RecipeActionSlot, RecipeArgument, RecipeActionEffectParameter,
+        RecipeBodyReturn, RecipeBodyOperand, RecipeBodyEnd,
+    },
+}
+using "./GenericTypes.cod" { ActionRecipeShape, read_action_recipe }
+
+# The two operands establish the private correspondence. All roles here
+# are declarations in the same recipe. No comparison uses their spelling.
+export data ActionOperation {
+    result:UInt64, first:UInt64, second:UInt64, owner_role:UInt64,
+    received:UInt64, delivered:UInt64, first_exit:UInt64, second_exit:UInt64,
+    qualification:UInt64, body:UInt64,
+}
+
+func applied(rows:const ModuleInterfaces in I, at:UInt64, binder:UInt64, origin:UInt64, cap:UInt64) -> bool
+    ∀[const owner I] {
+    return case rows[at:InterfaceRow].payload of {
+        RecipeActionType { val cap_module <-, val cap_identity <-, val cap_binder <-, } ->
+            if (binder != no_node()) { cap_binder == binder && cap_identity == no_node() }
+            else { cap_binder == no_node() && cap_identity == cap && cap_module == origin };
+        _ -> false
+    }
+}
+
+func result_parameter(rows:const ModuleInterfaces in I, term:UInt64) -> UInt64 ∀[const owner I] {
+    if (!(case rows[(term - 1:UInt64):InterfaceRow].payload of {
+        RecipeActionSlot { val mode <-, val readonly <-, val owner_role <-, } ->
+            mode == ValueFormal && !readonly && owner_role == no_node();
+        _ -> false
+    })) return no_node();
+    return case rows[term:InterfaceRow].payload of {
+        RecipeTypeParameter { val binder <-, val mode <-, } | mode == 0:UInt8 -> binder;
+        _ -> no_node()
+    }
+}
+
+func one_exit(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64) -> UInt64 ∀[const owner I] {
+    val role <- no_node()
+    for (at in first .. past) {
+        case rows[at:InterfaceRow].payload of {
+            RecipeActionEffectParameter { val binder <-, val incoming <-, } | !incoming -> {
+                if (role != no_node() && role != binder) return no_node();
+                (role <- binder):void
+            };
+            _ -> { return no_node() }
+        }
+    }
+    return role
+}
+
+func union_of(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64, left:UInt64, right:UInt64)
+    -> bool ∀[const owner I] {
+    val a <- false
+    val b <- false
+    for (at in first .. past) {
+        case rows[at:InterfaceRow].payload of {
+            RecipeActionEffectParameter { val binder <-, val incoming <-, } | !incoming -> {
+                if (binder == left) { (a <- true):void } else {
+                    if (binder != right) return false;
+                    (b <- true):void
+                }
+            };
+            _ -> { return false }
+        }
+    }
+    return a && b
+}
+
+func ordinary_input(rows:const ModuleInterfaces in I, at:UInt64) -> bool ∀[const owner I] {
+    return case rows[at:InterfaceRow].payload of {
+        RecipeFormal { val mode <-, val owner_role <-, val readonly <-, val fixed <-, val raw_target <-, } ->
+            mode == ValueFormal && owner_role == no_node() && !readonly && !fixed && !raw_target;
+        _ -> false
+    }
+}
+
+# Require all results and exits to be method parameters of the proper
+# kind. A private P is never a parameter of the method or of its head.
+func method_roles(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64, op:const ActionOperation in O)
+    -> bool ∀[const owner I, const owner O] {
+    val handoff <- op.qualification != no_node()
+    val count <- if (handoff) { 5:UInt64 } else { 4:UInt64 }
+    if (past - first != count || (handoff == (op.received == op.delivered)) ||
+        op.first_exit == op.second_exit || op.first_exit == op.received || op.first_exit == op.delivered ||
+        op.second_exit == op.received || op.second_exit == op.delivered) return false;
+    val role <- no_node()
+    for (at in first .. past) {
+        role <- rows[at:InterfaceRow].declaration
+        case rows[at:InterfaceRow].payload of {
+            RecipeOwner { val readonly <-, val schema <-, } -> {
+                if (role != op.owner_role || readonly || schema != no_node()) return false;
+            };
+            RecipeParameter { val parameter <-, val modes <-, val formal_pack <-, val bits_required <-, } -> {
+                if (modes != 0:UInt8 || formal_pack || bits_required) return false;
+                if (role == op.received || role == op.delivered) {
+                    if (parameter != (if (handoff) { ViewParameter } else { OrdinaryParameter })) return false;
+                } else {
+                    if ((role != op.first_exit && role != op.second_exit) || parameter != OrdinaryParameter) return false;
+                }
+            };
+            _ -> { return false }
+        }
+    }
+    return true
+}
+
+# The supported signatures have two public action slots, a single
+# construction owner, and a niladic result. A unary second slot must bind
+# its own private formal from the result of the first.
+export func read_action_operation(rows:const ModuleInterfaces in I, start:UInt64, past:UInt64,
+    head_binder:UInt64, origin:UInt64, cap:UInt64, op:ActionOperation in O) -> bool
+    ∀[const owner I, owner O] {
+    if (past > rows.size || start >= past ||
+        !(case rows[start:InterfaceRow].payload of {
+            RecipeResult { val mode <-, val owner_role <-, val readonly <-, } ->
+                mode == ValueRecipe && !readonly && owner_role == no_node();
+            _ -> false
+        })) return false;
+    ref shape = make ActionRecipeShape {
+        receiver <- no_node(); slots <- 0:UInt64; result <- no_node()
+        effects <- no_node(); past <- no_node(); function_only <- false
+    }
+    op.result <- start + 1:UInt64
+    if (!read_action_recipe(rows, op.result, past, shape) || shape.function_only || shape.slots != 1:UInt64 ||
+        !applied(rows, op.result, head_binder, origin, cap)) return false;
+    op.owner_role <- shape.receiver
+    op.delivered <- result_parameter(rows, shape.result)
+    val effects <- shape.effects
+    val roles <- shape.past
+    val input <- roles
+    while (input < past && !ordinary_input(rows, input)) { (input <- input + 1:UInt64):void }
+    if (input >= past || op.delivered == no_node()) return false;
+    op.first <- input + 1:UInt64
+    if (!read_action_recipe(rows, op.first, past, shape) || shape.function_only || shape.slots != 1:UInt64 ||
+        shape.receiver != op.owner_role || !applied(rows, op.first, head_binder, origin, cap)) return false;
+    op.received <- result_parameter(rows, shape.result)
+    op.first_exit <- one_exit(rows, shape.effects, shape.past)
+    if (shape.past >= past || !ordinary_input(rows, shape.past)) return false;
+    op.second <- shape.past + 1:UInt64
+    if (!read_action_recipe(rows, op.second, past, shape) || shape.function_only || shape.slots > 2:UInt64 ||
+        shape.receiver != op.owner_role || !applied(rows, op.second, head_binder, origin, cap) ||
+        result_parameter(rows, shape.result) != op.delivered) return false;
+    op.qualification <- no_node()
+    if (shape.slots == 2:UInt64) {
+        if (!(case rows[(op.second + 1:UInt64):InterfaceRow].payload of {
+            RecipeActionSlot { val mode <-, val readonly <-, val owner_role <-, } ->
+                mode == ValueFormal && !readonly && owner_role == no_node();
+            _ -> false
+        })) return false;
+        case rows[(op.second + 2:UInt64):InterfaceRow].payload of {
+            RecipeArgument { val qualification <-, val delivered <-, } | delivered == op.received &&
+                qualification != no_node() -> (op.qualification <- qualification):void;
+            _ -> { return false }
+        }
+    }
+    op.second_exit <- one_exit(rows, shape.effects, shape.past)
+    op.body <- shape.past
+    return op.received != no_node() && op.first_exit != no_node() && op.second_exit != no_node() &&
+        union_of(rows, effects, roles, op.first_exit, op.second_exit) && method_roles(rows, roles, input, op)
+}
+
+# A provider can return either of two actions with the same result.
+# Qualifying a unary continuation never makes it a niladic action.
+export func returned_action_input(rows:const ModuleInterfaces in I, op:const ActionOperation in O, past:UInt64)
+    -> UInt64 ∀[const owner I, const owner O] {
+    val body <- op.body
+    if (op.qualification != no_node() || past > rows.size || body > past || past - body != 3:UInt64 ||
+        !(case rows[body:InterfaceRow].payload of { RecipeBodyReturn { val has_value <-, } -> has_value; _ -> false }) ||
+        !(case rows[(body + 2:UInt64):InterfaceRow].payload of { RecipeBodyEnd -> true; _ -> false })) return no_node();
+    val id <- case rows[(body + 1:UInt64):InterfaceRow].payload of {
+        RecipeBodyOperand { val binding <-, val field <-, val key_link <-, } | field == no_node() && !key_link -> binding;
+        _ -> no_node()
+    }
+    if (id == no_node()) return no_node();
+    if (rows[(op.first - 1:UInt64):InterfaceRow].declaration == id) return op.first;
+    if (rows[(op.second - 1:UInt64):InterfaceRow].declaration == id) return op.second;
+    return no_node()
+}
+
+# The public row supplies call labels and positions. Bind the implementation
+# privately, with its own method and input names. Reversing a repeated exit
+# union is harmless. Changing the delivered parameter changes the contract.
+export func matches_action_operation(required:const ModuleInterfaces in R, contract:InterfaceRow, binder:UInt64,
+    actual:const ModuleInterfaces in A, entry:InterfaceRow, origin:UInt64, cap:UInt64) -> bool
+    ∀[const owner R, const owner A] {
+    ref promise = make ActionOperation {
+        result <- no_node(); first <- no_node(); second <- no_node(); owner_role <- no_node()
+        received <- no_node(); delivered <- no_node(); first_exit <- no_node(); second_exit <- no_node()
+        qualification <- no_node(); body <- no_node()
+    }
+    ref supplied = make ActionOperation {
+        result <- no_node(); first <- no_node(); second <- no_node(); owner_role <- no_node()
+        received <- no_node(); delivered <- no_node(); first_exit <- no_node(); second_exit <- no_node()
+        qualification <- no_node(); body <- no_node()
+    }
+    val limit <- contract:UInt64 + 1:UInt64 + required[contract].entry_count
+    val past <- entry:UInt64 + 1:UInt64 + actual[entry].entry_count
+    if (!read_action_operation(required, contract:UInt64 + 1:UInt64, limit, binder, 0:UInt64, no_node(), promise) ||
+        promise.body != limit || !read_action_operation(actual, entry:UInt64 + 1:UInt64, past,
+            no_node(), origin, cap, supplied) ||
+        (promise.qualification == no_node()) != (supplied.qualification == no_node())) return false;
+    # Other generic bodies still need a checked handoff and field plan.
+    return returned_action_input(actual, supplied, past) != no_node()
+}
