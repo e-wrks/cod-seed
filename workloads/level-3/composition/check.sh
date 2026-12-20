@@ -10,8 +10,8 @@ ed=$tokens/authoring
 stage=$(mktemp -d)
 trap 'rm -r -- "$stage"' EXIT
 export TMPDIR=$stage
-bash workloads/level-3/parser-backtracking/stage.sh "$stage" "${2:-build/checked/bin/cod-booter}"
-tool=$stage/bin/cod-booter
+build=${BUILD:-build}
+tool=$(realpath "${2:-$build/checked/bin/cod-booter}")
 ulimit -s 65536
 root=$stage/workloads/level-3
 base=$root/control
@@ -19,6 +19,8 @@ mkdir -p "$base"
 ln -s "$PWD/booter" "$stage/booter"
 git archive 16e6c8e "$tokens" | tar -xC "$base" --strip-components=3
 python3 "$tokens/../pinned-clauses.py" "$base"
+# The archived control predates the declaration introducer. Keep call-site where intact.
+sed -i -E 's/where \[((const )?owner )/∀[\1/g' "$base"/*.cod
 cp "$ed"/{Edits,Observe}.cod "$base/"
 cp "$ed"/trivia.{manifest,expected} "$stage/"
 cp "$prior"/order.{manifest,expected} "$stage/"
@@ -50,9 +52,9 @@ link_reader() {
     "$tool" "$src/Edits.cod" "$stage/reader.o"
     .deps/llvm/bin/clang -O1 -Wl,--wrap=cod_lang_graph_region_acquire,--wrap=cod_lang_region_release,--wrap=cod_lang_region_reserve \
         "$prior/observe_storage.c" -Wl,--gc-sections -ffunction-sections -fdata-sections \
-        -Ibooter/shared -Ibooter/shared/include -Ibuild/first "$stage/reader.o" \
-        build/first/cod_providers.c booter/native/{path,source,source_use}_provider.c \
-        build/lib/libcod-runtime.a -o "$stage/reader"
+        -Ibooter/shared -Ibooter/shared/include -I"$build/first" "$stage/reader.o" \
+        "$build/first/cod_providers.c" booter/native/{path,source,source_use}_provider.c \
+        "$build/lib/libcod-runtime.a" -o "$stage/reader"
 }
 compare_cod() {
     cp "$stage/$1.manifest" "$src/changes.manifest"

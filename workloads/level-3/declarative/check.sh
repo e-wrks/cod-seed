@@ -9,8 +9,8 @@ ed=$here/../transfer-manifest/authoring
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 export TMPDIR=$stage
-bash workloads/level-3/parser-backtracking/stage.sh "$stage" "${2:-build/checked/bin/cod-booter}"
-tool=$stage/bin/cod-booter
+build=${BUILD:-build}
+tool=$(realpath "${2:-$build/checked/bin/cod-booter}")
 ulimit -s 65536
 src=$stage/workloads/level-3/client
 base=$stage/workloads/level-3/control
@@ -18,6 +18,8 @@ mkdir -p "$src" "$base"
 ln -s "$PWD/booter" "$stage/booter"
 git archive 16e6c8e workloads/level-3/transfer-manifest | tar -xC "$base" --strip-components=3
 python3 "$here/../pinned-clauses.py" "$base"
+# The archived control predates the declaration introducer. Keep call-site where intact.
+sed -i -E 's/where \[((const )?owner )/∀[\1/g' "$base"/*.cod
 cp "$ed"/{Edits,Observe}.cod "$base/"
 cp "$ed"/{Edits,Observe}.cod "$ed"/../{FrameReference,Route,ManifestTokens}.cod "$src/"
 cp "$ed/reject/Reject.cod" "$ed/views/dynamic/InlineFrame.cod" "$src/"
@@ -37,9 +39,9 @@ link_reader() {
     "$tool" "$dir/Edits.cod" "$stage/client.o"
     .deps/llvm/bin/clang -O1 -Wl,--wrap=cod_lang_graph_region_acquire,--wrap=cod_lang_region_release,--wrap=cod_lang_region_reserve \
         "$here/observe_storage.c" -Wl,--gc-sections -ffunction-sections -fdata-sections \
-        -Ibooter/shared -Ibooter/shared/include -Ibuild/first "$stage/client.o" \
-        build/first/cod_providers.c booter/native/{path,source,source_use}_provider.c \
-        build/lib/libcod-runtime.a -o "$stage/client"
+        -Ibooter/shared -Ibooter/shared/include -I"$build/first" "$stage/client.o" \
+        "$build/first/cod_providers.c" booter/native/{path,source,source_use}_provider.c \
+        "$build/lib/libcod-runtime.a" -o "$stage/client"
     echo "$edit $(basename "$dir") object bytes $(stat -c %s "$stage/client.o") text symbols $(nm --defined-only "$stage/client.o" | awk '$2 ~ /^[tT]$/ { count++ } END { print count }')"
 }
 check_reader() {
@@ -118,10 +120,10 @@ extra() {
     reject "$here/trials/Mismatch.cod" 'code 2)'
     patch -s -d "$src" --fuzz=0 -p1 < "$here/trials/outer.diff"
     # The historical edit also inlines expect and moves the mapper.
-    reject "$src/Payload.cod" 'Payload.cod:34:5: error: operand checking failed (code 5)'
+    reject "$src/Payload.cod" 'Payload.cod:36:5: error: operand checking failed (code 5)'
     sed -i '/^data Body/i proc colon() -> void { expect(@ctx.run, @ctx.source, @ctx.issue, ":") }
 s/^    expect(@ctx.run, @ctx.source, @ctx.issue, ":");/    colon();/' "$src/Payload.cod"
-    reject "$src/Payload.cod" 'generic call instantiation is outside the supported compiler profile'
+    run "$src/Payload.cod" 2 1 3 5 1 1 2 2 0 0 99 99 2 1 2 6 0 1 99 99
     echo 'Forwarded placement, mismatched action, direct lexical actions and factory controls matched'
 }
 if [[ ${3:-} == --extra ]]; then
@@ -136,7 +138,7 @@ run "$here/trials/Terms.cod" 41
 run "$here/trials/Named.cod" 2
 reject "$here/trials/Direct.cod" 'code 12)'
 reject "$here/trials/Overload.cod" 'source read failed'
-reject "$here/trials/Unbound.cod" 'import interpretation'
+reject "$here/trials/Unbound.cod" 'name binding failed (code 6)'
 echo 'Grouping, Boolean results, retry, reentry, mapping, type terms and profile limits matched'
 
 cp "$ed"/trivia.{manifest,expected} "$stage/"
@@ -185,7 +187,7 @@ for edit in limits copy reorder; do
         sed -i 's/Note,ReadFrame\],ReadReference/Note,ReadReference],ReadFrame/' "$src/Manifest.cod"
         link_reader "$src"
         check_order order
-        sed -i 's/inline <|> alias/alias <|> inline/' "$src/Manifest.cod"
+        sed -i 's/note, inline), alias/note, alias), inline/' "$src/Manifest.cod"
         link_reader "$src"
         check_order order
         echo 'Reversing the action still accepted both frame forms'

@@ -55,7 +55,15 @@ it requires the original symbol, even when a same-spelled symbol is supplied.
 the restored 99.
 
 [Mapping](Mapping.cod) lends `count >>= body`, mapped by `<&>`, to an
-ordinary action parameter. The invocation supplies the exit. The script
+ordinary action parameter. [Counting extends Ordinary](https://github.com/e-wrks/cod-lang/blob/656d451e169c9b67ac62444f9454a0b09e6dd34c/spec/libraries/Monad.md#migration-from-v060)
+and includes both the context and the rejection destination. The two methods
+infer their incoming requirements. The receiving formal retains Counting.
+The trial supplies the context and invoke supplies the exit. Missing either
+permission rejects even idle construction under both supplies. Including
+both symbols alone supplies no implementation. Replacing Counting at the
+receiving formal with the old list fails at the call. Repeating the inferred
+list on the two methods separately stops at the presentation with code 186
+in this compiler profile. The script
 instruments the [mapper](../../level-3/declarative/Map.cod) through its
 generated C provider. Each normal output consists of status (0 rejection,
 1 true, 2 false), body entries and the two published span offsets.

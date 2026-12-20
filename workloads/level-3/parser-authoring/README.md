@@ -14,8 +14,9 @@ follows `copy spare from first` with `copy x from y junk`. Both scratch
 names change on the second line. The failure at byte 36 leaves the
 first node intact, including after the parse region closes.
 
-The proposed operator exports are staged only by the replay below.
-The public monad root keeps its existing meanings.
+The [bundled monad entry](../../../booter/library/monad/__modu__.cod) re-exports
+the [defining operations](../../../booter/library/monad/Operations.cod).
+The reader keeps its original infix expression. The [old staging step](https://github.com/e-wrks/cod-seed/tree/ca2269d679401abfe8ff8fd4bc40800d2060ae88/workloads/level-3/parser-authoring/operations.py) is retired.
 
 Run from the repository root with a matching regular build.
 
@@ -31,9 +32,9 @@ temporary local owner. Each reads one byte, diagnoses a missing byte
 at 6 with its own label and reaches the next success at 7. No changes
 to the bundled library are required.
 
-A second set of checks stages the proposed operators in an isolated
-copy of that build. It selects the enriched Monad and Alternative
-heads through the parser module, and the operations through monad.
+The normal checks select the Monad and Alternative implementations
+through the parser module and the operations through monad. Only
+provider changes for comparison run in a disposable library copy.
 The grammar uses the [v0.5.2 manifest expression](https://github.com/e-wrks/cod-lang/blob/v0.5.2/design/ParserCombinatorLibSupport.md#stateless-rules-as-operands).
 The mapper comes from the regular library. A direct sequencing body
 and two providers returning opposite operands expose the selected
@@ -47,7 +48,7 @@ the right operand at each choice selects route for both lines.
 
 The full run uses the checked [parser providers](../../../booter/library/pcl/Rules.cod)
 and [ordinary choice](../../../booter/library/pcl/Choice.cod) under the
-[v0.5.2 operator proposal](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Monad.md).
+[adopted operations](https://github.com/e-wrks/cod-lang/blob/656d451e169c9b67ac62444f9454a0b09e6dd34c/spec/libraries/Monad.md#parser-choice-and-sequencing).
 It compares [seven rows](frames.expected) at both widths. On the
 second line of [the input](frames.manifest), the inline rule has read
 the frame name before it misses the opening bracket. The reference
@@ -110,8 +111,7 @@ and their required symbols, including when the plan stays idle. The
 output requirement independently. The name change succeeds. An added
 parameter or a print requirement outside Parsing rejects the provider.
 
-The staged root selects the two proposed operators and retains the
-regular function mapping implementation. The operation checks cover the
+The same bundled root supplies both operations and the function mapper. The operation checks cover the
 factory, constructor, fields and calls in [Rules](../../../booter/library/pcl/Rules.cod).
 They do not establish support for arbitrary generic provider bodies.
 The two scalar flags that track a pending return stay lexical. No extra

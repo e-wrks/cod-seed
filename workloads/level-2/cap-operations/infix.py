@@ -1,4 +1,4 @@
-"""Check the proposed operator vocabulary without replacing the working monad module."""
+"""Exercise the bundled operations and reject conflicting definitions on disposable copies."""
 from pathlib import Path
 import re
 import shutil
@@ -13,7 +13,6 @@ examples = here.parents[1] / "level-3"
 build = Path(sys.argv[1]).resolve()
 driver = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else build / "bin/cod-booter"
 imports = 'export import "./Operations.cod" { Monad, Alternative, (>>=), (<|>) }\n'
-ordinary = (here / "Ordinary.cod").read_text().split("\n", 1)[1]
 policy = (here / "Select.cod").read_text().split("\n", 1)[1]
 width = (examples / "bind-widening/WidthBind.cod").read_text()
 pick = (examples / "bind-loan/PickBind.cod").read_text()
@@ -22,7 +21,7 @@ checks = 0
 unhandled = "this checked exception must be caught"
 
 
-def check(source, trace="", error="", *, status=None, later=False):
+def check(source, trace="", error="", *, status=None, later=False, note=()):
     global checks
     client.write_text(source)
     dest = work / str(checks)
@@ -35,6 +34,8 @@ def check(source, trace="", error="", *, status=None, later=False):
         checks += 1
         case = (checks, result, source)
         if error:
+            for text in note:
+                assert text in result.stderr, case
             if error == unhandled:
                 assert result.stderr.count(unhandled) == 1, case
                 status = 1 if mode == "--run" else 8
@@ -53,31 +54,37 @@ def check(source, trace="", error="", *, status=None, later=False):
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     client = work / "__main__.cod"
-    tool = work / "bin/cod-booter"
-    tool.parent.mkdir()
-    shutil.copy2(driver, tool)
-    (work / "bin/clang").symlink_to((build / "bin/clang").resolve())
-    shutil.copytree(build / "lib/cod", work / "lib/cod")
-    for library in (build / "lib").glob("*.a"):
-        (work / "lib" / library.name).symlink_to(library)
-    monad = work / "lib/cod/monad"
-    child = monad / "Operations.cod"
-    operations = child.read_text()
-    root = monad / "__modu__.cod"
-    released = root.read_text()
+    tool = driver
     missing = "missing fixity declaration"
     incorrect = "expected one matching standard fixity declaration"
     mismatch = "operand does not match"
-
     check(boolean, "0 1 1")
-    root.write_text(released.replace("infix left 600 (<|>)", ""))
-    check(boolean, error=missing)
-    root.write_text(released.replace("left 500 (>>=)", "right 500 (>>=)"))
-    check(boolean, error=incorrect)
+    check(boolean.replace("either(no, yes)", "either(yes, no)").replace("either(yes, no);\n    assert", "either(no, yes);\n    assert"), "1 0 1")
+    check((examples / "boolean-retry/Fault.cod").read_text(), "1 2 9 11 21 41")
+    eligibility = (here / "Eligibility.cod").read_text()
+    desk = eligibility + (examples / "boolean-retry/Desk.inc").read_text()
+    check(desk, "51 52 53 0 51 52 53 1 51 52 59 1 51 52 53 0")
+    skipped = desk.replace("@stock <- 1", "@stock <- 0")
+    check(skipped, "51 0 51 0 51 0 51 0")
+    check(skipped.replace("effect @on_duty <-", "val off <-"), error="supply is unproved")
+    check((here / "BooleanOrChoice.cod").read_text(), "1 0 0 1 1")
+    shutil.copy2(examples / "declarative/Alternatives.cod", work)
+    check((examples / "declarative/Branches.cod").read_text(), "3 2 3 1 2")
 
-    root.write_text(imports + ordinary)
     check('using "monad" { Monad, Alternative, (>>=), (<|>) }\n')
-    check(boolean, error="no selected knowhow implementation")
+    no_proof = "no selected knowhow implementation"
+    implicit = boolean.replace('using "monad" either', 'using "monad" (<|>)').replace(
+        "either(no, yes)", "no <|> yes").replace("either(yes, no)", "yes <|> no")
+    check(implicit, error=no_proof, note=("operation <|>", "Operations.cod::Alternative"))
+    check(implicit.replace("(<|>)", "(<|>) as pick").replace("no <|> yes", "pick(no, yes)")
+          .replace("yes <|> no", "pick(yes, no)"), error=no_proof,
+          note=("operation pick", "Operations.cod::Alternative"))
+    check(implicit.replace('using symbol', 'using "pcl/Rules.cod" Alternative\nusing symbol'), error=no_proof)
+    check(width.replace("single >>= small", "seed >>= low"), error=no_proof,
+          note=("operation >>=", "Operations.cod::Monad"))
+    check(width.replace("single >>= small", "seed >>= small"), error=no_proof)
+    check(width.split("    action exact")[0] + "    action unused = seed >>= low\n}\ndemo();\n",
+          error=no_proof, note=("Operations.cod::Monad",))
     check(width, "42 141 400")
     check(pick, "50 49 49 50 50 49")
     check(width.replace("Ordinary, Monad", "Ordinary as Run, Monad as Bind").replace("with Ordinary", "with Run"),
@@ -170,11 +177,7 @@ view Hit[owner N]""")
     check(expired, error="supply is unproved")
     check(expired.replace("return Fee::@fee", "return 8:UInt64"), error="supply is unproved")
     check(rooted.replace("Fee::functor", "cap Equal extends Fee {}\nEqual::functor"), error="no selected knowhow implementation")
-    # Keep the released factory and mapped receiver, including the
-    # function-only second input. Build in the isolated root above.
-    mapping = ("infix left 700 (<$>)\ninfix left 500 (<&>)\n" +
-               released[released.index("export data (<$>)"):released.index("# Retain the two actions")])
-    root.write_text(imports + ordinary + mapping)
+    # Keep the function-only mapper and the established cap.
     mapper = "functor isEmpty(n:UInt64) -> bool { return n == 103:UInt64 }"
     mapped = (rooted.replace("Monad,", "Monad, (<&>),").replace("region Grammar", mapper + "\nregion Grammar")
               .replace("action read:[-> UInt64]", "action read:[-> bool]")
@@ -213,8 +216,6 @@ view Hit[owner N]""")
         for bits in (32, 64):
             moved = marked.replace("make region g:Grammar {", f"make region(128:UInt64 -> capacity_hint, {bits}:UInt64 -> ptr_bits) g:Grammar {{")
             observe(build, tool, client, moved, answer, visits(1, 2, "move", 10, 20, 10, 20, 10, 20), 1)
-
-    root.write_text(imports + ordinary)
 
     # A receiver can be silent. Its child cap still governs each use.
     # Check the same two applications without the forwarding helper.
@@ -364,6 +365,21 @@ outer();
           error="actual owner disagrees", status=8, later=True)
     check(decision.replace(call, call.replace("pick.post", "true")), error=mismatch, status=8)
 
+    # Only the mutation tests need a writable copy of the library.
+    tool = work / "bin/cod-booter"
+    tool.parent.mkdir()
+    shutil.copy2(driver, tool)
+    (work / "bin/clang").symlink_to((build / "bin/clang").resolve())
+    shutil.copytree(build / "lib/cod", work / "lib/cod")
+    for library in (build / "lib").glob("*.a"):
+        (work / "lib" / library.name).symlink_to(library)
+    monad = work / "lib/cod/monad"
+    child = monad / "Operations.cod"
+    operations = child.read_text()
+    root = monad / "__modu__.cod"
+    bundled = root.read_text()
+    assert imports in bundled
+
     # These two bodies distinguish the chosen operand. They do not implement
     # parser retry. At rank 600 the choice groups before the bind at 500.
     pair = (here / "Pair.cod").read_text().replace("./Select.cod", "monad").replace(
@@ -371,7 +387,7 @@ outer();
     combined = width.replace("Monad,", "Monad, Alternative, (<|>),")
     for second in (False, True):
         provider = policy.replace("return x", "return y") if second else policy
-        root.write_text(imports + ordinary + provider)
+        root.write_text(bundled + provider)
         check(pair, "43 63" if second else "41 61")
         check(pair.replace("first <|> second", "(first <|> second)"), "43 63" if second else "41 61")
         bare = pair.replace("region Grammar", "Demand::functor readCopy() -> UInt64 { return 43:UInt64 }\nregion Grammar")
@@ -389,14 +405,14 @@ outer();
                   "45 45" if second else "43 43")
         check(other.replace("kept = first <|> second", "kept in h = first <|> readCopy"),
               error="actual owner disagrees")
-        root.write_text(imports + ordinary + provider.replace("export cap Policy;", "").replace("Policy", "Ordinary"))
+        root.write_text(bundled + provider.replace("export cap Policy;", "").replace("Policy", "Ordinary"))
         for choice in ("full <|> full", "(full <|> full)"):
             check(combined.replace("single >>= large", choice + " >>= large"), "42 400 400")
         check(combined.replace("single >>= large", "full <|> (full >>= large)"), "42 400 400" if second else "42 300 400")
         check(combined.replace("single >>= large", "full <|> single >>= large"), error=mismatch)
         check(combined.replace("single >>= large", "full <|> (single >>= large)"), "42 141 400" if second else "42 300 400")
 
-    root.write_text(imports + ordinary)
+    root.write_text(bundled)
     for rank, operator in ((500, ">>="), (600, "<|>")):
         declaration = f"infix left {rank} ({operator})"
         child.write_text(operations.replace(declaration, ""))
@@ -406,20 +422,23 @@ outer();
         child.write_text(operations.replace(declaration, declaration.replace(str(rank), str(rank + 1))))
         check(width, error=incorrect)
         child.write_text(operations)
-        root.write_text(declaration + "\n" + imports + ordinary)
+        root.write_text(declaration + "\n" + bundled)
         check(width, error=incorrect)
-        root.write_text(imports + ordinary)
+        # A free procedure in the root has no standard operation identity.
+        root.write_text(declaration + "\nexport proc (" + operator + ")(a:UInt64, b:UInt64) -> UInt64 { return a }\n")
+        check('using "monad" (' + operator + ')\n', error=incorrect)
+        root.write_text(bundled)
 
     # Changing a defining head and its clients consistently must not grant
     # an unrelated family the standard operator treatment.
     for head in ("Monad", "Alternative"):
         child.write_text(operations.replace(head, "Other"))
-        root.write_text((imports + ordinary).replace(head, "Other"))
+        root.write_text(bundled.replace(head, "Other"))
         check(width.replace(head, "Other"), error=incorrect)
     child.write_text(operations)
     (monad / "Other.cod").write_text(operations)
     check(width.replace("using symbol", 'using "monad/Other.cod" (>>=)\nusing symbol'), error="module selection failed")
-    root.write_text(imports.replace("Operations.cod", "Other.cod") + ordinary)
+    root.write_text(bundled.replace("Operations.cod", "Other.cod"))
     check(width, error=incorrect)
 
-print(checks, "isolated infix commands passed")
+print(checks, "bundled infix and mutation commands passed")

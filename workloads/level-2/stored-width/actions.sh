@@ -11,7 +11,7 @@ check() {
     diff -u <(printf '%s\n' "$2" "$3") "$tmp/output"
 }
 check "$src/Capture.cod" 61 0
-sed 's/choose(first,second)/first <|> second/' "$src/Capture.cod" > "$tmp/Inline.cod"
+sed 's/choose(first,second)/either(first, second)/' "$src/Capture.cod" > "$tmp/Inline.cod"
 check "$tmp/Inline.cod" 61 0
 sed 's/{{ rule():void }}/{{ apply(() => {{ rule():void }}) }}/' "$src/Capture.cod" > "$tmp/Nested.cod"
 check "$tmp/Nested.cod" 61 0
@@ -21,7 +21,7 @@ for width in UInt8 UInt32 UInt64; do
         sed -e 's/pad:UInt8, //;s/pad <- 7:UInt8; //' \
             -e "s/UInt8/$width/g;s/45:$width/$neighbour:$width/" "$src/Offset.cod" > "$tmp/Direct.cod"
         check "$tmp/Direct.cod" 61 41
-        sed 's/choose(first,second)/first <|> second/' "$tmp/Direct.cod" > "$tmp/Inline.cod"
+        sed 's/choose(first,second)/either(first, second)/' "$tmp/Direct.cod" > "$tmp/Inline.cod"
         check "$tmp/Inline.cod" 61 41
     done
 done
@@ -32,6 +32,6 @@ sed '/^region Grammar/i array Growth[UInt64]:UInt8
 "$compiler" --check-declarations "$tmp/Moved.cod"
 "$compiler" "$tmp/Moved.cod" "$tmp/moved.o"
 .deps/llvm/bin/clang "$tmp/moved.o" workloads/level-3/fixity-expressions/observe_move.c \
-    -Wl,--wrap=mremap build/lib/libcod-runtime.a -o "$tmp/moved"
+    -Wl,--wrap=mremap "$(dirname "$(realpath "$compiler")")/../lib/libcod-runtime.a" -o "$tmp/moved"
 "$tmp/moved" > "$tmp/output"
 diff -u <(printf 'result region moved\n61\n61\n7\n0\n') "$tmp/output"

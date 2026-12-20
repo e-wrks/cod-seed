@@ -16,12 +16,19 @@ check() {
     "$booter" --run "$input" > "$tmp/got"
     diff -u <(printf '%s\n' "$@") "$tmp/got"
 }
+mkdir "$tmp/rejected"
 reject() {
-    for mode in --check-declarations --run; do
-        if "$booter" "$mode" "$1" > "$tmp/log" 2>&1; then
+    local mode
+    local -a output
+    for mode in --check-declarations --emit-c-provider --run; do
+        output=()
+        if [[ $mode == --emit-c-provider ]]; then output=("$tmp/rejected"); fi
+        if "$booter" "$mode" "$1" "${output[@]}" > "$tmp/stdout" 2> "$tmp/log"; then
             echo "unexpected success in $mode for $1" >&2
             exit 1
         fi
+        test ! -s "$tmp/stdout"
+        test -z "$(ls -A "$tmp/rejected")"
         grep -F "${2:-error:}" "$tmp/log" >/dev/null || { cat "$tmp/log" >&2; exit 1; }
     done
 }
@@ -110,11 +117,27 @@ manifest=$src/../../level-3/transfer-manifest
 cp "$manifest/authoring/reject/Reject.cod" "$manifest/ManifestTokens.cod" "$tmp/"
 sed 's|\./\.\./\.\./level-3/.*/|./|' "$src/Mapping.cod" > "$tmp/Mapping.cod"
 sed '/effect @reject/d' "$tmp/Mapping.cod" > "$tmp/AbsentMap.cod"
-sed 's/, @reject) in G/) in G/' "$tmp/Mapping.cod" > "$tmp/WrongContract.cod"
+sed 's/with Counting in G/from (@ctx, @reject) in G/' "$tmp/Mapping.cod" > "$tmp/WrongContract.cod"
 mapper=$src/../../level-3/declarative/Map.cod
 cp "$mapper" "$tmp/"
 reject "$tmp/AbsentMap.cod" 'Reject.cod::@reject'
-reject "$tmp/WrongContract.cod" 'required return type'
+reject "$tmp/WrongContract.cod" 'operand does not match'
+sed '/effect @ctx = p/d' "$tmp/Mapping.cod" > "$tmp/NoContext.cod"
+reject "$tmp/NoContext.cod" 'supply is unproved'
+sed 's/ extends Ordinary//' "$tmp/Mapping.cod" > "$tmp/Unproved.cod"
+reject "$tmp/Unproved.cod" 'Operations.cod::Monad'
+sed 's/Counting::action/const ref/' "$tmp/Mapping.cod" > "$tmp/Raw.cod"
+reject "$tmp/Raw.cod" 'Operations.cod::Monad'
+# Both supplies are live here. Neither can replace a missing permission,
+# even if the caller never uses the constructed action.
+for member in ctx reject; do
+    sed '/^cap Counting/s/{.*}/{ using @'"$member"' }/
+        /    Counting::action count/i\    effect @ctx = p; effect @reject = () => { return }
+        /    action counted =/d;/    action empty =/d;/    val size <- utf8_size/,$d' "$tmp/Mapping.cod" > "$tmp/Idle.cod"
+    sed -i 's/trial(text:const String in T, maximum:UInt64) -> void forall\[const owner T\]/trial(view p:Input[S,P], maximum:UInt64) -> void forall[const owner S, owner P]/' "$tmp/Idle.cod"
+    echo '}' >> "$tmp/Idle.cod"
+    reject "$tmp/Idle.cod" 'the cap omits a required symbol'
+done
 
 # Observe actual entries into the mapper, including the successful zero.
 sed '1i func "C" entered(size:UInt64) -> void;

@@ -19,9 +19,11 @@ bash workloads/pcl.sh
 Use the regular build, Python 3 and GNU patch. The [runner](pcl.sh)
 checks every published row before displaying it. Pass a build directory
 and optionally the path to its checked successor to use a staged build.
-The proposed [Monad operations](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Monad.md#proposed-capabilities-for-composition)
-are selected in a disposable copy of that build's library. The working
-monad root and the installed tools stay unchanged. The earlier
+Both readers run directly against the build’s bundled library. The infix
+manifest uses [Monad and Alternative](https://github.com/e-wrks/cod-lang/blob/656d451e169c9b67ac62444f9454a0b09e6dd34c/spec/libraries/Monad.md#capabilities-for-composition).
+For ordinary Boolean short-circuiting use [either and both](level-2/cap-operations#selecting-the-infix-operations).
+The [previous staged reader](https://github.com/e-wrks/cod-seed/tree/ca2269d679401abfe8ff8fd4bc40800d2060ae88/workloads/level-3/parser-authoring)
+remains pinned with its matching library. The earlier
 [private review](https://github.com/e-wrks/cod-seed/blob/5d26a7b6a18ef4f497704210e0b4c5c9f6ff945f/workloads/pcl.sh)
 remains available at its matching revision.
 

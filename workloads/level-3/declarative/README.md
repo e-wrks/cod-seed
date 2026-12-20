@@ -1,27 +1,25 @@
 # Composing the manifest reader
 
-> **Current private replay.** The alternatives record now carries only the first-arm flag. Each new supplier uses the shared pcl choice operation. Recursive call syntax in the Haskell control uses explicit try. See [the staged library and comparison](../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/declarative).
+> **Regular replay.** This comparison uses [`either`](../../../booter/library/monad/__modu__.cod) to combine Boolean stop signals. The [infix reader](../parser-authoring/Regular.cod) instead selects `Alternative[Parsing]` through the manifest cap. The [pre-migration controls](https://github.com/e-wrks/cod-seed/tree/ca2269d679401abfe8ff8fd4bc40800d2060ae88/workloads/level-3/declarative) keep the former library spelling. The earlier measurements below refer to their pinned revisions.
 
 The configured [manifest](Manifest.cod) builds a reusable Boolean action with
-the public monad operator. [Add copy](copy.diff) for the five-rule example,
+the Boolean factory. [Add copy](copy.diff) for the five-rule example,
 then [reorder](reorder.diff) the final alternatives. Both reference spellings
 produce the same name and target spans. They have separate recognition rules.
 The [drivers](drivers.diff) run the action after the factory returns, twice
 with separate parsing and output regions. Only a terminated declaration
 publishes its winning draft.
 
-The Boolean controls retry. A successful false result stops, as does a
-consumed failure. [Alternatives](Alternatives.cod) saves a checkpoint per
-chain invocation. On retry it gives the existing ordered choice the saved
-entry and the accumulated failure. No parser runs twice to reconstruct a
-failure. This adapter implements the **left fold**. Use an independent
-checkpoint for a nested choice. The separate right grouping in
-[Branches](Branches.cod) uses the existing three-way helper.
+The [adapter](Alternatives.cod) uses `attempt` for the first branch of
+this cut-free comparison. Each following branch uses `ordered_choice`
+with the saved failure and retry hints. A true stop bit can represent a
+successful false grammar value. [Branches](Branches.cod) compares the
+two groupings and re-enters the grammar with independent state.
 
-On `frame dispatch ?` the five-rule expression and Megaparsec report only
-`=` at byte 15. The procedural control also expects `[`. Both recover
-the copy on the next line with span [17,42). [Grouping](Grouping.hs)
-isolates the difference on two bytes.
+On `frame dispatch ?` the two frame rules contribute `=` and `[` at
+byte 15. The reference reports only `=`. Both recover the copy on
+the next line with span [17,42). [Grouping](Grouping.hs) isolates
+the difference on two bytes.
 
 Two other implementations apply over the copy edit. The [static](static.diff)
 variant constructs a nested type literal and checks the complete order against
@@ -68,7 +66,7 @@ These are comparison workloads for [cod-effects #10](https://github.com/e-wrks/c
 
 ## What an author still writes
 
-The operator expression lives in `choose`. The caller creates the configured
+The Boolean expression lives in `choose`. The caller creates the configured
 receivers, borrows a Plan and supplies live inputs. This hides the rejection
 exit from the expression. The workload still needs a two-owner Reader view,
 a symbol installation, a result kind, separate parser adapters and one set of
@@ -78,7 +76,7 @@ shapes. An unsuccessful declaration can leave drafts and diagnostics in P
 until the run closes. N holds three reusable result slots. The driver emits
 each observation as it goes and checks the slots after P closes.
 
-[Payload](Payload.cod) uses `count >>= body` and `counted <&> is_empty`.
+[Payload](Payload.cod) presents both operands under Counting, which extends Ordinary and includes only the context. Each method handles its own rejection. The caller uses `count >>= body` and `counted <&> is_empty`.
 The two active limits are 3 and 65535. The first payload in `2 : x` includes
 the space after the colon. On an oversized count the body action checks
 the outcome and skips reading. A short payload leaves the previous span
@@ -90,9 +88,7 @@ stopped at the generic interface check at f4a54cc.
 The [callback transfer comparison](../../level-2/callback-transfers/README.md)
 keeps the imported mapper and the private colon helper. A single binding
 around invocation now prevents both failure cases from entering the mapper.
-The complete archived edit still stops at the inlined call to `expect`.
-Restoring only the colon helper reaches the separate limit on passing
-the local mapper to `<&>`.
+The [outer-handler edit](trials/outer.diff) includes both symbols in Counting. The inline call to `expect` still stops at 36:5. Restoring only the colon helper runs all five rows with the local mapper.
 
 [The recursive reader](Recursive.cod) reuses the alternative adapter.
 Each nested call borrows the live session, installs its own level, creates

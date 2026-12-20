@@ -4,7 +4,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from operations import stage
 
 here = Path(__file__).resolve().parent
 repo = here.parents[2]
@@ -69,7 +68,7 @@ with tempfile.TemporaryDirectory() as directory:
     (work / "booter").symlink_to(repo / "booter")
     shutil.copy2(here / "Tree.cod", app)
     composed = (here / "Regular.cod").read_text()
-    # Keep testing the direct caller against the unchanged public monad.
+    # Check the direct caller independently of composition.
     grammar_start = composed.index("action note = ")
     grammar_end = composed.index("        plan = make Plan")
     reader = (composed[composed.index('using "pcl"'):grammar_start] +
@@ -92,7 +91,11 @@ with tempfile.TemporaryDirectory() as directory:
     # and receivers survive. Neither projection implements parser retry.
     kit = repo / "workloads/level-2/cap-operations"
     trial = work / "trial"
-    driver = stage(build, driver, trial)
+    # Mutate only disposable pcl providers. The monad entry is always
+    # the one from the regular build.
+    bundled = driver
+    subprocess.run(["bash", here.parent / "parser-backtracking/stage.sh", trial, bundled], check=True)
+    driver = trial / "bin/cod-booter"
     library = trial / "lib/cod/pcl/Parsing.cod"
     base = library.read_text() + '\nimport "monad" { Monad, Alternative }\n'
     binding = (kit / "Ordinary.cod").read_text().split("export cap Ordinary;", 1)[1].replace("Ordinary", "Parsing")
@@ -106,8 +109,8 @@ with tempfile.TemporaryDirectory() as directory:
            [1, 0, 15, 6, 7, 12, 15, 0, 28, 2, 12, *b"payload byte", 0, 1, 29, 41, 35, 36, 41, 41])
     library.write_text(base + binding + choice.replace("return x", "return y"))
     replay(grammar, "route a -> b\nroute z -> c\n", [3, 0, 12, 6, 7, 11, 12, 3, 13, 25, 19, 20, 24, 25])
-    # Exercise the checked providers. Only the isolated monad root differs
-    # from the build. Read the pin-independent rows as byte positions.
+    # Use the regular build directly for the real reader and focused callers.
+    driver = bundled
     library.write_text(regular)
     rows = []
     for row in (here / "frames.expected").read_text().splitlines():
@@ -188,6 +191,7 @@ proc main()"""), [7, 1])
     # The operation owns both entries, even if the client never invokes it.
     idle = probe[:probe.index("proc enter(")] + "proc test() -> void { own region g:Grammar <- prepare(true, true) }\ntest();\n"
     check_focus(idle, [])
+    driver = trial / "bin/cod-booter"
     rejected = "this method does not satisfy the required knowhow signature"
     for before, after in (
         ("second = right", "second = left"),

@@ -7,10 +7,9 @@ cb=workloads/level-2/callback-transfers
 tm=workloads/level-3/transfer-manifest
 tmp=$(mktemp -d)
 trap 'rm -r -- "$tmp"' EXIT
-bash "$here/../parser-backtracking/stage.sh" "$tmp" "${1:-build/checked/bin/cod-booter}"
-tool=$tmp/bin/cod-booter
+tool=$(realpath "${1:-build/checked/bin/cod-booter}")
 clang=.deps/llvm/bin/clang
-runtime=$tmp/lib/libcod-runtime.a
+runtime=$(dirname "$tool")/../lib/libcod-runtime.a
 ulimit -s 65536
 
 check() {
@@ -76,6 +75,11 @@ for form in State Ticket; do
         /^    colon\(\);/r workloads/level-3/composition/trials/nested.inc
     ' "$input" > "$tmp/Nested.cod"
     echo 'trial("0:", 3);' >> "$tmp/Nested.cod"
+    # Reentry calls the tracing driver from the body. Only this probe
+    # needs the output permission in its cap.
+    if "$tool" --check-declarations "$tmp/Nested.cod" >"$tmp/log" 2>&1; then exit 1; fi
+    grep -Fq 'std:io::@print' "$tmp/log"
+    sed -i '/^cap Counting/s/using @ctx/using @print, using @ctx/' "$tmp/Nested.cod"
     check "$tmp/Nested.cod" 0 1 99 99 1 1 2 2
 
     # Hold the retention and reentry inputs fixed. Exclude the five mapper runs.

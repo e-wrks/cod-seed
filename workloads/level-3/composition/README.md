@@ -1,11 +1,11 @@
 # One executable manifest order
 
-> **Current private replay.** All three versions now read the inline frame after a reference miss. Grouping preserves both expectations. State and Ticket still probe standalone attempt. See [the staged library and comparison](../parser-backtracking). The consumption-based traces and costs below describe [the earlier snapshot](https://github.com/e-wrks/cod-seed/tree/7da160a/workloads/level-3/composition).
+> **Regular replay.** This comparison uses [`either`](../../../booter/library/monad/__modu__.cod) to combine Boolean stop signals. The [infix reader](../parser-authoring/Regular.cod) instead selects `Alternative[Parsing]` through the manifest cap. The [pre-migration controls](https://github.com/e-wrks/cod-seed/tree/ca2269d679401abfe8ff8fd4bc40800d2060ae88/workloads/level-3/composition) keep the former library spelling. The earlier measurements below refer to their pinned revisions.
 
 In the [copy edit](copy.diff) the author decides which parser to try first in one place.
 
 ```cod
-action rule = note <|> frame <|> reference <|> copy <|> route;
+action rule = either(either(either(either(note, frame), reference), copy), route)
 ```
 
 On `frame first [4]:ABCD` followed by `copy dispatch from notice`, the first
@@ -18,7 +18,7 @@ second order in the implementation.
 This is an [authoring experiment](https://github.com/e-wrks/cod-effects/issues/10#issuecomment-7736821862).
 It uses CoD v0.4.0 [bottom-returning here symbols](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#bottom-returning-here-symbols)
 and the working [type literals](https://github.com/e-wrks/cod-lang/blob/9e12d921ef3ab76260c5e14c7c3490eee0233af3/spec/Source.md#type-literals).
-The reusable helpers live with the workloads. The bundled APIs are unchanged.
+The Boolean adapter lives with the workloads. The [migration](https://github.com/e-wrks/cod-lang/blob/656d451e169c9b67ac62444f9454a0b09e6dd34c/spec/libraries/Monad.md#migration-from-v060) keeps the Boolean receiver family distinct from the choice operation.
 
 ## Which inputs drive the action?
 
@@ -64,6 +64,8 @@ The [mapper observer](../../level-2/callback-transfers/mark.c) sees exactly
 | `4:ABCD` | 65535 | 1 | 1 | [2,6) | false |
 | `2:x` | 3 | 1 | 0 | [99,99) | short body |
 
+The [Counting cap](Ticket.cod) carries the context and the rejection handler across the bind and mapping. The nested tracing probe also needs `@print` because the inner driver prints from the body. The ordinary grammar keeps its original two permissions.
+
 The previous [placeholder zero](../declarative/Payload.cod) still reaches
 a mapper on the two failures. In the [nested edit](trials/nested.inc) an
 outer zero-length body catches an assertion from a nested invocation,
@@ -102,7 +104,7 @@ The bind and map comparison above is a separate executable consumer.
 ## Commitment and lifetime
 
 [Alternatives](../declarative/Alternatives.cod) gives each invocation a
-checkpoint. Only empty failure lets the Boolean action continue. On retry,
+fresh entry for a cut-free chain. A miss, even after consumption, lets the Boolean action continue. On retry,
 ordinary ordered choice observes the accumulated left failure before the
 next parser runs. No replay is needed. [Branches](../declarative/Branches.cod)
 checks the four outcomes, successful false, hint retention, reentry and

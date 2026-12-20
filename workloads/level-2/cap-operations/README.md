@@ -7,7 +7,7 @@ python3 -B workloads/level-2/cap-operations/check.py build
 python3 -B workloads/level-2/cap-operations/check.py build build/checked/bin/cod-booter
 ```
 
-The [v0.5.2 proposals for Monad and Alternative](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Monad.md#proposed-capabilities-for-composition)
+The [adopted contracts for Monad and Alternative](https://github.com/e-wrks/cod-lang/blob/656d451e169c9b67ac62444f9454a0b09e6dd34c/spec/libraries/Monad.md#capabilities-for-composition)
 give the operations method-local result and exit parameters. The continuation in
 [Operations.cod](../../../booter/library/monad/Operations.cod) binds its own
 [private argument witness](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Calls.md#passability-at-an-action-parameter).
@@ -27,8 +27,7 @@ an exact implementation, a nearer ancestor, a shared ancestor through a
 diamond, and a conflict between incomparable providers in either order.
 
 This comparison exercises two already placed niladic inputs with scalar
-results and no checked exits. It does not establish parser retry, generic
-sequencing, or a switch of the standard monad root.
+results and no checked exits. The infix and parser checks below exercise the regular implementations.
 
 An imported fee can arrive as a short name, an alias, a qualified
 inclusion or an inherited member. All name the same required symbol.
@@ -43,7 +42,7 @@ on Near makes its edge to Policy relevant again.
 
 ## Checking the provider before a call
 
-[Ordinary.cod](Ordinary.cod) implements the proposed
+[Ordinary.cod](Ordinary.cod) is a local test provider for the
 [passability requirement](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Calls.md#passability-at-an-action-parameter).
 The producer delivers A. Each continuation supplies its formal P. The
 receiver uses a private pack K to hold that formal. The checker follows
@@ -63,9 +62,7 @@ The same script reads the original [WidthBind](../../level-3/bind-widening/Width
 and [PickBind](../../level-3/bind-loan/PickBind.cod) clients. It changes
 the import to this directory’s provider and writes direct calls such as
 `(>>=)(read, change)` for the infix expressions. No receiver edits or
-conversion helpers are needed. The bundled root still has its earlier
-operators. These calls exercise the proposed method through its checked
-implementation independently of that root.
+conversion helpers are needed. The direct calls exercise the separate provider fixture so the tests can vary a field, header or body in isolation.
 
 For this single constructor return the compiler specializes the two field
 writes and the nested call. Each continuation supplies its own complete
@@ -120,22 +117,31 @@ python3 -B workloads/level-2/cap-operations/infix.py build
 python3 -B workloads/level-2/cap-operations/infix.py build build/checked/bin/cod-booter
 ```
 
-The script copies the regular driver and its library into an isolated
-directory. It checks the working Boolean operator first. In that copy
-alone it replaces the monad root with the following re-export and the
-Ordinary provider from this directory.
+Use the [bundled root](../../../booter/library/monad/__modu__.cod) directly.
+The [migration](https://github.com/e-wrks/cod-lang/blob/656d451e169c9b67ac62444f9454a0b09e6dd34c/spec/libraries/Monad.md#migration-from-v060) removes the old bind and Boolean
+operator families. The root exports `Ordinary` and implements `Monad[Ordinary]`.
+The child owns both operation declarations and their fixities.
 
 ```cod
 export import "./Operations.cod" { Monad, Alternative, (>>=), (<|>) }
 ```
 
-[Source § Standard operator vocabulary](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Source.md#standard-operator-vocabulary)
+[Source § Standard operator vocabulary](https://github.com/e-wrks/cod-lang/blob/656d451e169c9b67ac62444f9454a0b09e6dd34c/spec/Source.md#standard-operator-vocabulary)
 places the fixity at the defining family. The child declares left 500 for
 Monad's bind and left 600 for Alternative's choice. A second declaration
 at the root fails. Selection through a renamed import or a further
-re-export preserves the original child and declaration. The
-[cap operations](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Monad.md#proposed-capabilities-for-composition)
-remain proposals in this release.
+re-export preserves the original child and declaration. Only tests that
+edit providers or declarations use a disposable library copy. A free procedure
+in the root cannot supply either operation. Missing evidence reports the written
+operation or alias and its defining head.
+
+[BooleanOrChoice](BooleanOrChoice.cod) uses one false receiver. `either`
+enters its second operand. Parser choice keeps false at byte zero. A rejected
+literal retries and reads one byte. [Eligibility](Eligibility.cod) uses
+`both(item, either(customer, supervisor))`. The [same four visits](../../level-3/boolean-retry/Desk.inc)
+use teams 3, 3, 9 and 3 with results 0, 1, 1 and 0. Even a skipped
+supervisor needs its duty supply. [Fault](../../level-3/boolean-retry/Fault.cod)
+prepares both sides in order, throws on the left and leaves 41 unpublished by the call.
 
 WidthBind and PickBind run unedited. The choice controls add a provider
 that returns its first or second argument. In `full <|> single >>= large`
@@ -143,7 +149,7 @@ the choice must match both producers before the bind. Their widths
 disagree, so the expression fails. In `full <|> (single >>= large)` both
 arms return UInt64. The two providers give 300 and 141. This control
 tests grouping and the selected method. Parser retry needs its own
-implementation. Neither proposal operation falls back to Boolean
+implementation. Neither operation falls back to Boolean
 disjunction.
 
 The direct and infix routes both check explicit parentheses around a
@@ -152,7 +158,7 @@ at operand checking. No installation or public module changes are needed.
 
 ### Calling the helper
 
-The isolated script runs [Concrete](../../level-3/bind-passability/Concrete.cod)
+The infix script runs [Concrete](../../level-3/bind-passability/Concrete.cod)
 and [Twice](../../level-3/bind-passability/Twice.cod) unchanged. Both
 produce 1150 then 750. With equal tree payloads and only a different
 spare identity they give 150 then 1750. The tests also exercise the two
@@ -178,11 +184,11 @@ outside this specialization.
 ### Checked exits on a stored selection
 
 [Monad](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Monad.md)
-describes the proposed union of the children's checked exits. In Exits.cod
+describes the union of the children's checked exits. In Exits.cod
 one invocation site sees four different source values. The first three
 throw the same payload under three different exception declarations.
 Their handlers print 81, 82 and 83 respectively. The fourth succeeds
-with 140. The isolated runner repeats this with twice, a saved grouped
+with 140. The infix runner repeats this with twice, a saved grouped
 selection, reordered handlers, an outer catch and a separate child cap.
 Discarding a plan requires no handler. Removing any one handler while
 retaining the call rejects it before provider emission or execution.
@@ -219,8 +225,8 @@ loan transport are outside this specialization.
 
 ### Placement from the other operand
 
-[Later.cod](Later.cod) uses the proposed [bare operands](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Monad.md#proposed-capabilities-for-composition)
-in the isolated library above. In `readNote >>= message` the already
+[Later.cod](Later.cod) uses [bare operands](https://github.com/e-wrks/cod-lang/blob/656d451e169c9b67ac62444f9454a0b09e6dd34c/spec/libraries/Monad.md#capabilities-for-composition)
+in the bundled library. In `readNote >>= message` the already
 configured message establishes the owner for readNote. The latter
 declares its own Fee cap. No fee is available while building the plan.
 Calling the same plan under three, a nested seven and the restored

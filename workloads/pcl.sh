@@ -13,14 +13,13 @@ if [[ -d /ws/EvtWorks/cod-stages ]]; then scratch=/ws/EvtWorks/cod-stages; fi
 tmp=$(mktemp -d "$scratch/pcl-review.XXXXXXXX")
 trap 'rm -r -- "$tmp"' EXIT
 export TMPDIR=$tmp
-python3 -B "$manifest/operations.py" "$build" "$driver" "$tmp"
 ln -s "$PWD/booter" "$tmp/booter"
 app=$tmp/workloads/level-3/readers
 mkdir -p "$app"
 
 # Both readers use the checkout's native file providers.
 link() {
-    "$tmp/bin/cod-booter" "$app/$1.cod" "$tmp/$1.o"
+    "$driver" "$app/$1.cod" "$tmp/$1.o"
     "$build/bin/clang" -O1 -Wl,--gc-sections -ffunction-sections -fdata-sections \
         -Ibooter/shared -Ibooter/shared/include -I"$build/first" "$tmp/$1.o" "$build/first/cod_providers.c" \
         booter/native/{path,source,source_use}_provider.c "$build/lib/libcod-runtime.a" -o "$tmp/$1"
