@@ -1,3 +1,6 @@
+using "./../semantics/GenericTypes.cod" ConcreteMembers
+using "./../semantics/CapOperations.cod" { extends_cap, visible_cap, ancestor_module }
+using "./ModuleExportStorage.cod" { cap_interface, InterfacePayload { RecipeCap, CapAncestor } }
 using "containers/vector" vector;
 using "std:text-storage" { utf8_size, utf8_byte };
 using "./../SourceStorage.cod" { SourceBytes, SourceLines, SourcePosition };
@@ -576,4 +579,181 @@ export proc report_operand_comparison(source:const SourceBytes in S, lines:const
     locate_source_position(source, lines, syntax_first(nodes, used, operand), position);
     return format_comparison(message, expected, actual, ordinal, source, nodes, used, keys, rows, spellings) == size &&
         report_text_note(diagnostic, finding, keys, first, past, message, position.line, position.column)
+}
+
+# The source of a cap name and the site implementing a knowhow can be
+# different modules. Retain the latter for the location of each candidate.
+data CapSpelling {
+    key_first:UInt64, key_past:UInt64, first:UInt64, past:UInt64, local:bool,
+}
+
+func describe_cap(source:const SourceBytes in S, nodes:const ExprNodes in N, used:UInt64,
+    members:const ConcreteMembers in M, visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64,
+    key_used:UInt64, rows:const ModuleInterfaces in G, published:UInt64,
+    origin:UInt64, cap:UInt64, spelling:CapSpelling in L) -> bool
+    ∀[const owner S, const owner N, const owner M, const owner G, owner L] {
+    spelling.local <- origin == members.local_module
+    if (spelling.local) {
+        for (i in 0:UInt64 .. members.cap_heads.size) {
+            if (!members.cap_heads[i].imported && members.cap_heads[i].identity == cap) {
+                spelling.first <- syntax_first(nodes, used, members.cap_heads[i].name)
+                spelling.past <- syntax_past(nodes, used, members.cap_heads[i].name)
+                return spelling.first < spelling.past && spelling.past <= source.size
+            }
+        }
+        return false
+    }
+    ref key = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 }
+    val header <- find_interface(rows, published, origin, cap)
+    if (header >= published || rows[header].interface_kind != cap_interface() ||
+        !published_module_key(visits, visit_count, key_used, origin, key)) return false;
+    spelling.key_first <- key.first
+    spelling.key_past <- key.past
+    spelling.first <- rows[header].name_first
+    spelling.past <- rows[header].name_past
+    return spelling.first < spelling.past
+}
+
+func cap_length(name:const CapSpelling in L) -> UInt64 ∀[const owner L] {
+    val bytes <- name.past - name.first
+    return if (name.local) { bytes } else { bytes + name.key_past - name.key_first + 2:UInt64 }
+}
+
+func write_cap(out:SourceBytes in O, at:UInt64, source:const SourceBytes in S,
+    keys:const SourceBytes in G, spellings:const SourceBytes in G, name:const CapSpelling in L)
+    -> UInt64 ∀[owner O, const owner S, const owner G, const owner L] {
+    if (name.local) return copy_part(out, at, source, name.first, name.past);
+    val after <- copy_part(out, at, keys, name.key_first, name.key_past)
+    return copy_part(out, write_text(out, after, "::"), spellings, name.first, name.past)
+}
+
+proc report_cap_demand(source:const SourceBytes in S, keys:const SourceBytes in G,
+    spellings:const SourceBytes in G, rows:const ModuleInterfaces in G, head:InterfaceRow,
+    name:const CapSpelling in L, prefix:const String in P, handle diagnostic:DiagnosticDestination in D,
+    finding:UInt64, first:UInt64, past:UInt64, line:UInt64, column:UInt64) -> bool
+    ∀[const owner S, const owner G, const owner L, const owner P, owner D] {
+    val start <- rows[head].name_first
+    val end <- rows[head].name_past
+    if (start >= end || end > spellings.size) return false;
+    ref text = make SourceBytes(utf8_size(prefix) + end - start + 2:UInt64 + cap_length(name), 0:UInt8)
+    val index <- write_text(text, 0:UInt64, prefix)
+    index <- copy_part(text, index, spellings, start, end)
+    index <- write_cap(text, write_text(text, index, "["), source, keys, spellings, name)
+    return write_text(text, index, "]") == text.size &&
+        report_text_note(diagnostic, finding, keys, first, past, text, line, column)
+}
+
+# Only edges on a route to a retained maximum contribute. Visit each
+# reachable head once even when several parents share a predecessor.
+func leads_to_candidate(rows:const ModuleInterfaces in G, published:UInt64,
+    members:const ConcreteMembers in M, home:UInt64, id:UInt64) -> bool
+    ∀[const owner G, const owner M] {
+    val block <- members.contest.first
+    for (i in 0:UInt64 .. members.contest.count + 1:UInt64) {
+        if (i != 0:UInt64) { (block <- members.contest.others[i - 1:UInt64]):void }
+        if (case rows[block + 1:UInt64].payload of {
+            RecipeCap { val origin <-, val cap <-, } -> (home == origin && id == cap) ||
+                extends_cap(rows, published, members, home, id, origin, cap);
+            _ -> false
+        }) return true;
+    }
+    return false
+}
+
+proc report_cap_edge(source:const SourceBytes in S, keys:const SourceBytes in G, spellings:const SourceBytes in G,
+    child:const CapSpelling in L, parent:const CapSpelling in L, handle diagnostic:DiagnosticDestination in D,
+    finding:UInt64, first:UInt64, past:UInt64, position:const SourcePosition in L) -> bool
+    ∀[const owner S, const owner G, const owner L, owner D] {
+    ref text = make SourceBytes(cap_length(child) + utf8_size(" extends ") + cap_length(parent), 0:UInt8)
+    val index <- write_cap(text, 0:UInt64, source, keys, spellings, child)
+    index <- write_text(text, index, " extends ")
+    return write_cap(text, index, source, keys, spellings, parent) == text.size &&
+        report_text_note(diagnostic, finding, keys, first, past, text, position.line, position.column)
+}
+
+export proc report_cap_conflict(source:const SourceBytes in S, lines:const SourceLines in S,
+    nodes:const ExprNodes in N, used:UInt64, site:UInt64, members:const ConcreteMembers in M,
+    handle diagnostic:DiagnosticDestination in D, finding:UInt64, first:UInt64, past:UInt64,
+    visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64, keys:const SourceBytes in G, key_used:UInt64,
+    spellings:const SourceBytes in G, rows:const ModuleInterfaces in G, published:UInt64) -> bool
+    ∀[const owner S, const owner N, const owner M, owner D, const owner G] {
+    const ref contest = members.contest
+    if (contest.count == 0:UInt64) return true;
+    ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 }
+    locate_source_position(source, lines, syntax_first(nodes, used, site), position)
+    ref name = make CapSpelling {
+        key_first <- 0:UInt64; key_past <- 0:UInt64; first <- 0:UInt64; past <- 0:UInt64; local <- false
+    }
+    ref parent = make CapSpelling {
+        key_first <- 0:UInt64; key_past <- 0:UInt64; first <- 0:UInt64; past <- 0:UInt64; local <- false
+    }
+    if (!describe_cap(source, nodes, used, members, visits, visit_count, key_used, rows, published,
+            contest.module, contest.cap, name) ||
+        !report_cap_demand(source, keys, spellings, rows, contest.head, name, "demand ", diagnostic,
+            finding, first, past, position.line, position.column)) return false;
+    ref key = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 }
+    val block <- contest.first
+    for (i in 0:UInt64 .. contest.count + 1:UInt64) {
+        if (i != 0:UInt64) { (block <- contest.others[i - 1:UInt64]):void }
+        if (!published_module_key(visits, visit_count, key_used, rows[block].defining_module, key)) return false;
+        case rows[block + 1:UInt64].payload of {
+            RecipeCap { val origin <-, val cap <-, val line <-, val column <-, } -> {
+                if (!describe_cap(source, nodes, used, members, visits, visit_count, key_used, rows, published,
+                        origin, cap, name) ||
+                    !report_cap_demand(source, keys, spellings, rows, contest.head, name, "candidate ", diagnostic,
+                        finding, key.first, key.past, line, column)) return false;
+            };
+            _ -> { return false }
+        }
+    }
+    val demand <- visible_cap(members, contest.module, contest.cap)
+    if (demand >= members.cap_heads.size) return false;
+    val origin <- contest.module
+    val cap <- contest.cap
+    val head <- no_node()
+    val start <- no_node()
+    val end <- no_node()
+    val direct <- false
+    val home <- no_node()
+    val target <- no_node()
+    val initial <- members.cap_heads[demand].ancestor_first
+    for (index in initial .. members.cap_heads[demand].ancestor_past + 1:UInt64) {
+        if (index != initial) {
+            origin <- ancestor_module(members, index - 1:UInt64);
+            (cap <- members.cap_ancestors[index - 1:UInt64].identity):void
+        }
+        if (!describe_cap(source, nodes, used, members, visits, visit_count, key_used, rows, published,
+                origin, cap, name)) return false;
+        head <- visible_cap(members, origin, cap)
+        if (head < members.cap_heads.size) {
+            start <- members.cap_heads[head].ancestor_first;
+            (end <- members.cap_heads[head].ancestor_past):void
+        } else {
+            start <- (find_interface(rows, published, origin, cap)):UInt64 + 1:UInt64;
+            (end <- start + rows[(start - 1:UInt64):InterfaceRow].entry_count):void
+        }
+        for (j in start .. end) {
+            if (head < members.cap_heads.size) {
+                direct <- members.cap_ancestors[j].direct
+                home <- ancestor_module(members, j);
+                (target <- members.cap_ancestors[j].identity):void
+            } else {
+                case rows[j:InterfaceRow].payload of {
+                    CapAncestor { val module <-, val identity <-, val immediate <- direct, } -> {
+                        direct <- immediate
+                        home <- module;
+                        (target <- identity):void
+                    };
+                    _ -> (direct <- false):void
+                }
+            }
+            if (direct && leads_to_candidate(rows, published, members, home, target)) {
+                if (!describe_cap(source, nodes, used, members, visits, visit_count, key_used, rows, published,
+                        home, target, parent) ||
+                    !report_cap_edge(source, keys, spellings, name, parent, diagnostic, finding, first, past, position))
+                    return false;
+            }
+        }
+    }
+    return true
 }

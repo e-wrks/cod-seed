@@ -29,3 +29,14 @@ diamond, and a conflict between incomparable providers in either order.
 This comparison exercises two already placed niladic inputs with scalar
 results and no checked exits. It does not establish parser retry, generic
 sequencing, or a switch of the standard monad root.
+
+An imported fee can arrive as a short name, an alias, a qualified
+inclusion or an inherited member. All name the same required symbol.
+The two visible names remain usable even when only one installation is
+present. Supplying a different module's fee still fails.
+
+For a conflicting demand the checker keeps the competing declarations
+and reports their contributing `extends` edges. In the six orders of
+Policy, Near and Side, Near dominates Policy. The surviving origins
+are Near and Side. Demand extends Join once. Removing the implementation
+on Near makes its edge to Policy relevant again.

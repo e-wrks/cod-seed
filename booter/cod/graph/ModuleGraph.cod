@@ -1,3 +1,4 @@
+using "./../semantics/GenericTypes.cod" { CapContest, CapCandidates }
 using "./../syntax/ParserStorage.cod" { cap_qualifier, owned_callable_definition }
 using "./ModuleExports.cod" { print_cap_shape, print_export_identity }
 using "./../semantics/ArgumentReceiving.cod" { InputSteps, CheckedInput { NoInputStep } };
@@ -31,7 +32,7 @@ using "./ModuleExportStorage.cod" InterfaceCallableKind { CheckedFunction };
 using "./../object/NativeCommands.cod" {
     declare_function, begin_function, invoke_function, transfer_function, function_value_entry, stored_action_tag, dbmr_open, dbmr_publish
 };
-using "./ConstructorDiagnostics.cod" { report_constructor_alternatives, report_required_contract, report_qualifier_alias, report_imported_type, report_operand_comparison };
+using "./ConstructorDiagnostics.cod" { report_constructor_alternatives, report_required_contract, report_qualifier_alias, report_imported_type, report_operand_comparison, report_cap_conflict };
 using "./../semantics/NativeDeclarations.cod" { independent_formal_kind,
     SuppliedView { PreparedGenericConstruction, PreparedOrdinaryConstructor } };
 using "./ModuleExportStorage.cod" { write_payload_row, recipe_entry, InterfacePayload { GenericProduct, RecipeApplication } };
@@ -3492,11 +3493,24 @@ proc report_cap_origin(source:const SourceBytes in S, lines:const SourceLines in
     handle diagnostic:DiagnosticDestination in D, finding:UInt64, first:UInt64, past:UInt64,
     visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64,
     keys:const SourceBytes in G, key_used:UInt64, start:UInt64, end:UInt64,
-    interfaces:const ModuleInterfaces in G, count:UInt64) -> bool
+    interfaces:const ModuleInterfaces in G, count:UInt64, exports:const ModuleExports in G, export_count:UInt64) -> bool
     ∀[const owner S, const owner N, const owner H, owner D, const owner G] {
     if (row >= caps.count || first >= past || past > source.size) return false;
     const ref member = caps.members[row]
     val local <- member.module == 0:UInt64
+    val original <- member.first
+    val original_past <- member.past
+    val in_catalog <- member.in_catalog
+    if (!local && member.declaring == no_node()) {
+        # The inclusion may have used an alias. Spell the defining
+        # symbol in the note while keeping the written selector above.
+        val declared <- defining_symbol_row(exports, 0:UInt64, export_count, member.module, member.identity, key_used)
+        if (declared != no_node()) {
+            original <- exports[declared:ExportRow].name_first
+            original_past <- exports[declared:ExportRow].name_past;
+            (in_catalog <- true):void
+        }
+    }
     ref key = make CanonicalKeyRange { first <- start; past <- end }
     val from <- 0:UInt64
     val to <- 0:UInt64
@@ -3517,13 +3531,13 @@ proc report_cap_origin(source:const SourceBytes in S, lines:const SourceLines in
         }
     }
     val bound <- if (local) { source.size } else { key_used }
-    val name_limit <- if (member.in_catalog) { key_used } else { source.size }
-    if (from > to || to > bound || member.past > name_limit || (member.declaring != no_node() && from == to) ||
-        member.first >= member.past || (member.first == 0:UInt64 && local)) return false;
+    val name_limit <- if (in_catalog) { key_used } else { source.size }
+    if (from > to || to > bound || original_past > name_limit || (member.declaring != no_node() && from == to) ||
+        original >= original_past || (member.first == 0:UInt64 && local)) return false;
     val parent <- to - from
     val size <- past - first + 4:UInt64 + key.past - key.first + 2:UInt64
     val suffix <- size + (if (parent == 0:UInt64) { 0:UInt64 } else { parent + 2:UInt64 })
-    ref text = make SourceBytes(suffix + 1:UInt64 + member.past - member.first, 0:UInt8)
+    ref text = make SourceBytes(suffix + 1:UInt64 + original_past - original, 0:UInt8)
     val split <- past - first
     copy_span(source, first, past, text, 0:UInt64):void
     copy_span(keys, key.first, key.past, text, split + 4:UInt64):void
@@ -3542,11 +3556,11 @@ proc report_cap_origin(source:const SourceBytes in S, lines:const SourceLines in
     }
     text[suffix] <- 64:UInt8
     ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 }
-    if (!member.in_catalog) {
-        copy_span(source, member.first, member.past, text, suffix + 1:UInt64):void
+    if (!in_catalog) {
+        copy_span(source, original, original_past, text, suffix + 1:UInt64):void
         locate_source_position(source, lines, member.first - 1:UInt64, position)
     } else {
-        copy_span(keys, member.first, member.past, text, suffix + 1:UInt64):void
+        copy_span(keys, original, original_past, text, suffix + 1:UInt64):void
         locate_source_position(source, lines, first, position)
     }
     return report_text_note(diagnostic, finding, keys, start, end, text, position.line, position.column)
@@ -4790,7 +4804,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
                     if (n == 0:UInt64) { (caps.conflict_left) } else { (caps.conflict_right) },
                     diagnostic, origin_finding, result.frontend.diagnostic_first, result.frontend.diagnostic_past,
                     mapping.visits, mapping.visits.length, table.bytes, table.used, key_first, key_past,
-                    graph.interfaces, graph.interface_used)) return ScratchFailed
+                    graph.interfaces, graph.interface_used, graph.exports, graph.export_used)) return ScratchFailed
             }
         }
         if (!report_qualifier_alias(source, lines, nodes, names, revision, used, result.diagnostic_node,
@@ -5064,6 +5078,11 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
     published_interfaces = graph.interfaces;
     interface_count <- graph.interface_used;
     ref members = make ConcreteMembers {
+        contest = make CapContest {
+            head <- no_node():InterfaceRow; module <- 0:UInt64; cap <- no_node()
+            first <- no_node():InterfaceRow; count <- 0:UInt64
+            others = make CapCandidates(0:UInt64, no_node():InterfaceRow)
+        }
         cap_heads = caps.heads; cap_members = caps.members; cap_ancestors = caps.ancestors;
         brand_methods = overrides; brand_first <- prior_count + 1:UInt64;
         local_knowhow_first <- contribution_count;
@@ -5407,6 +5426,10 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
                     !report_operand_comparison(source, lines, nodes, used, revision, selected, facts, operands.node, diagnostic,
                         run[0:UInt64].retained - 1:UInt64, keys, key_first, key_past, visits, visit_count, key_used, spellings,
                         published_interfaces, interface_count)) return ScratchFailed;
+                if (operands.diagnostic == 229:UInt8 &&
+                    !report_cap_conflict(source, lines, nodes, used, operands.node, members, diagnostic,
+                        run[0:UInt64].retained - 1:UInt64, key_first, key_past, visits, visit_count, keys, key_used,
+                        spellings, published_interfaces, interface_count)) return ScratchFailed;
                 if (operands.diagnostic == ambiguous_value_call() &&
                     !report_constructor_conflict(source, lines, nodes, used, revision, operands.node, names, selected,
                         diagnostic, run[0:UInt64].retained - 1:UInt64, visits, visit_count, keys, key_used, key_first,
@@ -5484,6 +5507,10 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
                 !report_operand_comparison(source, lines, nodes, used, revision, selected, facts, native_operands.node, diagnostic,
                     run[0:UInt64].retained - 1:UInt64, keys, key_first, key_past, visits, visit_count, key_used, spellings,
                     published_interfaces, interface_count)) return ScratchFailed;
+            if (checked_unit == Rejected && native_operands.diagnostic == 229:UInt8 &&
+                !report_cap_conflict(source, lines, nodes, used, native_operands.node, members, diagnostic,
+                    run[0:UInt64].retained - 1:UInt64, key_first, key_past, visits, visit_count, keys, key_used,
+                    spellings, published_interfaces, interface_count)) return ScratchFailed;
             if (checked_unit == Rejected && result.diagnostic == ambiguous_value_call() &&
                 !report_constructor_conflict(source, lines, nodes, used, revision, result.diagnostic_node, names, selected,
                     diagnostic, run[0:UInt64].retained - 1:UInt64, visits, visit_count, keys, key_used, key_first,

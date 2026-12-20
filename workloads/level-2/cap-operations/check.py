@@ -1,4 +1,5 @@
 """Check published cap requirements and unused providers before applying an operator."""
+from itertools import permutations
 from pathlib import Path
 import re
 import subprocess
@@ -13,7 +14,7 @@ select = (here / "Select.cod").read_text()
 checks = 0
 
 
-def check(program, error="", trace=""):
+def check(program, error="", trace="", *, notes=(), excluded=()):
     global checks
     if 'using symbol "std:io" @print' not in program:
         program += '\nusing symbol "std:io" @print;\n'
@@ -32,6 +33,20 @@ def check(program, error="", trace=""):
             assert result.returncode == status and error in result.stderr, case
             assert re.search(r"\.cod:\d+:\d+: error:", result.stderr), case
             assert not result.stdout and not any(dest.iterdir()), case
+            if notes:
+                diagnostic = result.stderr.replace(str(work) + "/", "")
+                assert result.stderr.count(": error:") == 1, case
+                for note in notes:
+                    assert diagnostic.count(note) == 1, (note, case)
+                if "multiple selected knowhow" in error:
+                    definitions = provider.read_text().splitlines()
+                    for line in diagnostic.splitlines():
+                        if ": note: candidate " in line:
+                            name = line.split(": note: candidate ")[1]
+                            number = definitions.index("export knowhow " + name.replace("Select.cod::", "") + " {") + 1
+                            assert line.startswith(f"Select.cod:{number}:16:"), case
+                for note in excluded:
+                    assert note not in diagnostic, (note, case)
         else:
             assert not result.returncode and not result.stderr, case
             assert result.stdout.split() == (trace.split() + ["77"] if mode == "--run" else []), case
@@ -127,6 +142,15 @@ cap Demand extends Left, Right {}""")
         check(paid.replace('symbol "./Select.cod"', 'symbol "./Other.cod"'), "unproved")
         check(paid.replace(f"using {name} }}", f"using {name}, using {name} }}"), trace="41 61")
 
+        duplicate = paid.replace(f"using {name} }}", f"using {name}, export val {name}:UInt64 }}")
+        check(duplicate.replace(f"effect {name}", f"effect Demand::{name}"), "distinct visible",
+              notes=(f"Demand::{name} -> Select.cod::@fee", f"Demand::{name} -> __main__.cod::Demand::{name}"))
+        # Two separate origins with one spelling require both, independent
+        # of whether they enter by inclusion or inheritance.
+        added = paid.replace('symbol "./Select.cod"', 'symbol "./Other.cod"')
+        check(added.replace("    action kept", "    effect Policy::@fee <- 2:UInt64\n    action kept"),
+              trace="41 61")
+
     # Both implementations have the same operation identity. The more
     # specific provider keeps y even for a caller one generation down.
     second = select[select.index("export knowhow"):].replace("Policy", "Other").replace("return x", "return y")
@@ -142,5 +166,43 @@ cap Demand extends Left, Right {}""")
                 check(two, trace="43 63")
             else:
                 check(two, "multiple selected knowhow")
+
+    # The two parents remain incomparable after excluding the more
+    # distant ancestor. Provider order cannot decide which notes appear.
+    headers = heads + "export cap Near extends Policy {}\nexport cap Side {}\n"
+    policy = "export knowhow" + first
+    near = policy.replace("Policy", "Near")
+    side = policy.replace("Policy", "Side")
+    client_text = pair.replace("Policy,", "Near, Side,").replace(
+        "cap Demand extends Policy {}", "cap Join extends Near, Side {}\ncap Demand extends Join {}")
+    ambiguous = "multiple selected knowhow"
+    common = ("demand Alternative[Demand]", "Demand extends Join",
+              "Join extends Select.cod::Side", "Join extends Select.cod::Near",
+              "candidate Alternative[Select.cod::Side]")
+    for methods in permutations((side, policy, near)):
+        provider.write_text(headers + "".join(methods))
+        check(client_text, ambiguous, notes=common + ("candidate Alternative[Select.cod::Near]",),
+              excluded=("candidate Alternative[Select.cod::Policy]", "Near extends Select.cod::Policy"))
+    provider.write_text(headers + policy + side)
+    check(client_text, ambiguous, notes=common + ("candidate Alternative[Select.cod::Policy]",
+                                                "Near extends Select.cod::Policy"))
+    provider.write_text(headers + near + side + policy)
+    check(client_text.replace("Near, Side,", "Near, Side, Policy,").replace("cap Join extends Near", "cap Join extends Policy, Near"),
+          ambiguous, notes=common, excluded=("Join extends Select.cod::Policy",))
+
+    # Three genuinely maximal providers, and an imported join whose
+    # immediate parents were never selected by name in the client.
+    provider.write_text(headers + "export cap Third {}\n" + near + side + side.replace("Side", "Third"))
+    check(client_text.replace("Side,", "Side, Third,").replace("extends Join {}", "extends Join, Third {}"),
+          ambiguous, notes=common + ("candidate Alternative[Select.cod::Third]", "Demand extends Select.cod::Third"))
+    exported = headers + "export cap Join extends Near, Side {}\n"
+    remote = pair.replace("Policy", "Join")
+    provider.write_text(exported + side + near + policy)
+    check(remote, ambiguous, notes=("Demand extends Select.cod::Join",
+          "Select.cod::Join extends Select.cod::Near", "Select.cod::Join extends Select.cod::Side"))
+    explicit = side.replace("Side", "Join").replace("return x", "return y")
+    for methods in (explicit + near + side, near + explicit + side, near + side + explicit):
+        provider.write_text(exported + methods + policy)
+        check(remote.replace("first, second", "second -> y, first -> x"), trace="43 63")
 
 print(checks, "cap operation commands passed")
