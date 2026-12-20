@@ -426,6 +426,7 @@ enum PayloadReadiness:UInt8 { ReadyPayload, RawArrayElements, RawElementPlace, }
 export data CallableEvidence = NoCallableEvidence {} |
     SessionRoot { home:UInt64, destination:UInt64, source:UInt64, } |
     SessionAccess { home:UInt64, key:UInt64, target:UInt64, } |
+    SessionBorrower { home:UInt64, } |
     ProductMethod { destination_formal:UInt64, input_formal:UInt64, } |
     ProductOperation { needs_presence:bool, maps_targets:bool, } |
     OutputInvocation {} |
@@ -24649,7 +24650,12 @@ func check_indexed_bits_transfer(names:const NameBindings in B, facts:OperandFac
 # A fixed reference can be written through. A fixed value cannot be replaced.
 array TransferVisits[UInt64]:UInt8
 
-data TransferDuties { nullable:bool, maps:bool, through:bool }
+data TransferDuties {
+    nullable:bool, maps:bool, through:bool,
+    # A fixed claim can cover all child misses only for a single
+    # nominal request. Multiple layouts still allow direct acquisition.
+    request:DeclaredType, homogeneous:bool,
+}
 
 # Reaching a mapped record through a back edge needs its identity, not
 # another recursive derivation. A new child has no old binding to write
@@ -24686,6 +24692,14 @@ func check_product_fields(rows:const ModuleInterfaces in R, count:UInt64, base:U
                 _ -> { return unsupported_transfer_signature() }
             }
             if (mapped) {
+                if (!duties.maps) {
+                    duties.request.kind <- kind
+                    duties.request.identity <- rows[field].type_identity;
+                    (duties.request.defining_module <- rows[field].type_module):void
+                } else {
+                    if (kind != duties.request.kind || rows[field].type_identity != duties.request.identity ||
+                        rows[field].type_module != duties.request.defining_module) { (duties.homogeneous <- false):void }
+                };
                 (duties.maps <- true):void
             } else {
                 if (fresh) return unsupported_transfer_signature();
@@ -24742,8 +24756,9 @@ func check_session_access(source:const SourceBytes in S, nodes:const ExprNodes i
     cases:const ConstructorCaseFacts in C, at:UInt64, home:UInt64, key:UInt64, target:UInt64, used:UInt64, revision:UInt64)
     -> UInt8 ∀[const owner S, const owner N, const owner B, const owner L, owner F, const owner C] {
     val method <- enclosing_callable(nodes, names, names[at].scope)
-    if (method >= used || is_function(nodes, method) ||
-        !transfer_name(source, nodes, definition_name(nodes, revision, used, method)))
+    if (method >= used || is_function(nodes, method)) return unsupported_transfer_signature();
+    val root <- transfer_name(source, nodes, definition_name(nodes, revision, used, method))
+    if (!root && !private_region_callable(nodes, names, links, method, used, revision))
         return unsupported_transfer_signature();
     val dst <- binary_formals(nodes, links, method, revision, used)
     if (dst >= used) return unsupported_transfer_signature();
@@ -24770,7 +24785,11 @@ func check_session_access(source:const SourceBytes in S, nodes:const ExprNodes i
         set_fact(facts, at, source_product_loan(), nullable_ptr(), place, facts[dst].identity, 0:UInt8);
         (facts[at].identity_module <- facts[dst].identity_module):void
     }
-    facts[method].callable <- make SessionRoot { home <- home; destination <- dst; source <- input }
+    if (root) {
+        (facts[method].callable <- make SessionRoot { home <- home; destination <- dst; source <- input }):void
+    } else {
+        (facts[method].callable <- make SessionBorrower { home <- home }):void
+    }
     facts[at].callable <- make SessionAccess { home <- home; key <- key; target <- target }
     return 0:UInt8
 }
@@ -24811,8 +24830,8 @@ func bind_product_method(nodes:const ExprNodes in N, names:const NameBindings in
 func check_product_transfer(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in W,
     facts:OperandFacts in F, owners:CallOwners in O, used:UInt64, revision:UInt64, at:UInt64, destination:UInt64,
     input:UInt64, type:const DeclaredType in T, local:const ModuleInterfaces in L, count:UInt64, module:UInt64,
-    imports:const ModuleInterfaces in I, published:UInt64) -> UInt8
-    ∀[const owner N, const owner B, const owner W, owner F, owner O, const owner T, const owner L, const owner I] {
+    imports:const ModuleInterfaces in I, published:UInt64, views:const SuppliedViews in V, selected:const SelectedExports in E) -> UInt8
+    ∀[const owner N, const owner B, const owner W, owner F, owner O, const owner T, const owner L, const owner I, const owner V, const owner E] {
     if (input >= at || destination >= at) return invalid_operand_tree();
     if (facts[destination].kind == never_result() || facts[input].kind == never_result()) {
         set_result(facts, at, never_result())
@@ -24826,7 +24845,10 @@ func check_product_transfer(nodes:const ExprNodes in N, names:const NameBindings
         facts[input].identity != type.identity || facts[input].target_presence != present_target() ||
         facts[input].owner == no_node()) return wrong_operand_type();
     ref visits = make TransferVisits(count + published, 0:UInt8)
-    ref duties = make TransferDuties { nullable <- false; maps <- false; through <- false }
+    ref duties = make TransferDuties {
+        nullable <- false; maps <- false; through <- false; homogeneous <- true
+        request <- make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() }
+    }
     val issue <- if (type.defining_module == 0:UInt64) {
         check_product_fields(local, count, published, module, type.identity, imports, published, false, visits, duties)
     } else {
@@ -24872,6 +24894,19 @@ func check_product_transfer(nodes:const ExprNodes in N, names:const NameBindings
         }
     }
     only_void(facts, at)
+    if (duties.maps) {
+        facts[at].allocation_owner <- facts[destination].owner
+        if (duties.homogeneous && duties.request.kind == record_type()) {
+            if (duties.request.defining_module == module) { (duties.request.defining_module <- 0:UInt64):void }
+            val claim <- select_fixed_claim(nodes, names, links, facts, views, selected, imports,
+                published, duties.request, no_node(), used, revision)
+            facts[at].call_definition <- claim
+            if (claim != no_node() &&
+                storage_locator_operand(facts, fixed_claim_formal(nodes, links, facts, claim, used, revision))) {
+                mark_storage_locator_operand(facts, at)
+            }
+        }
+    }
     facts[at].callable <- make ProductOperation { needs_presence <- duties.nullable; maps_targets <- duties.maps }
     return 0:UInt8
 }
@@ -37467,7 +37502,7 @@ func check_operand(source:const SourceBytes in S,
             };
             ProductTransfer { val destination <-, val input <-, val record <-, } -> {
                 return check_product_transfer(nodes, names, links, facts, owners, used, revision, at, destination, input, record,
-                    local_interfaces, local_count, generic.module, interfaces, published)
+                    local_interfaces, local_count, generic.module, interfaces, published, views, selected)
             };
             BitsPlaceTransfer { val destination <-, val input <-, val type <- value_type, } -> {
                 return check_bits_place_transfer(facts, at, destination, input, type)
@@ -40180,6 +40215,8 @@ func check_regional_owner_actuals(nodes:const ExprNodes in N, names:const NameBi
     facts:OperandFacts in F, owners:CallOwners in O, role:UInt64, used:UInt64, revision:UInt64,
     pending:UInt64 in P, report:OperandCheckResult in R) -> bool
     ∀[const owner N, const owner B, const owner L, owner F, owner O, owner P, owner R] {
+    ref transfer = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- no_node() }
+    val call <- no_node()
     val argument <- owners[role].uses;
     val actual <- no_node();
     val operand <- no_node();
@@ -40190,7 +40227,17 @@ func check_regional_owner_actuals(nodes:const ExprNodes in N, names:const NameBi
             return operand_problem(report, argument, unproved_owner());
         if (region_placement_access(nodes, actual) == NotRegionHolder && !requires_regional_owner(facts, actual)) {
             operand <- ordinary_argument_value(nodes, used, revision, argument);
-            if (operand >= argument || !owner_parameter(nodes, actual) || !fixed_regional_callable(nodes, names, links,
+            # A selected infix method has checked owner edges too. Its
+            # right edge points at the source expression itself and the
+            # left edge is carried by the transfer site.
+            call <- owners[argument].argument_invocation
+            if (operand >= argument && call < used &&
+                case facts[call].callable of { ProductMethod -> true; _ -> false } &&
+                inspect_assignment(nodes, revision, used, call, transfer) == PlaceTransfer &&
+                (argument == call || argument == transfer.input)) {
+                (operand <- if (argument == call) { (transfer.destination) } else { (transfer.input) }):void
+            }
+            if (operand >= used || !owner_parameter(nodes, actual) || !fixed_regional_callable(nodes, names, links,
                 enclosing_callable(nodes, names, names[operand].scope), used, revision))
                 return operand_problem(report, argument, unproved_owner());
             require_regional_owner(facts, actual);
@@ -40298,7 +40345,7 @@ func check_managed_claim_coverage(nodes:const ExprNodes in N, links:const NameWo
             PreparedFixedConstruction { val reuser <-, } ->
                 reuser != no_node() || (fixed_claim != no_node() && facts[at].call_definition == fixed_claim);
             _ -> fixed_claim != no_node() && facts[at].call_definition == fixed_claim && at < cases.size &&
-                (case cases[at] of { ReferenceRecordConstruction -> true; _ -> false })
+                (case cases[at] of { ReferenceRecordConstruction -> true; ProductTransfer -> true; _ -> false })
         };
         if (actual < used && !covered && facts[at].may_use_incoming_policy &&
             (owner_parameter(nodes, actual) || region_placement_access(nodes, actual) == WritableRegionHolder)) {
@@ -41013,13 +41060,42 @@ func local_constructor_entry(facts:const OperandFacts in F, views:const Supplied
     return false
 }
 
+# A direct, private helper can borrow the session of its enclosing
+# transfer. It must use that destination role. An ordinary call cannot
+# install a session, and a transferred call cannot keep this one alive.
+func check_session_caller(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, facts:OperandFacts in F, call:UInt64, home:UInt64, used:UInt64, revision:UInt64)
+    -> bool ∀[const owner S, const owner N, const owner B, const owner L, owner F] {
+    val caller <- enclosing_callable(nodes, names, names[call].scope)
+    if (links[call].tail_invocation || caller >= used || is_function(nodes, caller) ||
+        !transfer_name(source, nodes, definition_name(nodes, revision, used, caller))) return false;
+    val dst <- binary_formals(nodes, links, caller, revision, used)
+    if (dst >= used) return false;
+    val input <- links[dst].next
+    if (!same_record_loan(facts, dst, input) || !storage_locator_operand(facts, dst) ||
+        !storage_locator_operand(facts, input)) return false;
+    ref syntax = make DirectCallSites { callee <- no_node(); arguments <- no_node() }
+    ref args = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    if (inspect_invocation(nodes, revision, used, call, syntax) != OrdinaryInvocation ||
+        inspect_sequence_entry(nodes, revision, used, syntax.arguments, args) != ArgumentSequence ||
+        args.previous >= syntax.arguments) return false;
+    val left <- ordinary_argument_value(nodes, used, revision, args.previous)
+    val right <- ordinary_argument_value(nodes, used, revision, syntax.arguments)
+    if (left >= call || right >= call || names[left].declaration != dst || names[right].declaration != input ||
+        facts[left].owner != facts[dst].owner || facts[right].owner != facts[input].owner) return false;
+    require_regional_owner(facts, facts[dst].owner)
+    require_regional_owner(facts, facts[input].owner)
+    facts[caller].callable <- make SessionRoot { home <- home; destination <- dst; source <- input }
+    return true
+}
+
 # Exception initializers contribute ordinary source arguments to the same
 # substitutions before the visit closes owner requirements.
-export func complete_operand_owner_views(nodes:const ExprNodes in N, tree:const ParseResult in T,
+export func complete_operand_owner_views(source:const SourceBytes in U, nodes:const ExprNodes in N, tree:const ParseResult in T,
     names:const NameBindings in B, links:const NameWork in L, views:const SuppliedViews in H,
     cases:const ConstructorCaseFacts in C, facts:OperandFacts in F, call_targets:const CallTargets in F,
     owners:CallOwners in O, report:OperandCheckResult in R) -> bool
-    ∀[const owner N, const owner T, const owner B, const owner L, const owner H, const owner C,
+    ∀[const owner U, const owner N, const owner T, const owner B, const owner L, const owner H, const owner C,
         owner F, owner O, owner R] {
     close_owner_requirement(facts, owners, tree.used, (LexicalAllocator:OwnerRequirement));
     close_owner_requirement(facts, owners, tree.used, (ManagedAllocator:OwnerRequirement));
@@ -41031,6 +41107,15 @@ export func complete_operand_owner_views(nodes:const ExprNodes in N, tree:const 
     # Number reserved owner words after the syntax-indexed words.
     val next <- tree.used;
     for (site in 0:UInt64 .. tree.used) {
+        if (facts[site].call_definition < tree.used) {
+            case facts[facts[site].call_definition].callable of {
+                SessionBorrower { val home <-, } -> {
+                    if (!check_session_caller(source, nodes, names, links, facts, site, home, tree.used, tree.revision))
+                        return operand_problem(report, site, 206:UInt8);
+                };
+                _ -> {}
+            }
+        }
         # A closed or unsupported invocation cannot silently discard
         # an explicit clause, even if it took a specialized call path.
         if (names[site].kind == written_call_clause() &&

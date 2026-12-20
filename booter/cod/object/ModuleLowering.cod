@@ -6789,13 +6789,12 @@ func lower_array(nodes:const ExprNodes in N, names:const NameBindings in B, link
     close_manager_scope(code, plan, state, controller, saved, abandoned, outer_failure, outer_actor, fresh)
 }
 
-func select_fixed_storage(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
-    state:LoweringState in R, at:UInt64, controller:UInt64, view:UInt64, manager:UInt64,
+func select_fixed_storage(code:NativeCommands in C, plan:NativePlan in P,
+    state:LoweringState in R, claim:UInt64, as_locator:bool, controller:UInt64, view:UInt64, manager:UInt64,
     extent:UInt64, width:UInt64, align32:UInt64, align64:UInt64, located:UInt64)
-    -> UInt64 ∀[const owner F, owner C, owner P, owner R] {
+    -> UInt64 ∀[owner C, owner P, owner R] {
     val selection <- new_slot(plan);
     val present <- new_slot(plan);
-    val claim <- facts[at].call_definition;
     emit(code, plan, word_constant(), present, 0:UInt64);
     if (claim != no_node()) {
         val selected <- if (manager == no_node()) { new_block(plan) } else { no_node() };
@@ -6808,7 +6807,7 @@ func select_fixed_storage(facts:const OperandFacts in F, code:NativeCommands in 
             position(code, plan, state, active);
             (locator <- descriptor_load(code, plan, scope, 0:UInt64)):void
         };
-        if (!storage_locator_operand(facts, at)) {
+        if (!as_locator) {
             val address <- new_slot(plan);
             val unchecked_size <- new_slot(plan);
             emit(code, plan, word_constant(), unchecked_size, 0:UInt64);
@@ -6850,7 +6849,8 @@ func lower_fixed_storage(nodes:const ExprNodes in N, names:const NameBindings in
         command(code, plan, graph_width(), width, controller, 0:UInt64, 0:UInt64)
     };
     choose_graph_word(code, plan, state, extent, width, size32, size64);
-    val offset <- select_fixed_storage(facts, code, plan, state, at, controller, view, manager,
+    val offset <- select_fixed_storage(code, plan, state, facts[at].call_definition, storage_locator_operand(facts, at),
+        controller, view, manager,
         extent, width, align32, align64, syntax_first(nodes, state.syntax_used, at));
     if (scalar_bytes == 0:UInt64) {
         initialize_aggregate_fields(nodes, names, links, interfaces, facts, sites, code, plan, state,
@@ -8318,6 +8318,7 @@ func session_pair(facts:const OperandFacts in F, code:NativeCommands in C, plan:
 data Mapping {
     source:UInt64, destination:UInt64, source_width:UInt64, destination_width:UInt64,
     known:UInt64, pending:UInt64, current:UInt64, located:UInt64,
+    claim:UInt64, as_locator:bool, view:UInt64,
 }
 
 func register_mapping(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
@@ -8364,8 +8365,8 @@ func lookup_mapping(code:NativeCommands in C, plan:NativePlan in P, state:Loweri
 }
 
 func mapping_geometry(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    layout:UInt64, width:UInt64, allocate:bool, controller:UInt64, located:UInt64) -> UInt64
-    ∀[owner C, owner P, owner R] {
+    session:const Mapping in M, layout:UInt64, width:UInt64, allocate:bool) -> UInt64
+    ∀[owner C, owner P, owner R, const owner M] {
     val bytes <- new_slot(plan)
     val small <- 0:UInt64
     val large <- 0:UInt64
@@ -8383,7 +8384,10 @@ func mapping_geometry(code:NativeCommands in C, plan:NativePlan in P, state:Lowe
         _ -> { plan.diagnostic <- invalid_native_module(); return no_node() }
     }
     if (!allocate) return bytes;
-    return reserve_backed_locator(code, plan, state, controller, bytes, width, small, large, located)
+    if (session.claim == no_node())
+        return reserve_backed_locator(code, plan, state, session.destination, bytes, width, small, large, session.located);
+    return select_fixed_storage(code, plan, state, session.claim, session.as_locator, session.destination, session.view,
+        no_node(), bytes, width, small, large, session.located)
 }
 
 func map_edge(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
@@ -8408,8 +8412,7 @@ func map_edge(code:NativeCommands in C, plan:NativePlan in P, state:LoweringStat
     finish_block(code, plan, state, ready)
     position(code, plan, state, missing)
     if (target == no_node()) {
-        val fresh <- mapping_geometry(code, plan, state, layout, session.destination_width,
-            true, session.destination, session.located)
+        val fresh <- mapping_geometry(code, plan, state, session, layout, session.destination_width, true)
         register_mapping(code, plan, state, session, layout, locator, fresh)
         finish_block(code, plan, state, ready)
     } else {
@@ -8429,13 +8432,13 @@ func mapping_body(code:NativeCommands in C, plan:NativePlan in P, state:Lowering
     ∀[owner C, owner P, owner R, const owner M] {
     val source <- new_slot(plan)
     val key <- descriptor_load(code, plan, session.current, 3:UInt64)
-    val size <- mapping_geometry(code, plan, state, layout, session.source_width, false, session.source, session.located)
+    val size <- mapping_geometry(code, plan, state, session, layout, session.source_width, false)
     val target <- no_node()
     if (fill) {
         target <- new_slot(plan)
         command(code, plan, region_address(), target, session.destination,
             descriptor_load(code, plan, session.current, 4:UInt64),
-            mapping_geometry(code, plan, state, layout, session.destination_width, false, session.destination, session.located))
+            mapping_geometry(code, plan, state, session, layout, session.destination_width, false))
     }
     case state.aggregates[layout] of {
         CopyProduct -> {
@@ -8534,14 +8537,20 @@ func close_mapping(code:NativeCommands in C, plan:NativePlan in P, state:Lowerin
     position(code, plan, state, done)
 }
 
-func lower_mapping(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+func lower_mapping(nodes:const ExprNodes in N, facts:const OperandFacts in F, at:UInt64, code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
     target:UInt64, source:UInt64, destination_owner:UInt64, source_owner:UInt64, layout:UInt64, located:UInt64)
-    -> void ∀[owner C, owner P, owner R] {
+    -> void ∀[owner C, owner P, owner R, const owner N, const owner F] {
     if (destination_owner == no_node() || source_owner == no_node()) { plan.diagnostic <- native_unsupported(); return }
     ref session = make Mapping {
         source <- source_owner; destination <- destination_owner
         source_width <- new_slot(plan); destination_width <- new_slot(plan)
+        claim <- facts[at].call_definition; as_locator <- storage_locator_operand(facts, at); view <- no_node()
         known <- new_slot(plan); pending <- new_slot(plan); current <- new_slot(plan); located <- located
+    }
+    if (session.claim != no_node()) {
+        session.view <- new_slot(plan)
+        prepare_storage_owner_view(nodes, facts, code, plan, state, facts[at].allocation_owner, session.view)
+        if (plan.diagnostic != 0:UInt8) return;
     }
     command(code, plan, graph_width(), session.source_width, source_owner, 0:UInt64, 0:UInt64)
     command(code, plan, graph_width(), session.destination_width, destination_owner, 0:UInt64, 0:UInt64)
@@ -8612,7 +8621,7 @@ func lower_product_transfer(nodes:const ExprNodes in N, names:const NameBindings
     val src <- record_place_controller(facts, code, plan, state, input)
     val located <- syntax_first(nodes, state.syntax_used, at)
     if (maps) {
-        lower_mapping(code, plan, state, slot(destination), slot(input), dst, src, layout, located)
+        lower_mapping(nodes, facts, at, code, plan, state, slot(destination), slot(input), dst, src, layout, located)
     } else {
         lower_product_steps(nodes, facts, code, plan, state, at, input, slot(destination), slot(input),
             dst, src, layout, located, method_layout)

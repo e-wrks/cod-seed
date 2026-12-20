@@ -196,6 +196,10 @@ check(collision, error="duplicate signature")
 
 session = (here / 'Session.cod').read_text()
 check(session, '12 88 13 41')
+check(session.replace('        @transfer.register(src, dst)', """        @transfer.register(src, dst)
+        for (i in 0:UInt64 .. 800:UInt64) {{
+            const ref temp = make Link in D { key <- i; next = dst }
+        }}"""), '12 88 13 41', observe=(move, 'mremap', 'move'))
 check(session.replace('var @transfer', 'var @transfer as @pairs').replace(
     '@transfer.', '@pairs.').replace('x <- a', '(<-)(x, a)'), '12 88 13 41')
 successful = session.replace('30:UInt64) { fail()', '31:UInt64) { fail()')
@@ -226,6 +230,10 @@ for pair in ('child, dst', 'src, copy'):
 
 written = (here / 'Written.cod').read_text()
 check(written, '41 42 ' * 2)
+# The published destination keeps its old edge on failure. The written
+# procedure's earlier key write remains visible.
+check(bounded.replace('transfer Link { next }', written[written.index('using "cod/lang"'):written.index('region Pool')]),
+      '73 41 41')
 check(written.replace('root <- a', 'root <- b'), '42 41 ' * 2)
 check(written.replace('a.next = b', 'a.next = a').replace('a.next is b', 'a.next is a').replace(
     'root.next is not root', 'root.next is root'), '41 41 ' * 2)
@@ -243,3 +251,58 @@ check(written.split('region Pool')[0].replace('dst.next = peer', 'dst.key <- pee
 check(written.replace('fresh = make Link in D', 'fresh = make Link in S'), error=': error:')
 check(written.replace('init dst', 'dst'), error='joint initialization')
 print('Written cycle, self-loop, renamed bindings and joint duties checked')
+
+managers = (here / 'Managers.cod').read_text()
+check(managers, '73 91 17 2 52')
+normal = managers.replace('    assert pool.total != 52:UInt64\n', '')
+check(normal, '17 43 17 2 52')
+check(normal.replace('    const ref dst =', '''    const ref b = make Item in s { bytes <- 43:UInt64 }
+    const ref dst =''').replace('last = a', 'last = b'), '17 43 17 3 53')
+fresh = normal.replace('by second', 'by noreuse')
+check(fresh, '17 43 17 2 50')
+check(fresh.replace('behave @print(warm.bytes)', 'assert warm.bytes == 71:UInt64'), '73 43 17 2 50')
+other = normal.replace('    const ref dst = make Pair in s', '''    own region other:Store <- make region g:Store {
+        manager = make Pool in g { total <- 10:UInt64; next = null }
+        second = make Pool in g { total <- 20:UInt64; next = null }
+    }
+    const ref dst = make Pair in other''').replace(
+    'scoped(dst, src, s.second)', 'copy(dst, src)').replace(
+    'behave @print(item.bytes)', 'behave @print(other.manager.total)\n    behave @print(item.bytes)')
+check(other, '10 17 1 50')
+print('Fixed manager on mapped misses, nested selection, independent owner, failure and noreuse restoration checked')
+
+# The allocator sits on the actual destination, even through a procedure
+# with a different formal name. The enclosing construction and the fresh
+# child each enter the manager once. The back edge is a hit.
+def managed_ring(client):
+    return 'using "cod/lang" Reuse\n' + client.replace('region Pool {}', '''data Manager <: Reuse { calls:UInt64, ptr next:Manager }
+region Pool { ref manager:Manager }
+proc claim_fixed(manager:Manager in D) -> raw ptr Link in D ∀[owner D] {
+    manager.calls <- manager.calls + 1
+    return null in D
+}
+proc copy(out:Link in D, src:const Link in S) -> UInt64 ∀[owner D, const owner S] {
+    out <- src
+    return out.key
+}''').replace('        root <- a', '''        const ref warm = make Link in d by d.manager { key <- copy(root, a); next = root }
+        behave @print(warm.key)
+        behave @print(d.manager.calls)''').replace('width -> ptr_bits) {}', '''width -> ptr_bits) d:Pool {
+        manager = make Manager in d { calls <- 0:UInt64; next = null }
+    }''').replace('width) -> ptr_bits) {}', '''width) -> ptr_bits) s:Pool {
+            manager = make Manager in s { calls <- 0:UInt64; next = null }
+        }''')
+
+
+for client in (rings, written):
+    check(managed_ring(client), '41 2 41 42 ' * 2)
+check(managed_ring(written).replace('out <- src', '(<-)(out, src)'), '41 2 41 42 ' * 2)
+
+borrow = (here / 'Borrow.cod').read_text()
+check(borrow, '41')
+check(borrow.replace('find(dst, src)', 'find(dst, src); behave @print(dst.key)'), '41 41')
+check(borrow.replace('x <- a', 'find(x, a)'), error='cod/lang::@transfer')
+check(borrow.replace('find(dst, src)', 'effect return find(dst, src)'), error='cod/lang::@transfer')
+check(borrow.replace('find(dst, src)', '''const ref other = make Link in D { key <- 0:UInt64; next = null }
+    find(other, src)'''), error='cod/lang::@transfer')
+check(borrow.replace('proc find', 'export proc find'), error='supported compiler profile')
+print('Direct helper shares the root under the original roles and cannot transfer or supply the session')

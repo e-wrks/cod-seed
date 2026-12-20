@@ -90,3 +90,26 @@ the fresh target only on successful return. No pending payload read or
 early publication is admitted. This proof covers the two straight-line
 arms in the example. The written calls recurse on the native stack.
 The intrinsic walk uses an iterative work list.
+
+Borrow exercises a direct private procedural helper with the original
+two arguments. The checked transfer supplies the root even if only its
+helper uses the symbol. Calls from outside that transfer, a different
+target and a terminal transfer to the helper reject. The profile does
+not publish the helper requirement across modules.
+
+### Which manager receives the request?
+
+Managers records calls in two roots of the same region. The outer
+construction selects one pool and its initializer selects another.
+During the inner transfer the second pool fails on its second request.
+The catch prints 73, the untouched pointer prints 91 and a later copy
+returns 17 under the first pool. Final counts are 2 and 52, starting
+at 0 and 50. The other controls cover two distinct equal children, a
+different destination region, `by noreuse`, restored selection on failure
+and both ring procedures.
+
+Mapped misses use the checked fixed-size claim path for a single
+nominal child type, then reserve fresh storage on a miss. The fixtures
+count the selected calls and use managers that decline storage. They
+do not test reclamation, mixed managed layouts or allocator pairing for
+a custom recycled extent. No reservation is rewound by session cleanup.

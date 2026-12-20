@@ -474,6 +474,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: this field is already initialized in the group\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 204)
         fputs(": error: joint initialization requires direct field writes and permits peer identities only on edges\n", stderr);
+    else if (diagnostic->stage == 4 && diagnostic->code == 206)
+        fputs(": error: this helper requires a live cod/lang::@transfer with the checked destination owner\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 205)
         fputs(": error: this fresh target conflicts with the root already registered for the source\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 149)

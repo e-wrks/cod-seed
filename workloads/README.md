@@ -39,15 +39,17 @@ plan = make Plan in g { read = rule }
 * [Add copy](level-3/parser-authoring/edits/copy.diff) with one owned callable and a place in the choice (+6/−1 nonblank lines). The error at byte 90 becomes `spare -> first`.
 * [Try the reference first](level-3/parser-authoring/edits/reverse.diff) by exchanging two operands on one line. Both rules can try the shared `frame` prefix. After `[` or `=`, [`cut()`](level-3/parser-authoring/Regular.cod#L28-L50) keeps a malformed frame in the recognized rule, even across `>>=`.
 * [Lower the maximum](level-3/parser-authoring/edits/small.diff) with `prepare_grammar(3)`. The four-byte frame now fails at byte 14 with `payload length exceeds 3 bytes`. The reference, empty payload and three-byte `界` still succeed.
-* [Reuse the plan](level-3/parser-authoring/Regular.cod#L178-L202) from the delivered grammar owner. Each run has its own scratch and result. A short body leaves the last published value alone. After scratch closes the caller can still read the result and its source.
+* [Reuse the plan](level-3/parser-authoring/Regular.cod#L174-L198) from the delivered grammar owner. Each run has its own scratch and result. The reader [publishes the whole draft](level-3/parser-authoring/Regular.cod#L85-L95) with `root <- scratch` only after `end_line()` succeeds. A short body leaves the last published value alone. After scratch closes the caller can still read the result and its source.
 
 ### Learn operators while reading
 
 [Follow one file](level-3/parser-backtracking/damaged.input) through [statement choice and recovery](level-3/operator-declarations/Reader.cod#L234-L292). The malformed definition of `**` leaves `+` available. The next use of `**` fails. A later valid declaration makes `x ** y ** z` group to the right. After the bad list `f(x,)`, the reader accepts `ok()` and prints a two-argument call. Compare `x + y ** z` with `(x + y) ** z` in that final tree. The [tree walk](level-3/operator-declarations/Reader.cod#L402-L426) runs after the session closes.
 
+[Learn a Unicode spelling](level-3/operator-declarations/unicode.input) with the [same predicates](level-3/operator-declarations/Reader.cod#L113-L164) for reading names and declaring operators. The [expected rows](level-3/operator-declarations/unicode.expected) give the exact byte range of each use and the declaration it selects.
+
 [Keep omitted arguments](level-3/operator-declarations/missing/) with one additional branch in the expression builder. The strict grammar drops `f(a,,g(x,y),,z)` at byte 4. The tolerant version keeps all five positions, reports missing terms at 4 and 12 and continues to `ok()`. The tree remains invalid. Allowing a trailing comma is a separate choice.
 
-**Further checks.** [Manifest costs and limits](level-3/parser-authoring#boundaries-and-costs) · [Operator construction](level-3/operator-declarations) · [Backtracking, diagnostics and independent comparisons](level-3/parser-backtracking) · [Earlier workload index](https://github.com/e-wrks/cod-seed/blob/3b3d3a78dd1661558f9177a6223914d532fe2d3d/workloads/README.md#writing-a-grammar-with-pcl)
+**Further checks.** [Transfer and graph identity](level-2/product-transfer) · [Unicode profile](level-2/unicode-profile) · [Manifest costs and limits](level-3/parser-authoring#boundaries-and-costs) · [Operator construction](level-3/operator-declarations) · [Backtracking, diagnostics and independent comparisons](level-3/parser-backtracking) · [Earlier workload index](https://github.com/e-wrks/cod-seed/blob/3b3d3a78dd1661558f9177a6223914d532fe2d3d/workloads/README.md#writing-a-grammar-with-pcl)
 
 ## Other compiler checks
 
