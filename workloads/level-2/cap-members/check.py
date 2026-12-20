@@ -240,6 +240,89 @@ behave @print(demo());
     check(branded.replace("255", "255:Code"), "296")
     check(branded, errors=("error:",))
 
+    # One immutable plan over the actual parser session. Its declared cap
+    # remains necessary even if the leaf returns a constant.
+    plan = (here / "Plan.cod").read_text()
+    check(plan, "1 8 7 2 8 7")
+    saved = plan.replace("    own region input", "    action saved = g.plan.read\n    own region input").replace(
+        "read(g.plan)", "saved()")
+    check(saved, "1 8 7 2 8 7")
+    for source in (plan, saved):
+        silent = source.replace("    token(\"a\")\n    cut()\n    return self.n == @draft.bias", "    return false")
+        silent = silent.split("    view second")[0] + "}\ntest();\n"
+        check(silent, "0 7 7")
+        check(silent.replace("    effect @draft = local", ""), errors=("unproved",))
+        check(silent.replace("    effect Parsing::@reject = () => { behave @print(99); return }", ""),
+              errors=("Parsing.cod::Parsing::@reject",))
+        outside = silent.split("    during(")[0] + "    assert " + silent.split("        assert ")[1].splitlines()[0] + "\n}\ntest();\n"
+        check(outside, errors=("Parsing.cod::Parsing::@active",))
+
+    # Separate writable control. Save a read, replace both target and method,
+    # move the graph, mutate the second receiver, and restore the first pair.
+    swap = (here / "Replace.cod").read_text()
+    answer = "41 73 79 41"
+    check(swap, answer)
+    check(swap.replace("action saved =", "Manifest::action saved ="), answer)
+    check(swap.replace("action saved =", "action saved:[-> UInt64] with Manifest in grammar ="), answer)
+    check(swap.replace("action saved =", "action original =").replace(
+        "    ref target", "    action saved = original\n    ref target"), answer)
+    copy = swap.replace("    grammar.plan.read = y", """    ref spare = make Plan in grammar { read = y }
+    action next = spare.read
+    grammar.plan.read = next""")
+    check(copy, answer)
+    check(copy.replace(" = next", " = spare.read"), answer)
+    check(copy.replace("ref plan:Plan", "ref plan:const Plan"), errors=("writable place",))
+    check(swap.replace("ref plan:Plan", "ref plan:const Plan"), errors=("writable place",))
+    check(copy.replace("    action next = spare.read", "    own region h:Grammar <- build()\n    action next = h.plan.read"),
+          errors=("actual owner",))
+    check(swap.replace("    ref target", "    own region h:Grammar <- build()\n    ref target").replace(
+        "make Other in grammar", "make Other in h"), errors=("actual owner",))
+    check(swap.replace("-> UInt64] with", "-> UInt8] with"), errors=("required type",))
+    check(swap.replace("return self.value", "behave @print(99); return self.value"), errors=("std:io::@print",))
+
+    (root / "AliasCap.cod").write_text("export cap Family {}\n")
+    check(swap.replace("cap Manifest {}", 'using "./AliasCap.cod" Family as Manifest\nusing "./AliasCap.cod" Family as Again')
+          .replace("Manifest::action y", "Again::action y"), answer)
+    other = swap.replace("cap Manifest {}", "cap Manifest {}\ncap Unique {}")
+    check(other.replace("Manifest::action x", "Unique::action x"), errors=("required type",))
+    check(other.replace("action saved =", "Unique::action saved ="), errors=("required type",))
+    check(other.replace("action saved =", "action saved:[-> UInt64] with Unique in grammar ="), errors=("required type",))
+    unused = other.split("    action fresh")[0] + "}\ndemo();\n"
+    check(unused.replace("Manifest::action y", "Unique::action y"), errors=("required type",))
+    crossed = unused.replace("cap Unique {}", """cap Unique {}
+data Holder[owner H] { action read:[-> UInt64] with Unique in H }""").replace(
+        "Manifest::action y", "Unique::action y").replace("    grammar.plan.read = y", """    ref spare = make Holder in grammar { read = y }
+    action next = spare.read
+    grammar.plan.read = next""")
+    check(crossed, errors=("required type",))
+    check(unused, "")
+
+    cancelled = swap.replace("proc demo()", """using "std:exceptions" Exception
+data Fault <: Exception { n:UInt64 }
+proc cancel() -> ⊥ throws Fault {
+    defer { behave @print(97) }
+    throw Fault { n <- 73:UInt64 }
+}
+proc demo()""").replace("    grammar.plan.read = y", """    try { grammar.plan.read = cancel() }
+    catch (e:const Fault) { behave @print(e.n) }""")
+    check(cancelled, "97 73 41 41 41 41")
+
+    # A missing supply at either call must fail even with no receiver demand.
+    fee = swap.replace("cap Manifest {}", "val symbol @fee:UInt64;\ncap Manifest { using @fee }")
+    check(fee.replace("    behave @print(saved())", "    effect @fee <- 1:UInt64\n    behave @print(saved())"), answer)
+    for receipt in ("saved", "fresh"):
+        check(fee.split("    behave @print(saved())")[0] + "    behave @print(" + receipt + "())\n}\ndemo();",
+              errors=("unproved",))
+    check(fee.split("    behave @print(saved())")[0] + "}\ndemo();", "")
+
+    (root / "Use.cod").write_text(swap)
+    move = here.parents[1] / "level-3/fixity-expressions/observe_move.c"
+    subprocess.run([tool, "Use.cod", "main.o"], cwd=root, check=True)
+    subprocess.run([tool.parent / "clang", "-DTRACE_MOVES", "-Wl,--wrap=mremap", "main.o", move,
+                    lib / "libcod-runtime.a", "-o", "move"], cwd=root, check=True)
+    observed = subprocess.run([root / "move"], cwd=root, capture_output=True, text=True, check=True)
+    assert observed.stderr.splitlines() == ["large move"] and observed.stdout.split() == answer.split(), observed
+
     # Keep the earlier client's algorithm identical. Change just the two
     # symbol declarations and qualify their uses in this temporary module.
     head, body = previous.read_text().split("view symbol @active:")

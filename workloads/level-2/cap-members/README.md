@@ -65,3 +65,29 @@ applies once a formal is known. The checked output operation currently asks
 for UInt64. The trusted translator can output additional primitive scalars.
 A selected UInt8 action accepts 255, rejects 256 and keeps an already typed
 UInt64 distinct. A numeric brand still needs an explicit assertion.
+
+## A stored parser action
+
+[Plan.cod](Plan.cod) returns the entire grammar region and reads its
+required readonly plan root under two supplies. The same selection
+reads a different draft on the second call. It returns false then true.
+Both calls consume a byte and cut. The offset, active count and restored
+count give `1 8 7` then `2 8 7`. Saving the field before entering the
+supplier works too. Even a silent implementation requires the whole
+declared ceiling on invocation.
+
+[Replace.cod](Replace.cod) uses a separate writable root. The saved
+read keeps the old method and receiver. A fresh read observes the new
+pair, sees the subsequent edit and survives restoration of the original
+field. The trace is `41 73 79 41`, including when the linked observer
+forces a backing move. A throwing right operand runs cleanup and leaves
+the field unchanged. This tests an abrupt departure before delivery.
+It does not test an action-valued pending return cancelled in cleanup.
+
+The graph keeps its 16-byte field with an owner-relative receiver and
+a tag at byte 8. The compiler keeps the nominal cap in the recipe and
+contributes one additional type key for a capped, closed niladic action.
+A different cap with the same ceiling fails even on an unread write.
+The parser still needs independent evidence to compose actions.
+These checks concern local plans and live owners. They establish no
+persistent image compatibility or general support for checked methods.

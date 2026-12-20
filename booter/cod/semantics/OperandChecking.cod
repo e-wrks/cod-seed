@@ -1492,6 +1492,14 @@ func copy_static_function(facts:OperandFacts in F, destination:UInt64, source:UI
     }
 }
 
+func copy_action_cap(facts:OperandFacts in F, destination:UInt64, source:UInt64) -> void ∀[owner F] {
+    case facts[source].callable of {
+        CappedSelection { val module <-, val identity <-, } ->
+            (facts[destination].callable <- make CappedSelection { module <- module; identity <- identity }):void;
+        _ -> {}
+    }
+}
+
 func copy_fact(facts:OperandFacts in F, destination:UInt64, source:UInt64) -> void ∀[owner F] {
     set_fact(facts, destination, facts[source].kind, facts[source].reception, facts[source].owner,
              facts[source].identity, facts[source].checked_exception);
@@ -1526,6 +1534,8 @@ func copy_fact(facts:OperandFacts in F, destination:UInt64, source:UInt64) -> vo
     facts[destination].target_readonly <- facts[source].target_readonly;
     facts[destination].target_presence <- facts[source].target_presence;
     facts[destination].selection <- facts[source].selection;
+    if (facts[source].kind == action_receiver_loan() || facts[source].kind == stored_action_loan() ||
+        facts[source].kind == stateless_receiver()) { copy_action_cap(facts, destination, source) };
     if (facts[source].kind == lexical_record_result()) {
         case facts[source].callable of {
             ImportedViewOwners { val first <-, val second <-, } ->
@@ -23165,11 +23175,72 @@ func read_stored_action_contract(rows:const ModuleInterfaces in I, limit:UInt64,
     }
 }
 
+# A closed nominal promise can be copied, never reconstructed by comparing
+# the two sets of symbols. An absent qualifier is not an empty cap.
+func agrees_with_cap(facts:const OperandFacts in F, at:UInt64, module:UInt64, identity:UInt64) -> bool
+    ∀[const owner F] {
+    return case facts[at].callable of {
+        CappedSelection { val actual <- module, val name <- identity, } -> actual == module && name == identity;
+        _ -> identity == no_node()
+    }
+}
+
+func action_cap_for(rows:const ModuleInterfaces in I, recipe:UInt64, members:const ConcreteMembers in M)
+    -> UInt64 ∀[const owner I, const owner M] {
+    val origin <- no_node()
+    val identity <- no_node()
+    case rows[recipe:InterfaceRow].payload of {
+        RecipeActionType { val cap_module <-, val cap_identity <-, } -> {
+            origin <- cap_module;
+            (identity <- cap_identity):void
+        };
+        _ -> { return no_node() }
+    }
+    if (identity == no_node()) return no_node();
+    for (i in 0:UInt64 .. members.cap_heads.size) {
+        if (members.cap_heads[i].identity == identity && members.cap_heads[i].complete &&
+            origin == (if (members.cap_heads[i].imported) { (members.cap_heads[i].module) } else { (members.local_module) }))
+            return i
+    }
+    return no_node()
+}
+
+func has_action_cap(rows:const ModuleInterfaces in I, recipe:UInt64) -> bool ∀[const owner I] {
+    return case rows[recipe:InterfaceRow].payload of {
+        RecipeActionType { val cap_identity <-, } -> cap_identity != no_node();
+        _ -> false
+    }
+}
+
+func recipe_cap_matches(rows:const ModuleInterfaces in I, recipe:UInt64, facts:const OperandFacts in F, actual:UInt64)
+    -> bool ∀[const owner I, const owner F] {
+    return case rows[recipe:InterfaceRow].payload of {
+        RecipeActionType { val cap_module <-, val cap_identity <-, } ->
+            agrees_with_cap(facts, actual, cap_module, cap_identity);
+        _ -> false
+    }
+}
+
+func close_stored_ceiling(rows:const ModuleInterfaces in I, recipe:UInt64, shape:const ActionRecipeShape in S,
+    members:ConcreteMembers in M, effects:ClosedActionEffects in E) -> bool
+    ∀[const owner I, const owner S, owner M, owner E] {
+    if (!close_action_effects(rows, members, shape.effects, shape.past, effects)) return false;
+    if (!has_action_cap(rows, recipe)) return true;
+    if (effects.symbols != no_node()) return false;
+    effects.symbols <- retain_cap_symbols(members, action_cap_for(rows, recipe, members))
+    return effects.symbols != no_node()
+}
+
 func record_action_contract(rows:const ModuleInterfaces in I, recipe:UInt64, shape:const ActionRecipeShape in S,
     members:ConcreteMembers in M, facts:OperandFacts in F, site:UInt64) -> bool
     ∀[const owner I, const owner S, owner M, owner F] {
     ref effects = make ClosedActionEffects { throwing <- no_node(); symbols <- no_node() };
-    if (!close_action_effects(rows, members, shape.effects, shape.past, effects)) return false;
+    if (!close_stored_ceiling(rows, recipe, shape, members, effects)) return false;
+    case rows[recipe:InterfaceRow].payload of {
+        RecipeActionType { val cap_module <-, val cap_identity <-, } | cap_identity != no_node() ->
+            (facts[site].callable <- make CappedSelection { module <- cap_module; identity <- cap_identity }):void;
+        _ -> {}
+    }
     val input <- no_node();
     if (shape.slots == 2:UInt64) {
         ref types = make TypeKeys(1:UInt64, make TypeKey {
@@ -23221,6 +23292,8 @@ func check_stored_action_input(nodes:const ExprNodes in N, names:const NameBindi
     val field_ready <- if (home == module) { read_stored_action_contract(local, local_count, recipe, shape) }
         else { read_stored_action_contract(interfaces, published, recipe, shape) };
     if (!field_ready) return unsupported_generic_type();
+    if (!(if (home == module) { recipe_cap_matches(local, recipe, facts, input) }
+        else { recipe_cap_matches(interfaces, recipe, facts, input) })) return wrong_operand_type();
     if (selected_view) {
         return if (home == module) {
             check_action_recipe_actual(local, recipe, shape, members.arguments, facts, module, input)
@@ -23228,8 +23301,8 @@ func check_stored_action_input(nodes:const ExprNodes in N, names:const NameBindi
     };
     if (shape.slots != 1:UInt64 || shape.function_only) return unsupported_generic_type();
     ref ceiling = make ClosedActionEffects { throwing <- no_node(); symbols <- no_node() };
-    val field_effects <- if (home == module) { close_action_effects(local, members, shape.effects, shape.past, ceiling) }
-        else { close_action_effects(interfaces, members, shape.effects, shape.past, ceiling) };
+    val field_effects <- if (home == module) { close_stored_ceiling(local, recipe, shape, members, ceiling) }
+        else { close_stored_ceiling(interfaces, recipe, shape, members, ceiling) };
     if (!field_effects) return unsupported_generic_type();
     ref field = make UInt64 { no_node() };
     val kind <- 0:UInt8;
@@ -23374,6 +23447,11 @@ func check_stored_action_field(names:const NameBindings in B, members:ConcreteMe
 
 func check_action_view_contract(facts:const OperandFacts in F, expected:UInt64, actual:UInt64,
     arguments:const TypeKeys in T) -> UInt8 ∀[const owner F, const owner T] {
+    val agrees <- case facts[expected].callable of {
+        CappedSelection { val module <-, val identity <-, } -> agrees_with_cap(facts, actual, module, identity);
+        _ -> agrees_with_cap(facts, actual, 0:UInt64, no_node())
+    }
+    if (!agrees) return wrong_operand_type();
     if (facts[actual].reception != borrowed_ref() ||
         (facts[expected].action_function_only && !facts[actual].action_function_only) ||
         facts[expected].scalar_backing != facts[actual].scalar_backing ||
@@ -23452,6 +23530,7 @@ func check_imported_action_argument(rows:const ModuleInterfaces in I, published:
 func check_action_recipe_actual(rows:const ModuleInterfaces in I, recipe:UInt64, shape:const ActionRecipeShape in S,
     types:const TypeKeys in T, facts:const OperandFacts in F, module:UInt64, actual:UInt64)
     -> UInt8 ∀[const owner I, const owner S, const owner T, const owner F] {
+    if (!recipe_cap_matches(rows, recipe, facts, actual)) return wrong_operand_type();
     if (shape.function_only && !facts[actual].action_function_only) return wrong_operand_type();
     val input <- facts[actual].action_input;
     if ((input == no_node()) != (shape.slots == 1:UInt64)) return wrong_operand_type();
@@ -23467,7 +23546,8 @@ func check_action_recipe_actual(rows:const ModuleInterfaces in I, recipe:UInt64,
         defining_module, facts[actual].identity, facts[actual].target_readonly != 0:UInt8);
     if (result != 0:UInt8) return result;
     if (!imported_action_effects_cover(rows, shape, types, facts[actual].action_throwing, CheckedExceptionSet) ||
-        !imported_action_effects_cover(rows, shape, types, facts[actual].action_symbols, IncomingSymbolSet))
+        (!has_action_cap(rows, recipe) &&
+            !imported_action_effects_cover(rows, shape, types, facts[actual].action_symbols, IncomingSymbolSet)))
         return wrong_operand_type();
     return 0:UInt8
 }
@@ -23529,6 +23609,7 @@ func check_action_view_type(nodes:const ExprNodes in N, names:const NameBindings
     facts[site].target_readonly <- if (reference && signature.readonly) { 1:UInt8 } else { 0:UInt8 };
     facts[site].scalar_backing <- kind;
     facts[site].identity_module <- result.defining_module;
+    copy_action_cap(facts, site, annotation)
     facts[site].action_input <- input;
     facts[site].action_throwing <- throwing;
     facts[site].action_symbols <- symbols;
@@ -25725,9 +25806,17 @@ func check_action_binding(nodes:const ExprNodes in N, names:const NameBindings i
     }
     if (inferred && facts[input].kind == action_receiver_loan() && action.placement == no_node() && !action.function_form)
         return forward_capped_action(names, links, selected, facts, members, qualifier, at, input);
-    if (qualifier != no_node() && (!inferred || action.placement != no_node() || qualifier >= at ||
-        (facts[input].kind != source_product_loan() && facts[input].kind != product_kind() &&
-         facts[input].kind != never_result()))) return unsupported_generic_type();
+    if (qualifier != no_node() && inferred && !action.function_form && facts[input].kind == stored_action_loan()) {
+        if (!(case facts[input].callable of {
+            CappedSelection { val module <-, val identity <-, } ->
+                matches_cap_selection(names, selected, members, qualifier, module, identity);
+            _ -> false
+        })) return wrong_operand_type()
+    } else {
+        if (qualifier != no_node() && (!inferred || action.placement != no_node() || qualifier >= at ||
+            (facts[input].kind != source_product_loan() && facts[input].kind != product_kind() &&
+             facts[input].kind != never_result()))) return unsupported_generic_type();
+    }
     val family <- named_action_family(nodes, names, selected, interfaces, published, input, used, revision);
     if (family != (no_node()):InterfaceRow) {
         val placement <- if (inferred) { (action.placement) } else { (signature.owner_name) };
@@ -26201,7 +26290,13 @@ func check_composed_action_call(nodes:const ExprNodes in N, rows:const ModuleInt
         set_fact(facts, at, stored_action_loan(), borrowed_ref(), facts[receiver].owner, identity, 0:UInt8);
         facts[at].scalar_backing <- kind;
         facts[at].action_throwing <- if (members.arguments[throwing].identity == 0:UInt64) { no_node() } else { throwing };
-        (facts[at].action_symbols <- if (members.arguments[incoming].identity == 0:UInt64) { no_node() } else { incoming }):void
+        if (members.arguments[action_type].identity == 4:UInt64) {
+            const ref cap = members.arguments[action_type + 4:UInt64]
+            facts[at].callable <- make CappedSelection { module <- cap.module; identity <- cap.identity };
+            (facts[at].action_symbols <- incoming):void
+        } else {
+            (facts[at].action_symbols <- if (members.arguments[incoming].identity == 0:UInt64) { no_node() } else { incoming }):void
+        }
     } else {
         set_fact(facts, at, kind, independent_value(), no_node(), identity, 0:UInt8);
         (facts[at].scalar_backing <- backing):void
@@ -27686,9 +27781,22 @@ func retain_written_action_result(rows:const ModuleInterfaces in I, header:UInt6
         (type.category == ScalarType && !native_scalar(declared_scalar(type.type_kind)))) return unsupported_generic_type();
     if (!valid_written_action_effects(rows, shape.effects, shape.past)) return unsupported_generic_type();
     val throwing <- retain_action_effect_set(members, rows, shape.effects, shape.past, CheckedExceptionSet);
-    val incoming <- retain_action_effect_set(members, rows, shape.effects, shape.past, IncomingSymbolSet);
+    val cap_module <- 0:UInt64
+    val cap_identity <- no_node()
+    val index <- no_node()
+    val incoming <- no_node()
+    case rows[header:InterfaceRow].payload of {
+        RecipeActionType { val origin <- cap_module, val identity <- cap_identity, } | identity != no_node() -> {
+            index <- action_cap_for(rows, header, members)
+            if (index == no_node()) return unsupported_generic_type();
+            cap_module <- origin
+            cap_identity <- identity;
+            (incoming <- retain_cap_symbols(members, index)):void
+        };
+        _ -> (incoming <- retain_action_effect_set(members, rows, shape.effects, shape.past, IncomingSymbolSet)):void
+    }
     if (throwing == no_node() || incoming == no_node()) return operand_storage_exhausted();
-    nested <- retain_closed_action(members, type, throwing, incoming);
+    nested <- retain_closed_action(members, type, throwing, incoming, cap_module, cap_identity);
     return if (nested == no_node()) { operand_storage_exhausted() } else { 0:UInt8 }
 }
 
@@ -28238,6 +28346,16 @@ func match_composed_action_result(rows:const ModuleInterfaces in I, first:UInt64
             RecipeActionSlot { val mode <-, val owner_role <-, } -> mode == ValueFormal && owner_role == no_node();
             _ -> false
         })) return unsupported_generic_type();
+    val capped <- members.arguments[nested].identity == 4:UInt64
+    if (capped != has_action_cap(rows, formal)) return wrong_operand_type();
+    if (capped) {
+        const ref cap = members.arguments[nested + 4:UInt64]
+        if (!(case rows[formal:InterfaceRow].payload of {
+            RecipeActionType { val cap_module <-, val cap_identity <-, } ->
+                cap.module == cap_module && cap.identity == cap_identity;
+            _ -> false
+        })) return wrong_operand_type()
+    }
     val matched <- match_promise_term(rows, first, past, signature.result, members,
         members.arguments[nested + 1:UInt64], types, true, false, 0:UInt64);
     if (matched == no_node()) return wrong_operand_type();
@@ -28245,6 +28363,7 @@ func match_composed_action_result(rows:const ModuleInterfaces in I, first:UInt64
     val checked <- bind_action_effect_argument(rows, first, past, signature, CheckedExceptionSet,
         members.arguments[nested + 2:UInt64].identity, members, types);
     if (checked != 0:UInt8) return checked;
+    if (capped) return 0:UInt8;
     return bind_action_effect_argument(rows, first, past, signature, IncomingSymbolSet,
         members.arguments[nested + 3:UInt64].identity, members, types)
 }
@@ -36388,7 +36507,17 @@ func check_operand(source:const SourceBytes in S,
                     if (fixed || facts[receiver].target_readonly != 0:UInt8) return expected_writable_place();
                     if (facts[assignment.input].target_presence != present_target() ||
                         facts[assignment.input].reservation != no_node()) return unproved_nonnull_borrow();
-                    rebind_issue <- compatible_action_view(nodes, facts, destination, assignment.input, members.arguments);
+                    # A local receiver selection retains a locator and its resolved method.
+                    # Reuse the initializer check before publishing the pair to an existing field.
+                    if (facts[assignment.input].kind == action_receiver_loan()) {
+                        rebind_issue <- check_stored_action_input(nodes, names, facts, links, members, interfaces, published,
+                            local_interfaces, local_count, generic.module, facts[receiver].identity, at, assignment.input,
+                            facts[destination].owner, value_type.identity)
+                        if (rebind_issue == 0:UInt8 && (!links[at].nominal_action_local ||
+                            links[at].nominal_action_entry == no_node())) return unsupported_generic_type();
+                    } else {
+                        (rebind_issue <- compatible_action_view(nodes, facts, destination, assignment.input, members.arguments)):void
+                    }
                     if (rebind_issue != 0:UInt8) return rebind_issue;
                     copy_fact(facts, at, destination);
                     return 0:UInt8
