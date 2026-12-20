@@ -5744,6 +5744,14 @@ func bind_qualified_target(source:const SourceBytes in S, nodes:const ExprNodes 
         remember(bindings, at, method, cooperative_method_use());
         return
     };
+    if (!ancestor && name_syntax(nodes, state.syntax_used, qualifier) == OrdinaryName &&
+        work[qualifier].module_kind == knowhow_export() &&
+        scoped_type_parameter(source, nodes, bindings, state.scope_node, qualifier, state.syntax_revision,
+            state.syntax_used) == no_node() &&
+        select_on_lexical_miss(bindings, work, state, qualifier, SelectedPublication:ModuleNameUse, false)) {
+        remember(bindings, at, qualifier, imported_qualified_use())
+        return
+    }
     val subject <- resolve_qualifier(source, nodes, bindings, work, state, qualifier, !ancestor, !ancestor);
     if (subject == no_node()) return;
     if (bindings[qualifier].kind == type_parameter_binding()) {
@@ -7021,14 +7029,16 @@ func register_product_head(source:const SourceBytes in S, nodes:const ExprNodes 
     }
 }
 
-func required_operation(source:const SourceBytes in S, nodes:const ExprNodes in N, spellings:const SourceBytes in I,
-    interfaces:const ModuleInterfaces in I, first:UInt64, past:UInt64, name:UInt64) -> UInt64
-    ∀[const owner S, const owner N, const owner I] {
+export func required_operation(source:const SourceBytes in S, nodes:const ExprNodes in N, spellings:const SourceBytes in G,
+    interfaces:const ModuleInterfaces in I, first:UInt64, past:UInt64, name:UInt64, public_only:bool) -> UInt64
+    ∀[const owner S, const owner N, const owner G, const owner I] {
     val start <- spelling_start(nodes, name);
     val end <- spelling_end(source, nodes, name);
     for (index in first .. past) {
-        if (!(case interfaces[index:InterfaceRow].payload of { RequiredFamily -> true; _ -> false })) return no_node();
-        if (same_resource_name(source, start, end, spellings, interfaces[index:InterfaceRow].name_first, interfaces[index:InterfaceRow].name_past))
+        if ((case interfaces[index:InterfaceRow].payload of {
+            RequiredFamily { val visible <-, } -> visible || !public_only;
+            _ -> false
+        }) && same_resource_name(source, start, end, spellings, interfaces[index:InterfaceRow].name_first, interfaces[index:InterfaceRow].name_past))
             return interfaces[index:InterfaceRow].declaration
     };
     return no_node()
@@ -7122,7 +7132,7 @@ func admit_fulfillment(source:const SourceBytes in S, nodes:const ExprNodes in N
         };
         name <- signature_name(nodes, revision, site, callable.signature);
         if (name >= site) { reject_name(state, entry.item, invalid_module_tree()); return };
-        required <- required_operation(source, nodes, spellings, interfaces, first, past, name);
+        required <- required_operation(source, nodes, spellings, interfaces, first, past, name, false);
         if (required == no_node()) { reject_name(state, name, 192:UInt8); return };
         contract <- find_interface(interfaces, published, origin, required);
         if (contract:UInt64 >= published || interfaces[contract].interface_kind != knowhow_operation_interface() ||
@@ -7182,6 +7192,82 @@ func admit_fulfillment(source:const SourceBytes in S, nodes:const ExprNodes in N
     if (count != past - first) { reject_name(state, head.name, 192:UInt8) }
 }
 
+# Resolve a local implementation against the operations of its own
+# defining head. A bare module lookup of the method could select a
+# different head or fail because the short name is ambiguous.
+func bind_local_implementation(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    bindings:NameBindings in B, work:NameWork in W, state:NameState in R,
+    head:const TypeApplicationSites in H, family:UInt64, site:UInt64, methods:UInt64) -> void
+    ∀[const owner S, const owner N, owner B, owner W, owner R, const owner H] {
+    val revision <- state.syntax_revision
+    ref declaration = make KnowhowSites { application <- no_node(); constraints <- no_node(); operations <- no_node() }
+    ref parameter = make TypeApplicationSites { name <- no_node(); arguments <- no_node() }
+    ref operation = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false }
+    val required <- no_node()
+    if (family >= site || !inspect_knowhow(nodes, revision, site, family, declaration) ||
+        !inspect_type_application(nodes, revision, family, declaration.application, parameter) ||
+        !first_sequence_entry(nodes, revision, family, declaration.operations, ModuleSequence, required)) {
+        reject_name(state, head.name, invalid_module_tree())
+        return
+    }
+    if (type_list_count(nodes, head.arguments) != type_list_count(nodes, parameter.arguments)) {
+        reject_name(state, head.name, wrong_type_argument_count())
+        return
+    }
+    remember(bindings, head.name, family, knowhow_binding())
+    remember(bindings, site, family, knowhow_binding())
+    work[site].imported_type_identity <- family
+    val item <- methods
+    val name <- no_node()
+    val candidate <- no_node()
+    val found <- no_node()
+    val earlier <- no_node()
+    val count <- 0:UInt64
+    while (item != no_node()) {
+        if (inspect_sequence_entry(nodes, revision, site, item, entry) != ModuleSequence ||
+            inspect_source_callable(nodes, revision, site, entry.item, callable) != KnowhowImplementation) {
+            reject_name(state, item, 192:UInt8)
+            return
+        }
+        name <- signature_name(nodes, revision, site, callable.signature)
+        candidate <- required
+        found <- no_node()
+        while (candidate != no_node()) {
+            if (inspect_sequence_entry(nodes, revision, family, candidate, operation) != ModuleSequence ||
+                inspect_callable(nodes, revision, family, operation.item, callable) != KnowhowRequirement) {
+                reject_name(state, family, invalid_module_tree())
+                return
+            }
+            if (same_name(source, nodes, name, signature_name(nodes, revision, family, callable.signature)))
+                { found <- operation.item }
+            candidate <- work[candidate].next
+        }
+        if (found == no_node()) { reject_name(state, name, 192:UInt8); return }
+        earlier <- methods
+        while (earlier != item) {
+            if (inspect_sequence_entry(nodes, revision, site, earlier, operation) != ModuleSequence ||
+                work[operation.item].imported_type_identity == found) {
+                reject_name(state, name, duplicate_binding())
+                return
+            }
+            earlier <- work[earlier].next
+        }
+        remember(bindings, name, found, knowhow_operation_binding())
+        remember(bindings, entry.item, entry.item, callable_binding())
+        bindings[entry.item].scope <- site
+        work[entry.item].imported_type_identity <- found
+        item <- work[item].next
+        count <- count + 1:UInt64
+    }
+    while (required != no_node() && count > 0:UInt64) {
+        required <- work[required].next
+        count <- count - 1:UInt64
+    }
+    if (required != no_node() || count != 0:UInt64) { reject_name(state, head.name, 192:UInt8) }
+}
+
 # Only block sites use this chain. Complete the module namespace first so
 # a later written selection cannot turn a fulfillment into a fresh family.
 func register_knowhow(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
@@ -7212,6 +7298,10 @@ func register_knowhow(source:const SourceBytes in S, nodes:const ExprNodes in N,
         return
     };
     if (block.constraints != block.application) { reject_name(state, head.name, unsupported_module_declaration()); return };
+    if (prior < used && bindings[prior].kind == knowhow_binding()) {
+        bind_local_implementation(source, nodes, bindings, work, state, head, bindings[prior].declaration, site, item)
+        return
+    }
     if (prior != no_node() || builtin_type_name(source, nodes, head.name) != 0:UInt8) {
         reject_name(state, head.name, unsupported_module_declaration());
         return

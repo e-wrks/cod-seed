@@ -749,6 +749,8 @@ struct CheckedMethod {
   std::vector<Type> throws_types;
   std::vector<std::string> type_parameters;
   std::vector<std::pair<size_t, Type>> type_bounds;
+  // Each unary constraint fixes the defining operation before specialization.
+  std::vector<std::pair<DeclarationUuid, size_t>> required_operations;
   std::vector<CheckedHereContract> here;
   struct StructuralOwner {
     size_t role, schema;
@@ -858,6 +860,7 @@ struct CheckedFamily {
   std::vector<CheckedMethod> declarations;
   std::string operation;
   std::vector<size_t> union_members = {};
+  const Form *requirement = nullptr;
   DeclarationUuid uuid;
 };
 

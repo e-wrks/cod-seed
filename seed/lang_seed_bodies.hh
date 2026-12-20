@@ -932,13 +932,15 @@ class BodyExtraction {
   // A constrained text parameter may have a relation alone. Only an actual
   // iterator call requires the corresponding selected family.
   using TextIterators = std::map<size_t, std::optional<size_t>>;
+  using OperationViews = std::map<DeclarationUuid, size_t>;
   struct Specialization {
     CheckedMethod method;
     std::vector<Type> arguments;
     TextIterators iterators;
+    OperationViews operations;
   };
   using TypeKey = std::tuple<Type::Kind, size_t, ElementMode>;
-  std::map<std::tuple<size_t, std::vector<TypeKey>, TextIterators>, size_t> specialization_ids_;
+  std::map<std::tuple<size_t, std::vector<TypeKey>, TextIterators, OperationViews>, size_t> specialization_ids_;
   std::map<size_t, Specialization> specializations_;
   std::map<std::pair<size_t, OwnerPlacements>, size_t> placement_instances_;
   std::map<std::pair<size_t, OwnerPlacement>, size_t> product_initializers_;
@@ -1221,8 +1223,33 @@ class BodyExtraction {
   size_t specialize_arguments(size_t caller, size_t base, std::vector<Type> arguments, const Location &at) {
     const auto &source = declarations_.method(base);
     TextIterators iterators;
-    if (!source.source->knowhow_constraints.empty())
-      implementation_gap(at, "specialization requiring a selected knowhow operation");
+    // In the two-loan profile each unary head requires one comparison.
+    // The caller supplies an implementation view, never a new short name.
+    OperationViews operations;
+    for (const auto &[operation, parameter] : source.required_operations) {
+      const auto &type = arguments.at(parameter);
+      std::optional<size_t> proof;
+      for (const auto &[label, view] : declarations_.modules_.at(caller).knowhow_heads) {
+        const auto &family = declarations_.declarations_.families.at(view);
+        if (family.uuid != operation) continue;
+        for (const auto id : family.methods) {
+          const auto &candidate = declarations_.method(id);
+          if (candidate.parameters.size() != 2 || candidate.parameters[0] != type || candidate.parameters[1] != type)
+            continue;
+          if (proof) {
+            const auto &prior = declarations_.method(*proof);
+            if (prior.uuid != candidate.uuid || prior.interpretation != candidate.interpretation)
+              implementation_gap(at, "competing knowhow implementations");
+          } else {
+            proof = id;
+            const auto [prior, fresh] = operations.emplace(operation, view);
+            if (!fresh && prior->second != view)
+              implementation_gap(at, "different views for one operation in the same specialization");
+          }
+        }
+      }
+      if (!proof) implementation_gap(at, "specialization requires the declared knowhow operation");
+    }
     for (const auto &[ordinal, bound] : source.type_bounds) {
       const auto required = nominal_layouts_.resolve(Declarations::apply_direct_types(source, bound, arguments), at);
       const auto &actual = arguments[ordinal];
@@ -1246,7 +1273,7 @@ class BodyExtraction {
     keys.reserve(arguments.size());
     for (const auto &type : arguments) keys.emplace_back(type.kind, type.identity, type.element_mode);
     const auto next = declarations_.declarations_.methods.size() + generated_methods_;
-    auto [id, first] = specialization_ids_.try_emplace(std::tuple{base, std::move(keys), iterators}, next);
+    auto [id, first] = specialization_ids_.try_emplace(std::tuple{base, std::move(keys), iterators, operations}, next);
     if (first) {
       auto completed = Declarations::complete_direct_signature(source, arguments, [&](const Type &type) {
         return nominal_layouts_.resolve(type, at);
@@ -1263,7 +1290,8 @@ class BodyExtraction {
       }
       if (!completed.result.borrowed() && inline_aggregate_type(result) && !declarations_.declarations_.bits_payload(result))
         implementation_gap(source.source->at, "generic aggregate result outside finite bits storage");
-      specializations_.emplace(next, Specialization{std::move(completed), std::move(arguments), std::move(iterators)});
+      specializations_.emplace(next, Specialization{std::move(completed), std::move(arguments),
+                                                   std::move(iterators), std::move(operations)});
       ++generated_methods_;
     }
     return id->second;
@@ -5584,7 +5612,17 @@ class BodyExtraction {
           op.argument_order.push_back(1);
         }
       }
-      if (!dotted_receiver && !expr.preceding_operator) {
+      if (!expr.head_qualifier.empty()) {
+        const auto head = names().knowhow_heads.find(expr.head_qualifier);
+        if (head == names().knowhow_heads.end()) fail(expr.at, "expected a knowhow head");
+        const auto &view = declarations().families.at(head->second);
+        const auto &original = declarations().families.at(view.origin);
+        if (!original.requirement || original.requirement->name != expr.text ||
+            (original.module != module_ && !original.requirement->publishes_definition()))
+          fail(expr.at, "unavailable operation in this knowhow");
+        member = &view;
+      }
+      if (!member && !dotted_receiver && !expr.preceding_operator) {
         if (const auto *local = std::get_if<LocalProcedure>(find(expr.text)))
           return call_local(expr, *local, region_receiver, deferred);
         if (const auto *local = std::get_if<Local>(find(expr.text));
@@ -5596,7 +5634,7 @@ class BodyExtraction {
           return bind_function_invocation(expr, value, 0, std::move(invocation));
         }
       }
-      if (!dotted_receiver && !expr.preceding_operator && !visible_local(expr.text)) {
+      if (!member && !dotted_receiver && !expr.preceding_operator && !visible_local(expr.text)) {
         if (const auto *formal = find_here(expr)) return invoke_here(expr, *formal, deferred);
         if (const auto primitive = names().intrinsic_operations.find(expr.text);
             primitive != names().intrinsic_operations.end() &&
@@ -5620,6 +5658,14 @@ class BodyExtraction {
       }
       const auto *lexical = lexical_method();
       const auto *selected = member ? member : family(expr.text);
+      if (selected && declarations().families.at(selected->origin).requirement) {
+        const auto current = extraction_.specializations_.find(body_.instance.method);
+        if (current != extraction_.specializations_.end()) {
+          const auto &operations = current->second.operations;
+          if (const auto found = operations.find(selected->uuid); found != operations.end())
+            selected = &declarations().families.at(found->second);
+        }
+      }
       const CheckedProgram::ComparisonPredicate *predicate = nullptr;
       const bool diagonal = !member && selected && declarations().diagonal_reductions.contains(selected->origin);
       if (!member && selected) {

@@ -31,7 +31,7 @@ using "./NativeDeclarations.cod" linked_argument_count;
 using "./../graph/ModuleExportStorage.cod" { SymbolNeedKind { ScalarNeed, HereNeed } };
 using "./NativeDeclarations.cod" { published_procedure_symbol_shape, SuppliedView { HereSymbolInstallation, DynamicHereCall, LocalProcedureActivation, LocalProcedureCall } };
 using "./DeclarationTypes.cod" { qualified_scalar_entry, qualified_contract, storage_ancestor };
-using "./NameResolution.cod" imported_qualified_use;
+using "./NameResolution.cod" { imported_qualified_use, required_operation };
 using "./../syntax/ParserStorage.cod" { collection_membership_call, ExprPayload { QualifiedTarget } };
 using "./../graph/ModuleExportStorage.cod" { AncestorHeaders, ParentInputs, RecordMethodRows, record_relation_interface, InterfacePayload { AbstractView, QualifiedMember, RecordRelation, RecipeBodyQualified } };
 using "./QualifiedImports.cod" { record_bound, joined_bound, qualified_recipe, written_qualified_member, BoundPath, BoundPath { BoundFound, BoundAbsent, BoundJoin }, collect_defaults, prepare_family_steps, select_qualified, DefaultChoice, DefaultChoices, FamilyStep, FamilySteps, QualifiedConflict };
@@ -39,8 +39,8 @@ using "./../graph/KnowhowViews.cod" { implements_head, fulfilled_entry, relation
 using "./../graph/ModuleExportStorage.cod" {
     knowhow_operation_interface, InterfacePayload { KnowhowHead, KnowhowSignature, KnowhowLink, BoundedArgument },
 };
-using "./../graph/ModuleExports.cod" knowhow_operation_export;
-using "./NameResolution.cod" knowhow_binding;
+using "./../graph/ModuleExports.cod" { knowhow_export, knowhow_operation_export };
+using "./NameResolution.cod" { knowhow_binding, knowhow_operation_binding }
 using "./../graph/ModuleExports.cod" record_export;
 using "./GenericInterfaces.cod" append_member_here_contract;
 using "./../syntax/ParserStorage.cod" is_here_formal;
@@ -12210,13 +12210,16 @@ func check_direct_call(source:const SourceBytes in S,
         if (!record_imported_call(nodes, links, interfaces, published, members.products, members.arrays,
             types, at, fixed_selected, arguments, used, revision, handles, declared, false, no_node(), false)) return wrong_argument_count()
     };
-    if (names[callee].kind == imported_qualified_use()) {
+    val qualified_family <- names[callee].kind == imported_qualified_use() &&
+        links[at].imported_interface < published &&
+        interfaces[links[at].imported_interface].interface_kind == knowhow_operation_interface()
+    if (names[callee].kind == imported_qualified_use() && !qualified_family) {
         return check_imported_call(nodes, names, selected, links, facts, cases, views, interfaces, published,
             members, report, module, at, arguments, used, revision, source_only, false)
-    };
-    if (names[callee].kind == ordinary_selection()) {
-        val site <- names[callee].declaration;
-        if (selected[site:AstRow].kind == knowhow_operation_export()) {
+    }
+    if (names[callee].kind == ordinary_selection() || qualified_family) {
+        val site <- names[callee].declaration
+        if (qualified_family || selected[site:AstRow].kind == knowhow_operation_export()) {
             val operation_cap <- cap_binder(interfaces, published, links[at].imported_interface)
             if (operation_cap != no_node())
                 return bind_cap_pair(source, spellings, operation_cap, nodes, names, links, facts, members, interfaces, published,
@@ -16828,8 +16831,6 @@ func prepare_qualified_call(source:const SourceBytes in S, spellings:const Sourc
     at:UInt64, callee:UInt64, arguments:UInt64, report:OperandCheckResult in R) -> bool
     ∀[const owner S, const owner G, const owner N, const owner B, const owner E, owner L,
         const owner I, owner H, owner W, owner R, const owner J] {
-    if (arguments != no_node() || links[at].expects_here != 0:UInt8)
-        return operand_problem(report, at, wrong_argument_count());
     val qualifier <- names[callee].declaration;
     val site <- names[qualifier].declaration;
     val home <- selected[site:AstRow].origin_module;
@@ -16843,6 +16844,23 @@ func prepare_qualified_call(source:const SourceBytes in S, spellings:const Sourc
     if (spelling >= callee) return operand_problem(report, callee, invalid_operand_tree());
     val head <- find_interface(rows, published, home, selected[site:AstRow].identity);
     if (head >= published) return operand_problem(report, spelling, unsupported_imported_call());
+    if (selected[site:AstRow].kind == knowhow_export()) {
+        val parameters_count <- case rows[head].payload of { KnowhowHead { val parameters <-, } -> parameters; _ -> no_node() }
+        if (parameters_count >= rows[head].entry_count || rows[head].entry_count >= published - head:UInt64)
+            return operand_problem(report, spelling, unproved_call_target());
+        val method <- required_operation(source, nodes, spellings, rows, head:UInt64 + 1:UInt64 + parameters_count,
+            head:UInt64 + 1:UInt64 + rows[head].entry_count, spelling, true)
+        val family <- find_interface(rows, published, home, method)
+        if (method == no_node() || family >= published || rows[family].interface_kind != knowhow_operation_interface() ||
+            operation_head(rows, family) != selected[site:AstRow].identity ||
+            !contains_checked_interface(visits, visit_count, home, family:UInt64, published))
+            return operand_problem(report, spelling, unproved_call_target());
+        links[at].imported_interface <- family
+        supplied[at] <- make ImportedProductLoanCall { readonly_product <- false }
+        return true
+    }
+    if (arguments != no_node() || links[at].expects_here != 0:UInt8)
+        return operand_problem(report, at, wrong_argument_count());
     if (choices.size == 0:UInt64) {
         val capacity <- parent_count + 1:UInt64;
         (choices = make DefaultChoices(capacity, make DefaultChoice {
@@ -18551,7 +18569,13 @@ export func append_callable_interfaces(source:const SourceBytes in S, lines:cons
             failure == no_node() && publishes_ordinary_call(exports, export_count, module_id, at, false);
         completed_source_body <- ordinary && source_only && at < demand.size && needs_body_check(demand, at) &&
             !(case views[at] of { PreparedArrayLengthMethod -> true; _ -> false });
-        fulfillment <- ordinary && links[at].module_kind == knowhow_operation_export();
+        # A local block binds a method to its own head's declaration.
+        # It needs the same checked ABI as an imported fulfillment even
+        # when only the requirement is visible outside the module.
+        fulfillment <- ordinary && (links[at].module_kind == knowhow_operation_export() ||
+            (names[at].scope < used && names[names[at].scope].kind == knowhow_binding() &&
+             links[at].imported_type_identity < used &&
+             names[links[at].imported_type_identity].kind == knowhow_operation_binding()));
         # Two readonly bits records can complete as a query. The checked
         # operation still needs its nominal loans and the query's exits.
         record_query <- fulfillment && completed_source_body &&

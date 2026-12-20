@@ -98,3 +98,36 @@ proc run() -> void {
 }
 run();
 """, '41\n42\n', translate=True)
+    methods = source('Methods')
+    (home / 'Weight.cod').write_text(source('Weight'))
+    qualified = source('Qualified')
+    aliased = qualified.replace('ByWeight, ByVolume,', 'ByVolume { cmp as compareVolume }, ByWeight { cmp as compareWeight },')
+    aliased = aliased.replace('ByWeight::cmp', 'compareWeight').replace('ByVolume::cmp', 'compareVolume')
+    helper = qualified.replace('ByVolume,', 'ByVolume { cmp },').replace(
+        'using "ordering"', 'using "./Weight.cod" compare\nusing "ordering"')
+    helper = helper.replace('ByWeight::cmp', 'compare').replace('ByVolume::cmp', 'cmp')
+    free = qualified.replace('proc test()', '''func cmp(a:const Parcel in L, b:const Parcel in R) -> Ordering
+    ∀[const owner L, const owner R] { return EQ }
+proc test()''').replace('assert heavy', 'assert cmp(a, b) == EQ\n    assert heavy')
+    both = 'using "./shipping.cod" { ByWeight { cmp }, ByVolume { cmp }, Parcel }\n'
+    prefix, weight, volume = source('shipping').split('export knowhow ')
+    data, by_weight, by_volume = methods.split('export knowhow ')
+    for first, requirements, bodies in [('weight', (weight, volume), (by_weight, by_volume)),
+                                 ('volume', (volume, weight), (by_volume, by_weight))]:
+        declarations = prefix + ''.join('export knowhow ' + head for head in requirements)
+        for order, pair in [('same', bodies), ('other', bodies[::-1])]:
+            label = first + '-' + order
+            shipping.write_text(declarations + data + ''.join('export knowhow ' + body for body in pair))
+            for name, text in [('qualified', qualified), ('aliases', aliased), ('free', free), ('helper', helper)]:
+                check(label + '-' + name, text, '41\n', translate=True)
+            check(label + '-conflict', both, reject='__main__.cod:1:',
+                  notes=('shipping.cod::ByWeight::cmp', 'shipping.cod::ByVolume::cmp'))
+
+    shipping.write_text(source('shipping') + data + 'export knowhow ' + by_volume)
+    for label, text, line in [('qualified', qualified, 7), ('helper', helper, 8)]:
+        check(label + '-absent-weight', text, reject=f'__main__.cod:{line}:18:',
+              notes=('no selected knowhow implementation',))
+    for label, bad, note in [('wrong-method', by_weight.replace('func cmp', 'func other'), 'every required knowhow operation'),
+                             ('wrong-contract', by_weight.replace('-> Ordering', '-> bool'), 'required knowhow signature')]:
+        shipping.write_text(source('shipping') + data + 'export knowhow ' + bad)
+        check(label, heads, reject='shipping.cod:17:17:', notes=(note,))

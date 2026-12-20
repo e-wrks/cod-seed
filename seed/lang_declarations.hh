@@ -713,7 +713,7 @@ class ModuleBinder {
 
   size_t register_family(std::optional<size_t> symbol, const Location &at, const std::string &operation) {
     const auto id = program_.families.size();
-    program_.families.push_back({symbol, module_, id, at, {}, {}, {}, operation, {},
+    program_.families.push_back({symbol, module_, id, at, {}, {}, {}, operation, {}, nullptr,
                                  defining_id(at, DeclarationRole::family)});
     return id;
   }
@@ -725,7 +725,7 @@ class ModuleBinder {
     if (const auto found = module_names().imports.find(source); found != module_names().imports.end()) return found->second;
     const auto &original = program_.families[source];
     const auto id = program_.families.size();
-    program_.families.push_back({original.symbol, module_, original.origin, at, source, {}, original.declarations, original.operation, {}, original.uuid});
+    program_.families.push_back({original.symbol, module_, original.origin, at, source, {}, original.declarations, original.operation, {}, original.requirement, original.uuid});
     module_names().imports.emplace(source, id);
     for (auto &declaration : program_.families[id].declarations) declaration.family = id;
     for (const auto method : original.methods) program_.families[id].methods.push_back(adapt_method(method, module_, id));
@@ -1146,7 +1146,29 @@ class ModuleBinder {
           if (std::ranges::find(selected, method) == selected.end()) selected.push_back(method);
       }
     }
-    if (form.selected_members) {
+    if (form.selected_members && resource.kind == Resource::Kind::knowhow) {
+      const auto family = *resource.family;
+      const auto &definition = program_.families.at(program_.families.at(family).origin);
+      const auto *operation = definition.requirement;
+      if (!operation || !operation->publishes_definition()) fail(form.at, "no visible operation on this knowhow");
+      const auto bind = [&](const Token &local) {
+        const auto [prior, fresh] = module_names().callables.emplace(local.text, family);
+        if (!fresh && program_.families.at(prior->second).uuid != program_.families.at(family).uuid)
+          fail(local.at, "conflicting knowhow operation selections for '" + local.text + "'");
+        if (!fresh && prior->second != family)
+          prior->second = compose_callable_view(prior->second, family, importing, local.text, local.at);
+        if (importing) module_names().imported_aliases.insert(local.text);
+        else module_names().selected_callables.insert(local.text);
+      };
+      const auto &selected = *form.selected_members;
+      if (selected.empty()) implementation_gap(form.at, "wildcard selection of a knowhow");
+      for (size_t i = 0; i < selected.size(); ++i) {
+        if (selected[i].text != operation->name) fail(selected[i].at, "unknown knowhow operation");
+        const auto alias = form.member_aliases.find(i);
+        bind(alias == form.member_aliases.end() ? selected[i] : alias->second);
+      }
+    } else if (form.selected_members) {
+      if (!form.member_aliases.empty()) implementation_gap(form.at, "renaming a non-operation member");
       select_resource_members(resource, *form.selected_members, form.at,
           [&](const Token &name, size_t ordinal) { bind_resource_member(resource, name, ordinal); });
     } else for (const auto &[name, ordinal] : members) {
@@ -1342,7 +1364,7 @@ class ModuleBinder {
     for (const auto &[operation, family] : module_names().declared_operations) {
       if (!operation->publishes_definition()) continue;
       const auto [it, inserted] = public_operations.emplace(operation->name, family);
-      if (!inserted) it->second = null_target;
+      if (!inserted && it->second != family) it->second = null_target;
     }
     each_item([&](const Form &form) {
       if (form.kind != Form::Kind::export_resource && !form.publishes_definition()) return;
@@ -2415,6 +2437,7 @@ class ModuleBinder {
       }
       requirement.uuid = defining_id(block.at, DeclarationRole::knowhow);
       const auto family = register_family({}, op.at, op.operation ? op.name : "");
+      program_.families[family].requirement = &op;
       names.knowhow_heads.emplace(block.name, family);
       names.declared_operations.emplace(&op, family);
       const auto [previous, fresh] = names.callables.emplace(op.name, family);
@@ -2428,8 +2451,9 @@ class ModuleBinder {
       return;
     }
 
-    if (!names.imported_heads.contains(block.name)) fail(block.at, "knowhow fulfillment requires import");
     const auto origin = program_.families.at(selected->second).origin;
+    if (program_.families.at(origin).module != module_ && !names.imported_heads.contains(block.name))
+      fail(block.at, "knowhow fulfillment requires import");
     const auto &requirement = knowhow_requirements_.at(origin);
     if (head.arguments.size() != requirement.arity || !op.body || op.name != requirement.operation->name ||
         (requirement.operation->kind == Form::Kind::function && op.kind != Form::Kind::function))
@@ -2439,10 +2463,14 @@ class ModuleBinder {
     const auto prior = selected->second;
     const auto family = program_.families[prior].module == module_ ? prior : import_family(prior, op.at);
     selected->second = family;
-    const auto [binding, inserted] = names.callables.emplace(op.name, family);
-    if (!inserted && binding->second != family && binding->second != prior)
-      implementation_gap(op.at, "knowhow operation conflicts with an existing selection");
-    binding->second = family;
+    if (program_.families[origin].module == module_) {
+      names.declared_operations.emplace(&op, family);
+    } else {
+      const auto [binding, inserted] = names.callables.emplace(op.name, family);
+      if (!inserted && binding->second != family && binding->second != prior)
+        implementation_gap(op.at, "knowhow operation conflicts with an existing selection");
+      binding->second = family;
+    }
     implementations.emplace(&op, &block);
   }
 
@@ -2820,6 +2848,8 @@ class ModuleBinder {
           implementation_gap(at, "expected a unary knowhow constraint on a declared type parameter");
         const auto &contract = knowhow_requirements_.at(program_.families.at(head->second).origin);
         if (contract.arity != 1) fail(at, "wrong knowhow argument count");
+        prepared.required_operations.emplace_back(program_.families.at(head->second).uuid,
+                                                  *binder(prepared, application.parameters.front()));
       }
       const auto resolve_signature = [&](const Type &type, const Location &at) {
         if (type.kind == Type::named && !type.target && !binder(prepared, type)) {
@@ -3267,13 +3297,16 @@ class ModuleBinder {
         if (form->body && family.module == module_ && family.imported_from)
           module_names().extensions[*prepared.family].emplace(form->name, form->at);
       } else {
-        if (!module_names().callables.contains(form->name))
-          module_names().callables.emplace(form->name, register_family({}, form->at, operation));
-        prepared.family = module_names().callables.at(form->name);
-        if (const auto block = implementations.find(form); block != implementations.end())
+        if (const auto block = implementations.find(form); block != implementations.end()) {
+          prepared.family = module_names().knowhow_heads.at(block->second->name);
           check_knowhow_signature(*block->second, prepared);
-        else if (knowhow_requirements_.contains(program_.families[*prepared.family].origin))
-          fail(form->at, "a knowhow operation requires a fulfillment block");
+        } else {
+          if (!module_names().callables.contains(form->name))
+            module_names().callables.emplace(form->name, register_family({}, form->at, operation));
+          prepared.family = module_names().callables.at(form->name);
+          if (knowhow_requirements_.contains(program_.families[*prepared.family].origin))
+            fail(form->at, "a knowhow operation requires a fulfillment block");
+        }
         if (form->body) check_family_member(program_.families[*prepared.family].methods, prepared, form->at);
         if (module_names().imported_aliases.contains(form->name))
           module_names().extensions[*prepared.family].emplace(form->name, form->at);

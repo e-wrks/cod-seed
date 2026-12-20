@@ -515,6 +515,7 @@ struct Expression {
   Kind kind;
   Location at;
   std::string text;
+  std::string head_qualifier;
   std::vector<std::unique_ptr<Expression>> children;
   std::optional<size_t> symbol_id;
   std::optional<SyntaxErrorReference> syntax_error;
@@ -787,6 +788,7 @@ struct Form {
   std::vector<DefaultMark> default_names;
   std::vector<Token> numeric_default_names;
   std::optional<std::vector<Token>> selected_members; // An empty list selects every member spelling.
+  std::map<size_t, Token> member_aliases;
   std::vector<Parameter> parameters;
   std::shared_ptr<const std::vector<Parameter>> group_parameters;
   std::vector<Capture> captures;
@@ -1414,7 +1416,7 @@ class Parser {
   void resource_item(Form &form) {
     resource_selection(form, form.using_symbol);
     if (!form.symbolic && (form.kind == Form::Kind::using_resource || form.kind == Form::Kind::import_resource) && take("{")) {
-      form.selected_members = member_selection();
+      form.selected_members = member_selection(&form);
     }
     if (!take("with")) return;
     if (form.kind != Form::Kind::mixin_resource)
@@ -1428,10 +1430,13 @@ class Parser {
       expect(";");
     }
   }
-  std::vector<Token> member_selection() {
+  std::vector<Token> member_selection(Form *form = nullptr) {
     std::vector<Token> members;
     if (!take("..")) {
-      do { members.push_back(ordinary_name()); } while (take(",") && !is("}"));
+      do {
+        members.push_back(lexical_name());
+        if (form && take("as")) form->member_aliases.emplace(members.size() - 1, lexical_name());
+      } while (take(",") && !is("}"));
     }
     expect("}");
     return members;
@@ -3401,6 +3406,12 @@ class Parser {
       if (token.text == "procedure" || token.text == "proc" || token.text == "function" || token.text == "global" ||
           (token.text == "symbol" && peek().kind == TokenKind::symbol))
         fail(token.at, "prototype declarations belong at module top level");
+      if (take("::")) {
+        auto expr = make(Expression::Kind::call, ordinary_name());
+        expr->head_qualifier = token.text;
+        arguments(*expr, !pipeline_operand);
+        return expr;
+      }
       const bool call = is("(") && !(pipeline_operand && here_header());
       auto expr = make(call ? Expression::Kind::call : Expression::Kind::name, token);
       if (call) arguments(*expr, !pipeline_operand);
