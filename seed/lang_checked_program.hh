@@ -398,6 +398,7 @@ struct CheckedSchema {
   std::uint64_t concrete_discriminator = 0;
   bool lexical_builder = false;
   bool has_sum_storage = false;
+  const Form *word_constructor = nullptr;
   // For realized generic products this records the defining template and canonical arguments.
   std::optional<Type> application = {};
   std::optional<size_t> owner_root_schema = {};

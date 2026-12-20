@@ -1,7 +1,7 @@
 using "./../graph/ModuleExports.cod" direct_callable_shape;
 using "./../graph/ModuleExports.cod" owned_callable_shape;
 using "./NameResolution.cod" { type_witness, same_name, ParameterReception { StaticQualifier } };
-using "./../syntax/ParserStorage.cod" { type_parameter_bound, ExprPayload { ExplicitArgument, EmptyCall } };
+using "./../syntax/ParserStorage.cod" { type_parameter_bound, ExprPayload { Formal, ExplicitArgument, EmptyCall } };
 using "./NameResolution.cod" SendOrder { LabelledSend };
 using "./../graph/ModuleExportStorage.cod" { OrderLink, OrderLinks };
 using "./../graph/ModuleExportStorage.cod" { RecordViews, exit_contract_interface, InterfacePayload { ExitContract } };
@@ -7315,7 +7315,7 @@ array HereOwnerBindings[UInt64]:HereOwnerBinding;
 data ImportedHereSlot { formal:UInt64, input:UInt64, argument:UInt64, owner:UInt64, pending_receiver:UInt64, descriptor:bool }
 array ImportedHereSlots[UInt64]:ImportedHereSlot;
 
-func here_formal_name(nodes:const ExprNodes in N, formal:UInt64, used:UInt64, revision:UInt64)
+export func here_formal_name(nodes:const ExprNodes in N, formal:UInt64, used:UInt64, revision:UInt64)
     -> UInt64 ∀[const owner N] {
     ref parameter = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal };
     val form <- inspect_formal(nodes, revision, used, formal, parameter);
@@ -7333,7 +7333,13 @@ func here_formal_name(nodes:const ExprNodes in N, formal:UInt64, used:UInt64, re
     };
     if (form != OrdinaryFormal || inspect_binding(nodes, revision, used, parameter.binding, binding) != TypedBinding)
         return no_node();
-    return binding.name
+    return case nodes[formal:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            Formal { val public_label <-, } | public_label < formal -> public_label;
+            _ -> binding.name
+        };
+        Vacant -> no_node()
+    }
 }
 
 func locate_formal_label(source:const SourceBytes in S, nodes:const ExprNodes in N,
@@ -7663,10 +7669,10 @@ func seal_constructor_argument_order(work:const NameWork in W, views:SuppliedVie
 
 # The selected header proves a homogeneous positional signature. Retain
 # each actual once in written order, just like an ordered local call.
-func prepare_imported_constructor(nodes:const ExprNodes in N, names:const NameBindings in B,
+func prepare_imported_constructor(source:const SourceBytes in S, spellings:const SourceBytes in I, nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, rows:const ModuleInterfaces in I, published:UInt64, work:NameWork in W,
     views:SuppliedViews in V, site:UInt64, used:UInt64, revision:UInt64, native:bool) -> bool
-    ∀[const owner N, const owner B, const owner E, const owner I, owner W, owner V] {
+    ∀[const owner S, const owner N, const owner B, const owner E, const owner I, owner W, owner V] {
     ref construction = make ConstructionSites {
         requested <- no_node(); queried_operand <- no_node(); placement <- no_node();
         initializer <- no_node(); contents <- no_node()
@@ -7689,24 +7695,70 @@ func prepare_imported_constructor(nodes:const ExprNodes in N, names:const NameBi
         return false;
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
     ref named = make NamedArgumentSites { operand <- no_node(); label <- no_node() };
-    val argument <- first;
-    for (unused in 0:UInt64 .. count) {
+    val labels <- case rows[head].payload of {
+        StorageProduct { val field_labels <-, } -> field_labels;
+        _ -> false
+    }
+    ref slots = make ArgumentSlots(if (labels) { count } else { 0:UInt64 }, no_node())
+    val argument <- first
+    val operand <- no_node()
+    val position <- no_node()
+    val suffix <- false
+    val field <- 0:InterfaceRow
+    for (index in 0:UInt64 .. count) {
         if (argument >= site || inspect_sequence_entry(nodes, revision, site, argument, entry) != ArgumentSequence ||
-            checked_ref_argument(nodes, argument) || inspect_named_argument(nodes, revision, argument, entry.item, named))
-            return false;
-        mark_annotated_integer(nodes, work, entry.item, used, revision, builtin_u64());
+            checked_ref_argument(nodes, argument)) return false;
+        operand <- entry.item
+        position <- index
+        if (inspect_named_argument(nodes, revision, argument, operand, named)) {
+            if (!labels || named.operand == no_node() || count >= published - head:UInt64) return false;
+            position <- no_node()
+            for (i in 0:UInt64 .. count) {
+                field <- (head:UInt64 + 1:UInt64 + i):InterfaceRow
+                if (same_bytes(source, syntax_first(nodes, used, named.label), syntax_past(nodes, used, named.label),
+                    spellings, rows[field].name_first, rows[field].name_past)) { (position <- i):void }
+            }
+            if (position == no_node()) return false;
+            suffix <- suffix || position != index
+            views[operand] <- make PreparedArgumentLabel { operand <- named.operand };
+            (operand <- named.operand):void
+        } else { if (suffix) return false }
+        mark_annotated_integer(nodes, work, operand, used, revision, builtin_u64())
+        if (labels) {
+            if (slots[position] != no_node()) return false;
+            (slots[position] <- argument):void
+        }
         views[argument] <- make PreparedConstructorArgument {
-            formal <- no_node(); operand <- entry.item; next_formal <- work[argument].next
-        };
+            formal <- no_node(); operand <- operand; next_formal <- work[argument].next
+        }
         argument <- work[argument].next
-    };
+    }
     if (argument != no_node()) return false;
+    # The expression walk follows the original links. Only the call's
+    # prepared arguments follow the public declaration order.
+    val ordered <- first
+    if (suffix) {
+        ordered <- no_node()
+        for (i in 0:UInt64 .. count) {
+            argument <- slots[count - i - 1:UInt64]
+            if (argument >= site) return false;
+            operand <- case views[argument] of {
+                PreparedConstructorArgument { val input <- operand, } -> input;
+                _ -> no_node()
+            }
+            if (operand == no_node()) return false;
+            views[argument] <- make PreparedConstructorArgument {
+                formal <- no_node(); operand <- operand; next_formal <- ordered
+            }
+            ordered <- argument
+        }
+    }
     work[site].imported_interface <- head;
     work[site].imported_function <- rows[head].native_function;
     work[site].imported_numeric_fault <- rows[head].source_numeric_fault;
     views[site] <- make PreparedOrdinaryConstruction {
         definition <- no_node(); parent_site <- no_node(); first_argument <- first;
-        first_formal_argument <- first; owner_site <- owner_site; tag <- no_node()
+        first_formal_argument <- ordered; owner_site <- owner_site; tag <- no_node()
     };
     return true
 }
@@ -11389,7 +11441,7 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
             {}
         };
         if (names[at].kind == imported_product_construction() &&
-            !prepare_imported_constructor(nodes, names, selected, interfaces, interface_used, work, views,
+            !prepare_imported_constructor(source, spellings, nodes, names, selected, interfaces, interface_used, work, views,
                 at, used, revision, emit_object)) {
             reject_declaration(report, at, unsupported_ordinary_construction());
             return false

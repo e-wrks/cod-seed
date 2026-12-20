@@ -8172,6 +8172,18 @@ class LLVMEmission {
       return backed ? graph_field_address(graph, row, index, regional_owner)
                     : b_.CreateStructGEP(layout, row, index);
     };
+    if (expr.kind == Expression::Kind::make_object && expr.constructor_arguments && schema.word_constructor) {
+      // Evaluate once in source order before initializing the reserved target.
+      std::vector<llvm::Value *> values(schema.fields.size());
+      const auto &order = checked_.at(&expr).argument_order;
+      for (size_t i = 0; i < expr.children.size(); ++i) {
+        const auto &item = *expr.children[i];
+        values[order.at(i)] = emit_expression(item.kind == Expression::Kind::named_argument ? *item.children.front() : item);
+        if (!reachable()) return;
+      }
+      for (size_t i = 0; i < values.size(); ++i) b_.CreateStore(values[i], field_address(i));
+      return;
+    }
     for (const auto &initializer : expr.initializer_items()) {
       if (expr.kind == Expression::Kind::make_region && initializer->kind == Expression::Kind::pointer_group) {
         emit_expression(*initializer, Projection::value, true);

@@ -1487,6 +1487,31 @@ class ModuleBinder {
     }
   }
 
+  // This fixed constructor performs only copies of its public words.
+  // Keep the defining header on the schema, including across type aliases.
+  static void register_word_constructor(const Form &form, CheckedSchema &schema) {
+    using K = Expression::Kind;
+    if (form.kind != Form::Kind::function || !form.group_parameters || !form.body || form.body->kind != K::block ||
+        form.result_type || form.c_linkage || !form.throws_types.empty() || !form.owner_parameters.empty() ||
+        form.parameters.size() != schema.fields.size() || form.body->children.size() != schema.fields.size() ||
+        schema.word_constructor)
+      implementation_gap(form.at, "a product constructor outside the fixed word-copy profile");
+    for (size_t i = 0; i < schema.fields.size(); ++i) {
+      const auto &field = schema.fields[i];
+      const auto &local = form.parameters[i];
+      const auto &item = *form.body->children[i];
+      const auto &write = item.kind == K::return_tail ? *item.children.front() : item;
+      if (field.storage != PlaceKind::value || field.type != Type::uint64 || local.type != Type::uint64 ||
+          !local.owner.empty() || !local.declaration_kind.empty() || local.variadic ||
+          form.group_parameters->at(i).name != field.source->name ||
+          write.kind != K::transfer || write.children.size() != 2 ||
+          write.children[0]->kind != K::name || write.children[0]->text != field.source->name ||
+          write.children[1]->kind != K::name || write.children[1]->text != local.name)
+        implementation_gap(item.at, "a constructor body other than a direct copy of its word parameters");
+    }
+    schema.word_constructor = &form;
+  }
+
   void register_exception_initializer(const Form &form, const Type &type) {
     const auto &schema = exception_payload_schema(program_, type, form.at);
     if (schema.source->at.source != form.at.source || form.c_linkage || form.exporting || !form.body ||
@@ -2472,6 +2497,7 @@ class ModuleBinder {
       program_.exception_values = true;
     }
     const auto first_local_abstract = program_.abstract_templates.size();
+    const auto first_local_schema = program_.schemas.size();
     if (!register_nominal_types(source, diagnostics)) return false;
     std::vector<const Form *> definitions;
     std::map<const Form *, const Form *> implementations;
@@ -2502,7 +2528,7 @@ class ModuleBinder {
         const auto type = module_names().types.find(form->name);
         const auto parent = resolve_type(*form->parent_type);
         if (type == module_names().types.end() || type->second.kind != Type::product ||
-            parent.kind != Type::abstract_type)
+            type->second.identity < first_local_schema || parent.kind != Type::abstract_type)
           implementation_gap(form->at, "conformance outside a fixed product and abstract parent");
         auto &schema = program_.schemas.at(type->second.identity);
         if (schema.abstract_parents.empty()) nominal_layouts_.register_concrete_discriminator(schema);
@@ -2652,6 +2678,11 @@ class ModuleBinder {
           continue;
         }
         const auto type = module_names().types.find(form->name);
+        if (type != module_names().types.end() && type->second.kind == Type::product &&
+            type->second.identity >= first_local_schema && form->group_parameters) {
+          register_word_constructor(*form, program_.schemas.at(type->second.identity));
+          continue;
+        }
         if (type != module_names().types.end() && nominal_exception(type->second)) {
           register_exception_initializer(*form, type->second);
           continue;

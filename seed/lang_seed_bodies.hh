@@ -6946,8 +6946,11 @@ class BodyExtraction {
     CheckedOperation make_product(const Expression &expr, const Type &type, AggregateTarget target,
                                   ConstructionBinding *binding = nullptr, std::optional<FieldPlacement> inline_placement = {},
                                   std::optional<size_t> managed_owner = {}) {
-      expect(expr.kind == Kind::make_object && !expr.constructor_arguments && expr.initializer_block,
-             expr.at, "seed needs a complete braced product initializer");
+      const auto &record = declarations().schemas.at(type.identity);
+      const bool copy_words = expr.constructor_arguments && record.word_constructor && !inline_placement &&
+          target == AggregateTarget::object && expr.children.size() == record.fields.size();
+      expect(expr.kind == Kind::make_object && (copy_words || (!expr.constructor_arguments && expr.initializer_block)),
+             expr.at, "seed needs a complete product initializer");
       const auto owner = managed_owner ? *managed_owner : named_owner(expr.owner_name, expr.at, false, true);
       if (!owner && !inline_placement)
         expect(declarations().bits_payload(type) ||
@@ -6957,6 +6960,18 @@ class BodyExtraction {
       if (op.regional_storage && target == AggregateTarget::object) op.extent_allocator = allocator_for(owner);
       const auto &schema = declarations().schemas.at(type.identity);
       prepare_product_root(op, expr, schema, owner, target == AggregateTarget::object && !inline_placement);
+      if (copy_words) {
+        for (const auto &argument : expr.children) {
+          const auto position = argument->kind == Kind::named_argument
+              ? product_field(schema, *argument) : op.argument_order.size();
+          const auto &value = extract(written_argument(*argument), false, false, OperandUse::expression,
+                                      &schema.fields[position].type);
+          if (value.type == Type::never) return abrupt_place(std::move(op));
+          expect(value.type == Type::uint64, argument->at, "seed needs a UInt64 constructor argument");
+          op.argument_order.push_back(position);
+        }
+        return op;
+      }
       const auto order = product_initializers(schema, expr);
       const auto placement = inline_placement.value_or(FieldPlacement{owner, op.regional_storage});
       std::set<size_t> supplied;

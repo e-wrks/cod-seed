@@ -2013,6 +2013,14 @@ class Parser {
         auto &slot = method->parameters[i];
         slot.default_initializer.reset();
         if (take("_")) continue;
+        if (is(":", 1) && slot.type == Type::uint64 && slot.owner.empty() && slot.declaration_kind.empty()) {
+          const auto input = parameter_declaration(true, true);
+          if (input.type != slot.type || !input.owner.empty() || !input.declaration_kind.empty() || input.variadic)
+            fail(input.at, "expected the declared group parameter type");
+          slot.name = input.name;
+          slot.at = input.at;
+          continue;
+        }
         if (slot.variadic || slot.here || slot.mirrored_slice ||
             !is("(") || !starts_slice_case_pattern(0))
           fail(peek().at, "expected a wildcard or mirrored slice in a grouped method slot");
@@ -2208,7 +2216,7 @@ class Parser {
       if (form.parameters[i].variadic) fail(form.parameters[i].at, "only the last parameter can be variadic");
     if (take("of")) {
       if (!parameter_list || inline_effect || expression_form || form.c_linkage || form.symbolic ||
-          form.operation || form.conversion || !form.result_type ||
+          form.operation || form.conversion ||
           std::ranges::any_of(form.parameters, [](const auto &parameter) { return parameter.mirrored_slice != nullptr; }))
         fail(form.at, "seed needs an ordinary public header for these grouped methods");
       read_grouped_methods(form);

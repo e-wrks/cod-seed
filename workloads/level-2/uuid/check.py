@@ -79,6 +79,11 @@ with tempfile.TemporaryDirectory() as directory:
     round_trip(home)
     hash_output = '44771166335330897\n'
     pair_output = '4822678189205111\n9843086184167632639\n3\n'
+    ctor_output = '0\n18446744073709551615\n7\n3\n3\n7\n'
+    modes(home, HERE / 'Constructor.cod', ctor_output)
+    ctor = (HERE / 'Constructor.cod').read_text()
+    for bad in ('hi', 'lo', 'low'):
+        reject(home, ctor.replace('-> high', '-> ' + bad), 'Reject.cod:13:')
     modes(home, HERE / 'Type.cod', hash_output)
     modes(home, HERE / 'Pair.cod', pair_output)
     reject(home, (HERE / 'Type.cod').read_text().replace('a.low == 42:UInt64', 'a == a'), 'Reject.cod:5:12:')
@@ -95,7 +100,7 @@ with tempfile.TemporaryDirectory() as directory:
     print('observed Nil and Max inputs and checked host failure')
 
     if sys.argv[2:] == ['seed']:
-        for label, output in [('Type', hash_output), ('Pair', pair_output), ('Host', host_output)]:
+        for label, output in [('Constructor', ctor_output), ('Type', hash_output), ('Pair', pair_output), ('Host', host_output)]:
             command = home / '__main__.cod'
             command.write_bytes((HERE / (label + '.cod')).read_bytes())
             llvm = home / 'command.ll'
