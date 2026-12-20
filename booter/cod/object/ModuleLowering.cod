@@ -15,7 +15,7 @@ using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, Symb
 using "./../graph/ModuleExportStorage.cod" { BackedLayout, InterfacePayload { DisplayPair } };
 using "./../semantics/OperandChecking.cod" { CallTarget, CallTargets, owner_parameter };
 using "./../semantics/OperandChecking.cod" {
-    static_function_value, CallableEvidence { ReceiptInvocation, UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DirectTailInvocation, DisplayPairInvocation, DerivedEqualityInvocation, ProjectionComparison }
+    static_function_value, CallableEvidence { ProductMethod, ReceiptInvocation, UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DirectTailInvocation, DisplayPairInvocation, DerivedEqualityInvocation, ProjectionComparison }
 };
 using "./../semantics/NameResolution.cod" { enclosing_callable, implicit_receiver_binding, named_member_call_head };
 using "./../semantics/OperandChecking.cod" scalar_rune;
@@ -3555,20 +3555,43 @@ func lower_transfer_call(nodes:const ExprNodes in N, names:const NameBindings in
     val input_chain <- facts[input].owner_chain;
     if (place_chain != no_node()) { prepare_call_owner(nodes, facts, code, plan, state, at) };
     if (input_chain != no_node()) { prepare_call_owner(nodes, facts, code, plan, state, input) };
-    invoke_text_transfer(facts, code, plan, state, at, place, input,
+    invoke_transfer(facts, code, plan, state, at, place, slot(input),
         if (place_chain == no_node()) { no_node() } else { slot(place_chain) },
         if (input_chain == no_node()) { no_node() } else { slot(input_chain) })
 }
 
-func invoke_text_transfer(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+func invoke_transfer(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:LoweringState in R, at:UInt64, place:UInt64, input:UInt64, place_chain:UInt64, input_chain:UInt64)
     -> void ∀[const owner F, owner C, owner P, owner R] {
     emit(code, plan, pass_argument(), place, 0:UInt64);
     if (place_chain != no_node()) { emit(code, plan, pass_argument(), place_chain, 0:UInt64) };
-    emit(code, plan, pass_argument(), slot(input), 0:UInt64);
+    emit(code, plan, pass_argument(), input, 0:UInt64);
     if (input_chain != no_node()) { emit(code, plan, pass_argument(), input_chain, 0:UInt64) };
     command(code, plan, invoke_function(), plan.function_base + facts[at].call_definition, slot(at), call_category(), call_site());
     propagate_invocation_failure(code, plan, state, slot(at), no_node());
+}
+
+func invoke_product_method(nodes:const ExprNodes in N, facts:const OperandFacts in F, code:NativeCommands in C,
+    plan:NativePlan in P, state:LoweringState in R, at:UInt64, input:UInt64, dst:UInt64, src:UInt64)
+    -> void ∀[const owner N, const owner F, owner C, owner P, owner R] {
+    val a <- facts[at].owner_chain
+    val b <- facts[input].owner_chain
+    case facts[at].callable of {
+        ProductMethod { val left <- destination_formal, val right <- input_formal, } -> {
+            if (storage_locator_operand(facts, left)) {
+                retain_storage_address(facts, code, plan, state, facts[at].owner, dst)
+            }
+            if (storage_locator_operand(facts, right)) {
+                retain_storage_address(facts, code, plan, state, facts[input].owner, src)
+            }
+        };
+        _ -> { plan.diagnostic <- invalid_native_module(); return }
+    }
+    if (a != no_node()) { prepare_call_owner(nodes, facts, code, plan, state, at) }
+    if (b != no_node()) { prepare_call_owner(nodes, facts, code, plan, state, input) }
+    invoke_transfer(facts, code, plan, state, at, dst, src,
+        if (a == no_node()) { no_node() } else { slot(a) },
+        if (b == no_node()) { no_node() } else { slot(b) })
 }
 
 func prepared_scoped_capture(state:const LoweringState in R, use:UInt64) -> bool ∀[const owner R] {
@@ -3600,6 +3623,12 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
                       plan:NativePlan in P, state:LoweringState in R, at:UInt64,
                       place:UInt64, input:UInt64, rebind:bool, augmented:bool) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R] {
+    if (case facts[at].callable of { ProductMethod -> true; _ -> false }) {
+        lower_target_pair(nodes, names, links, interfaces, facts, sites, code, plan, state, place, input, true)
+        if (!state.live || plan.diagnostic != 0:UInt8) return;
+        invoke_product_method(nodes, facts, code, plan, state, at, input, slot(place), slot(input))
+        return
+    }
     if (rebind && facts[place].kind == string_kind()) {
         ref target = make FieldSelectionSites { receiver <- no_node(); field <- no_node() };
         if (inspect_field_selection(nodes, state.syntax_revision, state.syntax_used, place, target) &&
@@ -8396,13 +8425,29 @@ func lower_mapping(code:NativeCommands in C, plan:NativePlan in P, state:Lowerin
 
 # An ordinary step observes the storage left by every previous step.
 # Keep the outer selection stable, but do not snapshot the whole product.
-func lower_product_steps(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    target:UInt64, source:UInt64, destination_owner:UInt64, source_owner:UInt64, layout:UInt64, located:UInt64)
-    -> void ∀[owner C, owner P, owner R] {
+func lower_product_steps(nodes:const ExprNodes in N, facts:const OperandFacts in F,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64, input:UInt64,
+    target:UInt64, source:UInt64, destination_owner:UInt64, source_owner:UInt64, layout:UInt64, located:UInt64,
+    method_layout:UInt64) -> void ∀[const owner N, const owner F, owner C, owner P, owner R] {
+    val dst <- no_node()
+    val src <- no_node()
     case state.aggregates[layout] of {
         ProductSteps { val first <-, val past <-, } -> {
             for (site in first .. past) {
-                lower_ordinary_field(code, plan, state, target, source, destination_owner, source_owner, site, located)
+                if (case state.aggregates[site] of {
+                    TransferField { val nested <- layout, } -> method_layout != no_node() && nested == method_layout;
+                    _ -> false
+                }) {
+                    dst <- transfer_component(code, plan, state, target, destination_owner, site, located)
+                    src <- transfer_component(code, plan, state, source, source_owner, site, located)
+                    retain_storage_address(facts, code, plan, state, facts[at].owner, target)
+                    retain_storage_address(facts, code, plan, state, facts[input].owner, source)
+                    invoke_product_method(nodes, facts, code, plan, state, at, input, dst, src)
+                    resolve_storage_address(facts, code, plan, state, facts[at].owner, target, 1:UInt64)
+                    resolve_storage_address(facts, code, plan, state, facts[input].owner, source, 1:UInt64)
+                } else {
+                    lower_ordinary_field(code, plan, state, target, source, destination_owner, source_owner, site, located)
+                }
             }
         };
         _ -> { (plan.diagnostic <- invalid_native_module()):void }
@@ -8412,7 +8457,7 @@ func lower_product_steps(code:NativeCommands in C, plan:NativePlan in P, state:L
 func lower_product_transfer(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    at:UInt64, destination:UInt64, input:UInt64, layout:UInt64, maps:bool) -> void
+    at:UInt64, destination:UInt64, input:UInt64, layout:UInt64, maps:bool, method_layout:UInt64) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R] {
     lower_target_pair(nodes, names, links, interfaces, facts, sites, code, plan, state, destination, input, true)
@@ -8423,7 +8468,8 @@ func lower_product_transfer(nodes:const ExprNodes in N, names:const NameBindings
     if (maps) {
         lower_mapping(code, plan, state, slot(destination), slot(input), dst, src, layout, located)
     } else {
-        lower_product_steps(code, plan, state, slot(destination), slot(input), dst, src, layout, located)
+        lower_product_steps(nodes, facts, code, plan, state, at, input, slot(destination), slot(input),
+            dst, src, layout, located, method_layout)
     }
 }
 
@@ -12667,7 +12713,7 @@ func lower_exception_initializers(nodes:const ExprNodes in N, names:const NameBi
                 write_storage_owner_view(code, plan, view, storage, chain, no_node());
                 input_chain <- facts[input].owner_chain;
                 if (input_chain != no_node()) { prepare_call_owner(nodes, facts, code, plan, state, input) };
-                invoke_text_transfer(facts, code, plan, state, assignment, place, input, view,
+                invoke_transfer(facts, code, plan, state, assignment, place, slot(input), view,
                     if (input_chain == no_node()) { no_node() } else { slot(input_chain) });
                 (item <- next):void
             };
@@ -13567,8 +13613,8 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                     offset, offset32, offset64, scalar_bytes, facts[at].reception == independent_value());
                 return
             };
-            TransferProduct { val destination <-, val input <-, val layout <-, val maps <-, } -> {
-                lower_product_transfer(nodes, names, links, interfaces, facts, sites, code, plan, state, at, destination, input, layout, maps)
+            TransferProduct { val destination <-, val input <-, val layout <-, val maps <-, val method_layout <-, } -> {
+                lower_product_transfer(nodes, names, links, interfaces, facts, sites, code, plan, state, at, destination, input, layout, maps, method_layout)
                 return
             };
             ReplaceBits { val destination <-, val input <-, val words <-, val layout <-, val c_layout <-, } -> {

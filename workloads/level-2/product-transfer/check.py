@@ -40,7 +40,7 @@ def check(source, expected=None, *, trusted=False, error=None, definitions=None,
             ran = subprocess.run([exe], capture_output=True, text=True, check=True)
             assert ran.stdout.split() == expected.split(), ran
             events = ran.stderr.splitlines()
-            assert events == [event] * len(events) and events, ran
+            assert events and all(e in (event if isinstance(event, tuple) else (event,)) for e in events), ran
             if event == 'ctor':
                 assert len(events) == 2, ran
             print(event, len(events))
@@ -124,3 +124,44 @@ limited = 'using "std:exceptions" RegionCapacityExceededError\n' + chain.replace
     'visit(out, out, 600)', 'assert out.next is null')
 check(limited, '71 0 71 0')
 print('Ctor trace, root back edge, 601 live selections after source close and failed reservation checked')
+
+components = (here / 'Components.cod').read_text()
+normal = '40 88 42 88 41 43 40 88 0 88 99 41 8'
+check(components, normal)
+check(components.replace('40:UInt64', '0:UInt64'), '0 88 99 7 8 ' * 2)
+check(components.replace('1:UInt64', '7:UInt64'), '40 88 42 88 47 49 40 88 0 88 99 47 8')
+check(components.replace('in s {', 'in d {').replace('left = a; right = b', 'left = y; right = x'),
+      '8 88 9 88 9 10 ' * 2)
+check(components.replace('data Tag', 'array Bytes[UInt64]:UInt8\ndata Tag')
+      .replace('    dst.code <-', '    const ref growth = make Bytes(1048576:UInt64, 5:UInt8) in D\n    dst.code <-'),
+      normal, observe=(move, 'mremap', ('move', 'large move')))
+for call in ('x <- a', '(<-)(x, a)'):
+    check(components.replace('out <- input', call), '40 88 41 8 ' * 2)
+check(components.replace('    effect @fee <- 1:UInt64\n', ''), error='supply is unproved')
+check(components.replace('    try { (out <- input):void }\n'
+                         '    catch (error:const NullPointerException) { behave @print(99) };',
+                         '    out <- input'), error='must be caught or declared')
+other = 'proc (<-)(x:Tag in A, y:const Tag in B) -> void ∀[owner A, const owner B] { x.code <- 0:UInt64 }\n'
+check(components.replace('proc test', other + 'proc test'), error="duplicate signature")
+check(components.replace('proc test', 'data Other { code:UInt64 }\n' + other.replace('Tag', 'Other') + 'proc test'),
+      normal)
+ops = '''export data Tag { code:UInt64 }
+export proc (<-)(dst:Tag in D, src:const Tag in S) -> void ∀[owner D, const owner S] {
+    dst.code <- src.code + 1
+}
+'''
+client = '''using symbol "std:io" @print
+using "./Fields.cod" { Tag, (<-) as assign }
+region Pool {}
+proc main() -> void {
+    own region d:Pool <- make region {}
+    const ref dst = make Tag in d { code <- 10:UInt64 }
+    const ref src = make Tag in d { code <- 40:UInt64 };
+    assign(dst, src)
+    behave @print(dst.code)
+}
+main();
+'''
+check(client, '41', definitions=ops)
+check(client.replace(' as assign', '').replace('assign(dst', '(<-)(dst'), '41', definitions=ops)
+print('Selected methods, explicit and renamed calls, order, failure, cleanup and symbol obligations matched')

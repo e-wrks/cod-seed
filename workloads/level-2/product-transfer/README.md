@@ -38,3 +38,17 @@ the type and the two locators. Linear lookup gives quadratic worst-case time.
 No session bytes enter either graph. The graph cases exercise the checked
 booter. They do not establish trusted translation of field lists, user
 methods, explicit sessions or manager selection.
+
+Components selects a local same-type procedure for two Tag fields. Each
+call uses the actual owners and the caller's live fee. The trace records
+entry and cleanup. The checked departure on a zero code must skip later
+fields without undoing an earlier completed write. Crossed references,
+growth in the method, an unrelated overload, a duplicate, a missing fee
+and an uncaught error distinguish this path from payload replacement.
+The explicit operator and a renamed import are also called directly.
+
+This field path handles a single selected local procedure repeated at
+matching ordinary product fields. It does not yet combine multiple
+different procedures, nullable components, or a component method with
+mapped children. The imported example uses explicit calls. Imported
+infix selection is separate.
