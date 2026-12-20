@@ -394,7 +394,7 @@ struct CheckedSchema {
   bool bits;
   std::optional<size_t> native_owner = {};
   bool has_enum_storage = false;
-  std::optional<size_t> abstract_parent = {};
+  std::vector<size_t> abstract_parents = {};
   std::uint64_t concrete_discriminator = 0;
   bool lexical_builder = false;
   bool has_sum_storage = false;
@@ -1055,14 +1055,14 @@ struct CheckedProgram {
     if (actual == bound) return true;
     if (bound.kind != Type::abstract_type) return false;
     if (intrinsic_rune_array(actual)) return abstract_types.at(bound.identity).accepts_rune_array;
-    std::optional<size_t> parent;
-    if (actual.kind == Type::abstract_type) parent = abstract_types.at(actual.identity).parent;
-    else if (actual.kind == Type::product) parent = schemas.at(actual.identity).abstract_parent;
-    while (parent) {
-      if (*parent == bound.identity) return true;
-      parent = abstract_types.at(*parent).parent;
-    }
-    return false;
+    const auto reaches = [&](size_t id) {
+      for (std::optional<size_t> parent = id; parent; parent = abstract_types.at(*parent).parent)
+        if (*parent == bound.identity) return true;
+      return false;
+    };
+    if (actual.kind == Type::abstract_type) return reaches(actual.identity);
+    return actual.kind == Type::product &&
+           std::ranges::any_of(schemas.at(actual.identity).abstract_parents, reaches);
   }
 
   bool slice_conformer(const Type &actual) const {

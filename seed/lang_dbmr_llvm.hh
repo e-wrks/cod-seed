@@ -122,7 +122,7 @@ public:
       if (record(shape.type)) {
         const auto &schema = program_.schemas.at(shape.type.identity);
         if (schema.application || schema.native_owner || schema.source->c_data || schema.owner_root_schema ||
-            schema.abstract_parent || schema.lexical_builder || (!shape.backed && !schema.bits))
+            !schema.abstract_parents.empty() || schema.lexical_builder || (!shape.backed && !schema.bits))
           implementation_gap(at_, "DBMR validation for " + schema.source->name);
         for (const auto &field : schema.fields)
           if (field.type.kind == Type::raw_extent || (!shape.backed && field.stores_target()))

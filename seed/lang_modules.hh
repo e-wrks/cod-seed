@@ -36,6 +36,7 @@ struct SourceProgram {
   std::optional<size_t> bundled_os_path;
   std::optional<size_t> bundled_path_components;
   std::optional<size_t> bundled_uuid;
+  std::optional<size_t> bundled_operators;
 
   // A possible builtin member is not a source import. A written edge
   // uses its ordinary module ID. A private leaf stays outside the graph.
@@ -338,6 +339,7 @@ public:
       program_.bundled_cod_lang = bundled_module("cod/lang/__modu__.cod");
       program_.bundled_os = bundled_module("os/__modu__.cod");
       program_.bundled_uuid = bundled_module("uuid/__modu__.cod");
+      program_.bundled_operators = bundled_module("cod/operators/__modu__.cod");
       program_.bundled_os_path = bundled_module("os/path/__modu__.cod");
       program_.bundled_path_components = bundled_module("os/path/PathComponents.cod");
     }

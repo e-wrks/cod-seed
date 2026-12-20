@@ -448,8 +448,8 @@ private:
     layout.application = type;
     layout.owner_root_schema = declaration.owner_root_schema;
     if (declaration.abstract_parent)
-      layout.abstract_parent =
-          expand_type(*declaration.abstract_parent, type.parameters, draft, declaration.source->at, depth + 1).identity;
+      layout.abstract_parents.push_back(
+          expand_type(*declaration.abstract_parent, type.parameters, draft, declaration.source->at, depth + 1).identity);
     expand_fields(type, draft, depth, declaration.fields, layout.fields);
     layout.bits = !layout.owner_root_schema && std::ranges::none_of(layout.fields, &CheckedSchema::Field::stores_target);
   }
@@ -525,7 +525,7 @@ public:
         {&form.parameters[1], coordinate, PlaceKind::value},
         {&form.parameters[2], Type::boolean, PlaceKind::value},
     }, true});
-    program_.schemas.back().abstract_parent = program_.selector_abstractions.range;
+    program_.schemas.back().abstract_parents.push_back(program_.selector_abstractions.range);
     program_.range_schemas.push_back(id);
     return {Type::product, "RangeValue", id};
   }
@@ -548,7 +548,7 @@ public:
     for (size_t field = 0; field < types.size(); ++field)
       schema.fields.push_back({&form.parameters[field], storage_type(types[field]), PlaceKind::value});
     schema.fields.push_back({&form.parameters[3], Type::boolean, PlaceKind::value});
-    schema.abstract_parent = program_.selector_abstractions.slice;
+    schema.abstract_parents.push_back(program_.selector_abstractions.slice);
     program_.schemas.push_back(std::move(schema));
     program_.slice_schemas.push_back(id);
     return {Type::product, "SliceValue", id};
@@ -573,7 +573,7 @@ public:
     for (const auto &[key, id] : pending) {
       if (key.first.first != Type::product_application) continue;
       auto &schema = program_.schemas.at(id);
-      if (schema.abstract_parent) assign_discriminator(schema, discriminators);
+      if (!schema.abstract_parents.empty()) assign_discriminator(schema, discriminators);
     }
     program_.concrete_definitions.merge(discriminators);
     completed_.merge(pending);

@@ -258,7 +258,7 @@ class ModuleBinder {
 
   bool named_receiver_type(const Type &type) const {
     return text_type(type) || type == Type::uint32 || type == Type::uint64 ||
-           type.kind == Type::lexical_record || type.kind == Type::product_template || program_.builder_type(type);
+           type.kind == Type::lexical_record || type.kind == Type::product_template || type.kind == Type::product;
   }
 
   Type bind_view_type(const Type &name, Type view, const CheckedMethod &method, const Location &at) const {
@@ -1945,8 +1945,10 @@ class ModuleBinder {
       if (array) program_.arrays.push_back({form.get(), *form->index_type, *form->result_type});
       else if (!exception) {
         program_.schemas.push_back({form.get(), {}, kind == Type::product});
-        program_.schemas.back().abstract_parent = abstract_parent;
-        if (abstract_parent) nominal_layouts_.register_concrete_discriminator(program_.schemas.back());
+        if (abstract_parent) {
+          program_.schemas.back().abstract_parents.push_back(*abstract_parent);
+          nominal_layouts_.register_concrete_discriminator(program_.schemas.back());
+        }
       }
     }
     // Nominal declarations and imported types supply identities to every
@@ -2496,6 +2498,17 @@ class ModuleBinder {
         module_names().string_parents.insert(nominal_layouts_.resolve(parent, form->at).identity);
         continue;
       }
+      if (form->kind == Form::Kind::conformance && !form->result_type) {
+        const auto type = module_names().types.find(form->name);
+        const auto parent = resolve_type(*form->parent_type);
+        if (type == module_names().types.end() || type->second.kind != Type::product ||
+            parent.kind != Type::abstract_type)
+          implementation_gap(form->at, "conformance outside a fixed product and abstract parent");
+        auto &schema = program_.schemas.at(type->second.identity);
+        if (schema.abstract_parents.empty()) nominal_layouts_.register_concrete_discriminator(schema);
+        schema.abstract_parents.push_back(parent.identity);
+        continue;
+      }
       if (form->kind == Form::Kind::conformance && form->result_type) {
         const auto actual = nominal_layouts_.resolve(resolve_type(*form->result_type), form->at);
         const auto parent = resolve_type(*form->parent_type);
@@ -2610,7 +2623,7 @@ class ModuleBinder {
         const auto &receiver = form->parameters.front();
         if (receiver.read_only && receiver.declaration_kind == "view") {
           const auto head = module_names().types.find(receiver.type.name);
-          if (head != module_names().types.end() && head->second.kind == Type::product_template)
+          if (head != module_names().types.end() && (head->second.kind == Type::product_template || head->second.kind == Type::product))
             form->bind_implicit_receiver_owner();
         }
       }

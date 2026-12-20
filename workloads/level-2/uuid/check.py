@@ -77,7 +77,10 @@ def round_trip(home):
 with tempfile.TemporaryDirectory() as directory:
     home = Path(directory)
     round_trip(home)
-    modes(home, HERE / 'Type.cod', '44771166335330897\n')
+    hash_output = '44771166335330897\n'
+    pair_output = '4822678189205111\n9843086184167632639\n3\n'
+    modes(home, HERE / 'Type.cod', hash_output)
+    modes(home, HERE / 'Pair.cod', pair_output)
     reject(home, (HERE / 'Type.cod').read_text().replace('a.low == 42:UInt64', 'a == a'), 'Reject.cod:5:12:')
     reject(home, 'using "std:os-storage" raise_lookup_io as fail_io\n', 'Reject.cod:1:1:')
     modes(home, HERE / 'Request.cod', '41\n')
@@ -87,5 +90,19 @@ with tempfile.TemporaryDirectory() as directory:
     invoke(DRIVER, HERE / 'Host.cod', obj)
     invoke(BUILD / 'bin/clang', '-Wl,--wrap=getentropy', obj, providers / 'cod_providers.c',
            HERE / 'host.c', BUILD / 'lib/libcod-runtime.a', '-o', exe)
-    invoke(exe, expected='16384\n9223372036854775808\n18446744073709506559\n13835058055282163711\n71\n')
+    host_output = '16384\n9223372036854775808\n18446744073709506559\n13835058055282163711\n71\n'
+    invoke(exe, expected=host_output)
     print('observed Nil and Max inputs and checked host failure')
+
+    if sys.argv[2:] == ['seed']:
+        for label, output in [('Type', hash_output), ('Pair', pair_output), ('Host', host_output)]:
+            command = home / '__main__.cod'
+            command.write_bytes((HERE / (label + '.cod')).read_bytes())
+            llvm = home / 'command.ll'
+            with tempfile.TemporaryDirectory(dir=home) as stage:
+                invoke(BUILD / 'bin/cod-seed', '--translate', command, '--emit-llvm', llvm,
+                       '--emit-c-provider', stage)
+                invoke(BUILD / 'bin/clang', '-Wl,--wrap=getentropy', llvm, Path(stage) / 'cod_providers.c',
+                       HERE / 'host.c', BUILD / 'lib/libcod-runtime.a', '-o', exe)
+                invoke(exe, expected=output)
+                print('trusted', label, 'passed')

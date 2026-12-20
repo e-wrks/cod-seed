@@ -973,7 +973,7 @@ class BodyExtraction {
       std::optional<Type> candidate;
       for (size_t i = 0; i < program.schemas.size(); ++i) {
         const auto &schema = program.schemas[i];
-        if (!schema.abstract_parent) continue;
+        if (schema.abstract_parents.empty()) continue;
         Type type{Type::product, schema.source->name, i};
         if (!program.conforms_to(type, *symbol.type)) continue;
         if (candidate) {
@@ -1365,9 +1365,10 @@ class BodyExtraction {
       if (parameter.variadic || parameter.automatic_conversion || parameter.selects_caller_place()) return false;
       if (argument_mode(parameter) == ArgumentMode::value) {
         if (!program.bits_payload(type)) return false;
-      } else if (!arithmetic || argument_mode(parameter) != ArgumentMode::borrowed_ref ||
+      } else if ((!arithmetic && method.operation != "==") || argument_mode(parameter) != ArgumentMode::borrowed_ref ||
                  !parameter.read_only || parameter.not_init_ref || parameter.owner.empty() ||
-                 type.kind != Type::product || program.builder_type(type)) {
+                 (type.kind != Type::product && !(method.operation == "==" && type == Type::string)) ||
+                 program.builder_type(type)) {
         return false;
       }
     }
@@ -2615,7 +2616,7 @@ class BodyExtraction {
       return !method.source->c_linkage && !method.source->symbolic && !method.scope_inputs &&
           !method.product_initializer && !method.sum_initializer && !method.exception_initializer &&
           (method.operation.empty() || method.operation == "[]" || method.operation == "[]<-" ||
-           arithmetic_operation_name(method.operation)) && method.here.empty();
+           method.operation == "==" || arithmetic_operation_name(method.operation)) && method.here.empty();
     }
 
     static bool borrowed_bits_product(const CheckedProgram &program, const ResultContract &result) {
@@ -5662,6 +5663,12 @@ class BodyExtraction {
           for (const auto id : selected->methods) {
             const auto &candidate = extraction_.method(id);
             if (candidate.parameters.size() != expr.children.size()) continue;
+            // Standard UInt equality supplies constrained calls. Ordinary
+            // integer comparisons retain their builtin promotion rules.
+            if (candidate.module == extraction_.declarations_.source_.bundled_operators &&
+                candidate.operation == "==" && candidate.parameters.size() == 2 &&
+                candidate.parameters[0] == candidate.parameters[1] &&
+                (candidate.parameters[0] == Type::uint32 || candidate.parameters[0] == Type::uint64)) continue;
             expect(fixed_eager_method(declarations(), candidate), expr.at,
                    "seed needs fixed value or readonly record inputs for an arithmetic operator");
             candidates.push_back(id);
@@ -16463,7 +16470,7 @@ class BodyExtraction {
         std::set<size_t> missing;
         for (size_t identity = 0; identity < program.schemas.size(); ++identity) {
           const auto &schema = program.schemas[identity];
-          if (!schema.abstract_parent) continue;
+          if (schema.abstract_parents.empty()) continue;
           const Type concrete{Type::product, schema.source->name, identity};
           if (program.conforms_to(concrete, type) && std::ranges::none_of(*operation.managed_claim_dispatch,
               [&](const auto &arm) { return arm.discriminator == schema.concrete_discriminator; }))
