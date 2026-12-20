@@ -12,7 +12,7 @@ previous = here.parents[1] / "level-3/parser-authoring/pcl/Boundary.cod"
 checks = 0
 
 
-def check(source, answer="8 41", *, errors=()):
+def check(source, answer="8 41", *, errors=(), hosted_status=1):
     global checks
     client = root / "Use.cod"
     client.write_text(source)
@@ -25,7 +25,7 @@ def check(source, answer="8 41", *, errors=()):
         r = subprocess.run(args, cwd=root, text=True, capture_output=True)
         checks += 1
         if errors:
-            assert r.returncode == 1 and not any(out.iterdir()) and not r.stdout, (checks, source, r)
+            assert r.returncode == (hosted_status if mode == "--run" else 1) and not any(out.iterdir()) and not r.stdout, (checks, source, r)
             assert all(t in r.stderr for t in errors), (checks, source, errors, r)
         else:
             assert not r.returncode and not r.stderr, (checks, source, r)
@@ -358,6 +358,38 @@ proc demo()""").replace("    grammar.plan.read = y", """    try { grammar.plan.r
                         "main.o", requests, move, lib / "libcod-runtime.a", "-o", "move"], cwd=root, check=True)
         observed = subprocess.run([root / "move"], cwd=root, capture_output=True, text=True, check=True)
         assert observed.stderr.splitlines() == events and observed.stdout.split() == output.split(), observed
+
+    configured = (here / "Configured.cod").read_text()
+    for gap in (" ", "\n        ", " # ready\n        ", "; "):
+        for marker in ("::", " :: ", " # cap\n        :: # operation\n        "):
+            change = configured.replace("in g\n        Parsing::action payload", "in g" + gap + "Parsing" + marker + "action payload")
+            check(change.replace("return true\n    return", "return true" + gap + "return"), "41")
+    for method in ("true", "false"):
+        opposite = "false" if method == "true" else "true"
+        check(configured.replace("make Body(" + method + ") in g", "make Body in g { note <- " + method + " }"), "41")
+    check(configured.replace("make Body(true) in g", "make Body(true -> flag) in g"), "41")
+    call = """using symbol "std:io" @print
+type Parsing;
+proc Parsing::action() -> void { behave @print(19) }
+proc demo() -> void {
+    Parsing::action()
+    behave @print(7)
+}
+demo();
+"""
+    check(call, "19 7")
+
+
+    for unsupported in ("note <- flag; ref alias = note", "note <- !flag"):
+        check(configured.replace("note <- flag", unsupported), errors=(":16:35:", "ordinary construction"), hosted_status=2)
+    flags = (here.parent / "ordinary-construction/RegionalBoolean.cod").read_text()
+    check(flags, "91 1 91 1")
+    check(flags.replace("defer { assert flag }", "assert flag").replace(
+        "UnhandledDeferError", "AssertionFailedError"), "91 1 91 1")
+    sys.path.insert(0, str(here.parent / "cap-operations"))
+    from observe import observe, visits
+
+    observe(build, tool, root / "Move.cod", flags, "91 1 91 1", visits("move", "move"), 2)
 
     # Keep the earlier client's algorithm identical. Change just the two
     # symbol declarations and qualify their uses in this temporary module.

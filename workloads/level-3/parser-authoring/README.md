@@ -1,5 +1,31 @@
 # Authoring a manifest reader
 
+## Regular compiler checks
+
+[Regular.cod](Regular.cod) uses the bundled Parsing cap, adds the
+application draft in Manifest and constructs the configured frame and
+body receivers in one rooted grammar. This checkpoint stores the copy
+rule in Plan. It tests a file with two copies on either side of an
+unknown line. The caller receives Parsed through an ordinary call to
+read, without the earlier three-owner Destination adapter.
+
+Run from the repository root with a matching regular build.
+
+```sh
+python3 -B workloads/level-3/parser-authoring/regular.py build
+```
+
+The replay checks declarations and providers, links the reader with
+the file primitives and compares every output field at both regional
+widths. The invalid line starts at byte 14 and the next copy at 22.
+Two additional runs invoke message and payload independently from a
+temporary local owner. Each reads one byte, diagnoses a missing byte
+at 6 with its own label and reaches the next success at 7. No changes
+to the bundled library are required. The five-way composition and
+the view-taking Plan invocation below remain separate controls.
+
+## Earlier comparison
+
 [Run both examples](../../README.md#writing-a-grammar-with-pcl) with `bash workloads/pcl.sh`. Compare the [seven lines](frames.manifest) with the [rule bodies](Reader.cod#L20-L63). A length of zero is a successful read. The body takes exactly three bytes for `界`, and a short body leaves the previous result intact.
 
 Call [`cut()`](cut#inferring-the-update) once the delimiter distinguishes an inline frame from a reference. Returning a length through `>>=` keeps that decision in force while the body reads the payload. The next line gets a fresh choice.

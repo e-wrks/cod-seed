@@ -43,3 +43,20 @@ See [Nominal layouts](../nominal-layouts) for exclusive branches, ancestor
 loans, deeper prefixes and construction through a selected type.
 
 [CoD construction and acquisition § Initializing the storage parent of a product](https://github.com/e-wrks/cod-lang/blob/618ca6d22e9882f3108886ec8a249d868da716ee/design/ConstructionAndAcquisition.md#initializing-the-storage-parent-of-a-product)
+
+## Reserving a regional Boolean
+
+[RegionalBoolean.cod](RegionalBoolean.cod) puts a Boolean between other
+live fields. Its argument grows the same region. The constructor writes
+the field and can fail during cleanup. The pending replacement must then
+leave the old selection live. At each width the program prints 91 for the
+caught cleanup failure and 1 for the single argument evaluation.
+
+Run the [cap-member checks](../cap-members/check.py) for the forced movement
+control, direct assertion failure and [two configured actions](../cap-members/Configured.cod).
+The local one-field Boolean initializer uses the ordinary lexical word
+internally. The caller reserves one backed byte before evaluating its
+argument and writes that byte only after normal completion. The constructor
+must assign the single scalar argument directly and cannot otherwise
+access the field. This path excludes storage parents and imported
+constructors. See [CoD v0.5.2 Storage](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Storage.md#nominal-declarations-and-construction).

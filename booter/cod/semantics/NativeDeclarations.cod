@@ -3087,6 +3087,8 @@ export data ScalarSymbolContract {
     payload:DeclaredType,
 }
 
+export enum ConstructorBacking:UInt8 { LexicalConstruction, RegionalWords, RegionalBoolean }
+
 export data SuppliedView =
     NoSuppliedView {} |
     EqualityCandidate { method:InterfaceRow, } |
@@ -3150,7 +3152,7 @@ export data SuppliedView =
     PreparedArgumentLabel { operand:UInt64, } |
     DefaultRequest {} |
     PreparedOrdinaryConstructor {
-        subject:UInt64, product:bool, regional_words:bool, parent_site:UInt64, parent_definition:UInt64,
+        subject:UInt64, product:bool, backing:ConstructorBacking, parent_site:UInt64, parent_definition:UInt64,
         first_parameter:UInt64, first_field:UInt64, owner_role:UInt64, words:UInt64,
     } |
     PreparedConstructorField { definition:UInt64, kind:UInt8, offset:UInt64, readonly:bool, initialization:UInt64, } |
@@ -7418,12 +7420,13 @@ func prepare_ordinary_constructor_signature(nodes:const ExprNodes in N, names:co
         aggregates[nominal].backed.size32 == aggregates[nominal].words * 8:UInt64 &&
         aggregates[nominal].backed.size64 == aggregates[nominal].words * 8:UInt64
     };
+    val backing <- LexicalConstruction:ConstructorBacking
     val parameter <- first_parameter;
     val embedded <- storage_parent_site(nodes, revision, used, arm);
     val parent_definition <- if (embedded < used) { work[names[embedded].declaration].next_method } else { no_node() };
     if (embedded < used && regional_words) {
         (regional_words <- parent_definition < definition && (case views[parent_definition] of {
-            PreparedOrdinaryConstructor { val compatible <- regional_words, } -> compatible;
+            PreparedOrdinaryConstructor { val backing <-, } -> backing == (RegionalWords:ConstructorBacking);
             _ -> false
         })):void
     };
@@ -7433,8 +7436,12 @@ func prepare_ordinary_constructor_signature(nodes:const ExprNodes in N, names:co
                     first_field, used, revision, regional_words, report) ||
                 !prepare_constructor_initializers(nodes, names, work, views, definition, body, used, revision, report))
                 return false;
+            if (regional_words) { (backing <- (RegionalWords:ConstructorBacking)):void }
+            else { if (product && embedded == no_node() && owner_role == no_node() &&
+                boolean_destination(nodes, names, work, aggregates, views, signature, body, nominal, first_field,
+                    first_parameter, used, revision)) { (backing <- (RegionalBoolean:ConstructorBacking)):void } }
             views[definition] <- make PreparedOrdinaryConstructor {
-                subject <- arm; product <- product; regional_words <- regional_words;
+                subject <- arm; product <- product; backing <- backing;
                 parent_site <- embedded; parent_definition <- parent_definition;
                 first_parameter <- first_parameter; first_field <- first_field;
                 owner_role <- owner_role; words <- aggregates[nominal].words
@@ -7449,6 +7456,34 @@ func prepare_ordinary_constructor_signature(nodes:const ExprNodes in N, names:co
     };
     reject_declaration(report, definition, unsupported_ordinary_construction());
     return false
+}
+
+# The ordinary lexical constructor writes a word. A single backed
+# Boolean can use that entry only if no code can borrow the scratch
+# field. Keep imports and parent prefixes on their existing word path.
+func boolean_destination(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    aggregates:const AggregateFacts in A, views:const SuppliedViews in V, signature:UInt64, body:UInt64,
+    nominal:UInt64, field:UInt64, parameter:UInt64, used:UInt64, revision:UInt64) -> bool
+    ∀[const owner N, const owner B, const owner W, const owner A, const owner V] {
+    if (field >= used || parameter >= used || signature >= body || body >= used ||
+        work[field].next != no_node() || work[parameter].next != no_node() ||
+        !independent_scalar_formal(nodes, names, parameter, used, revision, builtin_bool()) ||
+        aggregates[nominal].declared_c || aggregates[nominal].words != 1:UInt64 ||
+        aggregates[nominal].backed.size32 != 1:UInt64 || aggregates[nominal].backed.size64 != 1:UInt64 ||
+        aggregates[nominal].backed.align32 != 1:UInt64 || aggregates[nominal].backed.align64 != 1:UInt64 ||
+        aggregates[field].backed.offset32 != 0:UInt64 || aggregates[field].backed.offset64 != 0:UInt64)
+        return false;
+    val write <- case views[field] of {
+        PreparedConstructorField { val initialization <-, val kind <-, } | kind == builtin_bool() -> initialization;
+        _ -> no_node()
+    }
+    ref place = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- 0:UInt64 }
+    if (write >= body || inspect_assignment(nodes, revision, body, write, place) != PlaceTransfer ||
+        name_syntax(nodes, used, place.input) != OrdinaryName || names[place.input].declaration != parameter) return false;
+    for (site in signature + 1:UInt64 .. body) {
+        if (names[site].declaration == field && site != place.destination) return false
+    }
+    return true
 }
 
 func prepare_ordinary_constructor_fields(nodes:const ExprNodes in N, names:const NameBindings in B,
@@ -7743,9 +7778,9 @@ func prepare_ordinary_constructor_calls(source:const SourceBytes in S, nodes:con
             owner_site <- if (construction.placement == no_node()) { (names[site].scope) }
                 else { (names[construction.placement].declaration) };
             case views[definition] of {
-                PreparedOrdinaryConstructor { val first_parameter <-, val arm <- subject, val product <-, val regional_words <-, } -> {
+                PreparedOrdinaryConstructor { val first_parameter <-, val arm <- subject, val product <-, val backing <-, } -> {
                     if (arm != names[construction.requested].declaration ||
-                        (product && owner_site != names[site].scope && !regional_words) ||
+                        (product && owner_site != names[site].scope && backing == (LexicalConstruction:ConstructorBacking)) ||
                         (!product && local_sum_constructor(nodes, names, work, work[arm].declaring_sum,
                             construction.requested, used, revision, position) != arm) ||
                         !bind_ordinary_constructor_arguments(source, nodes, names, work, views, slots, site, first_parameter,
