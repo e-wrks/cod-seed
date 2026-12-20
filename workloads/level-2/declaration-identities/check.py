@@ -81,3 +81,20 @@ with tempfile.TemporaryDirectory() as directory:
         duplicate = text[:text.rindex('}')] + text[text.rindex('    export proc'):]
         shipping.write_text(duplicate)
         check(label + '-duplicate', heads, reject='shipping.cod:14:17:')
+
+    # Independent product result with no region or other construction in
+    # the consumer that could accidentally provide the aggregate plan.
+    (home / 'words.cod').write_text("""export data Words { high:UInt64, low:UInt64 }
+export func pair(high:UInt64, low:UInt64) -> val Words {
+    return make Words { high <- high; low <- low }
+}
+""")
+    check('value-result', """using "./words.cod" { Words, pair }
+using symbol "std:io" @print
+proc run() -> void {
+    val a <- pair(41, 42)
+    behave @print(a.high)
+    behave @print(a.low)
+}
+run();
+""", '41\n42\n', translate=True)
