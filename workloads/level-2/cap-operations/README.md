@@ -216,3 +216,18 @@ The independent [concrete action-formal spelling](../../level-3/two-formals/Conc
 still stops at 22:5. These checks cover the written view-parameter
 reception in Decide. Arbitrary view-parameter bodies and general
 loan transport are outside this specialization.
+
+### Placement from the other operand
+
+[Later.cod](Later.cod) uses the proposed [bare operands](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Monad.md#proposed-capabilities-for-composition)
+in the isolated library above. In `readNote >>= message` the already
+configured message establishes the owner for readNote. The latter
+declares its own Fee cap. No fee is available while building the plan.
+Calling the same plan under three, a nested seven and the restored
+three must give 103, 107 and 103. The two linked runs move the backing
+between preparation and invocation and count each entry.
+
+The selection control uses two different implementations of choice to
+exercise both returned positions with the bare rule on either side.
+Neither implementation retries a failed parser. Two bare operands
+without an owner and a source with a distinct cap must fail.

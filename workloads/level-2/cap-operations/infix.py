@@ -142,6 +142,45 @@ view Hit[owner N]""")
     for before, after in (("A -> P", "C -> P"), ("B -> Q", "A -> Q"), ("X | Y | Z", "X | Z")):
         check(twice.split("proc exercise()")[0].replace(before, after), error=unproved)
 
+    # A later operand supplies placement only. The source carries its own
+    # cap, and the configured method determines the continuation's input.
+    rooted = (here / "Later.cod").read_text()
+    expression = "readNote >>= message"
+    for spelling in ("readNote", "make ℩ readNote in g", "producer"):
+        sample = rooted.replace(expression, spelling + " >>= message")
+        if spelling == "producer":
+            sample = sample.replace("action note", "action producer in g = readNote; action note")
+        check(sample, "103 107 103")
+        check(sample.replace("Fee::action message", "action message:[UInt64 -> UInt64] with Fee in g"), "103 107 103")
+    check(rooted.replace(expression, "(>>=)(message -> k, readNote -> x)"), "103 107 103")
+    check(rooted.split("    effect Fee::@fee")[0] + "}\ndemo();")
+    check(rooted.replace("n:UInt64)", "val n:UInt64)"), "103 107 103")
+    check(rooted.replace("n + self.extra", "n + Fee::@fee"), "6 14 6")
+    check(rooted.replace("action note = readNote >>= message", "action saved = message\n        action note = readNote >>= saved"),
+          "103 107 103")
+    wide = rooted.replace("readNote() -> UInt64 { return Fee::@fee", "readNote() -> UInt8 { return 255:UInt8")
+    check(wide, "355 355 355")
+    narrow = rooted.replace("n:UInt64)", "n:UInt8)").replace("n + self.extra", "(n:UInt64) + self.extra")
+    check(narrow.split("    effect Fee::@fee")[0] + "}\ndemo();\nproc late() -> UInt64 { return false }\n",
+          error=mismatch, status=8, later=True)
+    check(rooted.replace("readNote()", "readNote(n:UInt64)"), error="outside the supported compiler profile")
+    check(rooted.replace("Fee::functor", "functor").replace("return Fee::@fee", "return 8:UInt64"),
+          error="outside the supported compiler profile")
+    expired = rooted.replace("    effect Fee::@fee <- 3:UInt64\n    behave @print(g.plan.read());", "")
+    check(expired, error="supply is unproved")
+    check(expired.replace("return Fee::@fee", "return 8:UInt64"), error="supply is unproved")
+    check(rooted.replace("Fee::functor", "cap Equal extends Fee {}\nEqual::functor"), error="no selected knowhow implementation")
+    marked = (rooted.replace("region Grammar", 'proc "C" mark(n:UInt64) -> UInt64;\narray Growth[UInt64]:UInt8\nregion Grammar')
+              .replace("return Fee::@fee", "mark(10:UInt64):void; return Fee::@fee")
+              .replace("return n +", "mark(20:UInt64):void; return n +")
+              .replace("    own region g:Grammar <- prepare()", """    mark(1:UInt64):void
+    own region g:Grammar <- prepare();
+    mark(2:UInt64):void
+    const ref pad = make Growth(1048576:UInt64, 7:UInt8) in g"""))
+    for bits in (32, 64):
+        moved = marked.replace("make region g:Grammar {", f"make region(128:UInt64 -> capacity_hint, {bits}:UInt64 -> ptr_bits) g:Grammar {{")
+        observe(build, tool, client, moved, "103 107 103", visits(1, 2, "move", 10, 20, 10, 20, 10, 20), 1)
+
     # A receiver can be silent. Its child cap still governs each use.
     # Check the same two applications without the forwarding helper.
     outer = "    effect Fee::@fee <- 3:UInt64;\n"
@@ -300,6 +339,14 @@ outer();
         root.write_text(imports + ordinary + provider)
         check(pair, "43 63" if second else "41 61")
         check(pair.replace("first <|> second", "(first <|> second)"), "43 63" if second else "41 61")
+        bare = pair.replace("region Grammar", "Demand::functor readCopy() -> UInt64 { return 43:UInt64 }\nregion Grammar")
+        bare = bare.replace("    Demand::action second = b\n", "")
+        for operand in ("readCopy", "make ℩ readCopy in g"):
+            check(bare.replace("second", operand), "43 43" if second else "41 61")
+            check(bare.replace("first <|> second", operand + " <|> first"), "41 61" if second else "43 43")
+        check(bare.replace("first <|> second", "readCopy <|> readCopy"), error="code 5")
+        check(bare.replace("second", "readCopy").replace("Demand extends Policy {}", "Demand extends Policy { val @fee:UInt64 }"),
+              error="supply is unproved")
         root.write_text(imports + ordinary + provider.replace("export cap Policy;", "").replace("Policy", "Ordinary"))
         for choice in ("full <|> full", "(full <|> full)"):
             check(combined.replace("single >>= large", choice + " >>= large"), "42 400 400")
