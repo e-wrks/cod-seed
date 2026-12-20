@@ -54,6 +54,10 @@ class ModuleBinder {
     // Head selection carries a view but introduces no bare operation.
     std::map<std::string, size_t> knowhow_heads;
     std::set<std::string> imported_heads;
+    // The head always retains its family. Only a unique public operation
+    // also supplies a short selection from this module.
+    std::map<const Form *, size_t> declared_operations;
+    std::set<std::string> ambiguous_operations;
     std::map<ReceiverType, ReceiverMembers> receiver_members, public_receiver_members;
     std::set<size_t> string_parents;
     std::optional<size_t> text_member(Type::Kind receiver, const std::string &name) const {
@@ -1302,9 +1306,23 @@ class ModuleBinder {
           for (const auto &operation : form->knowhow->operations) visit(*operation);
       }
     };
+    std::map<std::string, size_t> public_operations;
+    for (const auto &[operation, family] : module_names().declared_operations) {
+      if (!operation->publishes_definition()) continue;
+      const auto [it, inserted] = public_operations.emplace(operation->name, family);
+      if (!inserted) it->second = null_target;
+    }
     each_item([&](const Form &form) {
       if (form.kind != Form::Kind::export_resource && !form.publishes_definition()) return;
       auto resource = local_resource(module_names(), form.name, form.symbolic);
+      if (module_names().declared_operations.contains(&form)) {
+        const auto family = public_operations.at(form.name);
+        if (family == null_target) {
+          if (form.default_exporting) fail(form.at, "ambiguous default knowhow operation");
+          return;
+        }
+        resource = Resource{.kind = Resource::Kind::callable, .family = family};
+      }
       if (!resource && form.kind == Form::Kind::export_resource && !form.symbolic &&
           (form.name == "String" || form.name == "UInt32" || form.name == "UInt64")) {
         const auto kind = form.name == "String" ? Type::string : *builtin_numeric_type(form.name);
@@ -2325,7 +2343,14 @@ class ModuleBinder {
       }
       const auto family = register_family({}, op.at, op.operation ? op.name : "");
       names.knowhow_heads.emplace(block.name, family);
-      if (!names.callables.emplace(op.name, family).second) fail(op.at, "knowhow operation already bound");
+      names.declared_operations.emplace(&op, family);
+      const auto [previous, fresh] = names.callables.emplace(op.name, family);
+      if (!fresh) {
+        if (!knowhow_requirements_.contains(program_.families[previous->second].origin))
+          fail(op.at, "knowhow operation conflicts with an existing binding");
+        names.callables.erase(previous);
+        names.ambiguous_operations.insert(op.name);
+      } else if (names.ambiguous_operations.contains(op.name)) names.callables.erase(previous);
       knowhow_requirements_.emplace(family, std::move(requirement));
       return;
     }

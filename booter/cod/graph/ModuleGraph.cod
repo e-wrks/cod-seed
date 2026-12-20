@@ -15,7 +15,8 @@ using "./ModuleExportStorage.cod" { SymbolNeedKind, SymbolNeedKind { ScalarNeed,
 using "./../semantics/QualifiedImports.cod" { QualifiedConflict, ParentIssue, compose_parents };
 using "./../semantics/NativeDeclarations.cod" conflicting_qualified_families;
 using "./../semantics/NativeDeclarations.cod" { completed_niladic_source_kind, latest_context, missing_start, missing_successor };
-using "./ModuleExports.cod" { knowhow_export, knowhow_operation_export }
+using "./ModuleExports.cod" { knowhow_export, knowhow_operation_export, conflicting_operations }
+using "./KnowhowViews.cod" operation_head;
 using "./KnowhowViews.cod" { knowhow_capacity, stage_knowhow, complete_blocks, publish_knowhow }
 using "./ModuleExportStorage.cod" { AncestorHeaders, qualified_member_interface, qualified_activation_interface, InterfacePayload { QualifiedMember, QualifiedActivation, ExhaustedStart, CheckedObjectCallExit } }
 using "./ModuleExportStorage.cod" { KnowhowContributions, KnowhowContribution, private_contracts_interface }
@@ -1982,7 +1983,7 @@ func bind_graph_names(caps:CapTable in H, record_views:const RecordViews in RV, 
                       result:ModuleBindingResult in R, native:bool, provider_layout:bool, allow_structural:bool,
                       reuse_module:UInt64, bundled_path:BundledPathModule, recovery:ProductTypeRecovery in P) -> bool
     ∀[const owner S, owner V, owner W, const owner G, const owner C, owner F, owner H, owner R, owner P, const owner RV] {
-    ref members = make ExportResolutionResult { diagnostic <- 0:UInt8; node <- no_node(); };
+    ref members = make ExportResolutionResult { first_operation <- no_node(); second_operation <- no_node(); diagnostic <- 0:UInt8; node <- no_node(); };
     if (!resolve_enum_selections(source, nodes, result.frontend.tree.used, result.frontend.tree.revision,
                                  spellings, spelling_size, interfaces, interface_count, checked_selections, checked_used, selected, members)) {
         binding_diagnostic(nodes, result, module_selection_failed(), members.diagnostic, members.node);
@@ -3566,6 +3567,29 @@ proc report_cap_origin(source:const SourceBytes in S, lines:const SourceLines in
     return report_text_note(diagnostic, finding, keys, start, end, text, position.line, position.column)
 }
 
+proc report_operation_origin(handle diagnostic:DiagnosticDestination in D, finding:UInt64,
+    keys:const SourceBytes in G, used:UInt64, visits:const vector[VisitSlot, VisitId] in G,
+    graph:const ModulePublications in G, row:UInt64, position:const SourcePosition in P,
+    first:UInt64, past:UInt64) -> bool ∀[owner D, const owner G, const owner P] {
+    if (row >= graph.export_used) return false;
+    const ref selected = graph.exports[row:ExportRow]
+    const ref rows = graph.interfaces
+    val home <- selected.origin_module
+    val family <- find_interface(rows, graph.interface_used, home, selected.identity)
+    if (family >= graph.interface_used) return false;
+    val head <- find_interface(rows, graph.interface_used, home, operation_head(rows, family))
+    if (head >= graph.interface_used) return false;
+    ref key = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 }
+    if (!published_module_key(visits, visits.length, used, home, key)) return false;
+    val qualifier <- key.past - key.first + 2:UInt64
+    val operation <- qualifier + rows[head].name_past - rows[head].name_first + 2:UInt64
+    ref text = make SourceBytes(operation + rows[family].name_past - rows[family].name_first, 58:UInt8)
+    copy_span(keys, key.first, key.past, text, 0:UInt64):void
+    copy_span(keys, rows[head].name_first, rows[head].name_past, text, qualifier):void
+    copy_span(keys, rows[family].name_first, rows[family].name_past, text, operation):void
+    return report_text_note(diagnostic, finding, keys, first, past, text, position.line, position.column)
+}
+
 proc report_qualified_origins(source:const SourceBytes in S, lines:const SourceLines in S,
     nodes:const ExprNodes in N, used:UInt64, handle diagnostic:DiagnosticDestination in D, finding:UInt64,
     keys:const SourceBytes in G, first:UInt64, past:UInt64, left:UInt64, right:UInt64) -> bool
@@ -4677,7 +4701,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
         if (native && rejected_unsupported_declaration(result)) return FormUnsupported;
         return Rejected
     };
-    ref selection_report = make ExportResolutionResult { diagnostic <- 0:UInt8; node <- no_node() };
+    ref selection_report = make ExportResolutionResult { first_operation <- no_node(); second_operation <- no_node(); diagnostic <- 0:UInt8; node <- no_node() };
     val checked_used <- 0:UInt64;
     # Callable imports are admitted here for final receiver checking after binding.
     if (!stage_module_selections(source, nodes, result.frontend.tree, selected, catalog_spellings, catalog_exports,
@@ -4685,11 +4709,20 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
         table.used, true, workspace.reuse_module, checked_selections, checked_used, selection_report) ||
         !project_written_selections(nodes, result.frontend.tree, checked_selections, checked_used,
             selected, selection_report)) {
+        val operation_finding <- run[0:UInt64].retained
         binding_diagnostic(nodes, result, module_selection_failed(), selection_report.diagnostic,
             selection_report.node);
         delivered <- report_graph_rejection(source, lines, diagnostic, result.stage, result.diagnostic,
             result.frontend.diagnostic_first, result.frontend.diagnostic_past, result.related_first, table.bytes, key_first, key_past, run);
         if (delivered != Complete) return delivered;
+        if (selection_report.diagnostic == conflicting_operations()) {
+            ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 }
+            locate_source_position(source, lines, result.frontend.diagnostic_first, position)
+            if (!report_operation_origin(diagnostic, operation_finding, table.bytes, table.used, mapping.visits,
+                    graph, selection_report.first_operation, position, key_first, key_past) ||
+                !report_operation_origin(diagnostic, operation_finding, table.bytes, table.used, mapping.visits,
+                    graph, selection_report.second_operation, position, key_first, key_past)) return ScratchFailed
+        }
         return Rejected
     };
     val invalid_selection <- project_module_selection_candidates(source, nodes, catalog_spellings, table.bytes, table.used,
@@ -6654,7 +6687,7 @@ proc complete_opened_visit(handle opened:SourceRevision in S, handle diagnostic:
             root <- progress[0:UInt64].root; diagnostic <- 0:UInt8; transfer_control <- false; case_control <- false;
             reports <- 0:UInt64; lexical_reports <- 0:UInt64; exhausted <- false
         };
-        ref selection_report = make ExportResolutionResult { diagnostic <- 0:UInt8; node <- no_node() };
+        ref selection_report = make ExportResolutionResult { first_operation <- no_node(); second_operation <- no_node(); diagnostic <- 0:UInt8; node <- no_node() };
         val selection_count <- 0:UInt64;
         if (!measure_module_selections(nodes, parsed_tree, selected, visits, visit_count, exports,
             export_count, defaults, default_count, spelling_size, selection_count, selection_report)) {
@@ -6724,7 +6757,7 @@ proc complete_opened_visit(handle opened:SourceRevision in S, handle diagnostic:
             inline_sum_initializer <- false;
             selected_constructor <- false; selected_sum_argument_call <- no_node();
             product_type_diagnostic <- 0:UInt8; product_type_site <- no_node();
-            active <- no_node(); input_scope <- no_node(); module_selection <- no_node(); module_kind <- 0:UInt8; module_scalar <- 0:UInt8; module_shape <- 0:UInt8;
+            last_competing_head <- no_node(); active <- no_node(); input_scope <- no_node(); module_selection <- no_node(); module_kind <- 0:UInt8; module_scalar <- 0:UInt8; module_shape <- 0:UInt8;
             local_symbol_conflict <- no_node();
             next <- no_node(); next_method <- no_node(); next_specialization <- no_node();
             first_receiver_method <- no_node(); first_product_factory <- no_node(); factory_product <- no_node();
