@@ -3,6 +3,7 @@
 
 #include "lang_syntax.hh"
 #include "lang_diagnostics.hh"
+#include "lang_declaration_ids.hh"
 #include "lang_exceptions.hh"
 
 #include <algorithm>
@@ -399,6 +400,7 @@ struct CheckedSchema {
   bool lexical_builder = false;
   bool has_sum_storage = false;
   const Form *word_constructor = nullptr;
+  DeclarationUuid constructor_family, constructor_method;
   // For realized generic products this records the defining template and canonical arguments.
   std::optional<Type> application = {};
   std::optional<size_t> owner_root_schema = {};
@@ -729,6 +731,7 @@ struct MirroredSliceConstraint {
 };
 
 struct CheckedMethod {
+  DeclarationUuid uuid;
   const Form *source = nullptr;
   std::string operation; // Semantic operation identity, independent of the local alias.
   size_t module = 0, interpretation = 0, definition = null_target;
@@ -833,6 +836,7 @@ struct CheckedSymbol {
   std::optional<SymbolReference> reference = {};
   std::optional<Location> declaration = {};
   std::optional<size_t> reference_region = {};
+  DeclarationUuid uuid;
   bool region_resource() const { return type && type->kind == Type::region; }
   bool scoped_procedure() const { return type && type->kind == Type::procedure && !type->pure_callable && !reference; }
 };
@@ -854,6 +858,7 @@ struct CheckedFamily {
   std::vector<CheckedMethod> declarations;
   std::string operation;
   std::vector<size_t> union_members = {};
+  DeclarationUuid uuid;
 };
 
 struct CheckedNativeOperation {
@@ -883,6 +888,18 @@ struct CheckedEnum {
 };
 
 struct CheckedProgram {
+  // Aliases reuse the compact type reference of the original declaration.
+  using NominalRef = std::pair<Type::Kind, size_t>;
+  std::map<NominalRef, DeclarationUuid> nominal_ids;
+  std::map<DeclarationUuid, NominalRef> member_ids;
+
+  DeclarationUuid nominal_id(Type::Kind kind, size_t id) const {
+    const auto found = nominal_ids.find({kind, id});
+    if (found != nominal_ids.end()) return found->second;
+    // The primitive domains, built-in exception categories, the intrinsic
+    // array and selector heads have fixed slots below all source entries.
+    return definition_uuid(0, (id << 8) + kind, DeclarationRole::nominal);
+  }
   struct ComparisonPredicate {
     size_t prerequisite;
     Type domain;

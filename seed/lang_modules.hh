@@ -2,6 +2,7 @@
 #pragma once
 
 #include "lang_diagnostics.hh"
+#include "lang_declaration_ids.hh"
 
 #include <algorithm>
 #include <filesystem>
@@ -18,6 +19,7 @@ struct SourceModule {
   std::filesystem::path path;
   std::shared_ptr<const IndexedSource> source;
   ParsedForms syntax;
+  std::uint64_t defining_namespace = 0;
   std::map<const Form *, size_t> dependencies;
   std::set<const Form *> failed_edges;
   ReadState read_state = ReadState::unavailable;
@@ -342,6 +344,20 @@ public:
       program_.bundled_operators = bundled_module("cod/operators/__modu__.cod");
       program_.bundled_os_path = bundled_module("os/path/__modu__.cod");
       program_.bundled_path_components = bundled_module("os/path/PathComponents.cod");
+    }
+    // Use resolved origins, never dependency edge spellings or visit numbers.
+    namespace fs = std::filesystem;
+    const auto bundle = fs::weakly_canonical(search_.bundle);
+    const auto root = package_roots_ && !package_roots_->empty()
+        ? fs::weakly_canonical(package_roots_->front()) : program_.modules.front().path.parent_path();
+    std::set<std::uint64_t> assigned;
+    for (auto &module : program_.modules) {
+      const auto relative = module.path.lexically_relative(bundle);
+      const bool bundled = !bundle.empty() && !relative.empty() && *relative.begin() != "..";
+      module.defining_namespace = module_namespace(bundled ? 1 : 2,
+          (bundled ? relative : module.path.lexically_relative(root)).generic_string());
+      if (!assigned.insert(module.defining_namespace).second)
+        fail({module.path.string()}, "conflicting resolved module origins");
     }
     return std::move(program_);
   }

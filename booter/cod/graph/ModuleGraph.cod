@@ -300,7 +300,7 @@ using "./ModuleIndex.cod" {
     VisitId, VisitSlot, visit_at, VisitFailure, ModuleIndex, KeyLookup, no_visit, lookup_path, insert_visit, visit_has_membership, visit_rejection, mark_failed_visit, growth_capacity,
     mark_checked,
     earliest_profile_stop, mark_structural_only, VariadicProfileStop, structural_visit_dependency,
-    VisitSlot { StructuralOnly }, ModuleSelectionRanges, CanonicalKeyRange, checked_module_key, published_module_key, checked_module_selections,
+    VisitSlot { StructuralOnly, Visiting }, defining_namespace, ModuleSelectionRanges, CanonicalKeyRange, checked_module_key, published_module_key, checked_module_selections,
     VisitObject { NoVisitObject, CompletedVisitObject },
 };
 using "./../semantics" { check_module_operands, check_module_completion };
@@ -6320,6 +6320,67 @@ func write_graph_initializer(initializers:NativeInitializers in G, at:UInt64, pr
     return
 }
 
+# v0.7.0 Modules, Declaration identities. Resolve one namespace per source
+# snapshot. No dependency selector or export spelling participates.
+func fold_origin(bytes:const SourceBytes in S, first:UInt64, past:UInt64, prefix:UInt64)
+    -> UInt64 ∀[const owner S] {
+    val key <- prefix
+    for (i in first .. past) {
+        key <- (key * 131:UInt64 + bytes[i]:UInt64) % 72057594037927936:UInt64
+    }
+    return key
+}
+
+func source_namespace(packages:const PackageInputs in G, bytes:const SourceBytes in G,
+    visits:const vector[VisitSlot, VisitId] in G, first:UInt64, past:UInt64)
+    -> UInt64 ∀[const owner G] {
+    # The captured bundled os/__modu__.cod key exposes the canonical
+    # library root even when this source arrived via a relative alias.
+    const ref host = packages.host_module
+    val suffix <- 15:UInt64
+    if (host.size > suffix && past - first > host.size - suffix &&
+        same_bytes(bytes, first, first + host.size - suffix, host, 0:UInt64, host.size - suffix)) {
+        return 72057594037927936:UInt64 + fold_origin(bytes, first + host.size - suffix, past, 0:UInt64)
+    }
+    val relative <- project_definition_first(bytes, packages.project_first, packages.project_past, first, past)
+    if (relative < past) {
+        val repository <- fold_origin(bytes, packages.repository_first, packages.repository_past, 0:UInt64)
+        val branch <- fold_origin(bytes, packages.stable_branch_first, packages.stable_branch_past, repository)
+        return 144115188075855872:UInt64 + fold_origin(bytes, relative, past, branch)
+    }
+    # Loose sources are relative to the command directory. Walk common
+    # directories once and retain the upward steps of a sibling import.
+    val start <- no_node()
+    val end <- no_node()
+    case visit_at(visits, 0:VisitId) of {
+        Visiting { val key_first <-, val key_past <-, } -> {
+            start <- key_first
+            end <- key_past
+        };
+        _ -> { return no_node() }
+    }
+    val current <- first
+    val ancestor <- start
+    relative <- first
+    while (current < past && start < end && bytes[current] == bytes[start]) {
+        current <- current + 1:UInt64
+        start <- start + 1:UInt64
+        if (bytes[current - 1:UInt64] == 47:UInt8) {
+            ancestor <- start
+            relative <- current
+        }
+    }
+    val prefix <- 0:UInt64
+    for (i in ancestor .. end) {
+        if (bytes[i] == 47:UInt8) {
+            prefix <- (prefix * 131:UInt64 + 46:UInt64) % 72057594037927936:UInt64
+            prefix <- (prefix * 131:UInt64 + 46:UInt64) % 72057594037927936:UInt64;
+            (prefix <- (prefix * 131:UInt64 + 47:UInt64) % 72057594037927936:UInt64):void
+        }
+    }
+    return 144115188075855872:UInt64 + fold_origin(bytes, relative, past, prefix)
+}
+
 proc publish_visit(handle opened:SourceRevision in S, progress:const ModuleProgressRows in R,
                    staged:const ModuleExports in F, staged_names:const StagedExportNames in F,
                    staged_uses:const StagedExportUses in F, checked_selections:const CheckedSelections in F,
@@ -6331,7 +6392,7 @@ proc publish_visit(handle opened:SourceRevision in S, progress:const ModuleProgr
                    generic_arguments:const TypeKeys in F, generic:const GenericObjectCounts in F,
                    strings:StringTable in G, index:ModuleIndex in G,
                    published:ModulePublications in G, objects:ObjectPublications in G,
-                   id:VisitId, const val key_first:UInt64, const val key_past:UInt64,
+                   id:VisitId, namespace_key:UInt64, const val key_first:UInt64, const val key_past:UInt64,
                    const val project_first:UInt64, const val project_past:UInt64,
                    const val project_identity_first:UInt64, const val project_identity_past:UInt64, const val track_origins:bool)
     -> CompilerStatus ∀[const owner S, const owner R, const owner F, owner G] {
@@ -6487,7 +6548,7 @@ proc publish_visit(handle opened:SourceRevision in S, progress:const ModuleProgr
     };
     if (progress[0:UInt64].variadic_stop.first.line != 0:UInt64) {
         if (has_commands || progress[0:UInt64].functions != 0:UInt64 ||
-            !mark_structural_only(visit_rows, id, selections,
+            !mark_structural_only(visit_rows, id, selections, namespace_key,
                                   interface_first, interface_past,
                                       progress[0:UInt64].variadic_stop)) return ScratchFailed
     } else {
@@ -6500,7 +6561,7 @@ proc publish_visit(handle opened:SourceRevision in S, progress:const ModuleProgr
             };
             {}
         };
-        if (!mark_checked(visit_rows, id, selections, interface_first, interface_past,
+        if (!mark_checked(visit_rows, id, selections, namespace_key, interface_first, interface_past,
             progress[0:UInt64].structural_dependency, progress[0:UInt64].primitive_namespace, checked_object))
             return ScratchFailed
     };
@@ -7016,9 +7077,16 @@ proc complete_opened_visit(handle opened:SourceRevision in S, handle diagnostic:
         const val ordering_first <- published.export_used;
         const val traversal <- matches_rune_array_module(packages, strings.bytes, key_first, key_past);
         const val interface_count <- published.interface_used;
+        val namespace_key <- source_namespace(packages, strings.bytes, index.visits, key_first, key_past)
+        if (namespace_key == no_node()) return ScratchFailed;
+        for (prior in 0:UInt64 .. index.visits.length) {
+            if (defining_namespace(index.visits, prior + 1:UInt64) == namespace_key) {
+                return ScratchFailed
+            }
+        }
         val outcome <- publish_visit(opened, progress, staged, export_names, export_uses, checked_selections, staged_defaults, staged_interfaces,
             staged_commands, dbmr_actions, generic_bodies, generic_units, generic_operations, generic_arguments, generic_counts,
-            strings, index, published, objects, id, key_first, key_past, packages.project_first, packages.project_past,
+            strings, index, published, objects, id, namespace_key, key_first, key_past, packages.project_first, packages.project_past,
             project_identity.first, project_identity.past,
             builds_object(purpose) && packages.repository_first < packages.repository_past);
         if (outcome == Complete && operators &&

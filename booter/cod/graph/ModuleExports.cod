@@ -29,7 +29,8 @@ using "./ModuleExportStorage.cod" {
     InterfacePayload { GenericSum, RecipeSumArm },
     AggregateStorage { CLayoutBitsRecord, CoDBitsAggregate, NonBitsAggregate },
 };
-using "./ModuleIndex.cod" { VisitSlot, VisitId, ModuleSelectionRanges, checked_module_selections };
+using "uuid" UUID
+using "./ModuleIndex.cod" { defining_namespace, VisitSlot, VisitId, ModuleSelectionRanges, checked_module_selections };
 using "./../syntax/ParserStorage.cod" { SourceSpan, PublicView, PublicView { DefaultPublic } };
 
 export data SelectionSpelling =
@@ -43,6 +44,7 @@ export array StagedExportUses[UInt64]:UInt64;
 export data CheckedSelection =
     UnpublishedSelection {} |
     SelectedResource {
+        definition:UUID,
         revision:UInt64,
         site:AstRow,
         source_relative:bool,
@@ -239,14 +241,14 @@ export func compare_selected_bindings(
         return UnprovedSelection:SelectionComparison;
     return case selections[before] of {
         (SelectedResource {
-            val old_revision <- revision, val old_name <- local, val old_kind <- export_kind,
+            val left_id <- definition, val old_revision <- revision, val old_name <- local, val old_kind <- export_kind,
             val old_mode <- mode, val old_context <- publishing_module,
             val old_origin <- defining_module, val old_identity <- identity, val old_shape <- shape,
             val old_owner <- owner_module, val old_family <- owner_identity,
         }) -> {
             case selections[after] of {
                 (SelectedResource {
-                    val new_revision <- revision, val new_name <- local, val new_kind <- export_kind,
+                    val right_id <- definition, val new_revision <- revision, val new_name <- local, val new_kind <- export_kind,
                     val new_mode <- mode, val new_context <- publishing_module,
                     val new_origin <- defining_module, val new_identity <- identity, val new_shape <- shape,
                     val new_owner <- owner_module, val new_family <- owner_identity,
@@ -260,8 +262,10 @@ export func compare_selected_bindings(
                     if (old_mode == ReexportResource || new_mode == ReexportResource ||
                         !same_selection_spelling(old_name, new_name, source, catalog, graph, graph_used))
                         return DistinctSpelling:SelectionComparison;
-                    if (old_kind != new_kind || old_origin != new_origin ||
-                        old_identity != new_identity ||
+                    if ((left_id.high == right_id.high && left_id.low == right_id.low) !=
+                        (old_kind == new_kind && old_origin == new_origin && old_identity == new_identity))
+                        return UnprovedSelection:SelectionComparison;
+                    if (left_id.high != right_id.high || left_id.low != right_id.low ||
                         (old_kind == callable_export() &&
                          (old_mode != new_mode ||
                           !compatible_publishers(old_mode == UseResource, old_context, old_shape, old_owner, old_family,
@@ -288,8 +292,8 @@ func validate_checked_selections(
     for (after in 0:UInt64 .. used) {
         report.node <- case selections[after] of {
             (SelectedResource { val revision <- revision, val site <- site,
-                val local <- local, val published <- published, }) -> {
-                if (revision == tree.revision &&
+                val id <- definition, val local <- local, val published <- published, }) -> {
+                if (id.high != no_node() && id.low != no_node() && revision == tree.revision &&
                     bounded_selection_spelling(local, source_size, catalog_size, graph_used) &&
                     bounded_selection_spelling(published, source_size, catalog_size, graph_used)) { site:UInt64 }
                 else { no_node() }
@@ -565,13 +569,25 @@ export func measure_bulk_selection(
     return 0:UInt8
 }
 
-func stage_selection(
+# A module reference and occurrence identify a declaration in this
+# snapshot. The role distinguishes the family, contributing methods
+# and type introduced at the same site. A re-export retains its origin.
+func definition_word(identity:UInt64, kind:UInt8) -> UInt64 {
+    if (identity >= 72057594037927936:UInt64) return no_node();
+    return identity * 256:UInt64 + kind:UInt64
+}
+
+func stage_selection(visits:const vector[VisitSlot, VisitId] in V,
     exports:const ModuleExports in G, row:UInt64, mode:ModuleSelectionMode, nature:ResourceNature,
     revision:UInt64, site:AstRow, source_relative:bool, members:UInt64, member_first:UInt64, member_past:UInt64,
     local:const SelectionSpelling in L,
     published:const SelectionSpelling in L, selected:CheckedSelections in F, at:UInt64)
-    -> void ∀[const owner G, const owner L, owner F] {
+    -> void ∀[const owner V, const owner G, const owner L, owner F] {
     selected[at] <- make SelectedResource {
+        definition <- make UUID {
+            high <- defining_namespace(visits, exports[row:ExportRow].origin_module)
+            low <- definition_word(exports[row:ExportRow].identity, exports[row:ExportRow].kind)
+        }
         revision <- revision; site <- site; source_relative <- source_relative; mode <- mode; nature <- nature;
         members <- members; local <- local; published <- published;
         default_member_first <- member_first; default_member_past <- member_past;
@@ -585,25 +601,25 @@ func stage_selection(
     return
 }
 
-func stage_graph_selection(
+func stage_graph_selection(visits:const vector[VisitSlot, VisitId] in V,
     exports:const ModuleExports in G, row:UInt64, mode:ModuleSelectionMode, nature:ResourceNature,
     revision:UInt64, site:AstRow, source_relative:bool, member_first:UInt64, member_past:UInt64, selected:CheckedSelections in F, at:UInt64)
-    -> void ∀[const owner G, owner F] {
+    -> void ∀[const owner V, const owner G, owner F] {
     ref spelling = make GraphSpelling { span <- make SourceSpan {
         first <- exports[row:ExportRow].name_first; past <- exports[row:ExportRow].name_past
     } };
-    stage_selection(exports, row, mode, nature,
+    stage_selection(visits, exports, row, mode, nature,
                     revision, site, source_relative, no_node(), member_first, member_past, spelling, spelling,
                     selected, at);
     return
 }
 
-export func append_bulk_selections(
+export func append_bulk_selections(visits:const vector[VisitSlot, VisitId] in V,
     exports:const ModuleExports in G, defaults:const DefaultExportRefs in G,
     ranges:const ModuleSelectionRanges in R, view:PublicView, module:UInt64, spelling_used:UInt64,
     mode:ModuleSelectionMode, revision:UInt64, site:UInt64, source_relative:bool, declarations_only:bool,
     selected:CheckedSelections in F, used:UInt64 in C)
-    -> UInt8 ∀[const owner G, const owner R, owner F, owner C] {
+    -> UInt8 ∀[const owner V, const owner G, const owner R, owner F, owner C] {
     ref past = make UInt64 { used };
     val measured <- measure_bulk_selection(exports, defaults, ranges, view, module,
                                            spelling_used, past);
@@ -630,7 +646,7 @@ export func append_bulk_selections(
                  defaults[ordinal].members.first_byte >= defaults[ordinal].members.past_byte))
                 return invalid_member_selection()
         };
-        stage_graph_selection(exports, row, mode, nature, revision, site:AstRow, source_relative, member_first, member_past, selected, next);
+        stage_graph_selection(visits, exports, row, mode, nature, revision, site:AstRow, source_relative, member_first, member_past, selected, next);
         (next <- next + 1:UInt64):void
     };
     used <- next;
@@ -770,13 +786,13 @@ func resolve_selection_row(
     return diagnostic;
 }
 
-func append_named_selection(
+func append_named_selection(visits:const vector[VisitSlot, VisitId] in V,
     source:const SourceBytes in S, nodes:const ExprNodes in N, revision:UInt64, used:UInt64, site:UInt64,
     syntax:const ModuleSelectionSites in M, spellings:const SourceBytes in B,
     exports:const ModuleExports in E, spelling_size:UInt64,
     export_first:UInt64, export_past:UInt64, private_past:UInt64, dependency:UInt64,
     source_relative:bool, declarations_only:bool, selected:CheckedSelections in F, next:UInt64 in C, problem:ExportResolutionResult in P)
-    -> UInt8 ∀[const owner S, const owner N, const owner M, const owner B, const owner E,
+    -> UInt8 ∀[const owner V, const owner S, const owner N, const owner M, const owner B, const owner E,
                  owner F, owner C, owner P] {
     if (next >= selected.size) return export_storage_exhausted();
     ref row = make UInt64 { no_node() };
@@ -804,13 +820,13 @@ func append_named_selection(
         ref catalog_name = make CatalogSpelling { span <- make SourceSpan {
             first <- exports[row:ExportRow].name_first; past <- exports[row:ExportRow].name_past
         } };
-        stage_selection(exports, row, syntax.mode, nature, revision, site:AstRow, source_relative,
+        stage_selection(visits, exports, row, syntax.mode, nature, revision, site:AstRow, source_relative,
                         syntax.members, 0:UInt64, 0:UInt64, local, catalog_name, selected, next)
     } else {
         ref graph_name = make GraphSpelling { span <- make SourceSpan {
             first <- exports[row:ExportRow].name_first; past <- exports[row:ExportRow].name_past
         } };
-        stage_selection(exports, row, syntax.mode, nature, revision, site:AstRow, source_relative,
+        stage_selection(visits, exports, row, syntax.mode, nature, revision, site:AstRow, source_relative,
                         syntax.members, 0:UInt64, 0:UInt64, local, graph_name, selected, next)
     };
     next <- next + 1:UInt64;
@@ -881,9 +897,9 @@ export func transfer_session_shape() -> UInt8 { return 14:UInt8 }
 
 export func transfer_session_identity() -> UInt64 { return no_node() - 1:UInt64 }
 
-func stage_session(source:const SourceBytes in S, nodes:const ExprNodes in N, revision:UInt64,
+func stage_session(visits:const vector[VisitSlot, VisitId] in V, source:const SourceBytes in S, nodes:const ExprNodes in N, revision:UInt64,
     used:UInt64, site:UInt64, module:UInt64, syntax:const ModuleSelectionSites in M,
-    selections:CheckedSelections in F, next:UInt64) -> bool ∀[const owner S, const owner N, const owner M, owner F] {
+    selections:CheckedSelections in F, next:UInt64) -> bool ∀[const owner V, const owner S, const owner N, const owner M, owner F] {
     if (syntax.mode != UseResource || syntax.nature != VariableResource ||
         !syntax.symbolic || syntax.members != no_node() || next >= selections.size) return false;
     val first <- syntax_first(nodes, used, syntax.resource) + 1:UInt64
@@ -894,6 +910,7 @@ func stage_session(source:const SourceBytes in S, nodes:const ExprNodes in N, re
     } }
     ref canonical = make SourceSpelling { span <- make SourceSpan { first <- first; past <- past } }
     selections[next] <- make SelectedResource {
+        definition <- make UUID { high <- defining_namespace(visits, module); low <- transfer_session_identity() }
         revision <- revision; site <- site:AstRow; source_relative <- false; mode <- syntax.mode; nature <- syntax.nature
         members <- no_node(); local <- local; published <- canonical
         default_member_first <- 0:UInt64; default_member_past <- 0:UInt64; selection_row <- (no_node()):ExportRow
@@ -945,11 +962,11 @@ export func stage_module_selections(
         module <- dependencies[at:AstRow].dependency_module;
         if (shape == SelectionReady) {
             if (module != 0:UInt64 && module == reuse_module &&
-                stage_session(source, nodes, tree.revision, tree.used, at, module, named, selections, next)) {
+                stage_session(visits, source, nodes, tree.revision, tree.used, at, module, named, selections, next)) {
                 next <- next + 1:UInt64;
                 (result <- 0:UInt8):void
             } else { if (module == 0:UInt64) {
-                (result <- append_named_selection(source, nodes, tree.revision, tree.used, at,
+                (result <- append_named_selection(visits, source, nodes, tree.revision, tree.used, at,
                     named, catalog, builtins, catalog.size, 0:UInt64,
                     builtins.size, builtins.size, module, false, declarations_only, selections, next, report)):void
             } else {
@@ -963,7 +980,7 @@ export func stage_module_selections(
                     (named.mode == UseResource || named.mode == ImportResource)) {
                     (ranges.private_past)
                 } else { (ranges.exports_past) };
-                (result <- append_named_selection(source, nodes, tree.revision, tree.used, at,
+                (result <- append_named_selection(visits, source, nodes, tree.revision, tree.used, at,
                     named, spellings, exports, spelling_used, ranges.exports_first,
                     ranges.exports_past, private_past, module, dependencies[at:AstRow].source_relative, declarations_only, selections, next, report)):void
             } }
@@ -977,7 +994,7 @@ export func stage_module_selections(
                     report.diagnostic <- unproved_module_exports();
                     return false
                 };
-                (result <- append_bulk_selections(exports, defaults, ranges, bulk.view, module,
+                (result <- append_bulk_selections(visits, exports, defaults, ranges, bulk.view, module,
                     spelling_used, bulk.mode, tree.revision, at, dependencies[at:AstRow].source_relative, declarations_only,
                     selections, next)):void
             }

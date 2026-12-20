@@ -48,6 +48,7 @@ class ModuleBinder {
   }
 
   struct ModuleNames {
+    std::uint64_t defining_namespace = 0;
     using ReceiverType = std::pair<Type::Kind, size_t>;
     using ReceiverMembers = std::map<std::string, size_t>;
     std::map<std::string, size_t> callables;
@@ -102,6 +103,7 @@ class ModuleBinder {
       std::set<size_t> generic_sum_initializers = {};
       ReceiverMembers receiver_members = {};
       std::set<size_t> string_parents = {};
+      DeclarationUuid uuid;
       bool operator==(const Resource &) const = default;
     };
     struct SelectedMember {
@@ -132,6 +134,7 @@ class ModuleBinder {
     size_t arity;
     std::vector<size_t> input_binders;
     Type result;
+    DeclarationUuid uuid;
   };
   std::map<size_t, KnowhowRequirement> knowhow_requirements_;
 
@@ -704,9 +707,14 @@ class ModuleBinder {
     return id;
   }
 
+  DeclarationUuid defining_id(const Location &at, DeclarationRole role) const {
+    return definition_uuid(module_names().defining_namespace, at.span.first, role);
+  }
+
   size_t register_family(std::optional<size_t> symbol, const Location &at, const std::string &operation) {
     const auto id = program_.families.size();
-    program_.families.push_back({symbol, module_, id, at, {}, {}, {}, operation});
+    program_.families.push_back({symbol, module_, id, at, {}, {}, {}, operation, {},
+                                 defining_id(at, DeclarationRole::family)});
     return id;
   }
 
@@ -717,7 +725,7 @@ class ModuleBinder {
     if (const auto found = module_names().imports.find(source); found != module_names().imports.end()) return found->second;
     const auto &original = program_.families[source];
     const auto id = program_.families.size();
-    program_.families.push_back({original.symbol, module_, original.origin, at, source, {}, original.declarations, original.operation});
+    program_.families.push_back({original.symbol, module_, original.origin, at, source, {}, original.declarations, original.operation, {}, original.uuid});
     module_names().imports.emplace(source, id);
     for (auto &declaration : program_.families[id].declarations) declaration.family = id;
     for (const auto method : original.methods) program_.families[id].methods.push_back(adapt_method(method, module_, id));
@@ -736,7 +744,9 @@ class ModuleBinder {
                               const std::string &alias, const Location &at) {
     const auto &first = program_.families[left];
     const auto &second = program_.families[right];
-    const bool shared_origin = first.origin == second.origin && first.operation == second.operation;
+    const bool shared_origin = first.uuid == second.uuid;
+    if (shared_origin != (first.origin == second.origin))
+      fail(at, "inconsistent defining identity of callable family");
     const bool compatible_operators = eager_operation(first.operation) && first.operation == second.operation &&
         first.declarations.empty() && second.declarations.empty();
     if (!shared_origin && !compatible_operators)
@@ -748,7 +758,7 @@ class ModuleBinder {
       const auto &method = program_.methods[incoming];
       if (std::ranges::any_of(methods, [&](size_t existing) {
             const auto &other = program_.methods[existing];
-            return other.definition == method.definition && other.interpretation == method.interpretation;
+            return other.uuid == method.uuid && other.interpretation == method.interpretation;
           })) continue;
       if (!methods.empty() && knowhow_requirements_.contains(first.origin))
         implementation_gap(at, "competing knowhow implementations in one selected view");
@@ -780,7 +790,10 @@ class ModuleBinder {
         ? std::vector{*first.imported_from, *second.imported_from} : std::vector{left, right};
     const auto combined = register_family({}, at, operation);
     auto &view = program_.families[combined];
-    if (shared_origin) view.origin = origin;
+    if (shared_origin) {
+      view.origin = origin;
+      view.uuid = first.uuid;
+    }
     view.methods = std::move(methods);
     view.declarations = std::move(declarations);
     for (auto &declaration : view.declarations) declaration.family = combined;
@@ -1008,8 +1021,24 @@ class ModuleBinder {
     program_.methods.push_back(std::move(method));
   }
 
-  void publish(const std::string &name, const ModuleNames::Resource &resource, const Location &at,
+  DeclarationUuid resource_id(const ModuleNames::Resource &resource) const {
+    using Kind = ModuleNames::Resource::Kind;
+    switch (resource.kind) {
+    case Kind::symbol: return program_.symbols.at(resource.symbol).uuid;
+    case Kind::callable: return program_.families.at(*resource.family).uuid;
+    case Kind::knowhow: return knowhow_requirements_.at(program_.families.at(*resource.family).origin).uuid;
+    case Kind::native_operation: return program_.native_operations.at(*resource.native_operation).contract.uuid;
+    case Kind::type: {
+      const auto &type = resource.type;
+      return program_.nominal_id(type.kind, type.identity);
+    }
+    }
+    throw std::logic_error("unknown module resource");
+  }
+
+  void publish(const std::string &name, ModuleNames::Resource resource, const Location &at,
                bool reexporting = false) {
+    resource.uuid = resource_id(resource);
     const auto [published, inserted] = module_names().exports.emplace(name, resource);
     if (!inserted && published->second != resource) {
       using Kind = ModuleNames::Resource::Kind;
@@ -1021,6 +1050,7 @@ class ModuleBinder {
       } else if (reexporting && previous.kind == resource.kind &&
                  (resource.kind == Kind::callable || resource.kind == Kind::knowhow)) {
         previous.family = compose_callable_view(*previous.family, *resource.family, false, name, at);
+        previous.uuid = resource_id(previous);
       } else {
         fail(at, "conflicting public alias '" + name + "'");
       }
@@ -1100,6 +1130,7 @@ class ModuleBinder {
     using Resource = ModuleNames::Resource;
     const bool importing = form.kind == Form::Kind::import_resource;
     const bool reexporting = form.kind == Form::Kind::export_from_resource;
+    if (resource_id(resource) != resource.uuid) fail(form.at, "inconsistent declaration identity in selected view");
     if (nature && publication_nature(resource) != nature)
       fail(form.at, "symbolic resource kind does not match its publication");
     if (resource.kind == Resource::Kind::type && resource.type.kind == Type::sum_template &&
@@ -1202,7 +1233,7 @@ class ModuleBinder {
     if (form.exporting) publish(local, resource, form.at);
   }
 
-  static std::optional<ModuleNames::Resource> local_resource(
+  std::optional<ModuleNames::Resource> local_resource(
       const ModuleNames &names, const std::string &name, bool symbolic) {
     using Resource = ModuleNames::Resource;
     Resource resource{};
@@ -1229,6 +1260,7 @@ class ModuleBinder {
     } else if (const auto native = names.native_operations.find(name); native != names.native_operations.end()) {
       resource.kind = Resource::Kind::native_operation; resource.native_operation = native->second;
     } else return {};
+    resource.uuid = resource_id(resource);
     return resource;
   }
 
@@ -1447,6 +1479,7 @@ class ModuleBinder {
       const bool generic = !form->type_parameters.empty();
       const auto id = generic ? program_.abstract_templates.size() : program_.abstract_types.size();
       const Type type{generic ? Type::abstract_template : Type::abstract_type, form->name, id};
+      program_.nominal_ids.emplace(std::pair{type.kind, type.identity}, defining_id(form->at, DeclarationRole::nominal));
       if (!module_names().types.emplace(form->name, type).second)
         fail(form->at, "duplicate type binding '" + form->name + "'");
       if (generic) program_.abstract_templates.push_back({form.get()});
@@ -1476,6 +1509,7 @@ class ModuleBinder {
     const bool generic = !form.type_parameters.empty();
     const auto identity = generic ? program_.sum_templates.size() : program_.sums.size();
     const auto kind = generic ? Type::sum_template : Type::sum;
+    program_.nominal_ids.emplace(std::pair{kind, identity}, defining_id(form.at, DeclarationRole::nominal));
     if (!module_names().types.emplace(form.name, Type{kind, form.name, identity}).second)
       fail(form.at, "duplicate type binding '" + form.name + "'");
     auto &alternatives = generic
@@ -1489,7 +1523,7 @@ class ModuleBinder {
 
   // This fixed constructor performs only copies of its public words.
   // Keep the defining header on the schema, including across type aliases.
-  static void register_word_constructor(const Form &form, CheckedSchema &schema) {
+  void register_word_constructor(const Form &form, CheckedSchema &schema) {
     using K = Expression::Kind;
     if (form.kind != Form::Kind::function || !form.group_parameters || !form.body || form.body->kind != K::block ||
         form.result_type || form.c_linkage || !form.throws_types.empty() || !form.owner_parameters.empty() ||
@@ -1510,6 +1544,8 @@ class ModuleBinder {
         implementation_gap(item.at, "a constructor body other than a direct copy of its word parameters");
     }
     schema.word_constructor = &form;
+    schema.constructor_family = defining_id(schema.source->at, DeclarationRole::constructor);
+    schema.constructor_method = defining_id(form.at, DeclarationRole::method);
   }
 
   void register_exception_initializer(const Form &form, const Type &type) {
@@ -1522,6 +1558,7 @@ class ModuleBinder {
 
     CheckedMethod method;
     method.source = &form;
+    method.uuid = defining_id(form.at, DeclarationRole::method);
     method.module = module_;
     method.definition = program_.methods.size();
     method.exception_initializer = type.identity;
@@ -1898,6 +1935,7 @@ class ModuleBinder {
       const auto kind = form->kind == Form::Kind::numeric_brand ? Type::numeric_brand : Type::opaque_brand;
       Type type{kind, form->name, program_.brand_definitions.size()};
       type.scalar_backing = backing.kind;
+      program_.nominal_ids.emplace(std::pair{type.kind, type.identity}, defining_id(form->at, DeclarationRole::nominal));
       if (!module_names().types.emplace(form->name, type).second)
         fail(form->at, "duplicate type binding '" + form->name + "'");
       program_.brand_definitions.push_back(form.get());
@@ -1918,6 +1956,7 @@ class ModuleBinder {
       }
       if (form->kind == Form::Kind::lexical_record) {
         const Type type{Type::lexical_record, form->name, program_.views.size()};
+        program_.nominal_ids.emplace(std::pair{type.kind, type.identity}, defining_id(form->at, DeclarationRole::nominal));
         if (!module_names().types.emplace(form->name, type).second)
           fail(form->at, "duplicate type binding '" + form->name + "'");
         program_.views.push_back({form.get(), module_, {}});
@@ -1927,6 +1966,7 @@ class ModuleBinder {
       const bool array = form->kind == Form::Kind::array;
       if (form->kind == Form::Kind::enumeration) {
         const auto type = register_enum(*form, resolve_declaration_head(*form->result_type, synonyms));
+        program_.nominal_ids.emplace(std::pair{type.kind, type.identity}, defining_id(form->at, DeclarationRole::nominal));
         if (!module_names().types.emplace(form->name, type).second)
           fail(form->at, "duplicate type binding '" + form->name + "'");
         continue;
@@ -1935,6 +1975,7 @@ class ModuleBinder {
       if (!product && !array && !marker && form->kind != Form::Kind::region_definition) continue;
       if (product && (!form->type_parameters.empty() || form->placement_owner)) {
         const Type type{Type::product_template, form->name, program_.product_templates.size()};
+        program_.nominal_ids.emplace(std::pair{type.kind, type.identity}, defining_id(form->at, DeclarationRole::nominal));
         if (!module_names().types.emplace(form->name, type).second)
           fail(form->at, "duplicate type binding '" + form->name + "'");
         program_.product_templates.push_back({form.get(), module_, {}});
@@ -1942,6 +1983,7 @@ class ModuleBinder {
       }
       if (array && !form->type_parameters.empty()) {
         const Type type{Type::array_template, form->name, program_.array_templates.size()};
+        program_.nominal_ids.emplace(std::pair{type.kind, type.identity}, defining_id(form->at, DeclarationRole::nominal));
         if (!module_names().types.emplace(form->name, type).second)
           fail(form->at, "duplicate type binding '" + form->name + "'");
         program_.array_templates.push_back({form.get(), {}, {}});
@@ -1965,6 +2007,7 @@ class ModuleBinder {
       }
       const auto type = exception ? program_.append_exception_type(*form, checked)
           : Type{kind, form->name, array ? program_.arrays.size() : program_.schemas.size()};
+      program_.nominal_ids.emplace(std::pair{type.kind, type.identity}, defining_id(form->at, DeclarationRole::nominal));
       if (!module_names().types.emplace(form->name, type).second)
         fail(form->at, "duplicate type binding '" + form->name + "'");
       if (array) program_.arrays.push_back({form.get(), *form->index_type, *form->result_type});
@@ -2236,6 +2279,7 @@ class ModuleBinder {
       implementation_gap(form.at, "C operation needs a supported nonthrowing scalar or void result");
     CheckedNativeOperation native;
     native.contract.source = &form;
+    native.contract.uuid = defining_id(form.at, DeclarationRole::native);
     native.contract.module = module_;
     native.contract.result.type = result;
     native.inputs = checked_native_inputs(form, "C operation", true);
@@ -2264,6 +2308,7 @@ class ModuleBinder {
     const auto &role = form.owner_parameters.at(*handle.owner);
     auto &contract = native.contract;
     contract.source = &form;
+    contract.uuid = defining_id(form.at, DeclarationRole::native);
     contract.module = module_;
     contract.result.type = result;
     contract.here.push_back(here_contract(contract, form.parameters.front()));
@@ -2368,6 +2413,7 @@ class ModuleBinder {
             position == binders.end()) implementation_gap(input.at, "expected a knowhow input type parameter");
         requirement.input_binders.push_back(position->second);
       }
+      requirement.uuid = defining_id(block.at, DeclarationRole::knowhow);
       const auto family = register_family({}, op.at, op.operation ? op.name : "");
       names.knowhow_heads.emplace(block.name, family);
       names.declared_operations.emplace(&op, family);
@@ -2583,6 +2629,7 @@ class ModuleBinder {
         if (!print_symbol) {
           print_symbol = program_.symbols.size();
           program_.symbols.push_back({{}, true, COD_LANG_PRINT_NAME});
+          program_.symbols.back().uuid = definition_uuid(0, 1, DeclarationRole::symbol);
         }
         if (form->resource_nature == Form::ResourceNature::procedure) {
           check_procedure_selection_identity(*form, form->alias, *print_symbol, fresh_symbols);
@@ -2632,6 +2679,7 @@ class ModuleBinder {
           fail(form->at, "duplicate symbol binding '" + form->name + "'");
         program_.symbols.push_back({type, false, form->name, form->symbol_reference});
         program_.symbols.back().declaration = form->at;
+        program_.symbols.back().uuid = defining_id(form->at, DeclarationRole::symbol);
         if (form->reference_region) region_references.emplace_back(symbol, &*form->reference_region);
         if (type.kind == Type::procedure && !type.pure_callable && !form->symbol_reference)
           module_names().families.emplace(symbol, register_family(symbol, form->at, {}));
@@ -2749,6 +2797,7 @@ class ModuleBinder {
       if (!form->result_owner.empty() && form->result_type == Type::void_type) fail(form->at, "void cannot be a borrowed result");
       CheckedMethod prepared;
       prepared.source = form;
+      prepared.uuid = defining_id(form->at, DeclarationRole::method);
       prepared.operation = operation;
       prepared.module = module_;
       prepared.sum_initializer = constructor;
@@ -3182,6 +3231,7 @@ class ModuleBinder {
           symbol = program_.symbols.size(); module_names().symbols.emplace(form->name, *symbol);
           program_.symbols.push_back({type, false, form->name});
           program_.symbols.back().declaration = form->at;
+          program_.symbols.back().uuid = defining_id(form->at, DeclarationRole::symbol);
         }
         const auto &declared = program_.symbols[*symbol];
         if (declared.reference) fail(form->at, "a reference symbol cannot declare a procedure family");
@@ -3411,6 +3461,7 @@ class ModuleBinder {
     const size_t entry_method = program_.methods.size();
     auto &method = program_.methods.emplace_back();
     method.source = command.get();
+    method.uuid = defining_id(command->at, DeclarationRole::method);
     method.definition = entry_method;
     method.result.type = command->result_type;
     program_.host_command.emplace(CheckedProgram::HostCommand{std::move(command), entry_method});
@@ -3481,6 +3532,7 @@ class ModuleBinder {
     bool registered = source.ready_for_checking();
     for (const auto module : source.construction_order) {
       const auto &input = source.modules[module];
+      modules_[module].defining_namespace = input.defining_namespace;
       if (input.read_state != SourceModule::ReadState::parsed || !input.failed_edges.empty() ||
           std::ranges::any_of(input.dependencies, [&](const auto &edge) {
             return !modules_[edge.second].publication_ready;
@@ -3547,6 +3599,7 @@ class ModuleBinder {
       }
       const ModuleLookup lookup(module_, modules_.size());
       modules_.emplace_back();
+      module_names().defining_namespace = module_namespace(1, "containers/interfaces/RuneArray.cod");
       const auto &array = intrinsic_array_family().name;
       module_names().types.emplace(array, modules_.front().types.at(array));
       std::optional<size_t> print_symbol;

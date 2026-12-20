@@ -568,12 +568,52 @@ public:
     return result;
   }
 
+  // Resolve argument identities only for new members. Nested arguments
+  // are complete before an enclosing application, independent of field
+  // recursion. Keep the exact application key as collision evidence.
+  DeclarationUuid publish_member(const Type &type, std::vector<CheckedProgram::NominalRef> &added) {
+    const CheckedProgram::NominalRef ref{type.kind, type.identity};
+    if (program_.nominal_ids.contains(ref) || !program_.member_application(type))
+      return program_.nominal_id(ref.first, ref.second);
+    const auto &application = *program_.member_application(type);
+    const auto family = application.kind == Type::array_application ? Type::array_template :
+        application.kind == Type::sum_application ? Type::sum_template :
+        application.kind == Type::abstract_application ? Type::abstract_template : Type::product_template;
+    auto id = program_.nominal_id(family, application.identity);
+    for (const auto &argument : application.parameters) {
+      const auto actual = publish_member(argument, added);
+      id.high = (id.high * 131 + actual.high) * 131 + actual.low;
+      id.low = (id.low * 257 + actual.low) * 257 + actual.high + static_cast<unsigned>(argument.element_mode);
+    }
+    id.low = (id.low << 8) + static_cast<unsigned>(DeclarationRole::member);
+    if (!program_.member_ids.emplace(id, ref).second)
+      fail(program_.type_family(application).at, "inconsistent member type identity");
+    added.push_back(ref);
+    program_.nominal_ids.emplace(ref, id);
+    return id;
+  }
+
   void publish(Members &pending) {
     std::map<std::uint64_t, std::string> discriminators;
     for (const auto &[key, id] : pending) {
       if (key.first.first != Type::product_application) continue;
       auto &schema = program_.schemas.at(id);
       if (!schema.abstract_parents.empty()) assign_discriminator(schema, discriminators);
+    }
+    std::vector<CheckedProgram::NominalRef> added;
+    try {
+      for (const auto &[key, id] : pending) {
+        const auto kind = key.first.first == Type::array_application ? Type::array :
+            key.first.first == Type::sum_application ? Type::sum :
+            key.first.first == Type::abstract_application ? Type::abstract_type : Type::product;
+        publish_member({kind, {}, id}, added);
+      }
+    } catch (...) {
+      for (const auto &ref : added) {
+        program_.member_ids.erase(program_.nominal_ids.at(ref));
+        program_.nominal_ids.erase(ref);
+      }
+      throw;
     }
     program_.concrete_definitions.merge(discriminators);
     completed_.merge(pending);
