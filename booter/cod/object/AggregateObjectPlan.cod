@@ -42,7 +42,7 @@ using "./../semantics/NativeDeclarations.cod" {
     ArraySlotElement { ProductArrayElement, SumArrayElement, ByteArrayElement, RequiredReferenceArrayElement, NullableReferenceArrayElement }, declared_c_layout,
 };
 using "./../semantics/OperandChecking.cod" { array_bounds_checked, uses_c_record_storage, allocation_before_initializers, storage_locator_operand, product_loan_result, product_kind, borrowed_ref };
-using "./../semantics/OperandChecking.cod" GenericOperand { GenericHereRecord };
+using "./../semantics/OperandChecking.cod" GenericOperand { GenericHereRecord, RelayIntermediate, RelayConstruction };
 using "./../semantics/OperandChecking.cod" scalar_rune;
 using "./../syntax/ParserStorage.cod" CaseFieldMode { CaseFieldValue };
 using "./../semantics/OperandChecking.cod" {
@@ -87,7 +87,7 @@ export data ObjectAggregateOperation =
         operand:UInt64, offset:UInt64, offset32:UInt64, offset64:UInt64, scalar_bytes:UInt64,
         size32:UInt64, align32:UInt64, size64:UInt64, align64:UInt64,
     } |
-    ConstructMemberFromPreparedArguments { arguments:UInt64, first_write:UInt64, count:UInt64, layout:BackedLayout, } |
+    ConstructMemberFromPreparedArguments { arguments:UInt64, prior:UInt64, first_write:UInt64, count:UInt64, layout:BackedLayout, } |
     InitializeConstructorScalar { operand:UInt64, next:UInt64, offset32:UInt64, offset64:UInt64, bytes:UInt64, } |
     CaptureActionReceiver { input:UInt64, } |
     BindActionView { input:UInt64, } |
@@ -1602,7 +1602,7 @@ func prepare_member_argument(facts:const OperandFacts in F, members:const Concre
 }
 
 func prepare_member_arguments(facts:const OperandFacts in F, members:const ConcreteMembers in M,
-    plans:ObjectAggregateSites in P, at:UInt64, member:UInt64, arguments:UInt64, write_base:UInt64) -> bool
+    plans:ObjectAggregateSites in P, at:UInt64, consumer:UInt64, member:UInt64, arguments:UInt64, prior:UInt64, write_base:UInt64) -> bool
     ∀[const owner F, const owner M, owner P] {
     val first <- facts[at].constructor_writes_first;
     val past <- facts[at].constructor_writes_past;
@@ -1619,7 +1619,7 @@ func prepare_member_arguments(facts:const OperandFacts in F, members:const Concr
         field <- members.initializers[row].field;
         argument <- members.initializers[row].argument;
         next <- if (row + 1:UInt64 == past) { no_node() } else { write_base + row + 1:UInt64 };
-        if (field >= members.field_count || argument >= at) return false;
+        if (field >= members.field_count || argument >= consumer) return false;
         if (facts[argument].kind == stored_action_loan()) {
             if (!prepare_stored_action_field(facts, members, plans, write_base + row, argument, next,
                 members.fields[field].backed.offset32, members.fields[field].backed.offset64, no_node(), false)) return false
@@ -1641,7 +1641,7 @@ func prepare_member_arguments(facts:const OperandFacts in F, members:const Concr
         } }
     };
     (plans[at] <- make ConstructMemberFromPreparedArguments {
-        arguments <- arguments; first_write <- write_base + first; count <- past - first; layout <- product.backed
+        arguments <- arguments; prior <- prior; first_write <- write_base + first; count <- past - first; layout <- product.backed
     }):void;
     return true
 }
@@ -1911,6 +1911,7 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
     ref first_operand = make UInt64 { no_node() };
     ref assertion = make AssertionSites { operand <- no_node(); annotation <- no_node() };
     ref fitted = make ReservationInitializerSites { destination <- no_node(); arguments <- no_node() };
+    val prior <- no_node()
     ref fit_call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
     ref local_binding = make LocalBindingSites {
         binding <- no_node(); initializer <- no_node(); mode <- ReferenceLocal; declaration_const <- false
@@ -1999,13 +2000,29 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
             if (inspect_assignment(nodes, revision, used, at, assignment) != PlaceRebind) return at;
             (plans[at] <- make BindReferenceArraySlot { destination <- facts[at].reference_index; source <- assignment.input }):void
         } };
-        if (facts[at].constructor_writes_first != no_node() && facts[at].kind == stored_action_loan()) {
+        if (facts[at].constructor_writes_first != no_node() && facts[at].kind == stored_action_loan() &&
+            facts[at].generic_operand != RelayIntermediate) {
             case facts[at].callable of {
                 CappedSelection { val construction <-, } -> {
                     if (construction >= members.product_count ||
-                        inspect_invocation(nodes, revision, used, at, fit_call) != OrdinaryInvocation ||
-                        !prepare_member_arguments(facts, members, plans, at, construction, fit_call.arguments, constructor_fields))
-                        return at;
+                        inspect_invocation(nodes, revision, used, at, fit_call) != OrdinaryInvocation) return at;
+                    # The resolved callee slot can hold the intermediate
+                    # selection. Its two writes consume prepared actuals
+                    # of the enclosing call, not syntax at the callee.
+                    prior <- no_node()
+                    if (facts[at].generic_operand == RelayConstruction) {
+                        prior <- fit_call.callee
+                        if (prior >= at || facts[prior].generic_operand != RelayIntermediate) return at;
+                        case facts[prior].callable of {
+                            CappedSelection { val inner <- construction, } -> {
+                                if (inner >= members.product_count || !prepare_member_arguments(facts, members,
+                                    plans, prior, at, inner, no_node(), no_node(), constructor_fields)) return at
+                            }
+                            _ -> { return at }
+                        }
+                    }
+                    if (!prepare_member_arguments(facts, members, plans, at, at, construction, fit_call.arguments,
+                        prior, constructor_fields)) return at;
                 };
                 _ -> { return at }
             }
@@ -2013,7 +2030,7 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
         case views[at] of {
             PreparedGenericConstruction { val member <-, val arguments <-, val argument <-, } -> {
                 if (facts[at].constructor_writes_first != no_node()) {
-                    if (!prepare_member_arguments(facts, members, plans, at, facts[at].identity, arguments, constructor_fields)) return at
+                    if (!prepare_member_arguments(facts, members, plans, at, at, facts[at].identity, arguments, no_node(), constructor_fields)) return at
                 } else { if (argument != no_node()) {
                     if (!prepare_member_argument(facts, members, plans, at, facts[at].identity, argument)) return at
                 } else {

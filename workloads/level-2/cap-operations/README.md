@@ -149,3 +149,28 @@ disjunction.
 The direct and infix routes both check explicit parentheses around a
 stored result. Grouping a raw receiver in the direct calls still fails
 at operand checking. No installation or public module changes are needed.
+
+### Calling the helper
+
+The isolated script runs [Concrete](../../level-3/bind-passability/Concrete.cod)
+and [Twice](../../level-3/bind-passability/Twice.cod) unchanged. Both
+produce 1150 then 750. With equal tree payloads and only a different
+spare identity they give 150 then 1750. The tests also exercise the two
+calls of a silent scalar provider under a child cap. A missing supply at
+construction is fine. Invocation after expiry fails. When both steps read
+the fee, installing 3, shadowing with 7 and restoring 3 gives 47, 55, 47.
+
+The generic declaration check retains both resolved calls in the single
+return. It checks the nominal view in Concrete or the two independent
+[parameter witnesses](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Calls.md#passability-at-an-action-parameter)
+in Twice, along with owner and exit roles. Changing only the source
+of the second witness to A fails even with no caller.
+
+The local positional application specializes the two checked constructor
+calls under one selected implementation. The three arguments are prepared
+before the first construction. The callee's temporary slot keeps the first
+selection for the second construction. No continuation enters during this
+work. The same observers used by the direct calls check the live entries,
+growth and cleanup failure. No source-level helper adapter is used.
+Other bodies, overloaded relays, and arbitrary higher-order calls are
+outside this specialization.

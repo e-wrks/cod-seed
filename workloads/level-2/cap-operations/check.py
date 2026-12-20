@@ -1,10 +1,13 @@
 """Check published cap requirements and unused providers before applying an operator."""
+from functools import partial
 from itertools import permutations
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+
+from observe import observe, traced, visits
 
 here = Path(__file__).resolve().parent
 build = Path(sys.argv[1]).resolve()
@@ -398,27 +401,7 @@ cap Demand extends Left, Right {}""")
                 .replace("    n <-", "    mark(30:UInt64):void; n <-")
                 .replace(plans, "    mark(1:UInt64):void;\n" + plans + "\n    mark(2:UInt64):void;"))
 
-    def linked(text, answer, visits, moves=0):
-        client.write_text(text)
-        obj = work / "client.o"
-        exe = work / "client"
-        examples = here.parents[1] / "level-3"
-        subprocess.run([tool, "--emit-c-provider", client, work], check=True)
-        subprocess.run([tool, client, obj], check=True)
-        subprocess.run([build / "bin/clang", "-O1", "-I", work, "-DTRACE_MOVES",
-                        "-Wl,--wrap=mremap", "-Wl,--wrap=cod_lang_region_reserve",
-                        examples / "fixity-expressions/observe_move.c",
-                        examples / "action-invocation-and-dispatch/reserve.c",
-                        examples / "bind-passability/visit.c", work / "cod_providers.c",
-                        obj, build / "lib/libcod-runtime.a", "-o", exe], check=True)
-        run = subprocess.run([exe], text=True, capture_output=True, check=True)
-        assert run.stdout.split() == answer.split(), run
-        events = run.stderr.splitlines()
-        assert [e for e in events if not e.startswith("requests ")] == visits, run
-        print(next(e for e in events if e.startswith("requests ")), "moves", moves)
-
-    def visits(*steps):
-        return ["large move" if s == "move" else f"visit {s}" for s in steps]
+    linked = partial(observe, build, tool, client)
 
     linked(marked(loan), "50 49 49 50 50 49", visits(1, 2, 10, 11, 20, 1, 2, 10, 11, 30))
     linked(marked(stopped), "91 41 49 49 91 41 49 49", visits(1, 2, 10, 11) * 2)
@@ -516,14 +499,6 @@ exercise();
     check(chain.replace("(self.saved <- 7:UInt64):void",
                         "self.saved <- 7:UInt64; return { self.saved -> saved, self.chosen -> root }"),
           trace="720 750")
-
-    def traced(text, boundary):
-        return (text.replace("region Arena", 'proc "C" mark(n:UInt64) -> UInt64;\nregion Arena')
-                .replace("    defer {", "    mark(10:UInt64):void; defer { mark(11:UInt64):void;")
-                .replace("    val tag <-", "    mark(20:UInt64):void; val tag <-")
-                .replace("{ return value *", "{ mark(30:UInt64):void; return value *")
-                .replace("    action x:", "    mark(1:UInt64):void; action x:")
-                .replace(boundary, boundary + ";\n    mark(2:UInt64):void;"))
 
     # One move after the first delivery and another between construction
     # and the first bound invocation. A repeated read keeps its target.

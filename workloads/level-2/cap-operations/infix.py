@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 
+from observe import observe, traced, visits
+
 here = Path(__file__).resolve().parent
 examples = here.parents[1] / "level-3"
 build = Path(sys.argv[1]).resolve()
@@ -19,7 +21,7 @@ boolean = (examples / "declarative/Booleans.cod").read_text()
 checks = 0
 
 
-def check(source, trace="", error=""):
+def check(source, trace="", error="", *, status=None, later=False):
     global checks
     client.write_text(source)
     dest = work / str(checks)
@@ -32,7 +34,9 @@ def check(source, trace="", error=""):
         checks += 1
         case = (checks, result, source)
         if error:
-            assert result.returncode in (1, 2) and error in result.stderr, case
+            assert result.returncode in ((status,) if status else (1, 2)) and error in result.stderr, case
+            if later:
+                assert "return expects UInt64, got bool" in result.stderr and result.stderr.count(": error:") == 2, case
             assert re.search(r"\.cod:\d+:\d+: error:", result.stderr), case
             assert not result.stdout and not list(dest.iterdir()), case
         else:
@@ -84,6 +88,88 @@ with tempfile.TemporaryDirectory() as directory:
     check(width.replace("single >>= large", "single >>= large >>= large"), "42 241 400")
     check(width.replace("single >>= large", "(single >>= large) >>= large"), "42 241 400")
     check(width.replace("single >>= large", "single >>= (large >>= large)"), error=mismatch)
+
+    # The defining body refers to the same operation twice. These two
+    # clients differ in whether they write the input types or qualify each
+    # continuation independently. Neither client names the private pack.
+    mixed = examples / "bind-passability"
+    concrete = (mixed / "Concrete.cod").read_text()
+    twice = (mixed / "Twice.cod").read_text()
+    failure = (mixed / "Failure.cod").read_text()
+    interrupt = failure[failure.index('using "std:exceptions"'):failure.index("region Arena")]
+    unproved = "cannot prove this action handoff"
+
+    for program in (concrete, twice):
+        check(program, "1150 750")
+        api = program.split("proc exercise()")[0]
+        check(api)
+        check(api.replace("Monad[M], owner G", "Monad[M], const owner G"), error=unproved)
+        check(api.replace("read >>= score", "read >>= scale").replace("x >>= k", "x >>= h"), error=unproved)
+        same = program.replace("8:UInt64", "5:UInt64").replace("2:UInt64", "5:UInt64")
+        check(same, "1150 750")
+        check(same.replace("spare = spare", "spare = original"), "150 1750")
+        check(program.replace("Monad,", "Monad as Relay,").replace("Monad[M]", "Relay[M]"), "1150 750")
+
+        # The receiver and both subsequent calls are cold at construction.
+        report = next(line.rstrip(";") for line in program.splitlines() if "action report =" in line)
+        marked = traced(program.replace(report + ";", report), report)
+        for bits in (32, 64):
+            moved = marked.replace("region Arena", "array Growth[UInt64]:UInt8\nregion Arena")
+            moved = moved.replace("make region {}", f"make region(128:UInt64 -> capacity_hint, {bits}:UInt64 -> ptr_bits) {{}}")
+            moved = moved.replace("    mark(2:UInt64):void;", """    mark(2:UInt64):void;
+    const ref pad = make Growth(1048576:UInt64, 7:UInt8) in g;""")
+            observe(build, tool, client, moved, "1150 750", visits(1, 2, "move", 10, 11, 20, 30, 10, 11, 20, 30), 1)
+        fail = marked.split("    behave @print(report())")[0].replace("region Arena", interrupt + "region Arena")
+        fail = fail.replace("(self.saved <- 7:UInt64):void", "(self.saved <- 7:UInt64):void; interrupt()")
+        fail += """    val pending <- 41:UInt64;
+    try { (pending <- report()):void } catch (bad:const UnhandledDeferError) { behave @print(91) };
+    behave @print(pending)
+    behave @print(spare.past)
+}
+exercise();
+"""
+        observe(build, tool, client, fail, "91 41 5", visits(1, 2, 10, 11))
+
+    twin = concrete.replace("view Hit[owner N]", """view Twin[owner N] { val saved:UInt64, const ref root:const Tree in N }
+view Hit[owner N]""")
+    check(twin.split("proc exercise()")[0].replace("score:[view const Hit[G]", "score:[view const Twin[G]"), error=unproved)
+    check(twice.replace("arg Q, B -> Q] action h:[Q", "arg P, B -> P] action h:[P"), "1150 750")
+    check(twice.replace("X | Y | Z", "Z | X | Y | X"), "1150 750")
+    for before, after in (("A -> P", "C -> P"), ("B -> Q", "A -> Q"), ("X | Y | Z", "X | Z")):
+        check(twice.split("proc exercise()")[0].replace(before, after), error=unproved)
+
+    # A receiver can be silent. Its child cap still governs each use.
+    # Check the same two applications without the forwarding helper.
+    outer = "    effect Fee::@fee <- 3:UInt64;\n"
+    read = "    behave @print(report());\n"
+    inner = "    {{ effect Fee::@fee <- 7:UInt64; behave @print(report()) }};\n"
+    scalar = width.split("    action exact")[0] + """    action prior = single >>= large;
+    action report = prior >>= large;
+"""
+    for program in (scalar, concrete, twice):
+        setup = program.split("    behave @print(report())")[0].replace(
+            'using symbol', 'cap Fee extends Ordinary { val @fee:UInt64 }\nusing symbol').replace(
+            "with Ordinary", "with Fee")
+        reading = setup.replace("n + 100:UInt64", "n + Fee::@fee").replace("value * 10:UInt64", "value * 10:UInt64 + Fee::@fee")
+        suffix = "}\ndemo();\n" if program == scalar else "}\nexercise();\n"
+        check(setup + suffix)
+        check(setup + read + suffix, error="supply is unproved")
+        check(setup + inner + read + suffix, error="supply is unproved")
+        check(setup + outer + read + inner + read + suffix, "241 241 241" if program == scalar else "1150 750 750")
+        check(reading + outer + read + inner + read + suffix, "47 55 47" if program == scalar else "1153 757 753")
+        if program == scalar:
+            check(reading.replace("prior >>= large", "prior") + outer + read + inner + read + suffix, "44 48 44")
+            continue
+        check(setup.replace("using symbol", "cap Equal extends Fee {}\nusing symbol").replace(
+            "with Fee in g = scaler", "with Equal in g = scaler") + suffix, error=mismatch, status=8)
+        failure = setup.replace("    const ref scaler", "    own region other:Arena <- make region {}\n    const ref scaler")
+        failure = failure.replace("Scale in g", "Scale in other").replace("with Fee in g = scaler", "with Fee in other = scaler")
+        check(failure + suffix + "proc late() -> UInt64 { return false }\n",
+              error="actual owner disagrees", status=8, later=True)
+        failure = setup.replace("view Hit[owner N]", """view Twin[owner N] { val saved:UInt64, const ref root:const Tree in N }
+view Hit[owner N]""").replace("item:const Hit[G]", "item:const Twin[G]").replace(
+            "view const Hit[g]", "view const Twin[g]")
+        check(failure + suffix + "proc late() -> UInt64 { return false }\n", error=mismatch, status=8, later=True)
 
     # These two bodies distinguish the chosen operand. They do not implement
     # parser retry. At rank 600 the choice groups before the bind at 500.
