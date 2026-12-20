@@ -3678,7 +3678,7 @@ class Parser {
     if (peek().kind != TokenKind::identifier && peek().kind != TokenKind::symbol) return false;
     if (is("return") || is("val") || is("ref") || is("var") || is("ptr") || is("const") || is("own") ||
         is("behave") || is("perform") || is("view") || is("if") || is("try") || is("throw") ||
-        is("defer") || is("for") || is("while") || is("effect") || is("assert") || callable_binding()) return true;
+        is("defer") || is("for") || is("case") || is("while") || is("effect") || is("assert") || callable_binding()) return true;
     size_t next = 1;
     while (is(".", next) || is("[", next)) {
       if (is(".", next)) {

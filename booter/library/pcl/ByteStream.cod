@@ -1,6 +1,8 @@
 """Read tokens and recover at line boundaries in a byte stream."""
 default {}
 
+using "string" { StringBuilder, UInt64 };
+using symbol "string" @sout;
 using "./Choice.cod" { continue_with, with_recovery };
 using "std:text-storage" { utf8_byte, utf8_size };
 using "./IndexedSource.cod" { ByteSpan, SourceBytes, SourceLines, try_line_past };
@@ -186,67 +188,90 @@ export proc take_bounded_bytes(ref session:ParseSession in P, ref source:const S
     return true
 }
 
-proc finish_decimal(ref session:ParseSession in P, ref source:const SourceBytes in S,
-    ref diagnostic:Diagnostic in P, ref value:UInt64 in V, past:UInt64, magnitude:UInt64, overflowed:bool,
-    label:const String in L, overflow:const String in M) -> bool
-    ∀[owner P, const owner S, owner V, const owner L, const owner M] {
-    if (past == session.state.offset) {
-        reject_token(session, source, diagnostic, 1:UInt64, Label:Expectation, label);
+# Only an oversized run needs a formatted message. The diagnostic keeps its
+# own copy after the builder and its local output binding have retired.
+proc byte_limit(issue:Diagnostic in P, past:UInt64, subject:const String in T, maximum:UInt64)
+    -> void ∀[owner P, const owner T] {
+    const ref text = make StringBuilder()
+    text.append(subject)
+    text.append(" exceeds ");
+    {{
+        effect @sout = text
+        maximum.emitStr()
+    }};
+    if (maximum == 1) { text.append(" byte") } else { text.append(" bytes") }
+    const ref message = make String(text)
+    issue.custom_failure(past, message)
+}
+
+# Consume the complete ASCII digit run even after the first excess digit.
+# Publish a magnitude only after the hint, if any, is available.
+proc decimal(ref session:ParseSession in P, ref source:const SourceBytes in S,
+    ref issue:Diagnostic in P, ref value:UInt64 in V, maximum:UInt64, label:const String in L,
+    message:const String in M, bytes:bool, hint:const String in H) -> bool
+    ∀[owner P, const owner S, owner V, const owner L, const owner M, const owner H] {
+    val first <- session.state.offset
+    val past <- first
+    val quotient <- maximum / 10
+    val remainder <- maximum % 10
+    val magnitude <- 0:UInt64
+    val excess <- false
+    val byte <- 0:UInt8
+    val digit <- 0:UInt64
+    val scanning <- true
+    while (past < source.size && scanning) {
+        byte <- source[past]
+        if (byte < 48 || byte > 57) { (scanning <- false):void }
+        else {
+            if (!excess) {
+                digit <- (byte - 48):UInt64
+                excess <- magnitude > quotient || (magnitude == quotient && digit > remainder)
+                if (!excess) { (magnitude <- magnitude * 10 + digit):void }
+            };
+            (past <-:+ 1):void
+        }
+    }
+    if (past == first) {
+        reject_token(session, source, issue, 1, Label:Expectation, label)
         return false
-    };
-    session.move_cursor(past);
-    if (overflowed) {
-        diagnostic.custom_failure(past, overflow);
-        session.error.offset <- past;
-        session.outcome <- ConsumedFailure:ParseOutcome;
+    }
+    session.move_cursor(past)
+    if (excess) {
+        if (bytes) { byte_limit(issue, past, message, maximum) }
+        else { issue.custom_failure(past, message) }
+        session.error.offset <- past
+        session.outcome <- ConsumedFailure:ParseOutcome
         return false
-    };
-    value <- magnitude;
-    session.outcome <- ConsumedSuccess:ParseOutcome;
+    }
+    if (utf8_size(hint) != 0) {{
+        const ref item = continuation_label(issue, hint)
+        session.hints.offset <- past;
+        (session.continuation = item):void
+    }}
+    value <- magnitude
+    session.outcome <- ConsumedSuccess:ParseOutcome
     return true
 }
 
-# Consume ASCII decimal digits and write the magnitude only when it fits the bound.
 export proc read_bounded_decimal(ref session:ParseSession in P, ref source:const SourceBytes in S,
     ref diagnostic:Diagnostic in P, ref value:UInt64 in V, maximum:UInt64,
     label:const String in L, overflow:const String in M) -> bool
     ∀[owner P, const owner S, owner V, const owner L, const owner M] {
-    val first <- session.state.offset;
-    val size <- source.size;
-    if (first >= size) return finish_decimal(session, source, diagnostic, value, first, 0:UInt64, false, label, overflow);
-    val quotient <- maximum / 10:UInt64;
-    val remainder <- maximum % 10:UInt64;
-    val magnitude <- 0:UInt64;
-    val overflowed <- false;
-    val byte <- 0:UInt8;
-    val digit <- 0:UInt64;
-    for (at in first .. size) {
-        byte <- source[at];
-        if (byte < 48:UInt8 || byte > 57:UInt8) {
-            return finish_decimal(session, source, diagnostic, value, at, magnitude, overflowed, label, overflow)
-        };
-        if (!overflowed) {
-            digit <- (byte - 48:UInt8):UInt64;
-            overflowed <- magnitude > quotient || (magnitude == quotient && digit > remainder);
-            if (!overflowed) { (magnitude <- magnitude * 10:UInt64 + digit):void }
-        }
-    };
-    return finish_decimal(session, source, diagnostic, value, size, magnitude, overflowed, label, overflow)
+    return decimal(session, source, diagnostic, value, maximum, label, overflow, false, "")
 }
 
 export proc read_bounded_decimal_with_hint(ref session:ParseSession in P, ref source:const SourceBytes in S,
     ref diagnostic:Diagnostic in P, ref value:UInt64 in V, maximum:UInt64,
     label:const String in L, overflow:const String in M, continuation:const String in H) -> bool
     ∀[owner P, const owner S, owner V, const owner L, const owner M, const owner H] {
-    ref magnitude = make UInt64 { 0:UInt64 };
-    if (!read_bounded_decimal(session, source, diagnostic, magnitude, maximum, label, overflow)) return false;
-    if (utf8_size(continuation) != 0:UInt64) {{
-        const ref item = continuation_label(diagnostic, continuation);
-        session.hints.offset <- session.state.offset;
-        (session.continuation = item):void
-    }};
-    value <- magnitude;
-    return true
+    return decimal(session, source, diagnostic, value, maximum, label, overflow, false, continuation)
+}
+
+export proc read_byte_count(ref session:ParseSession in P, ref source:const SourceBytes in S,
+    ref diagnostic:Diagnostic in P, ref value:UInt64 in V, maximum:UInt64,
+    label:const String in L, subject:const String in T) -> bool
+    ∀[owner P, const owner S, owner V, const owner L, const owner T] {
+    return decimal(session, source, diagnostic, value, maximum, label, subject, true, label)
 }
 
 export func skip_line(ref session:ParseSession in P, ref source:const SourceBytes in S,
