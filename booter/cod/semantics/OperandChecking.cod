@@ -24619,36 +24619,75 @@ func check_indexed_bits_transfer(names:const NameBindings in B, facts:OperandFac
 
 # A component is checked in its declaring module, with its full field mode.
 # A fixed reference can be written through. A fixed value cannot be replaced.
-func check_product_fields(rows:const ModuleInterfaces in R, count:UInt64, local:bool, module:UInt64, identity:UInt64,
-    imports:const ModuleInterfaces in I, published:UInt64, nullable:bool in P) -> UInt8 ∀[const owner R, const owner I, owner P] {
+array TransferVisits[UInt64]:UInt8
+
+data TransferDuties { nullable:bool, maps:bool, through:bool }
+
+# Reaching a mapped record through a back edge needs its identity, not
+# another recursive derivation. A new child has no old binding to write
+# through. Check that stronger obligation even when the root is complete.
+func check_product_fields(rows:const ModuleInterfaces in R, count:UInt64, base:UInt64,
+    module:UInt64, identity:UInt64, imports:const ModuleInterfaces in I, published:UInt64,
+    fresh:bool, visits:TransferVisits in V, duties:TransferDuties in V)
+    -> UInt8 ∀[const owner R, const owner I, owner V] {
     val head <- find_interface(rows, count, module, identity)
-    if (head >= count || rows[head].interface_kind != record_type() || rows[head].declared_c ||
+    if ((head:UInt64) >= count || rows[head].interface_kind != record_type() || rows[head].declared_c ||
         rows[head].aggregate_storage != NonBitsAggregate) return unsupported_product_layout();
+    val key <- base + (head:UInt64)
+    if (fresh && visits[key] != 0:UInt8) return 0:UInt8;
+    if (fresh) { (visits[key] <- 1:UInt8):void }
     val past <- (head:UInt64) + 1:UInt64 + rows[head].entry_count
     if (past > count) return invalid_operand_tree();
     val field <- head
     val kind <- 0:UInt8
     val storage <- (UnprovedAggregate:AggregateStorage)
+    val mapped <- false
+    val child_here <- false
+    val issue <- 0:UInt8
     for (index in (head:UInt64) + 1:UInt64 .. past) {
         field <- index:InterfaceRow
         kind <- rows[field].value_kind
+        mapped <- false
         if (rows[field].target_readonly != 0:UInt8) return expected_writable_place();
         if (rows[field].field_mode == ReferenceFormal || rows[field].field_mode == PointerFormal) {
-            if (rows[field].field_mode == PointerFormal) { (nullable <- true):void }
-            if (!(case rows[field].payload of { RecordReferenceField { val mapped <-, } -> !mapped; _ -> false }))
-                return unsupported_transfer_signature();
+            case rows[field].payload of {
+                RecordReferenceField { val fixed <-, val selected <- mapped, } -> {
+                    if (selected && fixed && !fresh) return expected_writable_place();
+                    (mapped <- selected):void
+                };
+                _ -> { return unsupported_transfer_signature() }
+            }
+            if (mapped) {
+                (duties.maps <- true):void
+            } else {
+                if (fresh) return unsupported_transfer_signature();
+                duties.through <- true
+                if (rows[field].field_mode == PointerFormal) { (duties.nullable <- true):void }
+            }
         } else {
             if (rows[field].field_mode != ValueFormal && rows[field].field_mode != ExplicitValueFormal)
                 return unsupported_transfer_signature();
-            if (case rows[field].payload of { FixedValueField -> true; _ -> false }) return expected_writable_place();
+            if (!fresh && case rows[field].payload of { FixedValueField -> true; _ -> false }) return expected_writable_place();
         }
         if (kind == record_type() || kind == sum_type()) {
-            storage <- if (local && rows[field].type_module == module) {
+            child_here <- rows[field].type_module == module
+            storage <- if (child_here) {
                 checked_aggregate_storage(rows, count, module, rows[field].type_identity, kind)
             } else {
                 checked_aggregate_storage(imports, published, rows[field].type_module, rows[field].type_identity, kind)
             }
-            if (storage != CoDBitsAggregate && storage != CLayoutBitsRecord) return unsupported_transfer_signature();
+            if (storage == NonBitsAggregate && mapped && kind == record_type()) {
+                issue <- if (child_here) {
+                    check_product_fields(rows, count, base, module, rows[field].type_identity,
+                        imports, published, true, visits, duties)
+                } else {
+                    check_product_fields(imports, published, 0:UInt64, rows[field].type_module, rows[field].type_identity,
+                        imports, published, true, visits, duties)
+                }
+                if (issue != 0:UInt8) return issue;
+            } else {
+                if (storage != CoDBitsAggregate && storage != CLayoutBitsRecord) return unsupported_transfer_signature();
+            }
         } else {
             if (declared_scalar(kind) == 0:UInt8) return unsupported_transfer_signature();
         }
@@ -24656,10 +24695,24 @@ func check_product_fields(rows:const ModuleInterfaces in R, count:UInt64, local:
     return 0:UInt8
 }
 
-func check_product_transfer(facts:OperandFacts in F, at:UInt64, destination:UInt64,
+func transfer_owner(nodes:const ExprNodes in N, facts:OperandFacts in F, role:UInt64, allocating:bool)
+    -> UInt8 ∀[const owner N, owner F] {
+    if (role >= nodes.size) return unproved_owner();
+    val issue <- check_owner_access(nodes, role, allocating)
+    if (issue != 0:UInt8) return issue;
+    if (owner_parameter(nodes, role)) {
+        require_regional_owner(facts, role)
+        require_owner(facts, role, if (allocating) { ManagedAllocator:OwnerRequirement } else { OwnerPlacement:OwnerRequirement })
+    } else {
+        if (region_placement_access(nodes, role) == NotRegionHolder) return unproved_transfer_owner();
+    }
+    return 0:UInt8
+}
+
+func check_product_transfer(nodes:const ExprNodes in N, names:const NameBindings in B, facts:OperandFacts in F, at:UInt64, destination:UInt64,
     input:UInt64, type:const DeclaredType in T, local:const ModuleInterfaces in L, count:UInt64, module:UInt64,
     imports:const ModuleInterfaces in I, published:UInt64) -> UInt8
-    ∀[owner F, const owner T, const owner L, const owner I] {
+    ∀[const owner N, const owner B, owner F, const owner T, const owner L, const owner I] {
     if (input >= at || destination >= at) return invalid_operand_tree();
     if (facts[destination].kind == never_result() || facts[input].kind == never_result()) {
         set_result(facts, at, never_result())
@@ -24672,15 +24725,25 @@ func check_product_transfer(facts:OperandFacts in F, at:UInt64, destination:UInt
         !record_loan_operand(facts, input) || facts[input].identity_module != type.defining_module ||
         facts[input].identity != type.identity || facts[input].target_presence != present_target() ||
         facts[input].owner == no_node()) return wrong_operand_type();
-    ref nullable = make bool { false }
+    ref visits = make TransferVisits(count + published, 0:UInt8)
+    ref duties = make TransferDuties { nullable <- false; maps <- false; through <- false }
     val issue <- if (type.defining_module == 0:UInt64) {
-        check_product_fields(local, count, true, module, type.identity, imports, published, nullable)
+        check_product_fields(local, count, published, module, type.identity, imports, published, false, visits, duties)
     } else {
-        check_product_fields(imports, published, false, type.defining_module, type.identity, imports, published, nullable)
+        check_product_fields(imports, published, 0:UInt64, type.defining_module, type.identity,
+            imports, published, false, visits, duties)
     }
     if (issue != 0:UInt8) return issue;
+    if (duties.maps) {
+        if (duties.through) return unsupported_transfer_signature();
+        if (is_function(nodes, enclosing_callable(nodes, names, names[at].scope))) return procedure_call_in_function();
+        issue <- transfer_owner(nodes, facts, facts[destination].owner, true)
+        if (issue != 0:UInt8) return issue;
+        issue <- transfer_owner(nodes, facts, facts[input].owner, false)
+        if (issue != 0:UInt8) return issue;
+    }
     only_void(facts, at)
-    facts[at].callable <- make ProductOperation { needs_presence <- nullable; maps_targets <- false }
+    facts[at].callable <- make ProductOperation { needs_presence <- duties.nullable; maps_targets <- duties.maps }
     return 0:UInt8
 }
 
@@ -37260,7 +37323,7 @@ func check_operand(source:const SourceBytes in S,
                     readonly, used, revision, source_only)
             };
             ProductTransfer { val destination <-, val input <-, val record <-, } -> {
-                return check_product_transfer(facts, at, destination, input, record,
+                return check_product_transfer(nodes, names, facts, at, destination, input, record,
                     local_interfaces, local_count, generic.module, interfaces, published)
             };
             BitsPlaceTransfer { val destination <-, val input <-, val type <- value_type, } -> {

@@ -1,0 +1,40 @@
+# Publishing a parsed node and mapping a cycle
+
+Run after the regular bootstrap, from the checkout root.
+
+```sh
+python3 -B workloads/level-2/product-transfer/check.py build
+python3 -B workloads/level-2/product-transfer/check.py build build/checked/bin/cod-booter
+```
+
+[CoD v0.6.0 Transfer](https://github.com/e-wrks/cod-lang/blob/v0.6.0/spec/Transfer.md)
+governs the operations. [GraphTransfer](https://github.com/e-wrks/cod-lang/blob/v0.6.0/design/GraphTransfer.md)
+gives the examples. The actual manifest publishes at the end of a successful
+line in [Regular.cod](../../level-3/parser-authoring/Regular.cod). Its
+[reader replay](../../level-3/parser-authoring/regular.py) checks all six
+offsets after the next line fails and scratch closes.
+
+* Payload checks the typed bits write, its live readonly result and a
+  retained alias. These cases also run through trusted seed translation.
+* Through starts with crossed bindings to 10 and 20. Ordinary transfer writes
+  through the first before reading the second and leaves both at 20. A field
+  list changes the bindings and preserves the two distinct incoming values.
+  The script also checks an imported policy, fixed slots and checked nulls.
+* Paths uses equal payloads, both prior topologies and reversed field-list
+  order. Each run checks the targets after closing the source region.
+* Tags transforms 40 to 41 at construction. A separate observed version
+  adds one small region acquisition to the constructor. The native observer
+  counts one entry per original construction across both pointer widths.
+* Chain maps a cycle back to the destination itself. A separate visitor
+  checks all 601 payloads and the closing edge. The linked run forces real
+  backing moves. A capped destination fails during discovery, leaving the
+  original value and null edge readable.
+
+The checked regional mapping covers one fixed owner pair per operation,
+fresh children and listed recursive edges. It reserves before following
+edges and fills the root last. The lookup key includes the type and locator
+within that source. Five transient words per visited target hold two links,
+the type and the two locators. Linear lookup gives quadratic worst-case time.
+No session bytes enter either graph. The graph cases exercise the checked
+booter. They do not establish trusted translation of field lists, user
+methods, explicit sessions or manager selection.

@@ -90,7 +90,7 @@ using "./../semantics/OperandChecking.cod" { erased_extent, fitted_extent, typed
     extent_offset_word, extent_bytes_word, fit_count_word, fit_prefix_word, fit_suffix_word, observes_extent_alignment,
     has_raw_array_layout };
 using "./AggregateObjectPlan.cod" {
-    ObjectAggregateSites, prepare_object_aggregates, aggregate_copy_needs_snapshot, object_command_capacity,
+    ObjectAggregateSites, TransferTypes, prepare_object_aggregates, aggregate_copy_needs_snapshot, object_command_capacity,
     ObjectAggregateOperation {
         EraseBoundedPlace, EraseRegionalArray, RetireRegionalArray, InitializeStoredExtent, ProjectStoredExtent,
         NoObjectAggregateOperation, MemberInitializer, MemberInitializerField, ConstructMember, ConstructMemberFromArgument, ConstructMemberFromPreparedArguments, InitializeConstructorScalar,
@@ -8115,26 +8115,173 @@ func transfer_component(code:NativeCommands in C, plan:NativePlan in P, state:Lo
     return place
 }
 
-# An ordinary step observes the storage left by every previous step.
-# Keep the outer selection stable, but do not snapshot the whole product.
-func lower_product_steps(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    target:UInt64, source:UInt64, destination_owner:UInt64, source_owner:UInt64, layout:UInt64, located:UInt64)
+func lower_ordinary_field(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    target:UInt64, source:UInt64, destination_owner:UInt64, source_owner:UInt64, site:UInt64, located:UInt64)
     -> void ∀[owner C, owner P, owner R] {
     val dst <- no_node()
     val src <- no_node()
     val value <- new_slot(plan)
+    dst <- transfer_component(code, plan, state, target, destination_owner, site, located)
+    src <- transfer_component(code, plan, state, source, source_owner, site, located)
+    case state.aggregates[site] of {
+        TransferField { val nested <- layout, val bytes <- size32, } -> {
+            if (nested != no_node()) {
+                copy_bits_between_placements(code, plan, state, dst, src, nested, destination_owner, source_owner)
+            } else {
+                transfer_record_scalar(code, plan, state, src, value, source_owner, bytes, false)
+                transfer_record_scalar(code, plan, state, dst, value, destination_owner, bytes, true)
+            }
+        };
+        _ -> { plan.diagnostic <- invalid_native_module(); return }
+    }
+}
+
+# Both controller arguments are fixed for this intrinsic walk. A row
+# therefore needs only the typed source locator and destination locator,
+# plus links for lookup and for work still to discover. The layout index
+# is private to this operation and is never written to graph storage.
+data Mapping {
+    source:UInt64, destination:UInt64, source_width:UInt64, destination_width:UInt64,
+    known:UInt64, pending:UInt64, current:UInt64, located:UInt64,
+}
+
+func register_mapping(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    session:const Mapping in M, layout:UInt64, source:UInt64, target:UInt64)
+    -> void ∀[owner C, owner P, owner R, const owner M] {
+    val cell <- new_slot(plan)
+    val tag <- new_slot(plan)
+    command(code, plan, acquire_defer_record(), cell, 5:UInt64, new_slot(plan), 0:UInt64)
+    guard_word(code, plan, state, cell, true, out_of_memory_identity(), session.located)
+    emit(code, plan, word_constant(), tag, layout)
+    emit(code, plan, store_target(), cell, session.known)
+    emit(code, plan, store_target(), descriptor_word(code, plan, cell, 1:UInt64), session.pending)
+    emit(code, plan, store_target(), descriptor_word(code, plan, cell, 2:UInt64), tag)
+    emit(code, plan, store_target(), descriptor_word(code, plan, cell, 3:UInt64), source)
+    emit(code, plan, store_target(), descriptor_word(code, plan, cell, 4:UInt64), target)
+    emit(code, plan, copy_word(), session.known, cell)
+    emit(code, plan, copy_word(), session.pending, cell)
+}
+
+func lookup_mapping(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    session:const Mapping in M, layout:UInt64, source:UInt64, miss:UInt64) -> UInt64
+    ∀[owner C, owner P, owner R, const owner M] {
+    val cell <- new_slot(plan)
+    val equal <- new_slot(plan)
+    val probe <- new_block(plan)
+    val typed <- new_block(plan)
+    val compare <- new_block(plan)
+    val next <- new_block(plan)
+    val hit <- new_block(plan)
+    emit(code, plan, copy_word(), cell, session.known)
+    finish_block(code, plan, state, probe)
+    position(code, plan, state, probe)
+    command(code, plan, branch_equal(), cell, 0:UInt64, miss, typed)
+    position(code, plan, state, typed)
+    command(code, plan, branch_equal(), descriptor_load(code, plan, cell, 2:UInt64), layout, compare, next)
+    position(code, plan, state, compare)
+    command(code, plan, compare_words(), equal, descriptor_load(code, plan, cell, 3:UInt64), source, equal_words())
+    command(code, plan, branch_equal(), equal, 1:UInt64, hit, next)
+    position(code, plan, state, next)
+    emit(code, plan, load_target(), cell, cell)
+    finish_block(code, plan, state, probe)
+    position(code, plan, state, hit)
+    return descriptor_load(code, plan, cell, 4:UInt64)
+}
+
+func mapping_geometry(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    layout:UInt64, width:UInt64, allocate:bool, controller:UInt64, located:UInt64) -> UInt64
+    ∀[owner C, owner P, owner R] {
+    val bytes <- new_slot(plan)
+    val small <- 0:UInt64
+    val large <- 0:UInt64
     case state.aggregates[layout] of {
+        ProductSteps { val geometry <-, } -> {
+            choose_graph_word(code, plan, state, bytes, width, geometry.size32, geometry.size64)
+            small <- geometry.align32;
+            (large <- geometry.align64):void
+        };
+        CopyProduct { val size <- backed_size, val alignment <- backed_align, } -> {
+            emit(code, plan, word_constant(), bytes, size)
+            small <- alignment;
+            (large <- alignment):void
+        };
+        _ -> { plan.diagnostic <- invalid_native_module(); return no_node() }
+    }
+    if (!allocate) return bytes;
+    return reserve_backed_locator(code, plan, state, controller, bytes, width, small, large, located)
+}
+
+func map_edge(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    session:const Mapping in M, layout:UInt64, source:UInt64, target:UInt64, offset32:UInt64, offset64:UInt64)
+    -> void ∀[owner C, owner P, owner R, const owner M] {
+    val cell <- new_slot(plan)
+    val locator <- new_slot(plan)
+    val mapped <- new_slot(plan)
+    val present <- new_block(plan)
+    val absent <- new_block(plan)
+    val missing <- new_block(plan)
+    val ready <- new_block(plan)
+    graph_field_address(code, plan, state, cell, source, session.source_width, offset32, offset64)
+    access_graph_edge(code, plan, state, session.source_width, cell, locator, false)
+    command(code, plan, branch_equal(), locator, 0:UInt64, absent, present)
+    position(code, plan, state, absent)
+    emit(code, plan, word_constant(), mapped, 0:UInt64)
+    finish_block(code, plan, state, ready)
+    position(code, plan, state, present)
+    val found <- lookup_mapping(code, plan, state, session, layout, locator, missing)
+    emit(code, plan, copy_word(), mapped, found)
+    finish_block(code, plan, state, ready)
+    position(code, plan, state, missing)
+    if (target == no_node()) {
+        val fresh <- mapping_geometry(code, plan, state, layout, session.destination_width,
+            true, session.destination, session.located)
+        register_mapping(code, plan, state, session, layout, locator, fresh)
+        finish_block(code, plan, state, ready)
+    } else {
+        # The fill loop can only see edges proved during discovery.
+        source_failure(code, plan, invalid_native_category(), session.located)
+        finish_block(code, plan, state, state.exception_target)
+    }
+    position(code, plan, state, ready)
+    if (target != no_node()) {
+        graph_field_address(code, plan, state, cell, target, session.destination_width, offset32, offset64)
+        access_graph_edge(code, plan, state, session.destination_width, cell, mapped, true)
+    }
+}
+
+func mapping_body(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    session:const Mapping in M, layout:UInt64, fill:bool) -> void
+    ∀[owner C, owner P, owner R, const owner M] {
+    val source <- new_slot(plan)
+    val key <- descriptor_load(code, plan, session.current, 3:UInt64)
+    val size <- mapping_geometry(code, plan, state, layout, session.source_width, false, session.source, session.located)
+    val target <- no_node()
+    if (fill) {
+        target <- new_slot(plan)
+        command(code, plan, region_address(), target, session.destination,
+            descriptor_load(code, plan, session.current, 4:UInt64),
+            mapping_geometry(code, plan, state, layout, session.destination_width, false, session.destination, session.located))
+    }
+    case state.aggregates[layout] of {
+        CopyProduct -> {
+            if (fill) {
+                command(code, plan, region_address(), source, session.source, key, size)
+                copy_bits_layout(code, plan, state, target, source, layout, true, true)
+            }
+        };
         ProductSteps { val first <-, val past <-, } -> {
             for (site in first .. past) {
-                dst <- transfer_component(code, plan, state, target, destination_owner, site, located)
-                src <- transfer_component(code, plan, state, source, source_owner, site, located)
+                # The last reservation may have moved the source as well.
                 case state.aggregates[site] of {
-                    TransferField { val nested <- layout, val bytes <- size32, } -> {
-                        if (nested != no_node()) {
-                            copy_bits_between_placements(code, plan, state, dst, src, nested, destination_owner, source_owner)
-                        } else {
-                            transfer_record_scalar(code, plan, state, src, value, source_owner, bytes, false)
-                            transfer_record_scalar(code, plan, state, dst, value, destination_owner, bytes, true)
+                    TransferField { val mapped <-, val child <- layout, val offset32 <-, val offset64 <-, } | mapped -> {
+                        command(code, plan, region_address(), source, session.source, key, size)
+                        map_edge(code, plan, state, session, child, source, target, offset32, offset64)
+                    };
+                    TransferField -> {
+                        if (fill) {
+                            command(code, plan, region_address(), source, session.source, key, size)
+                            lower_ordinary_field(code, plan, state, target, source, session.destination,
+                                session.source, site, session.located)
                         }
                     };
                     _ -> { plan.diagnostic <- invalid_native_module(); return }
@@ -8145,17 +8292,139 @@ func lower_product_steps(code:NativeCommands in C, plan:NativePlan in P, state:L
     }
 }
 
+# Emit one case per reachable type. The generated walk itself is iterative,
+# including on cycles. Neither its stack nor its code grows with path length.
+func mapping_dispatch(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    session:const Mapping in M, layout:UInt64, fill:bool, seen:TransferTypes in T, tag:UInt64, resume:UInt64)
+    -> void ∀[owner C, owner P, owner R, const owner M, owner T] {
+    if (seen[layout]) return;
+    seen[layout] <- true
+    val body <- new_block(plan)
+    val next <- new_block(plan)
+    command(code, plan, branch_equal(), tag, layout, body, next)
+    position(code, plan, state, body)
+    mapping_body(code, plan, state, session, layout, fill)
+    finish_block(code, plan, state, resume)
+    position(code, plan, state, next)
+    case state.aggregates[layout] of {
+        ProductSteps { val first <-, val past <-, } -> {
+            for (site in first .. past) {
+                case state.aggregates[site] of {
+                    TransferField { val mapped <-, val nested <- layout, } | mapped -> {
+                        mapping_dispatch(code, plan, state, session, nested, fill, seen, tag, resume)
+                    };
+                    _ -> {}
+                }
+            }
+        };
+        _ -> {}
+    }
+}
+
+func walk_mapping(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    session:const Mapping in M, layout:UInt64, fill:bool) -> void
+    ∀[owner C, owner P, owner R, const owner M] {
+    ref seen = make TransferTypes(state.aggregates.size, false)
+    val test <- new_block(plan)
+    val visit <- new_block(plan)
+    val done <- new_block(plan)
+    if (fill) { emit(code, plan, copy_word(), session.pending, session.known) }
+    finish_block(code, plan, state, test)
+    position(code, plan, state, test)
+    command(code, plan, branch_equal(), session.pending, 0:UInt64, done, visit)
+    position(code, plan, state, visit)
+    emit(code, plan, copy_word(), session.current, session.pending)
+    emit(code, plan, copy_word(), session.pending,
+        descriptor_load(code, plan, session.current, if (fill) { 0:UInt64 } else { 1:UInt64 }))
+    val tag <- descriptor_load(code, plan, session.current, 2:UInt64)
+    mapping_dispatch(code, plan, state, session, layout, fill, seen, tag, test)
+    source_failure(code, plan, invalid_native_category(), session.located)
+    finish_block(code, plan, state, state.exception_target)
+    position(code, plan, state, done)
+}
+
+func close_mapping(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, known:UInt64)
+    -> void ∀[owner C, owner P, owner R] {
+    val test <- new_block(plan)
+    val free <- new_block(plan)
+    val done <- new_block(plan)
+    finish_block(code, plan, state, test)
+    position(code, plan, state, test)
+    command(code, plan, branch_equal(), known, 0:UInt64, done, free)
+    position(code, plan, state, free)
+    val previous <- descriptor_load(code, plan, known, 0:UInt64)
+    emit(code, plan, release_defer_record(), known, 0:UInt64)
+    emit(code, plan, copy_word(), known, previous)
+    finish_block(code, plan, state, test)
+    position(code, plan, state, done)
+}
+
+func lower_mapping(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    target:UInt64, source:UInt64, destination_owner:UInt64, source_owner:UInt64, layout:UInt64, located:UInt64)
+    -> void ∀[owner C, owner P, owner R] {
+    if (destination_owner == no_node() || source_owner == no_node()) { plan.diagnostic <- native_unsupported(); return }
+    ref session = make Mapping {
+        source <- source_owner; destination <- destination_owner
+        source_width <- new_slot(plan); destination_width <- new_slot(plan)
+        known <- new_slot(plan); pending <- new_slot(plan); current <- new_slot(plan); located <- located
+    }
+    command(code, plan, graph_width(), session.source_width, source_owner, 0:UInt64, 0:UInt64)
+    command(code, plan, graph_width(), session.destination_width, destination_owner, 0:UInt64, 0:UInt64)
+    emit(code, plan, word_constant(), session.known, 0:UInt64)
+    emit(code, plan, word_constant(), session.pending, 0:UInt64)
+    val key <- new_slot(plan)
+    val fixed <- new_slot(plan)
+    command(code, plan, region_locator(), key, source_owner, source, 0:UInt64)
+    command(code, plan, region_locator(), fixed, destination_owner, target, 0:UInt64)
+    val outer <- state.exception_target
+    val failed <- new_block(plan)
+    val done <- new_block(plan)
+    state.exception_target <- failed
+    register_mapping(code, plan, state, session, layout, key, fixed)
+    # Discover all identities before any payload writes. New children
+    # are filled before the previously published root can point to them.
+    walk_mapping(code, plan, state, session, layout, false)
+    walk_mapping(code, plan, state, session, layout, true)
+    state.exception_target <- outer
+    close_mapping(code, plan, state, session.known)
+    finish_block(code, plan, state, done)
+    position(code, plan, state, failed)
+    close_mapping(code, plan, state, session.known)
+    finish_block(code, plan, state, outer)
+    position(code, plan, state, done)
+}
+
+# An ordinary step observes the storage left by every previous step.
+# Keep the outer selection stable, but do not snapshot the whole product.
+func lower_product_steps(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    target:UInt64, source:UInt64, destination_owner:UInt64, source_owner:UInt64, layout:UInt64, located:UInt64)
+    -> void ∀[owner C, owner P, owner R] {
+    case state.aggregates[layout] of {
+        ProductSteps { val first <-, val past <-, } -> {
+            for (site in first .. past) {
+                lower_ordinary_field(code, plan, state, target, source, destination_owner, source_owner, site, located)
+            }
+        };
+        _ -> { (plan.diagnostic <- invalid_native_module()):void }
+    }
+}
+
 func lower_product_transfer(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    at:UInt64, destination:UInt64, input:UInt64, layout:UInt64) -> void
+    at:UInt64, destination:UInt64, input:UInt64, layout:UInt64, maps:bool) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R] {
     lower_target_pair(nodes, names, links, interfaces, facts, sites, code, plan, state, destination, input, true)
     if (!state.live || plan.diagnostic != 0:UInt8) return;
-    lower_product_steps(code, plan, state, slot(destination), slot(input),
-        direct_record_controller(facts, code, plan, state, destination),
-        direct_record_controller(facts, code, plan, state, input), layout, syntax_first(nodes, state.syntax_used, at))
+    val dst <- record_place_controller(facts, code, plan, state, destination)
+    val src <- record_place_controller(facts, code, plan, state, input)
+    val located <- syntax_first(nodes, state.syntax_used, at)
+    if (maps) {
+        lower_mapping(code, plan, state, slot(destination), slot(input), dst, src, layout, located)
+    } else {
+        lower_product_steps(code, plan, state, slot(destination), slot(input), dst, src, layout, located)
+    }
 }
 
 func lower_bits_replacement(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -13298,8 +13567,8 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                     offset, offset32, offset64, scalar_bytes, facts[at].reception == independent_value());
                 return
             };
-            TransferProduct { val destination <-, val input <-, val layout <-, } -> {
-                lower_product_transfer(nodes, names, links, interfaces, facts, sites, code, plan, state, at, destination, input, layout)
+            TransferProduct { val destination <-, val input <-, val layout <-, val maps <-, } -> {
+                lower_product_transfer(nodes, names, links, interfaces, facts, sites, code, plan, state, at, destination, input, layout, maps)
                 return
             };
             ReplaceBits { val destination <-, val input <-, val words <-, val layout <-, val c_layout <-, } -> {

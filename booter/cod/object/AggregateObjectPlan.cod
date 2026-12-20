@@ -1,5 +1,5 @@
 using "./../semantics/NativeDeclarations.cod" ConstructorBacking { RegionalBoolean }
-using "./../semantics/OperandChecking.cod" CallableEvidence { CappedSelection }
+using "./../semantics/OperandChecking.cod" CallableEvidence { CappedSelection, ProductOperation }
 using "./../semantics/NameResolution.cod" action_signature_type;
 using "./../syntax/ParserStorage.cod" {
     ReceiverLocalSites, inspect_receiver_local, LocalBindingSites, inspect_local_binding, LocalMode { ReferenceLocal },
@@ -30,7 +30,7 @@ using "./../semantics/AggregateSchemas.cod" { AggregateFacts, graph_scalar_size 
 using "./../graph/ModuleExportStorage.cod" {
     BackedLayout, InterfaceRow,
     ModuleInterfaces, find_interface, named_region_interface, sum_type, enum_type, checked_sum_constructor,
-    InterfacePayload { ConstructorField, ShallowArraySpare }, AggregateStorage { NonBitsAggregate }
+    InterfacePayload { ConstructorField, RecordReferenceField, ShallowArraySpare }, AggregateStorage { NonBitsAggregate }
 };
 using "./../semantics/DeclarationTypes.cod" DeclaredType;
 using "./../semantics/GenericTypes.cod" { ConcreteMembers, Products, TypeKey, TypeCategory { BitsNominal } };
@@ -188,10 +188,10 @@ export data ObjectAggregateOperation =
     BindReferenceArraySlot { destination:UInt64, source:UInt64, } |
     IndexArray { array:UInt64, index:UInt64, stride:UInt64, byte_stride:bool, backed_stride:UInt64, } |
     IndexValuePack { pack:UInt64, index:UInt64, } |
-    TransferProduct { destination:UInt64, input:UInt64, layout:UInt64, } |
-    ProductSteps { first:UInt64, past:UInt64, commands:UInt64, } |
+    TransferProduct { destination:UInt64, input:UInt64, layout:UInt64, maps:bool, } |
+    ProductSteps { first:UInt64, past:UInt64, commands:UInt64, geometry:BackedLayout, } |
     TransferField {
-        offset:UInt64, offset32:UInt64, offset64:UInt64, through:bool, nullable:bool,
+        offset:UInt64, offset32:UInt64, offset64:UInt64, through:bool, nullable:bool, mapped:bool,
         words:UInt64, size32:UInt64, size64:UInt64, layout:UInt64,
     } |
     ReplaceBits { destination:UInt64, input:UInt64, words:UInt64, layout:UInt64, c_layout:UInt64, } |
@@ -400,7 +400,13 @@ func plan_transfer_steps(type:const DeclaredType in T, table:const ModuleInterfa
     val first <- header + 1:UInt64
     val past <- first + table[header:InterfaceRow].entry_count
     ref member = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() }
+    # Record the identity before walking mapped fields. A self edge
+    # resolves here without manufacturing a second layout.
+    plans[layout] <- make ProductSteps {
+        first <- base + first; past <- base + past; commands <- 0:UInt64; geometry <- table[header:InterfaceRow].backed
+    }
     val commands <- 32:UInt64
+    val mapped <- false
     val nested <- no_node()
     val size <- 0:UInt64
     val words <- 0:UInt64
@@ -413,16 +419,29 @@ func plan_transfer_steps(type:const DeclaredType in T, table:const ModuleInterfa
             table[field:InterfaceRow].field_mode == PointerFormal
         size <- table[field:InterfaceRow].backed.size32
         words <- table[field:InterfaceRow].object_words
+        mapped <- case table[field:InterfaceRow].payload of {
+            RecordReferenceField { val selected <- mapped, } -> selected;
+            _ -> false
+        }
         nested <- no_node()
         if (member.kind == record_type() || member.kind == sum_type()) {
             nested <- copy_layout(member, interfaces, local_types, prefixes, plans)
+            if (nested == no_node() && mapped && member.kind == record_type()) {
+                (nested <- if (member.defining_module == module) {
+                    plan_transfer_steps(member, table, count, module, base, interfaces, local_types, prefixes, plans)
+                } else {
+                    plan_transfer_steps(member, interfaces, prefixes.imported, member.defining_module,
+                        prefixes.operations, interfaces, local_types, prefixes, plans)
+                }):void
+            }
             if (nested == no_node()) return no_node();
             case plans[nested] of {
                 CopyProduct { val bytes <- backed_size, } -> (size <- bytes):void;
                 CopySum { val bytes <- backed_size, } -> (size <- bytes):void;
+                ProductSteps | mapped -> {};
                 _ -> { return no_node() }
             }
-            commands <- add_commands(commands, 4:UInt64 * copy_command_count(plans, nested))
+            if (!mapped) { (commands <- add_commands(commands, 4:UInt64 * copy_command_count(plans, nested))):void }
         }
         if (size == 0:UInt64 || words == 0:UInt64) return no_node();
         commands <- add_commands(commands, 144:UInt64);
@@ -430,12 +449,14 @@ func plan_transfer_steps(type:const DeclaredType in T, table:const ModuleInterfa
             offset <- table[field:InterfaceRow].object_offset
             offset32 <- table[field:InterfaceRow].backed.offset32
             offset64 <- table[field:InterfaceRow].backed.offset64
-            through <- through
+            through <- through; mapped <- mapped
             nullable <- table[field:InterfaceRow].field_mode == PointerFormal
             words <- words; size32 <- size; size64 <- size; layout <- nested
         }):void
     }
-    plans[layout] <- make ProductSteps { first <- base + first; past <- base + past; commands <- commands }
+    plans[layout] <- make ProductSteps {
+        first <- base + first; past <- base + past; commands <- commands; geometry <- table[header:InterfaceRow].backed
+    }
     return layout
 }
 
@@ -521,6 +542,38 @@ func mirrored_arm_commands(facts:const OperandFacts in F, links:const NameWork i
         (formal <- links[formal].next):void
     };
     return no_node()
+}
+
+# Each reachable nominal layout contributes one dispatch body. Back edges
+# and repeated paths consume only the lookup at their own field.
+export array TransferTypes[UInt64]:bool
+
+func mapped_command_count(plans:const ObjectAggregateSites in P, layout:UInt64,
+    seen:TransferTypes in T) -> UInt64 ∀[const owner P, owner T] {
+    if (seen[layout]) return 0:UInt64;
+    seen[layout] <- true
+    val cost <- 64:UInt64
+    case plans[layout] of {
+        ProductSteps { val first <-, val past <-, val commands <-, } -> {
+            cost <- add_commands(cost, commands)
+            for (field in first .. past) {
+                case plans[field] of {
+                    TransferField { val child <- layout, val mapped <-, } | mapped -> {
+                        cost <- add_commands(cost, 160:UInt64);
+                        (cost <- add_commands(cost, mapped_command_count(plans, child, seen))):void
+                    };
+                    _ -> {}
+                }
+            }
+        };
+        _ -> { (cost <- add_commands(cost, copy_command_count(plans, layout))):void }
+    }
+    return cost
+}
+
+func transfer_capacity(plans:const ObjectAggregateSites in P, layout:UInt64) -> UInt64 ∀[const owner P] {
+    ref seen = make TransferTypes(plans.size, false)
+    return add_commands(96:UInt64, mapped_command_count(plans, layout, seen))
 }
 
 export func object_command_capacity(plans:const ObjectAggregateSites in P, facts:const OperandFacts in F,
@@ -671,6 +724,8 @@ export func object_command_capacity(plans:const ObjectAggregateSites in P, facts
                 copy <- copy_command_count(plans, layout);
                 (commands <- add_commands(commands, add_commands(64:UInt64, add_commands(copy, copy)))):void
             };
+            TransferProduct { val layout <-, val maps <-, } | maps ->
+                (commands <- add_commands(commands, transfer_capacity(plans, layout))):void;
             TransferProduct { val layout <-, } -> {
                 case plans[layout] of {
                     ProductSteps { val cost <- commands, } -> (commands <- add_commands(commands, cost)):void;
@@ -2759,7 +2814,13 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
                     plan_transfer_steps(type, interfaces, published, type.defining_module, used, interfaces, local_types, prefixes, plans)
                 }
                 if (recipe == no_node()) return at;
-                (plans[at] <- make TransferProduct { destination <- destination; input <- input; layout <- recipe }):void
+                (plans[at] <- make TransferProduct {
+                    destination <- destination; input <- input; layout <- recipe
+                    maps <- case facts[at].callable of {
+                        ProductOperation { val maps_targets <-, } -> maps_targets;
+                        _ -> false
+                    }
+                }):void
             };
             BitsPlaceTransfer { val destination <-, val input <-, val type <- value_type, } -> {
                 if (destination >= at || input >= at || uses_c_record_storage(facts, destination) ||
