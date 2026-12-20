@@ -1,4 +1,4 @@
-"""Format the CoD reader's numeric trace in the paper's ASCII notation."""
+"""Format the CoD reader's numeric trace in UTF-8 using byte offsets."""
 import json
 import subprocess
 import sys
@@ -8,7 +8,7 @@ from pathlib import Path
 def render(source, number):
     def site(first, past):
         assert 0 <= first < past <= len(source)
-        return f"{source[first:past]}@{first}..{past}"
+        return f'{source[first:past].decode("utf-8")}@{first}..{past}'
 
     def tree(kind):
         if kind == 5:
@@ -36,11 +36,11 @@ def render(source, number):
     def failure():
         offset, items = number(), []
         while kind := number():
-            text = bytes(number() for _ in range(number())).decode("ascii")
+            text = bytes(number() for _ in range(number())).decode("utf-8")
             # Normalize the public loop's close label to the literal in the paper.
             if text == "closing parenthesis":
                 text, kind = ")", 1
-            items.append((kind, json.dumps(text) if kind == 1 else text))
+            items.append((kind, json.dumps(text, ensure_ascii=False) if kind == 1 else text))
         return offset, ", ".join(text for _, text in sorted(items))
 
     diagnostics = iter([failure() for _ in range(number())])
@@ -77,5 +77,5 @@ def render(source, number):
 executable, *files = sys.argv[1:]
 trace = iter(map(int, subprocess.check_output([executable, *files]).split()))
 for path in files:
-    render(Path(path).read_bytes().decode("ascii"), trace.__next__)
+    render(Path(path).read_bytes(), trace.__next__)
 assert next(trace, None) is None

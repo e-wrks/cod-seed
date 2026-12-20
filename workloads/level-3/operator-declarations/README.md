@@ -10,11 +10,38 @@ with_line_recovery(input, lines, run, issue) {{
 
 [Statement](Reader.cod#L234-L267) tries a declaration and an expression. The declaration writes a fixity and advances `run.state.visible` before checking the end of the line. On line two the trailing junk invalidates that provisional definition. [Recovery](Reader.cod#L268-L292) restores the prior visible prefix, records the error at 27 and skips the line. No explicit undo appears in the grammar. The next `**` is unknown, `+` still works and a later clean declaration of `**` succeeds.
 
-[Expression construction](Reader.cod#L142-L164) supplies the application's tree and list operations to the library. Compare the arguments in the final `f(x + y ** z, (x + y) ** z)`. The second group changes which operator is at the root. [Report](Reader.cod#L402-L426) reads those results after parser scratch closes.
+[Expression construction](Reader.cod#L135-L157) supplies the application's tree and list operations to the library. Compare the arguments in the final `f(x + y ** z, (x + y) ** z)`. The second group changes which operator is at the root. [Report](Reader.cod#L402-L426) reads those results after parser scratch closes.
 
 [Keep missing arguments](missing/) compares this strict reader with the grammar-supplied recovery node, independent trailing-comma policy and the diagnostics retained after retry.
 
-The complete file has 413 nonblank lines. Imports take 16, node and row setup 77, tokens and productions 119, statement handling and recovery 55, result storage and tracing 101, and the file driver 45. The [numeric trace renderer](render.py) is separate. The visible prefix is a [GrammarMark](../parser-backtracking) for one append-only table. Other writes, allocated drafts and I/O do not roll back.
+## Names and operators
+
+The [Unicode input](unicode.input) starts with `infixr 9 ( ·+ )`.
+[One installation](Reader.cod#L415-L420) supplies the file. The grammar
+extends CoD's `symbol` predicate by `?` to keep the earlier formula
+vocabulary. The [consuming rule](Reader.cod#L159-L174) reads
+`lexeme(symbol, "operator")`. It gets [11,14) and the space takes the
+cursor to 15. Only a successful close lets the caller write the span
+and rank. The [expression probe](Reader.cod#L127-L133) applies that
+same predicate up to the current line's byte limit without touching
+the session. Both see the full spelling, even when only `·` is known.
+The [rendered trees](unicode.expected) show the right and left groups,
+a missing close, rollback on trailing junk and a later good definition.
+
+Use `lexeme(initial, following, "term")` for the ordinary name rule.
+The standalone `infixl` still parses as a name. `while变量` is one
+identifier and the two spellings of é have different byte lengths.
+[Source and parser checks](../../level-2/unicode-profile) exercise the
+shared [v0.6.0 rules](https://github.com/e-wrks/cod-lang/blob/v0.6.0/spec/libraries/Parser.md#rune-predicates-and-lexemes).
+
+The complete reader has 412 nonblank lines, one fewer than at 5124c7f.
+Imports take 18, node and row setup 77, tokens and productions 115,
+statement handling and recovery 56, result storage and tracing 100,
+and the driver 46. These include the local rejection handlers, bounded
+probe and rank callback. The [renderer](render.py) slices the original
+bytes before decoding each spelling. The visible prefix is a
+[GrammarMark](../parser-backtracking) for one append-only table.
+Unrelated writes, allocations and I/O do not roll back.
 
 <details>
 <summary>Independent controls, historical edits and adapters</summary>

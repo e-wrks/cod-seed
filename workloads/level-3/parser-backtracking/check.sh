@@ -59,12 +59,27 @@ build after
 for version in before after; do
     "$stage/$version" "$here/damaged.input" > "$stage/report"
     diff -u "$here/damaged.expected" "$stage/report"
+    "$stage/$version" "$reader/unicode.input" > "$stage/report"
+    diff -u "$reader/unicode.expected" "$stage/report"
     "$stage/$version" "$reader/ties.input" > "$stage/report"
     diff -u "$reader/ties.expected" "$stage/report"
     "$stage/$version" "$here/../reader-adapters/recovery.input" > "$stage/report"
     diff -u "$here/../reader-adapters/recovery.expected" "$stage/report"
 done
-echo "EOF replay, nested success, recovery and earlier operator controls matched"
+# An invalid byte never belongs to a spelling. Keep the accepted prefix,
+# diagnose the offending byte, and allow recovery on the following line.
+printf 'infixl 5 (+)\ninfixr 9 (\xff)\ninfixr 9 (+\xfe)\n\xff\nabc\xff\nq+r\nok()\n' > "$stage/broken"
+"$stage/before" "$stage/broken" > "$stage/report"
+diff -u - "$stage/report" <<'ROWS'
+define +@10..11 Lft 5
+error at 23 expected operator
+error at 37 expected ")"
+error at 40 expected "infix", term
+error at 45 expected "(", "+", end of statement
+tree (q@47..48 +@48..49#10 r@49..50)
+tree ok@51..53()@55
+ROWS
+echo "EOF replay, nested success, Unicode spellings, recovery and earlier operator controls matched"
 
 check "$here/Layers.cod"
 "$tool" --run "$here/Layers.cod" > "$stage/report"
@@ -74,11 +89,11 @@ echo "Visibility, independent counters, recovery and progress checks passed"
 # These pre-existing clients exercise their own 32/64-bit run storage.
 control() {
     local input=$here/../$1.cod
-    cp "$input" "$src/Control.cod"
-    "$tool" --run "$src/Control.cod" > "$stage/report"
+    "$tool" --run "$input" > "$stage/report"
     diff -u <(echo "$2") <(paste -sd ' ' "$stage/report")
     echo "$1 passed"
 }
+control authored-operators/CheckRuneRead '1 1'
 control authored-operators/CheckRepeatToEnd '1 1'
 control authored-operators/CheckRecoveryHints '1 1'
 control transfer-manifest/CheckDiagnosticHistory '1 1 1 1 1 1 1 1'
