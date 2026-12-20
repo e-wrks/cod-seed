@@ -34,3 +34,22 @@ while retaining all choices must also work. Replacing both
 without a required selection. Expect `92` twice before any field runs.
 Changing just the stable branch on the original reader also gives `92`
 twice. See [CoD v0.4.0, Same-branch direct tags](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Regions.md#same-branch-direct-tags-in-the-booter).
+
+## Stable identity across the receiver change
+
+Run [reopen.py](reopen.py) with a regular booter. It checks both widths,
+including an import rename, a missing method selection and a change of
+stable branch. To add the historical image, supply a second booter
+that still accepts the v0.5.1 forwarding receiver.
+
+```sh
+python3 -B workloads/level-2/saved-report-actions/reopen.py build/bin/cod-booter
+python3 -B workloads/level-2/saved-report-actions/reopen.py build/checked/bin/cod-booter "$earlier"
+```
+
+The [unary decision](Decision.cod) uses the same package, field, module,
+name and signature throughout. The old writer returns 41 at both widths.
+The regular reader calls the [functor](Fees.cod) through a live Ticket
+but must report 92 on both older images. This tests rejection at typed
+open. The live selection does not establish support for publishing a
+new functor image. See [v0.5.2 Regions § Stable receiver identity](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Regions.md#stable-receiver-identity).
