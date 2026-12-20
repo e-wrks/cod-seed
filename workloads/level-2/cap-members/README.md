@@ -1,0 +1,31 @@
+# The parser session and the rejection destination
+
+Run the following from the repository root against a matched regular build.
+
+```sh
+python3 -B workloads/level-2/cap-members/check.py build
+python3 -B workloads/level-2/cap-members/check.py build build/checked/bin/cod-booter
+```
+
+The [v0.5.2 declaration proposal](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Source.md#cap-declarations-and-binders)
+and [member selection rules](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Modules.md#selecting-cap-members)
+apply to the [parser example](https://github.com/e-wrks/cod-lang/blob/v0.5.2/design/ParserCombinatorLibSupport.md#keeping-the-current-session-private).
+Library owns a private view. The client installs the public handler through
+Manifest. Its call prints 8 from the active view and 41 from the handler.
+A second supplier with identical source has its own private view.
+
+For the parser control, the script uses the earlier free-symbol Boundary
+caller in a temporary library beside the regular compiler. It changes the
+two declarations and qualifies their uses. Manifest exercises both spellings
+of the handler, reports the offset, preserves 41 on failure and restores the
+cut count on all three inputs. Here the ceiling is exercised through the
+ordinary symbol operations. Checking presentation and invocation of an
+action under that ceiling is a separate obligation.
+
+The checked table covers the private view, the public synchronous handler,
+and the plain UInt64 value shape. Extension and inclusion preserve origin.
+A member can be in the full table even if its spelling is inaccessible.
+Member access needs no new runtime descriptor. The matrix exercises explicit
+imports, aliases, two forms of republication and named and wildcard member
+selection. It does not test module defaults or general inheritance of knowhow
+implementations.

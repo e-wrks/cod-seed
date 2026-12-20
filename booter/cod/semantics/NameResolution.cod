@@ -1,4 +1,11 @@
 using "./../graph/ModuleExports.cod" owned_callable_shape;
+using "./../syntax/ParserStorage.cod" {
+    cap_qualifier, inspect_cap_entry, CapEntrySites, CapEntryKind { ParentCap, IncludedSymbol, DeclaredSymbol },
+    DeclarationSyntax { CapDeclaration }, inspect_member_selector, MemberSelectionSyntax { InvalidMemberSelector, AllSelectedMembers, NamedSelectedMembers },
+    SequenceSyntax { MemberSequence }
+}
+using "./../graph/ModuleExportStorage.cod" { CapTable, CapHead, CapHeads, CapMember, CapMembers, cap_interface, InterfacePayload { CapRequirement } }
+using "./../graph/ModuleExports.cod" { cap_export, exit_symbol_shape }
 using "./../syntax/ParserStorage.cod" singleton_request;
 using "./../graph/ModuleExports.cod" direct_callable_shape;
 using "./../syntax/ParserStorage.cod" owned_callable_definition;
@@ -425,7 +432,7 @@ export data NameWorkSlot {
     first_product_factory:UInt64,
     factory_product:UInt64,
     product_public:bool,
-    lexical_record_public:bool, abstract_public:bool,
+    lexical_record_public:bool, abstract_public:bool, symbol_public:bool,
     named_member_public:bool, possible_member_writer:bool,
     field_action_construction:bool,
     receiver_specialization:UInt64,
@@ -766,6 +773,7 @@ export data NameResolutionResult {
 data NameState {
     syntax_revision:UInt64,
     syntax_used:UInt64,
+    cap_count:UInt64,
     used:UInt64,
     first:UInt64,
     module_names:UInt64,
@@ -916,6 +924,7 @@ export func named_member_binding() -> UInt8 { return 94:UInt8 }
 export func named_member_call_head() -> UInt8 { return 95:UInt8 }
 export func builtin_rune() -> UInt8 { return 96:UInt8 }
 export func builtin_i8() -> UInt8 { return 97:UInt8 }
+export func cap_binding() -> UInt8 { return 117:UInt8 }
 export func relation_binding() -> UInt8 { return 116:UInt8 }
 export func knowhow_binding() -> UInt8 { return 98:UInt8 }
 export func knowhow_operation_binding() -> UInt8 { return 99:UInt8 }
@@ -1633,6 +1642,13 @@ func dbmr_publish_spelling(source:const SourceBytes in S, nodes:const ExprNodes 
 func resolve_value(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
                     work:const NameWork in W, state:NameState in R, name:UInt64, symbolic:bool, region_receiver:bool) -> void
     ∀[const owner S, const owner N, owner B, const owner W, owner R] {
+    if (symbolic && (cap_qualifier(nodes, name) != no_node() ||
+        (bindings[name].kind == symbolic_selection() && bindings[name].declaration == name))) {
+        if (!symbol_binding(bindings[name].kind)) { reject_name(state, name, expected_symbol_binding()); return };
+        if (is_function(nodes, enclosing_callable(nodes, bindings, state.scope_node))) {
+            reject_name(state, name, dynamic_symbol_in_function()) };
+        return
+    };
     resolve_bound_value(source, nodes, bindings, work, state, name,
         lookup(source, nodes, work, name, 0:UInt64, state.used), symbolic, region_receiver)
 }
@@ -1760,7 +1776,7 @@ func resolve_bound_value(source:const SourceBytes in S, nodes:const ExprNodes in
         remember(bindings, name, declaration, type_witness());
         return
     };
-    if (nominal_type_kind(kind) || builtin_type_kind(kind) || generic_type_binding(kind) || kind == lexical_record_type() ||
+    if (kind == cap_binding() || nominal_type_kind(kind) || builtin_type_kind(kind) || generic_type_binding(kind) || kind == lexical_record_type() ||
         kind == named_region_schema() ||
         (kind == ordinary_selection() && (work[declaration].module_kind == scalar_type_export() ||
             generic_type_export(work[declaration].module_kind)))) {
@@ -7036,6 +7052,395 @@ func register_knowhow(source:const SourceBytes in S, nodes:const ExprNodes in N,
     };
 }
 
+# Names and requirements are different projections. Keep one canonical
+# requirement per origin, even when a path is private to another module.
+func cap_index(source:const SourceBytes in S, nodes:const ExprNodes in N, caps:const CapTable in H,
+    name:UInt64) -> UInt64 ∀[const owner S, const owner N, const owner H] {
+    for (i in 0:UInt64 .. caps.heads.size) {
+        if (same_name(source, nodes, caps.heads[i].name, name)) return i
+    };
+    return no_node()
+}
+
+func add_cap_requirement(caps:CapTable in H, head:UInt64, member:const CapMember in M) -> bool
+    ∀[owner H, const owner M] {
+    val at <- caps.count;
+    for (i in caps.heads[head].first .. at) {
+        if (caps.members[i].identity == member.identity && caps.members[i].module == member.module)
+            return caps.members[i].shape == member.shape && caps.members[i].visible == member.visible
+    };
+    if (at == caps.members.size) {
+        if (at >= no_node() / 2:UInt64) return false;
+        ref larger = make CapMembers(if (at == 0:UInt64) { 4:UInt64 } else { at * 2:UInt64 },
+            make CapMember { declaring <- no_node(); module <- 0:UInt64; identity <- no_node(); shape <- 0:UInt8; visible <- false;
+                first <- 0:UInt64; past <- 0:UInt64; in_catalog <- false }) in H;
+        for (i in 0:UInt64 .. at) { (larger[i] <- caps.members[i]):void };
+        (caps.members = larger):void
+    };
+    caps.members[at] <- make CapMember {
+        module <- member.module; identity <- member.identity; shape <- member.shape; declaring <- member.declaring;
+        visible <- member.visible; first <- member.first; past <- member.past; in_catalog <- member.in_catalog
+    };
+    caps.count <- at + 1:UInt64;
+    return true
+}
+
+func matches_cap_name(source:const SourceBytes in S, nodes:const ExprNodes in N, spelling:UInt64,
+    catalog:const SourceBytes in I, member:const CapMember in H) -> bool
+    ∀[const owner S, const owner N, const owner I, const owner H] {
+    val first <- spelling_start(nodes, spelling);
+    val past <- spelling_end(source, nodes, spelling);
+    if (member.in_catalog)
+        return same_resource_name(source, first, past, catalog, member.first, member.past);
+    return same_resource_name(source, first, past, source, member.first, member.past)
+}
+
+func find_cap_member(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    catalog:const SourceBytes in I, caps:const CapTable in H, head:UInt64, spelling:UInt64,
+    state:NameState in R) -> UInt64 ∀[const owner S, const owner N, const owner I, const owner H, owner R] {
+    val found <- no_node();
+    for (j in caps.heads[head].first .. caps.heads[head].past) {
+        if ((caps.members[j].module == 0:UInt64 || caps.members[j].visible) &&
+            matches_cap_name(source, nodes, spelling, catalog, caps.members[j])) {
+            if (found != no_node()) { reject_name(state, spelling, 233:UInt8); return no_node() };
+            (found <- j):void
+        }
+    };
+    return found
+}
+
+# Consult hidden rows for a diagnostic only after all visible paths failed.
+func unavailable_cap_member(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    catalog:const SourceBytes in I, caps:CapTable in H, head:UInt64, at:UInt64,
+    state:NameState in R) -> void ∀[const owner S, const owner N, const owner I, owner H, owner R] {
+    if (state.diagnostic != 0:UInt8) return;
+    for (i in caps.heads[head].first .. caps.heads[head].past) {
+        if (caps.members[i].module != 0:UInt64 && !caps.members[i].visible &&
+            matches_cap_name(source, nodes, at, catalog, caps.members[i])) {
+            caps.hidden <- i;
+            reject_name(state, at, 232:UInt8); return
+        }
+    };
+    reject_name(state, at, 232:UInt8)
+}
+
+func receive_cap_members(caps:CapTable in H, head:UInt64, selected:const SelectedExports in E,
+    published:const ModuleInterfaces in I, count:UInt64) -> bool ∀[owner H, const owner E, const owner I] {
+    const ref cap = selected[caps.heads[head].site:AstRow];
+    val header <- find_interface(published, count, cap.origin_module, cap.identity);
+    if (header:UInt64 >= count || published[header].interface_kind != cap_interface() ||
+        published[header].entry_count >= count - header:UInt64) return false;
+    caps.heads[head].first <- caps.count;
+    ref member = make CapMember { declaring <- no_node(); module <- 0:UInt64; identity <- no_node(); shape <- 0:UInt8;
+        first <- 0:UInt64; past <- 0:UInt64; visible <- false; in_catalog <- true };
+    val start <- header:UInt64 + 1:UInt64;
+    for (i in start .. start + published[header].entry_count) {
+        member.first <- published[i:InterfaceRow].name_first;
+        member.past <- published[i:InterfaceRow].name_past;
+        if (member.first >= member.past) return false;
+        case published[i:InterfaceRow].payload of {
+            CapRequirement { val module <-, val identity <-, val declaring <-, val shape <-, val visible <-, } -> {
+                member.declaring <- declaring;
+                member.module <- module;
+                member.identity <- identity;
+                member.shape <- shape;
+                (member.visible <- visible):void
+            };
+            _ -> { return false }
+        };
+        if (member.module == 0:UInt64 || member.identity == no_node() || !add_cap_requirement(caps, head, member))
+            return false
+    };
+    caps.heads[head].past <- caps.count;
+    caps.heads[head].complete <- true;
+    return true
+}
+
+func bind_cap_symbol(nodes:const ExprNodes in N, bindings:NameBindings in B, work:NameWork in W,
+    selected:SelectedExports in E, state:NameState in R, at:UInt64, member:const CapMember in H)
+    -> void ∀[const owner N, owner B, owner W, owner E, owner R, const owner H] {
+    if (member.module == 0:UInt64) {
+        remember(bindings, at, member.identity, if (member.shape == exit_symbol_shape()) { here_symbol_binding() }
+            else { if (member.shape == u64_symbol_shape()) { value_symbol_binding() } else { reference_symbol_binding() } });
+        return
+    };
+    # This profile can name a checked here contract or an ordinary value
+    # member from another module. A private view has no client entry.
+    if (member.shape != exit_symbol_shape() && member.shape != u64_symbol_shape()) {
+        reject_name(state, at, expected_symbol_binding());
+        return
+    };
+    selected[at:AstRow].origin_module <- member.module;
+    selected[at:AstRow].identity <- member.identity;
+    selected[at:AstRow].kind <- symbol_export();
+    selected[at:AstRow].shape <- member.shape;
+    work[at].module_kind <- symbol_export();
+    work[at].module_shape <- member.shape;
+    remember(bindings, at, at, symbolic_selection());
+    (bindings[at].imported_kind <- symbol_export()):void
+}
+
+func complete_cap(source:const SourceBytes in S, nodes:const ExprNodes in N, catalog:const SourceBytes in I,
+    caps:CapTable in H, head:UInt64, bindings:NameBindings in B, work:NameWork in W,
+    selected:SelectedExports in E, state:NameState in R) -> void
+    ∀[const owner S, const owner N, const owner I, owner H, owner B, owner W, owner E, owner R] {
+    if (caps.heads[head].complete) return;
+    val revision <- state.syntax_revision;
+    val used <- state.syntax_used;
+    caps.heads[head].visiting <- true;
+    ref entry = make CapEntrySites { previous <- no_node(); item <- no_node(); kind <- ParentCap; visible <- false };
+    ref declared = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    # Resolve the written edges before copying any rows. A visiting head
+    # cannot establish the meaning of its own prerequisite.
+    val link <- caps.heads[head].entries;
+    val qualifier <- no_node();
+    val parent <- no_node();
+    while (link != no_node()) {
+        if (!inspect_cap_entry(nodes, revision, link, entry)) {
+            reject_name(state, link, invalid_module_tree()); return
+        };
+        qualifier <- if (entry.kind == ParentCap) { (entry.item) } else { cap_qualifier(nodes, entry.item) };
+        if (qualifier != no_node()) {
+            parent <- cap_index(source, nodes, caps, qualifier);
+            if (parent == no_node() || caps.heads[parent].visiting) {
+                reject_name(state, qualifier, 223:UInt8); return
+            };
+            complete_cap(source, nodes, catalog, caps, parent, bindings, work, selected, state);
+            if (state.diagnostic != 0:UInt8) return;
+            remember(bindings, qualifier, caps.heads[parent].site,
+                if (caps.heads[parent].imported) { ordinary_selection() } else { cap_binding() })
+        };
+        (link <- entry.previous):void
+    };
+    caps.heads[head].first <- caps.count;
+    link <- caps.heads[head].entries;
+    val form <- no_node();
+    val name <- no_node();
+    val site <- no_node();
+    val row <- no_node();
+    val shape <- OtherDeclaration;
+    val kind <- 0:UInt8;
+    ref member = make CapMember { declaring <- no_node(); module <- 0:UInt64; identity <- no_node(); shape <- 0:UInt8;
+        visible <- false; first <- 0:UInt64; past <- 0:UInt64; in_catalog <- false };
+    while (link != no_node()) {
+        if (!inspect_cap_entry(nodes, revision, link, entry)) {
+            reject_name(state, link, invalid_module_tree()); return
+        };
+        form <- entry.item;
+        qualifier <- if (entry.kind == ParentCap) { form } else { cap_qualifier(nodes, form) };
+        if (qualifier != no_node()) {
+            parent <- cap_index(source, nodes, caps, qualifier);
+            if (entry.kind == ParentCap) {
+                for (i in caps.heads[parent].first .. caps.heads[parent].past) {
+                    if (!add_cap_requirement(caps, head, caps.members[i])) {
+                        reject_name(state, form, invalid_module_tree()); return
+                    }
+                }
+            } else {
+                row <- find_cap_member(source, nodes, catalog, caps, parent, form, state);
+                if (row == no_node()) { unavailable_cap_member(source, nodes, catalog, caps, parent, form, state); return };
+                bind_cap_symbol(nodes, bindings, work, selected, state, form, caps.members[row]);
+                if (state.diagnostic != 0:UInt8) return;
+                if (!add_cap_requirement(caps, head, caps.members[row])) {
+                    reject_name(state, form, invalid_module_tree()); return
+                }
+            }
+        } else {
+            if (entry.kind == DeclaredSymbol) {
+                shape <- inspect_declaration(nodes, revision, used, form, declared);
+                name <- declared.name;
+                kind <- declaration_binding_kind(shape);
+                if (shape != HereSymbolDeclaration && shape != ViewSymbolDeclaration && shape != ValueSymbolDeclaration) {
+                    reject_name(state, form, unsupported_module_declaration()); return
+                };
+                remember(bindings, form, form, kind);
+                remember(bindings, name, form, kind);
+                member.declaring <- caps.heads[head].site;
+                member.identity <- form;
+                (member.visible <- entry.visible):void
+            } else {
+                name <- form;
+                site <- lookup(source, nodes, work, name, 0:UInt64, state.used);
+                if (site == no_node()) { reject_name(state, name, unresolved_name()); return };
+                kind <- bindings[site].kind;
+                member.declaring <- no_node();
+                member.identity <- bindings[site].declaration;
+                shape <- inspect_declaration(nodes, revision, used, member.identity, declared);
+                if (shape != HereSymbolDeclaration && shape != ViewSymbolDeclaration && shape != ValueSymbolDeclaration) {
+                    reject_name(state, name, expected_symbol_binding()); return
+                };
+                remember(bindings, name, member.identity, kind);
+                (member.visible <- work[member.identity].symbol_public):void
+            };
+            if (shape == ViewSymbolDeclaration && member.visible) {
+                reject_name(state, form, unsupported_module_declaration()); return
+            };
+            member.first <- spelling_start(nodes, name);
+            member.past <- spelling_end(source, nodes, name);
+            member.shape <- if (shape == HereSymbolDeclaration) { exit_symbol_shape() } else {
+                if (shape == ValueSymbolDeclaration) { u64_symbol_shape() } else { 0:UInt8 }
+            };
+            if (!add_cap_requirement(caps, head, member)) {
+                reject_name(state, form, invalid_module_tree()); return
+            }
+        };
+        (link <- entry.previous):void
+    };
+    caps.heads[head].past <- caps.count;
+    caps.heads[head].visiting <- false;
+    (caps.heads[head].complete <- true):void
+}
+
+func project_cap_uses(source:const SourceBytes in S, nodes:const ExprNodes in N, catalog:const SourceBytes in I,
+    caps:CapTable in H, bindings:NameBindings in B, work:NameWork in W, selected:SelectedExports in E,
+    state:NameState in R) -> void
+    ∀[const owner S, const owner N, const owner I, owner H, owner B, owner W, owner E, owner R] {
+    val used <- state.syntax_used;
+    val revision <- state.syntax_revision;
+    val qualifier <- no_node();
+    val head <- no_node();
+    val row <- no_node();
+    val found <- no_node();
+    val selector <- no_node();
+    val all <- false;
+    ref tail = make UInt64 { no_node() };
+    ref item = make SequenceEntry { item <- no_node(); previous <- no_node() };
+    # A named request must resolve even when no use follows.
+    for (i in 0:UInt64 .. caps.heads.size) {
+        selector <- caps.heads[i].entries;
+        if (caps.heads[i].imported && selector != no_node()) {
+            if (inspect_member_selector(nodes, revision, used, selector, tail) == InvalidMemberSelector) {
+                reject_name(state, selector, invalid_module_tree()); return
+            };
+            while (tail != no_node()) {
+                if (inspect_sequence_entry(nodes, revision, used, tail, item) != MemberSequence ||
+                    name_syntax(nodes, used, item.item) != SymbolicName) {
+                    reject_name(state, tail, expected_symbol_binding()); return
+                };
+                if (find_cap_member(source, nodes, catalog, caps, i, item.item, state) == no_node()) {
+                    unavailable_cap_member(source, nodes, catalog, caps, i, item.item, state); return
+                };
+                (tail <- item.previous):void
+            }
+        }
+    };
+    for (at in 0:UInt64 .. used) {
+        qualifier <- cap_qualifier(nodes, at);
+        found <- no_node();
+        if (qualifier != no_node()) {
+            head <- cap_index(source, nodes, caps, qualifier);
+            if (head == no_node()) { reject_name(state, qualifier, expected_type_binding()); return };
+            remember(bindings, qualifier, caps.heads[head].site,
+                if (caps.heads[head].imported) { ordinary_selection() } else { cap_binding() });
+            if (name_syntax(nodes, used, at) == SymbolicName) {
+                found <- find_cap_member(source, nodes, catalog, caps, head, at, state);
+                if (found == no_node()) { unavailable_cap_member(source, nodes, catalog, caps, head, at, state); return }
+            }
+        } else { if (name_syntax(nodes, used, at) == SymbolicName && bindings[at].kind == 0:UInt8) {
+            for (i in 0:UInt64 .. caps.heads.size) {
+                selector <- caps.heads[i].entries;
+                if (caps.heads[i].imported && selector != no_node()) {
+                    all <- inspect_member_selector(nodes, revision, used, selector, tail) == AllSelectedMembers;
+                    while (!all && tail != no_node()) {
+                        if (inspect_sequence_entry(nodes, revision, used, tail, item) != MemberSequence) {
+                            reject_name(state, selector, invalid_module_tree()); return
+                        };
+                        all <- same_name(source, nodes, item.item, at);
+                        (tail <- item.previous):void
+                    };
+                    if (all) {
+                        row <- find_cap_member(source, nodes, catalog, caps, i, at, state);
+                        if (state.diagnostic != 0:UInt8) return;
+                        if (row != no_node()) {
+                            if (found != no_node() && (caps.members[found].module != caps.members[row].module ||
+                                caps.members[found].identity != caps.members[row].identity)) {
+                                reject_name(state, at, 233:UInt8); return
+                            };
+                            (found <- row):void
+                        }
+                    }
+                }
+            }
+        } };
+        if (found != no_node()) {
+            if (qualifier == no_node() && (lookup(source, nodes, work, at, 0:UInt64, state.used) != no_node() ||
+                work[at].module_selection != no_node())) {
+                reject_name(state, at, 233:UInt8); return
+            };
+            bind_cap_symbol(nodes, bindings, work, selected, state, at, caps.members[found]);
+            if (state.diagnostic != 0:UInt8) return
+        }
+    }
+}
+
+func bind_caps(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    spellings:const SourceBytes in I, interfaces:const ModuleInterfaces in I, published:UInt64,
+    caps:CapTable in H, bindings:NameBindings in B, work:NameWork in W,
+    selected:SelectedExports in E, state:NameState in R) -> void
+    ∀[const owner S, const owner N, const owner I, owner H, owner B, owner W, owner E, owner R] {
+    val used <- state.syntax_used;
+    val revision <- state.syntax_revision;
+    ref heads = make CapHeads(state.cap_count, make CapHead {
+        site <- no_node(); name <- no_node(); entries <- no_node(); first <- 0:UInt64; past <- 0:UInt64;
+        visiting <- false; complete <- false; imported <- false
+    }) in H;
+    caps.heads = heads;
+    ref declaration = make DeclarationSites { name <- no_node(); parent_type <- no_node(); entries <- no_node();
+        value_type <- no_node(); index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false };
+    ref selection = make ModuleSelectionSites { path <- no_node(); resource <- no_node(); local <- no_node();
+        members <- no_node(); symbolic <- false; mode <- UseResource; nature <- OrdinaryResource };
+    val head <- 0:UInt64;
+    for (at in 0:UInt64 .. used) {
+        if (bindings[at].kind == cap_binding() && bindings[at].declaration == at) {
+            if (head >= heads.size || inspect_declaration(nodes, revision, used, at, declaration) != CapDeclaration) {
+                reject_name(state, at, invalid_module_tree()); return
+            };
+            heads[head].site <- at;
+            heads[head].name <- declaration.name;
+            heads[head].entries <- declaration.entries;
+            (head <- head + 1:UInt64):void
+        } else { if (selected[at:AstRow].kind == cap_export() &&
+            inspect_module_selection(nodes, revision, used, at, selection) == SelectionReady &&
+            selection.mode != ReexportResource) {
+            if (head >= heads.size) { reject_name(state, at, invalid_module_tree()); return };
+            heads[head].site <- at;
+            heads[head].name <- selection.local;
+            heads[head].entries <- selection.members;
+            heads[head].imported <- true;
+            if (!receive_cap_members(caps, head, selected, interfaces, published)) {
+                reject_name(state, at, unproved_module_binding()); return
+            };
+            (head <- head + 1:UInt64):void
+        } }
+    };
+    if (head != heads.size) { reject_name(state, state.scope_node, invalid_module_tree()); return };
+    for (i in 0:UInt64 .. head) {
+        complete_cap(source, nodes, spellings, caps, i, bindings, work, selected, state);
+        if (state.diagnostic != 0:UInt8) return
+    };
+    project_cap_uses(source, nodes, spellings, caps, bindings, work, selected, state)
+}
+
+func check_cap_payloads(nodes:const ExprNodes in N, bindings:const NameBindings in B,
+    caps:const CapTable in H, state:NameState in R) -> void
+    ∀[const owner N, const owner B, const owner H, owner R] {
+    ref decl = make DeclarationSites { name <- no_node(); parent_type <- no_node(); entries <- no_node();
+        value_type <- no_node(); index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false };
+    val site <- no_node();
+    for (i in 0:UInt64 .. caps.count) {
+        if (caps.members[i].module == 0:UInt64 && caps.members[i].shape == u64_symbol_shape()) {
+            site <- caps.members[i].identity;
+            if (inspect_declaration(nodes, state.syntax_revision, state.syntax_used, site, decl) != ValueSymbolDeclaration ||
+                decl.value_type >= site || bindings[decl.value_type].kind != builtin_u64()) {
+                reject_name(state, site, unsupported_module_declaration()); return
+            }
+        }
+    }
+}
+
 func register_module(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
                      selected:const SelectedExports in E, work:NameWork in W, state:NameState in R,
                      first:UInt64, spellings:const SourceBytes in I, interfaces:const ModuleInterfaces in I, published:UInt64,
@@ -7092,6 +7497,14 @@ func register_module(source:const SourceBytes in S, nodes:const ExprNodes in N, 
         if (declaration_shape == LexicalRecordDeclaration) {
             (work[form].lexical_record_public <- module_item_publication(nodes, state.syntax_used, item)):void
         };
+        if (declaration_shape == ValueSymbolDeclaration || declaration_shape == ViewSymbolDeclaration ||
+            declaration_shape == HereSymbolDeclaration) {
+            (work[form].symbol_public <- module_item_publication(nodes, state.syntax_used, item)):void
+        };
+        if (declaration_shape == CapDeclaration ||
+            (selection_shape == SelectionReady && selected[form:AstRow].kind == cap_export() && selection.mode != ReexportResource)) {
+            (state.cap_count <- state.cap_count + 1:UInt64):void
+        };
         kind <- declaration_binding_kind(declaration_shape);
         if (kind != 0:UInt8) {
             if (kind == generic_product_binding()) {
@@ -7101,7 +7514,7 @@ func register_module(source:const SourceBytes in S, nodes:const ExprNodes in N, 
                 }
             } else {
                 declare_module_name(source, nodes, bindings, work, state, declaration.name, form, kind);
-                if (generic_type_binding(kind) || kind == abstract_type_binding() || kind == record_type() || kind == sum_type() || kind == lexical_record_type() ||
+                if (kind == cap_binding() || generic_type_binding(kind) || kind == abstract_type_binding() || kind == record_type() || kind == sum_type() || kind == lexical_record_type() ||
                     kind == array_type() || kind == enum_type() || kind == numeric_brand_type() || kind == here_symbol_binding()) {
                     remember(bindings, form, form, kind)
                 }
@@ -7174,6 +7587,7 @@ func declaration_binding_kind(shape:DeclarationSyntax) -> UInt8 {
         (ArrayTypeDeclaration) -> { array_type() };
         (EnumTypeDeclaration) -> { enum_type() };
         (NominalSum) -> { sum_type() };
+        CapDeclaration -> cap_binding();
         (AbstractTypeDeclaration) -> { abstract_type_binding() };
         (TypeSynonymDeclaration) -> { type_synonym_binding() };
         NumericBrandDeclaration -> numeric_brand_type();
@@ -10246,7 +10660,7 @@ func resolve_nested_callable(source:const SourceBytes in S, nodes:const ExprNode
     # The active declarations stay visible. Control destinations and new
     # declarations belong to the nested activation and never enter its caller.
     ref body = make NameState {
-        syntax_revision <- state.syntax_revision; syntax_used <- state.syntax_used;
+        syntax_revision <- state.syntax_revision; syntax_used <- state.syntax_used; cap_count <- state.cap_count;
         used <- state.used; first <- state.used; module_names <- state.module_names; local_equality <- state.local_equality; scope_node <- definition;
         generic_method <- no_node(); type_default_before <- no_node(); inside_type_argument <- false; has_closed_application <- false; rune_traversal <- state.rune_traversal;
         module_candidates <- state.module_candidates;
@@ -11554,6 +11968,21 @@ func resolve_module_form(source:const SourceBytes in S, nodes:const ExprNodes in
         };
         return;
     };
+    if (shape == CapDeclaration) {
+        ref member = make CapEntrySites { previous <- no_node(); item <- no_node(); kind <- ParentCap; visible <- false };
+        val link <- declaration.entries;
+        while (link != no_node()) {
+            if (!inspect_cap_entry(nodes, state.syntax_revision, link, member)) {
+                reject_name(state, link, invalid_module_tree()); return
+            };
+            if (member.kind == DeclaredSymbol) {
+                resolve_module_form(source, nodes, bindings, work, state, member.item, true, false);
+                if (state.diagnostic != 0:UInt8) return
+            };
+            (link <- member.previous):void
+        };
+        return
+    };
     if (shape == ViewSymbolDeclaration) {
         resolve_view_symbol(source, nodes, bindings, work, state, form, declaration);
         return
@@ -11875,13 +12304,13 @@ func complete_object_body_scope(nodes:const ExprNodes in N, bindings:NameBinding
     }
 }
 
-export func resolve_module_names_recovering(source:const SourceBytes in S, nodes:const ExprNodes in N,
-    tree:const ParseResult in T, selected:const SelectedExports in E, bindings:NameBindings in B, work:NameWork in W,
+export func resolve_module_names_recovering(caps:CapTable in H, source:const SourceBytes in S, nodes:const ExprNodes in N,
+    tree:const ParseResult in T, selected:SelectedExports in E, bindings:NameBindings in B, work:NameWork in W,
     spellings:const SourceBytes in I, interfaces:const ModuleInterfaces in I, published:UInt64, declarations_only:bool, allow_structural:bool, entry:bool,
     bundled_path:BundledPathModule,
     selections:const CheckedSelections in C, selected_used:UInt64, report:NameResolutionResult in R,
     recovery:ProductTypeRecovery in P) -> bool
-    ∀[const owner S, const owner N, const owner T, const owner E, const owner C, owner B, owner W,
+    ∀[const owner S, const owner N, const owner T, owner E, const owner C, owner B, owner W, owner H,
         const owner I, owner R, owner P] {
     recovery.count <- 0:UInt64;
     recovery.incomplete <- false;
@@ -11989,7 +12418,7 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
     };
     if (!link_entries(nodes, work, tree.revision, tree.used)) return false;
     ref state = make NameState {
-        syntax_revision <- tree.revision; syntax_used <- tree.used;
+        syntax_revision <- tree.revision; syntax_used <- tree.used; cap_count <- 0:UInt64;
         used <- 0:UInt64; first <- 0:UInt64; module_names <- 0:UInt64; local_equality <- no_node(); runtime_floor <- 0:UInt64; scope_node <- tree.root;
         postpon_start <- no_node(); numeric_defaults <- no_node();
         generic_method <- no_node(); type_default_before <- no_node(); inside_type_argument <- false; has_closed_application <- false;
@@ -12009,6 +12438,9 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
     };
 
     register_module(source, nodes, bindings, selected, work, state, first, spellings, interfaces, published, selections, selected_used);
+    if (state.diagnostic == 0:UInt8 && state.cap_count != 0:UInt64) {
+        bind_caps(source, nodes, spellings, interfaces, published, caps, bindings, work, selected, state)
+    };
     if (state.diagnostic == 0:UInt8) {
         register_callables(source, nodes, bindings, selected, selections, selected_used, work, state, interfaces, published,
             first, declarations_only)
@@ -12041,6 +12473,7 @@ export func resolve_module_names_recovering(source:const SourceBytes in S, nodes
         if (state.diagnostic == 0:UInt8 && recovery.count != 0:UInt64)
             { reject_name(state, recovery.first_site, recovery.first_diagnostic) };
         if (state.diagnostic == 0:UInt8) { resolve_module_bodies(source, nodes, bindings, work, state, first, true, no_node()); };
+        if (state.diagnostic == 0:UInt8 && caps.count != 0:UInt64) { check_cap_payloads(nodes, bindings, caps, state) };
     } else {};
     if (state.diagnostic == 0:UInt8) {
         state.scope_node <- tree.root;

@@ -1,6 +1,7 @@
 using "./../semantics/ArgumentReceiving.cod" { InputSteps, CheckedInput { NoInputStep } };
 using "./ModuleExportStorage.cod" InterfacePayload { ParameterInitializer, StorageProduct, RecipeNominal, KnowhowImplementationHead, FulfilledFamily };
 using "./../syntax/ParserStorage.cod" { BindingSites, inspect_type_annotation };
+using "./ModuleExportStorage.cod" { CapTable, CapHeads, CapHead, CapMembers, CapMember, cap_interface, InterfacePayload { CapRequirement } }
 using "./../semantics/NameResolution.cod" { definition_name, named_member_binding };
 using "./../semantics/GenericTypes.cod" { BrandMethods, BrandMethod };
 using "./../semantics/ArgumentReceiving.cod" { initializer_extent, append_initializers };
@@ -144,7 +145,7 @@ using "./../syntax/ParserStorage.cod" CallableSyntax { ModuleCallable, ModuleCal
 using "./../syntax/ParserStorage.cod" DeclarationSyntax {
     NominalRecord, NativeRecord, NominalSum, ArrayTypeDeclaration, EnumTypeDeclaration, TypeSynonymDeclaration,
     NumericBrandDeclaration, OpaqueBrandDeclaration,
-    AbstractTypeDeclaration, GenericProductDeclaration, GenericArrayDeclaration, GenericAbstractTypeDeclaration, GenericSumDeclaration, LocalPublication,
+    CapDeclaration, AbstractTypeDeclaration, GenericProductDeclaration, GenericArrayDeclaration, GenericAbstractTypeDeclaration, GenericSumDeclaration, LocalPublication,
     NativeSymbolDeclaration, ViewSymbolDeclaration, ReferenceSymbolDeclaration, ProcedureSymbolDeclaration, ProcedureFamilySymbolDeclaration, HereSymbolDeclaration, PositionalHereSymbolDeclaration,
     ValueSymbolDeclaration, HandleTypeDeclaration, NamedRegion, LexicalRecordDeclaration
 };
@@ -731,7 +732,10 @@ func check_publication(source:const SourceBytes in S, exports:const ModuleExport
             remaining_members <- remaining_members - 1:UInt64;
         };
         if (interfaces[i:InterfaceRow].name_first > interfaces[i:InterfaceRow].name_past ||
-            interfaces[i:InterfaceRow].name_past > limit) return false;
+            interfaces[i:InterfaceRow].name_past > (case interfaces[i:InterfaceRow].payload of {
+                CapRequirement { val in_catalog <-, } | in_catalog -> graph_used;
+                _ -> limit
+            })) return false;
         symbol_count <- interfaces[i:InterfaceRow].symbol_needs_count;
         if (symbol_count != 0:UInt64) {
             symbol_first <- interfaces[i:InterfaceRow].symbol_needs_first;
@@ -1437,6 +1441,42 @@ func symbol_need_already_published(rows:const ModuleInterfaces in I, first:UInt6
     return false
 }
 
+func write_cap_requirement(rows:ModuleInterfaces in G, count:UInt64, module:UInt64,
+    site:UInt64, member:const CapMember in H) -> void ∀[owner G, const owner H] {
+    write_payload_row(rows, count, module, site, 0:UInt8, 0:UInt64,
+        member.first, member.past, make CapRequirement {
+            module <- if (member.module == 0:UInt64) { module } else { (member.module) };
+            identity <- member.identity; declaring <- member.declaring; visible <- member.visible;
+            shape <- member.shape; in_catalog <- member.in_catalog
+        })
+}
+
+# An inherited requirement keeps the defining origin and catalog spelling.
+# Rebinding the containing cap does not rebind its symbols.
+proc append_caps(caps:const CapTable in H, nodes:const ExprNodes in N, syntax_used:UInt64, module:UInt64,
+    ref var rows:ModuleInterfaces in G, used:UInt64) -> UInt64 ∀[const owner H, const owner N, owner G] {
+    val count <- used;
+    val width <- 0:UInt64;
+    for (i in 0:UInt64 .. caps.heads.size) {
+        if (!caps.heads[i].imported) {
+            if (!caps.heads[i].complete || caps.heads[i].past < caps.heads[i].first) return no_node();
+            width <- caps.heads[i].past - caps.heads[i].first;
+            if (width >= no_node() - count) return no_node();
+            if (count + width + 1:UInt64 > rows.size) {
+                reserve_interfaces(rows, count, growth_capacity(rows.size, count + width + 1:UInt64)) };
+            write_interface_header(rows[count:InterfaceRow], module, caps.heads[i].site, cap_interface(), 0:UInt8, width);
+            rows[count:InterfaceRow].name_first <- syntax_first(nodes, syntax_used, caps.heads[i].name);
+            rows[count:InterfaceRow].name_past <- syntax_past(nodes, syntax_used, caps.heads[i].name);
+            count <- count + 1:UInt64;
+            for (j in caps.heads[i].first .. caps.heads[i].past) {
+                write_cap_requirement(rows, count, module, caps.heads[i].site, caps.members[j]);
+                (count <- count + 1:UInt64):void
+            }
+        }
+    };
+    return count
+}
+
 proc append_symbol_needs(names:const NameBindings in N, requirements:const SymbolRequirementRows in R, requirement_count:UInt64,
     ref var rows:ModuleInterfaces in G, headers:UInt64, home:UInt64, policy_module:UInt64,
     policy_symbol:UInt64, used:UInt64) -> UInt64 ∀[const owner N, const owner R, owner G] {
@@ -1585,14 +1625,19 @@ proc publish_names(strings:StringTable in G, source:const SourceBytes in S, expo
         };
         first <- interfaces[i:InterfaceRow].name_first;
         past <- interfaces[i:InterfaceRow].name_past;
-        if (first < past) {
+        if (case interfaces[i:InterfaceRow].payload of {
+            CapRequirement { val in_catalog <-, } -> in_catalog;
+            _ -> false
+        }) {
+            if (first >= past || past > strings.bytes.size) return false
+        } else { if (first < past) {
             if (!retain_spelling(strings, source, first, past, span)) return false;
             published_interfaces[(interface_first + i):InterfaceRow].name_first <- span.first;
             (published_interfaces[(interface_first + i):InterfaceRow].name_past <- span.past):void
         } else {
             published_interfaces[(interface_first + i):InterfaceRow].name_first <- 0:UInt64;
             (published_interfaces[(interface_first + i):InterfaceRow].name_past <- 0:UInt64):void
-        };
+        } };
         if (!retain_parameter_default(strings, source, interfaces, i:InterfaceRow,
                 published_interfaces, (interface_first + i):InterfaceRow) ||
             !publish_conformance(strings.bytes, published_interfaces, interface_first + i, key_first, key_past))
@@ -1906,7 +1951,7 @@ proc read_opened_syntax(handle opened:SourceRevision in S, handle diagnostic:Dia
     }
 }
 
-func bind_graph_names(record_views:const RecordViews in RV, source:const SourceBytes in S, nodes:const ExprNodes in V,
+func bind_graph_names(caps:CapTable in H, record_views:const RecordViews in RV, source:const SourceBytes in S, nodes:const ExprNodes in V,
                       spellings:const SourceBytes in G, spelling_size:UInt64,
                       checked_selections:const CheckedSelections in C, checked_used:UInt64,
                       interfaces:const ModuleInterfaces in G, interface_count:UInt64, selected:SelectedExports in V,
@@ -1933,7 +1978,7 @@ func bind_graph_names(record_views:const RecordViews in RV, source:const SourceB
         return false;
     };
     val used <- result.frontend.tree.used;
-    if (!bind_selected_module_recovering(record_views, source, nodes, checked_selections, checked_used, selected, names,
+    if (!bind_selected_module_recovering(caps, record_views, source, nodes, checked_selections, checked_used, selected, names,
         work, spellings, interfaces, interface_count, facts, views, contexts, context_count, orders, order_count, order_past, native, provider_layout, allow_structural, bundled_path, result, recovery))
         return false;
     ref expressions = make DeclaredExpressionResult { diagnostic <- 0:UInt8; node <- no_node(); };
@@ -2092,7 +2137,7 @@ func library_declaration(nodes:const ExprNodes in N, tree:const ParseResult in T
     };
     val shape <- inspect_declaration(nodes, tree.revision, tree.used, at, declaration);
     return shape == NominalRecord || shape == NativeRecord || shape == NominalSum || shape == ArrayTypeDeclaration ||
-        shape == AbstractTypeDeclaration || shape == GenericProductDeclaration || shape == GenericArrayDeclaration ||
+        shape == CapDeclaration || shape == AbstractTypeDeclaration || shape == GenericProductDeclaration || shape == GenericArrayDeclaration ||
         shape == GenericAbstractTypeDeclaration || shape == GenericSumDeclaration ||
         shape == EnumTypeDeclaration ||
         shape == TypeSynonymDeclaration || shape == NumericBrandDeclaration || shape == OpaqueBrandDeclaration ||
@@ -2267,22 +2312,23 @@ func check_symbol_bindings(nodes:const ExprNodes in N, names:const NameBindings 
         return false
     };
     ref missing_procedure = make bool { false };
+    ref missing_view = make bool { false };
     val problem <- check_symbol_requirements(nodes, names, work, input_steps, views, interfaces, count, facts, owners, sites,
-        arguments, argument_count, requirements, requirement_count, root, revision, result.entry, home, policy_module, policy_symbol, missing_procedure,
-        result.missing_exit_module, result.missing_exit_identity);
+        arguments, argument_count, requirements, requirement_count, root, revision, result.entry, home, policy_module, policy_symbol, missing_procedure, missing_view,
+        result.missing_symbol_module, result.missing_symbol_identity);
     if (problem == no_node()) return true;
     if (problem < root && (case views[problem] of {
-        LocalProcedureActivation { val method <-, } -> result.missing_exit_identity != no_node() ||
+        LocalProcedureActivation { val method <-, } -> result.missing_symbol_identity != no_node() ||
             missing_procedure || method >= root || !no_user_nominal_exit(sites, method);
         _ -> false
     })) {
-        result.missing_exit_identity <- no_node();
+        result.missing_symbol_identity <- no_node();
         binding_diagnostic(nodes, result, module_binding_failed(), unsupported_scoped_procedure(), problem);
         return false
     };
-    if (result.missing_exit_identity != no_node()) {
+    if (result.missing_symbol_identity != no_node()) {
         val target <- case views[problem] of { DynamicHereCall { val name <-, } -> name; _ -> problem };
-        binding_diagnostic(nodes, result, module_completion_failed(), missing_here_exit(), target);
+        binding_diagnostic(nodes, result, module_completion_failed(), if (missing_view) { 213:UInt8 } else { missing_here_exit() }, target);
         return false
     };
     binding_diagnostic(nodes, result, module_completion_failed(),
@@ -2717,7 +2763,7 @@ proc compile_graph_unit(source:const SourceBytes in S,
         progress[0:UInt64].function_base, program, startup, progress[0:UInt64].stable_dbmr, initializers,
         if (program) { initializer_used } else { 0:UInt64 }, dbmr_schemas, dbmr_schema_used, dbmr_actions,
         procedure_defaults, if (program) { procedure_defaults_used } else { 0:UInt64 })) {
-        if (result.missing_exit_identity != no_node()) return Rejected;
+        if (result.missing_symbol_identity != no_node()) return Rejected;
         if (result.stage != 0:UInt8) {
             delivered <- report_graph_rejection(source, lines, diagnostic, result.stage, result.diagnostic, result.frontend.diagnostic_first,
                              result.frontend.diagnostic_past, result.related_first, keys, key_first, key_past, run);
@@ -3487,14 +3533,15 @@ proc report_member_origin(handle diagnostic:DiagnosticDestination in D, finding:
 
 func missing_here_exit() -> UInt8 { return 227:UInt8 }
 
-proc report_missing_exit(source:const SourceBytes in S, lines:const SourceLines in S,
+proc report_missing_symbol(source:const SourceBytes in S, lines:const SourceLines in S,
+    interfaces:const ModuleInterfaces in G, interface_count:UInt64,
     handle diagnostic:DiagnosticDestination in D, nodes:const ExprNodes in N, result:const ModuleBindingResult in R,
     home:UInt64, keys:const SourceBytes in G, key_used:UInt64, key_first:UInt64, key_past:UInt64,
     visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64, spellings:const SourceBytes in G,
     spelling_size:UInt64, published:const ModuleExports in G, export_count:UInt64, default_count:UInt64,
     run:DiagnosticRuns in G) -> CompilerStatus ∀[const owner S, owner D, const owner N, const owner R, owner G] {
-    val origin <- result.missing_exit_module;
-    val identity <- result.missing_exit_identity;
+    val origin <- result.missing_symbol_module;
+    val identity <- result.missing_symbol_identity;
     val first <- result.frontend.diagnostic_first;
     val past <- result.frontend.diagnostic_past;
     if (origin == home) {
@@ -3505,7 +3552,7 @@ proc report_missing_exit(source:const SourceBytes in S, lines:const SourceLines 
         val used <- result.frontend.tree.used;
         inspect_declaration(nodes, result.frontend.tree.revision, used, identity, declared):void;
         if (declared.name >= used) return ScratchFailed;
-        return report_symbol_rejection(source, lines, diagnostic, module_completion_failed(), missing_here_exit(), first, past,
+        return report_symbol_rejection(source, lines, diagnostic, result.stage, result.diagnostic, first, past,
             keys, key_first, key_past, keys, key_first, key_past, source,
             syntax_first(nodes, used, declared.name) + 1:UInt64, syntax_past(nodes, used, declared.name), run)
     };
@@ -3516,10 +3563,50 @@ proc report_missing_exit(source:const SourceBytes in S, lines:const SourceLines 
     ref key = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 };
     if (!checked_module_selections(visits, visit_count, origin, export_count, default_count, ranges) ||
         !published_module_key(visits, visit_count, key_used, origin, key)) return ScratchFailed;
+    # An inherited member can have several public paths. Render the identity
+    # from the declaration, including a private origin with no free export.
+    val head <- 0:UInt64;
+    val name_first <- 0:UInt64;
+    val name_past <- 0:UInt64;
+    val site <- no_node();
+    val member <- no_node();
+    while (head < interface_count && member == no_node()) {
+        if (interfaces[head:InterfaceRow].entry_count >= interface_count - head) return ScratchFailed;
+        if (interfaces[head:InterfaceRow].defining_module == origin &&
+            interfaces[head:InterfaceRow].interface_kind == cap_interface()) {
+            site <- interfaces[head:InterfaceRow].declaration;
+            for (i in head + 1:UInt64 .. head + 1:UInt64 + interfaces[head:InterfaceRow].entry_count) {
+                if (case interfaces[i:InterfaceRow].payload of {
+                    CapRequirement { val module <-, val target <- identity, val declaring <-, } ->
+                        module == origin && target == identity && declaring == site;
+                    _ -> false
+                }) {
+                    name_first <- interfaces[head:InterfaceRow].name_first;
+                    name_past <- interfaces[head:InterfaceRow].name_past;
+                    (member <- i):void
+                }
+            }
+        };
+        (head <- head + 1:UInt64 + interfaces[head:InterfaceRow].entry_count):void
+    };
+    if (member != no_node()) {
+        if (name_first >= name_past || name_past > spelling_size) return ScratchFailed;
+        val size <- key.past - key.first;
+        val tail <- name_past - name_first;
+        if (tail >= no_node() - 2:UInt64 - size) return ScratchFailed;
+        ref path = make SourceBytes(size + 2:UInt64 + tail, 0:UInt8);
+        copy_span(keys, key.first, key.past, path, 0:UInt64):void;
+        path[size] <- 58:UInt8;
+        path[size + 1:UInt64] <- 58:UInt8;
+        copy_span(spellings, name_first, name_past, path, size + 2:UInt64):void;
+        return report_symbol_rejection(source, lines, diagnostic, result.stage, result.diagnostic,
+            first, past, keys, key_first, key_past, path, 0:UInt64, path.size, spellings,
+            interfaces[member:InterfaceRow].name_first, interfaces[member:InterfaceRow].name_past, run)
+    };
     val row <- defining_symbol_row(published, ranges.exports_first, ranges.exports_past, origin, identity, spelling_size);
     if (row == no_node()) return report_graph_rejection(source, lines, diagnostic, module_completion_failed(),
-        missing_here_exit(), first, past, no_node(), keys, key_first, key_past, run);
-    return report_symbol_rejection(source, lines, diagnostic, module_completion_failed(), missing_here_exit(), first, past,
+        result.diagnostic, first, past, no_node(), keys, key_first, key_past, run);
+    return report_symbol_rejection(source, lines, diagnostic, result.stage, result.diagnostic, first, past,
         keys, key_first, key_past, keys, key.first, key.past, spellings,
         published[row:ExportRow].name_first, published[row:ExportRow].name_past, run)
 }
@@ -4458,7 +4545,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
             diagnostic_first <- no_node(); diagnostic_past <- no_node();
         };
         stage <- 0:UInt8; diagnostic <- 0:UInt8; diagnostic_node <- no_node(); related_first <- no_node(); symbol_binder <- no_node(); first_scoped <- no_node();
-        missing_exit_module <- no_node(); missing_exit_identity <- no_node();
+        missing_symbol_module <- no_node(); missing_symbol_identity <- no_node();
         entry <- progress[0:UInt64].entry != 0:UInt8;
         requires_operand_checks <- false; has_host_callables <- false; has_scalar_symbols <- false;
         path_default_site <- no_node();
@@ -4550,7 +4637,19 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
                 record_conflict.second, "record member defined here")) return ScratchFailed;
         return Rejected
     };
-    if (!bind_graph_names(record_views, source, nodes, table.bytes, table.used, checked_selections, checked_used,
+    ref caps = make CapTable {
+        hidden <- no_node();
+        heads = make CapHeads(0:UInt64, make CapHead {
+            site <- no_node(); name <- no_node(); entries <- no_node(); visiting <- false; complete <- false;
+            first <- 0:UInt64; past <- 0:UInt64; imported <- false
+        });
+        members = make CapMembers(0:UInt64, make CapMember {
+            declaring <- no_node(); module <- 0:UInt64; identity <- no_node(); shape <- 0:UInt8; visible <- false;
+            first <- 0:UInt64; past <- 0:UInt64; in_catalog <- false
+        });
+        count <- 0:UInt64
+    };
+    if (!bind_graph_names(caps, record_views, source, nodes, table.bytes, table.used, checked_selections, checked_used,
                           graph.interfaces, graph.interface_used, selected, names, work,
                           aggregate_facts, views, contexts, context_count, orders, order_count, order_past, result, native, progress[0:UInt64].purpose == (ProviderDeclarations:GraphPurpose),
                           structural || formal != no_node(), workspace.reuse_module, bundled_path, recovery)) {
@@ -4561,6 +4660,14 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
             if (result.diagnostic == recovery.first_diagnostic &&
                 result.frontend.diagnostic_first == syntax_first(nodes, used, recovery.first_site))
                 return Rejected
+        };
+        if (caps.hidden < caps.count && result.diagnostic == 232:UInt8) {
+            result.missing_symbol_module <- caps.members[caps.hidden].module;
+            result.missing_symbol_identity <- caps.members[caps.hidden].identity;
+            return rejected_after(report_missing_symbol(source, lines, graph.interfaces, graph.interface_used, diagnostic,
+                nodes, result, progress[0:UInt64].identity, table.bytes, table.used, key_first, key_past,
+                mapping.visits, mapping.visits.length, table.bytes, table.used, graph.exports,
+                graph.export_used, graph.default_used, run))
         };
         if (result.symbol_binder != no_node()) {
             delivered <- report_symbol_binder(source, lines, diagnostic, nodes, work,
@@ -5163,7 +5270,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
             (completion.outstanding <- true):void
         };
         if (!exception_checked) {
-            if (result.missing_exit_identity != no_node()) return rejected_after(report_missing_exit(source, lines, diagnostic,
+            if (result.missing_symbol_identity != no_node()) return rejected_after(report_missing_symbol(source, lines, published_interfaces, interface_count, diagnostic,
                 nodes, result, progress[0:UInt64].identity, keys, key_used, key_first, key_past, visits, visit_count,
                 spellings, spelling_size, published, export_count, published_default_count, run));
             if (returns.rejected != 0:UInt64) {
@@ -5257,7 +5364,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
                     keys, key_first, key_past, run);
                 if (delivered != Complete) return delivered
             };
-            if (result.missing_exit_identity != no_node()) return rejected_after(report_missing_exit(source, lines, diagnostic,
+            if (result.missing_symbol_identity != no_node()) return rejected_after(report_missing_symbol(source, lines, published_interfaces, interface_count, diagnostic,
                 nodes, result, progress[0:UInt64].identity, keys, key_used, key_first, key_past, visits, visit_count,
                 spellings, spelling_size, published, export_count, published_default_count, run));
             if (checked_unit == Rejected && native_operands.diagnostic != 0:UInt8 &&
@@ -5701,7 +5808,9 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
     };
     mark_receiver_independent_bodies(nodes, names, selected, facts, staged, count,
         publication.module_identity, staged_interfaces, generic_prefix, used, revision);
-    interfaces <- append_symbol_needs(names, symbol_needs, symbol_need_count, staged_interfaces, activation_past,
+    val cap_past <- append_caps(caps, nodes, used, publication.module_identity, staged_interfaces, activation_past);
+    if (cap_past == no_node()) return ScratchFailed;
+    interfaces <- append_symbol_needs(names, symbol_needs, symbol_need_count, staged_interfaces, cap_past,
         publication.module_identity, policy_module, policy_symbol, used);
     if (interfaces == no_node()) return ScratchFailed;
     if (work[result.frontend.tree.root].family_defaults) {
@@ -6450,7 +6559,7 @@ proc complete_opened_visit(handle opened:SourceRevision in S, handle diagnostic:
             local_symbol_conflict <- no_node();
             next <- no_node(); next_method <- no_node(); next_specialization <- no_node();
             first_receiver_method <- no_node(); first_product_factory <- no_node(); factory_product <- no_node();
-            product_public <- false; lexical_record_public <- false; abstract_public <- false; named_member_public <- false; possible_member_writer <- false;
+            product_public <- false; lexical_record_public <- false; abstract_public <- false; symbol_public <- false; named_member_public <- false; possible_member_writer <- false;
             field_action_construction <- false; receiver_specialization <- no_node();
             receiver_parameter <- no_node(); receiver_failure <- no_node();
             nominal_action_local <- false; nominal_action_procedure <- false; nominal_action_header <- (no_node()):InterfaceRow;

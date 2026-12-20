@@ -1,3 +1,4 @@
+using "./ParserStorage.cod" { CapEntryKind, CapEntryKind { ParentCap, IncludedSymbol, DeclaredSymbol } };
 using "ASCII" ASCII {
     LEFT_PAREN, COMMA, MINUS, PERIOD, COLON, SEMICOLON, LESS_THAN, EQUAL, LEFT_BRACKET,
     RIGHT_BRACKET, LEFT_BRACE, PIPE, RIGHT_BRACE, RIGHT_PAREN, GREATER_THAN, DIGIT_0, DIGIT_9,
@@ -14,7 +15,7 @@ using "./ExpressionParser.cod" {
     parse_catch_clause, catch_all_must_be_last,
 };
 using "./ParserInput.cod" {
-    parse_symbol,
+    parse_symbol, parse_symbol_use,
     ParseResult, punct_at, punct_pair_at, append_syntax_node, append_module_item, append_module, parse_identifier,
     parse_module_name, parse_resource_name, parenthesized_action_operator, reset_parse_result, expected_name, expected_type,
     action_operator_rank,
@@ -35,7 +36,7 @@ using "./ParserStorage.cod" ExprPayload {
     KnowhowBlock, KnowhowRelation, KnowhowMap, CallableDefinition, GroupedModuleMethods, CEntryDefinition, ModulePathSyntax, ModuleSelection, AllMembers, ChosenMembers, ChosenMember,
     HandleType, NominalParent, DataConformance, RecordDefinition, GenericRecordDefinition, LexicalRecordDefinition, LexicalRecordComponent,
     AbstractType, OrderedAbstractType, GenericAbstractType, TypeSynonym, ScalarBrand,
-    HandleSymbol, ValueSymbol, ReferenceSymbol, ViewSymbol, Publication,
+    HandleSymbol, ValueSymbol, ReferenceSymbol, ViewSymbol, CapDefinition, CapEntry, Publication,
     ArrayDefinition, GenericArrayDefinition, EnumMember, EnumDefinition, SumDefinition, GenericSumDefinition, SumArm, RegionDefinition,
     BulkModuleSelection, DefaultPublicSet, DefaultMark, NumericDefaults, CompilerDefault, InfixDeclaration,
 };
@@ -106,7 +107,9 @@ func parse_member_selector(source:const SourceBytes in S, tokens:const Tokens in
     val item <- no_node();
     val delimiter <- 0:UInt8;
     for (unused in result.next .. past) {
-        if (!parse_module_name(source, tokens, nodes, result, past)) return;
+        if (result.next < past && tokens[result.next].kind == symbol_name()) {
+            if (!parse_symbol(tokens, nodes, result, past)) return
+        } else { if (!parse_module_name(source, tokens, nodes, result, past)) return };
         item <- result.root;
         append_selected_member(nodes, result, last, item);
         if (result.diagnostic != 0:UInt8) return;
@@ -800,10 +803,11 @@ func parse_symbol_declaration(source:const SourceBytes in S, tokens:const Tokens
                               nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
     ∀[const owner S, const owner T, owner A, owner R] {
     val first <- tokens[result.next].first;
-    val explicit_value <- value_symbol_head(source, tokens, result.next, past);
+    val explicit_value <- val_word(source, tokens[result.next]);
     val exit_head <- here_word(source, tokens[result.next]);
     val callable_head <- exit_head || proc_word(source, tokens[result.next]);
-    result.next <- result.next + (if (explicit_value || callable_head) { 2:UInt64 } else { 1:UInt64 });
+    result.next <- result.next + (if ((explicit_value || callable_head) && result.next + 1:UInt64 < past &&
+        symbol_word(source, tokens[result.next + 1:UInt64])) { 2:UInt64 } else { 1:UInt64 });
     if (!parse_symbol(tokens, nodes, result, past)) return;
     val name <- result.root;
     if (callable_head) {
@@ -856,7 +860,7 @@ func parse_reference_symbol(source:const SourceBytes in S, tokens:const Tokens i
     val at <- result.next;
     val first <- tokens[at].first;
     val nullable <- ptr_word(source, tokens[at]);
-    result.next <- at + 2:UInt64;
+    result.next <- at + (if (symbol_word(source, tokens[at + 1:UInt64])) { 2:UInt64 } else { 1:UInt64 });
     if (!parse_symbol(tokens, nodes, result, past)) return;
     val name <- result.root;
     if (punct_at(source, tokens, result.next, past) != COLON) { result.diagnostic <- expected_type(); return; };
@@ -1229,6 +1233,104 @@ func readonly_member_head(source:const SourceBytes in S, tokens:const Tokens in 
         !callable_local_head(source, tokens, at, past)
 }
 
+# Keep cap contextual. An inclusion is a reference, a direct member is a
+# declaration with an independent publication bit, and a parent is a cap.
+func cap_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64)
+    -> bool ∀[const owner S, const owner T] {
+    return at + 1:UInt64 < past && tokens[at].kind == identifier() &&
+        tokens[at + 1:UInt64].kind == identifier() &&
+        source_spelling_is(source, tokens[at].first, tokens[at].past, "cap")
+}
+
+func append_cap_item(nodes:ExprNodes in A, result:ParseResult in R, first:UInt64, previous:UInt64,
+    kind:CapEntryKind, visible:bool) -> void ∀[owner A, owner R] {
+    val item <- result.root;
+    append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, item), make CapEntry {
+        previous <- make NodeId { revision <- result.revision; index <- previous };
+        item <- make NodeId { revision <- result.revision; index <- item };
+        kind <- kind; visible <- visible
+    })
+}
+
+func parse_cap_member(source:const SourceBytes in S, tokens:const Tokens in T,
+    nodes:ExprNodes in A, result:ParseResult in R, past:UInt64, previous:UInt64) -> void
+    ∀[const owner S, const owner T, owner A, owner R] {
+    val first <- tokens[result.next].first;
+    if (using_word(source, tokens[result.next])) {
+        result.next <- result.next + 1:UInt64;
+        if (!parse_symbol_use(source, tokens, nodes, result, past)) return;
+        append_cap_item(nodes, result, first, previous, IncludedSymbol, false);
+        return
+    };
+    val visible <- export_word(source, tokens[result.next]);
+    if (visible) { (result.next <- result.next + 1:UInt64):void };
+    val head <- result.next;
+    if (head + 1:UInt64 >= past || tokens[head + 1:UInt64].kind != symbol_name()) {
+        result.diagnostic <- expected_name();
+        return
+    };
+    if (view_word(source, tokens[head])) {
+        parse_reference_symbol(source, tokens, nodes, result, past)
+    } else {
+        if (!here_word(source, tokens[head]) && !val_word(source, tokens[head])) {
+            result.diagnostic <- 164:UInt8;
+            return
+        };
+        parse_symbol_declaration(source, tokens, nodes, result, past)
+    };
+    if (result.diagnostic != 0:UInt8) return;
+    append_cap_item(nodes, result, first, previous, DeclaredSymbol, visible)
+}
+
+func parse_cap(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
+    result:ParseResult in R, past:UInt64) -> void ∀[const owner S, const owner T, owner A, owner R] {
+    val first <- tokens[result.next].first;
+    result.next <- result.next + 1:UInt64;
+    if (!parse_module_name(source, tokens, nodes, result, past)) return;
+    val name <- result.root;
+    val last <- no_node();
+    val next <- result.next;
+    val more <- true;
+    if (next < past && tokens[next].kind == identifier() &&
+        source_spelling_is(source, tokens[next].first, tokens[next].past, "extends")) {
+        result.next <- next + 1:UInt64;
+        while (more) {
+            next <- result.next;
+            if (!parse_module_name(source, tokens, nodes, result, past)) return;
+            append_cap_item(nodes, result, tokens[next].first, last, ParentCap, false);
+            if (result.diagnostic != 0:UInt8) return;
+            last <- result.root;
+            more <- punct_at(source, tokens, result.next, past) == COMMA;
+            if (more) { (result.next <- result.next + 1:UInt64):void }
+        }
+    };
+    if (punct_at(source, tokens, result.next, past) == LEFT_BRACE) {
+        result.next <- result.next + 1:UInt64;
+        more <- true;
+        while (more && result.next < past && punct_at(source, tokens, result.next, past) != RIGHT_BRACE) {
+            parse_cap_member(source, tokens, nodes, result, past, last);
+            if (result.diagnostic != 0:UInt8) return;
+            last <- result.root;
+            more <- punct_at(source, tokens, result.next, past) == COMMA;
+            if (more) { (result.next <- result.next + 1:UInt64):void }
+        };
+        if (punct_at(source, tokens, result.next, past) != RIGHT_BRACE) {
+            result.diagnostic <- expected_group_delimiter();
+            return
+        };
+        (result.next <- result.next + 1:UInt64):void
+    } else {
+        if (last != no_node() || punct_at(source, tokens, result.next, past) != SEMICOLON) {
+            result.diagnostic <- expected_record_fields();
+            return
+        }
+    };
+    append_syntax_node(nodes, result, first, tokens[result.next - 1:UInt64].past, make CapDefinition {
+        name <- make NodeId { revision <- result.revision; index <- name };
+        tail <- make NodeId { revision <- result.revision; index <- last }
+    })
+}
+
 func parse_module_form(source:const SourceBytes in S, tokens:const Tokens in T,
                        nodes:ExprNodes in A, result:ParseResult in R, past:UInt64,
                        previous:UInt64, published:bool, defaulted:bool) -> void
@@ -1241,6 +1343,7 @@ func parse_module_form(source:const SourceBytes in S, tokens:const Tokens in T,
         return
     };
     if (former_owned_head(source, tokens, at, past)) { result.diagnostic <- 161:UInt8; return };
+    if (cap_head(source, tokens, at, past)) { parse_cap(source, tokens, nodes, result, past); return };
     if (cap_functor_head(source, tokens, at, past)) { result.diagnostic <- 162:UInt8; return };
     if (functor_head(source, tokens, at, past)) {
         parse_callable(source, tokens, nodes, result, past, true, false, previous, published, defaulted);
@@ -1302,7 +1405,7 @@ func named_definition_head(source:const SourceBytes in S, tokens:const Tokens in
         (symbol_word(source, tokens[at]) && next_kind == symbol_name()) ||
         value_symbol_head(source, tokens, at, past) ||
         (here_word(source, tokens[at]) && symbol_word(source, tokens[at + 1:UInt64])) ||
-        functor_head(source, tokens, at, past) || cap_functor_head(source, tokens, at, past) ||
+        cap_head(source, tokens, at, past) || functor_head(source, tokens, at, past) || cap_functor_head(source, tokens, at, past) ||
         former_owned_head(source, tokens, at, past) || readonly_member_head(source, tokens, at, past) ||
         ((func_word(source, tokens[at]) || proc_word(source, tokens[at])) &&
             !callable_local_head(source, tokens, at, past)) ||
@@ -1658,7 +1761,7 @@ func parse_module_item(source:const SourceBytes in S, tokens:const Tokens in T,
             (((enum_word(source, tokens[definition_start]) || region_word(source, tokens[definition_start]) ||
                view_word(source, tokens[definition_start])) &&
               tokens[definition_start + 1:UInt64].kind == identifier()) ||
-             data_definition_head(source, tokens, definition_start, past));
+             cap_head(source, tokens, definition_start, past) || data_definition_head(source, tokens, definition_start, past));
         val starts_marks <- result.next < past && default_word(source, tokens[result.next]) &&
             punct_at(source, tokens, result.next + 1:UInt64, past) == LEFT_BRACE;
         val synonym <- type_word(source, tokens[definition_start]) &&

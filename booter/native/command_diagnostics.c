@@ -240,6 +240,14 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: replace own func or own proc with a functor declaration or an explicit receiver method\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 163)
         fputs(": error: expected make ℩ Type in owner without arguments or an initializer\n", stderr);
+    else if (diagnostic->stage == 1 && diagnostic->code == 164)
+        fputs(": error: this cap member kind has no checked contract in this compiler profile\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 223)
+        fputs(": error: cap dependency must name a visible cap and cannot be cyclic\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 232)
+        fputs(": error: no visible member of this cap has the requested name\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 233)
+        fputs(": error: the name selects distinct visible cap members\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 162)
         fputs(": error: a cap-qualified functor requires a checked procedure cap outside this compiler profile\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 160)
@@ -884,6 +892,10 @@ static void report_symbol(const cod_booter_symbol_diagnostic *diagnostic) {
             diagnostic->location.first.line, diagnostic->location.first.column);
     if (missing_exit)
         fputs("no installed here symbol for '", stderr);
+    else if (diagnostic->location.stage == 3 && diagnostic->location.code == 232)
+        fputs("private cap member is inaccessible through '", stderr);
+    else if (diagnostic->location.code == 213)
+        fputs("this scalar symbol supply is unproved at its use '", stderr);
     else if (missing_startup_procedure)
         fputs("no proved active startup procedure for '", stderr);
     else if (missing_call_startup_procedure)
