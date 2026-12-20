@@ -5,14 +5,16 @@ using "./../syntax/ParserStorage.cod" {
     no_node, FormalMode { ValueFormal }, ParameterKind { OrdinaryParameter, ViewParameter },
 }
 using "./../graph/ModuleExportStorage.cod" {
-    InterfaceRow, ModuleInterfaces, RecipeResultMode { ValueRecipe },
+    InterfaceRow, ModuleInterfaces, find_interface, RecipeResultMode { ValueRecipe, ReferenceRecipe },
     InterfacePayload {
         RecipeFormal, RecipeOwner, RecipeParameter, RecipeResult, RecipeTypeParameter,
         RecipeActionType, RecipeActionSlot, RecipeArgument, RecipeActionEffectParameter,
-        RecipeBodyReturn, RecipeBodyOperand, RecipeBodyEnd,
+        RecipeBodyReturn, RecipeBodyOperand, RecipeBodyEnd, RecipeBodyConstructProduct,
+        GenericProduct, GenericCallable, RecipeApplication, RecipeArgumentInitializer, RecipeField,
+        RecipeReceiver, ReceiverCallMethod, RecipeReceiverInvoke, RecipeReceiverInvokeField,
     },
 }
-using "./GenericTypes.cod" { ActionRecipeShape, read_action_recipe }
+using "./GenericTypes.cod" { ActionRecipeShape, read_action_pattern, read_action_recipe }
 
 # The two operands establish the private correspondence. All roles here
 # are declarations in the same recipe. No comparison uses their spelling.
@@ -187,11 +189,219 @@ export func returned_action_input(rows:const ModuleInterfaces in I, op:const Act
     return no_node()
 }
 
+# The private receiver has two action fields. Its parameter list carries
+# the first result, the continuation's formal pack, the final result and
+# both checked exit roles. Correspondence is by binder, never by spelling.
+data Handoff {
+    parameters:UInt64, owner_role:UInt64,
+    first:UInt64, second:UInt64, past:UInt64,
+}
+
+func handoff_parameter(rows:const ModuleInterfaces in I, at:UInt64, binder:UInt64) -> bool ∀[const owner I] {
+    return case rows[at:InterfaceRow].payload of {
+        RecipeTypeParameter { val name <- binder, val mode <-, } -> name == binder && mode == 0:UInt8;
+        _ -> false
+    }
+}
+
+func handoff_member(rows:const ModuleInterfaces in I, application:UInt64, product:InterfaceRow, roles:UInt64)
+    -> bool ∀[const owner I] {
+    if (!(case rows[application:InterfaceRow].payload of {
+        RecipeApplication { val defining_module <-, val declaration <-, val arguments <-, val mode <-, } ->
+            defining_module == rows[product].defining_module && declaration == rows[product].declaration &&
+            arguments == 5:UInt64 && mode == 0:UInt8;
+        _ -> false
+    })) return false;
+    for (i in 0:UInt64 .. 5:UInt64) {
+        if (!handoff_parameter(rows, application + 1:UInt64 + i,
+            rows[(roles + i):InterfaceRow].declaration)) return false;
+    }
+    return true
+}
+
+# Check the same two action patterns on the constructor and the
+# product. K... carries a formal. Only the qualified operation proves
+# that the first result may be supplied to that formal.
+func handoff_actions(rows:const ModuleInterfaces in I, fields:bool, pair:Handoff in H, limit:UInt64,
+    origin:UInt64, cap:UInt64) -> bool ∀[const owner I, owner H] {
+    val roles <- pair.parameters
+    if (roles > limit || limit - roles < 5:UInt64) return false;
+    for (i in 0:UInt64 .. 5:UInt64) {
+        if (!(case rows[(roles + i):InterfaceRow].payload of {
+            RecipeParameter { val parameter <-, val modes <-, val default_terms <-, val bits_required <-, val formal_pack <-, } ->
+                formal_pack == (i == 1:UInt64) && modes == 0:UInt8 && !bits_required && default_terms == 0:UInt64 &&
+                parameter == (if (!fields && (i == 0:UInt64 || i == 2:UInt64)) { ViewParameter } else { OrdinaryParameter });
+            _ -> false
+        })) return false;
+    }
+    val cursor <- roles + 5:UInt64
+    if (!fields) {
+        if (cursor >= limit || rows[cursor:InterfaceRow].declaration != pair.owner_role ||
+            !(case rows[cursor:InterfaceRow].payload of {
+                RecipeOwner { val readonly <-, val schema <-, } -> !readonly && schema == no_node();
+                _ -> false
+            })) return false;
+        (cursor <- cursor + 1:UInt64):void
+    }
+    ref shape = make ActionRecipeShape {
+        receiver <- no_node(); slots <- 0:UInt64; result <- no_node()
+        effects <- no_node(); past <- no_node(); function_only <- false
+    }
+    ref pack = make UInt64 { no_node() }
+    for (slot in 0:UInt64 .. 2:UInt64) {
+        if (cursor >= limit) return false;
+        if (fields) {
+            if (!(case rows[cursor:InterfaceRow].payload of {
+                RecipeField { val mode <-, val readonly <-, val raw_target <-, } ->
+                    mode == ValueFormal && !readonly && !raw_target;
+                _ -> false
+            })) return false;
+        } else { if (!ordinary_input(rows, cursor)) return false; }
+        if (slot == 0:UInt64) { (pair.first <- rows[cursor:InterfaceRow].declaration):void }
+        else { (pair.second <- rows[cursor:InterfaceRow].declaration):void }
+        cursor <- cursor + 1:UInt64
+        if (!read_action_pattern(rows, cursor, limit, shape, pack) || shape.function_only ||
+            !applied(rows, cursor, no_node(), origin, cap) || shape.slots != 1:UInt64 ||
+            pack != (if (slot == 0:UInt64) { no_node() } else { (rows[(roles + 1:UInt64):InterfaceRow].declaration) }) ||
+            result_parameter(rows, shape.result) != rows[(roles + slot * 2:UInt64):InterfaceRow].declaration ||
+            one_exit(rows, shape.effects, shape.past) != rows[(roles + 3:UInt64 + slot):InterfaceRow].declaration)
+            return false;
+        if (fields && slot == 0:UInt64) { (pair.owner_role <- shape.receiver):void }
+        if (shape.receiver == no_node() || pair.owner_role != shape.receiver) return false;
+        (cursor <- shape.past):void
+    }
+    pair.past <- cursor
+    return true
+}
+
+func handoff_write(rows:const ModuleInterfaces in I, at:UInt64, target:UInt64, source:UInt64) -> bool ∀[const owner I] {
+    return case rows[at:InterfaceRow].payload of {
+        RecipeArgumentInitializer { val field <-, val argument <-, val binds_target <-, } ->
+            binds_target && field == target && argument == source;
+        _ -> false
+    }
+}
+
+func handoff_constructor(rows:const ModuleInterfaces in I, product:InterfaceRow, method:InterfaceRow,
+    fields:const Handoff in F, origin:UInt64, cap:UInt64) -> bool ∀[const owner I, const owner F] {
+    val start <- method:UInt64 + 1:UInt64
+    val past <- start + rows[method].entry_count
+    if (past - start < 13:UInt64 || !(case rows[method].payload of {
+        GenericCallable { val constructor_of <-, val parameters <-, val field_initialization <-, val next_method <-, } ->
+            constructor_of == rows[product].declaration && parameters == 5:UInt64 && field_initialization &&
+            next_method == no_node();
+        _ -> false
+    })) return false;
+    val owner <- case rows[start:InterfaceRow].payload of {
+        RecipeResult { val mode <-, val readonly <-, val owner_role <-, } | mode == ReferenceRecipe && !readonly -> owner_role;
+        _ -> no_node()
+    }
+    ref inputs = make Handoff {
+        parameters <- start + 7:UInt64; owner_role <- owner; first <- no_node(); second <- no_node(); past <- no_node()
+    }
+    if (owner == no_node() || !handoff_member(rows, start + 1:UInt64, product, inputs.parameters) ||
+        !handoff_actions(rows, false, inputs, past, origin, cap) || past - inputs.past != 2:UInt64) return false;
+    val a <- inputs.past
+    val b <- a + 1:UInt64
+    return (handoff_write(rows, a, fields.first, inputs.first) && handoff_write(rows, b, fields.second, inputs.second)) ||
+        (handoff_write(rows, b, fields.first, inputs.first) && handoff_write(rows, a, fields.second, inputs.second))
+}
+
+func handoff_invocation(rows:const ModuleInterfaces in I, at:UInt64, target:UInt64, takes_input:bool) -> bool
+    ∀[const owner I] {
+    return (case rows[at:InterfaceRow].payload of {
+        RecipeReceiverInvoke { val fields <-, val unary <-, val invoke_result <-, } ->
+            fields == 1:UInt64 && unary == takes_input && !invoke_result;
+        _ -> false
+    }) && rows[(at + 1:UInt64):InterfaceRow].declaration == target &&
+        case rows[(at + 1:UInt64):InterfaceRow].payload of {
+            RecipeReceiverInvokeField { val specialization <-, } -> specialization == no_node();
+            _ -> false
+        }
+}
+
+func handoff_receiver(rows:const ModuleInterfaces in I, product:InterfaceRow, method:InterfaceRow,
+    fields:const Handoff in F) -> bool ∀[const owner I, const owner F] {
+    val start <- method:UInt64 + 1:UInt64
+    val past <- start + rows[method].entry_count
+    if (past - start < 18:UInt64 || !(case rows[method].payload of {
+        ReceiverCallMethod { val parameters <-, val readonly <-, val niladic <-, val body_terms <-, val next_method <-, } ->
+            parameters == 5:UInt64 && readonly && niladic && body_terms == 4:UInt64 && next_method == no_node();
+        _ -> false
+    })) return false;
+    val roles <- fields.parameters
+    if (!(case rows[start:InterfaceRow].payload of {
+        RecipeResult { val mode <-, val readonly <-, val owner_role <-, } ->
+            mode == ValueRecipe && owner_role == no_node() && !readonly;
+        _ -> false
+    }) || !handoff_parameter(rows, start + 1:UInt64, rows[(roles + 2:UInt64):InterfaceRow].declaration)) return false;
+    for (i in 0:UInt64 .. 5:UInt64) {
+        if (rows[(start + 2:UInt64 + i):InterfaceRow].declaration != rows[(roles + i):InterfaceRow].declaration)
+            return false;
+    }
+    val receiver <- start + 7:UInt64
+    val calls <- receiver + 7:UInt64
+    return (case rows[receiver:InterfaceRow].payload of { RecipeReceiver -> true; _ -> false }) &&
+        handoff_member(rows, receiver + 1:UInt64, product, roles) &&
+        handoff_invocation(rows, calls, fields.second, true) &&
+        handoff_invocation(rows, calls + 2:UInt64, fields.first, false) &&
+        union_of(rows, calls + 4:UInt64, past,
+            rows[(roles + 3:UInt64):InterfaceRow].declaration, rows[(roles + 4:UInt64):InterfaceRow].declaration)
+}
+
+func direct_operand(rows:const ModuleInterfaces in I, at:UInt64, formal:UInt64) -> bool ∀[const owner I] {
+    return case rows[at:InterfaceRow].payload of {
+        RecipeBodyOperand { val binding <-, val field <-, val key_link <-, } ->
+            binding == formal && field == no_node() && !key_link;
+        _ -> false
+    }
+}
+
+# Follow this one construction through storage to the actual nested
+# invocation. No other construction of that product inherits the proof.
+func handoff_body(rows:const ModuleInterfaces in I, published:UInt64, op:const ActionOperation in O,
+    past:UInt64, origin:UInt64, cap:UInt64) -> bool ∀[const owner I, const owner O] {
+    val at <- op.body
+    if (at > past || past - at != 6:UInt64 || past > published ||
+        !direct_operand(rows, at + 1:UInt64, rows[(op.first - 1:UInt64):InterfaceRow].declaration) ||
+        !direct_operand(rows, at + 2:UInt64, rows[(op.second - 1:UInt64):InterfaceRow].declaration) ||
+        !(case rows[(at + 3:UInt64):InterfaceRow].payload of { RecipeBodyReturn { val has_value <-, } -> has_value; _ -> false }) ||
+        !(case rows[(at + 5:UInt64):InterfaceRow].payload of { RecipeBodyEnd -> true; _ -> false })) return false;
+    val home <- rows[at:InterfaceRow].defining_module
+    val product <- case rows[at:InterfaceRow].payload of {
+        RecipeBodyConstructProduct { val binding <-, val module <-, val family <-, val owner_role <-, val operands <-, val fixed <-, }
+            | module == home && owner_role == op.owner_role && !fixed && operands == 2:UInt64 &&
+                direct_operand(rows, at + 4:UInt64, binding) -> find_interface(rows, published, home, family);
+        _ -> no_node():InterfaceRow
+    }
+    if (product >= published) return false;
+    val ctor <- no_node():InterfaceRow
+    val receiver <- no_node():InterfaceRow
+    case rows[product].payload of {
+        GenericProduct { val parameters <-, val defaults <-, val parent_terms <-, val constructor <-,
+            val first_specialization <-, val first_receiver_method <-, }
+            | parameters == 5:UInt64 && defaults == 0:UInt64 && parent_terms == 0:UInt64 &&
+                first_specialization == no_node() -> {
+            ctor <- find_interface(rows, published, home, constructor);
+            (receiver <- find_interface(rows, published, home, first_receiver_method)):void
+        };
+        _ -> { return false }
+    }
+    if (ctor >= published || receiver >= published) return false;
+    ref fields = make Handoff {
+        parameters <- product:UInt64 + 1:UInt64; owner_role <- no_node()
+        first <- no_node(); second <- no_node(); past <- no_node()
+    }
+    val end <- fields.parameters + rows[product].entry_count
+    return handoff_actions(rows, true, fields, end, origin, cap) && fields.past == end &&
+        handoff_constructor(rows, product, ctor, fields, origin, cap) && handoff_receiver(rows, product, receiver, fields)
+}
+
 # The public row supplies call labels and positions. Bind the implementation
 # privately, with its own method and input names. Reversing a repeated exit
 # union is harmless. Changing the delivered parameter changes the contract.
 export func matches_action_operation(required:const ModuleInterfaces in R, contract:InterfaceRow, binder:UInt64,
-    actual:const ModuleInterfaces in A, entry:InterfaceRow, origin:UInt64, cap:UInt64) -> bool
+    actual:const ModuleInterfaces in A, published:UInt64, entry:InterfaceRow, origin:UInt64, cap:UInt64) -> bool
     ∀[const owner R, const owner A] {
     ref promise = make ActionOperation {
         result <- no_node(); first <- no_node(); second <- no_node(); owner_role <- no_node()
@@ -209,6 +419,6 @@ export func matches_action_operation(required:const ModuleInterfaces in R, contr
         promise.body != limit || !read_action_operation(actual, entry:UInt64 + 1:UInt64, past,
             no_node(), origin, cap, supplied) ||
         (promise.qualification == no_node()) != (supplied.qualification == no_node())) return false;
-    # Other generic bodies still need a checked handoff and field plan.
+    if (supplied.qualification != no_node()) return handoff_body(actual, published, supplied, past, origin, cap);
     return returned_action_input(actual, supplied, past) != no_node()
 }

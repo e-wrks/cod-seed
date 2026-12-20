@@ -167,6 +167,48 @@ cap Demand extends Left, Right {}""")
             else:
                 check(two, "multiple selected knowhow")
 
+    # A provider must check before any client chooses concrete A or B.
+    # Keep every control idle, including those that could coincide at use.
+    ordinary = (here / "Ordinary.cod").read_text()
+    check(ordinary)
+    for original, edit in [
+        ("Bound", "Composition"),
+        ("first = source\n    next = continuation", "next = continuation\n    first = source"),
+        ("X | Y", "Y | X | Y"),
+        ("K", "Formals"),
+        ("Ordinary", "Another"),
+        ("continuation", "transform"),
+    ]:
+        assert original in ordinary
+        check(ordinary.replace(original, edit))
+    check(ordinary.replace("arg P, A -> P", "arg Q, A -> Q").replace("[P -> B]", "[Q -> B]"))
+    for original, edit in [
+        ("A -> P", "B -> P"),
+        ("-> action[-> B]", "-> action[-> A]"),
+        ("Bound(x, k)", "Bound(k, x)"),
+        ("Bound(x, k)", "Bound(x, x)"),
+        ("first = source", "first = continuation"),
+        ("next = continuation", "next = source"),
+        ("first:[-> A]", "first:[-> B]"),
+        ("next:[K... -> B]", "next:[K... -> A]"),
+        ("source:[-> A]", "source:[-> B]"),
+        ("-> ref Bound[A, K, B", "-> ref Bound[B, K, A"),
+        ("self.next(self.first())", "self.first(self.next())"),
+        ("self.next(self.first())", "self.first()"),
+        ("X | Y {", "X {"),
+    ]:
+        assert original in ordinary
+        check(ordinary.replace(original, edit), "knowhow signature")
+
+    for location in ("first = source", "return self.next", "return make Bound"):
+        check(ordinary.replace(location, "behave @print(73:UInt64)\n        " + location),
+              "knowhow signature")
+    check(ordinary.replace("export cap Ordinary;", "export cap Ordinary;\ncap Other;").replace(
+        "next:[K... -> B] with Ordinary", "next:[K... -> B] with Other"), "knowhow signature")
+    for change in ("next:[-> B]", "next:[A, K... -> B]", "next:[K... -> B]"):
+        field = change + " with Ordinary throwing " + ("X" if change == "next:[K... -> B]" else "Y")
+        check(ordinary.replace("next:[K... -> B] with Ordinary throwing Y", field), "knowhow signature")
+
     # The two parents remain incomparable after excluding the more
     # distant ancestor. Provider order cannot decide which notes appear.
     headers = heads + "export cap Near extends Policy {}\nexport cap Side {}\n"
