@@ -164,6 +164,16 @@ proc test()''').replace('assert heavy', 'assert cmp(a, b) == EQ\n    assert heav
         check(label + '-volume-conflict', shared.replace('Parcel }', 'ByVolume { cmp }, Parcel }'),
               reject='__main__.cod:1:', notes=('shipping.cod::ByWeight::cmp', 'shipping.cod::ByVolume::cmp'))
 
+    (home / 'relay.cod').write_text("""using "./shipping.cod" { FreightOrder as Freight, ByWeight as Mass, Parcel as Item }
+export Freight;
+export Mass;
+export Item;
+""")
+    via = shared.replace('shipping.cod', 'relay.cod').replace('FreightOrder', 'Freight')
+    via = via.replace('ByWeight', 'Mass').replace('Parcel', 'Item')
+    check('two-facade-paths', via, '12\n', translate=True)
+    check('one-facade-path', via.replace('Mass { cmp }, ', ''), '12\n', translate=True)
+
     for label, text in [('missing-original', both_heads + 'export knowhow ' + by_volume + freight),
                         ('different-term', combined.replace('using ByWeight[T]', 'using ByWeight[Parcel]')),
                         ('wrong-member', combined.replace('::cmp', '::other')),
