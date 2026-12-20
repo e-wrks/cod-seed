@@ -87,6 +87,8 @@ def controllers():
         caller = via.replace(declaration, head)
         exercise(caller, "41", trusted=False)
         observe(caller, "41", ["new", "large move", "reuse"])
+        inferred = caller.replace("saved(0:UInt64)", "saved(0)").replace("other(1:UInt64)", "other(1)")
+        exercise(inferred, "41", trusted=False)
         exercise(caller.replace("saved(0:UInt64)", "saved(false)"), errors=("code 2)",))
     same = reuse.replace(declaration, 'using "./IsEmpty.cod" isEmpty;\nusing "./Api.cod" check;').replace(
         "second = make ℩ isEmpty", "second = make ℩ check")
