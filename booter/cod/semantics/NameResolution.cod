@@ -1,3 +1,4 @@
+using "./../syntax/ParserStorage.cod" { result_owner_prefix, ConditionalSites, inspect_conditional }
 using "./../graph/ModuleExports.cod" owned_callable_shape;
 using "./../syntax/ParserStorage.cod" {
     parameter_kind, ParameterKind { CapParameter, ViewParameter }, action_qualification, ExprPayload { ArgumentQualification },
@@ -207,6 +208,9 @@ export enum ModuleNameUse:UInt8 {
 export enum LocalRuntimeState:UInt8 { NoLocalRuntimeState, GuardsInitialization, ObservesReturn, ObservesReturnValue, ReadsObservedValue, }
 
 export data NameBinding {
+    # A predecessor link is three times the syntax index plus an edge
+    # discriminator. True and false point to a test, join to a conditional.
+    owner_path:UInt64,
     kind:UInt8,
     # A using node records the category supplied by its checked export.
     imported_kind:UInt8,
@@ -775,6 +779,7 @@ export data NameResolutionResult {
 }
 
 data NameState {
+    owner_path:UInt64,
     syntax_revision:UInt64,
     syntax_used:UInt64,
     cap_count:UInt64,
@@ -1648,6 +1653,7 @@ func dbmr_publish_spelling(source:const SourceBytes in S, nodes:const ExprNodes 
 func resolve_value(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
                     work:const NameWork in W, state:NameState in R, name:UInt64, symbolic:bool, region_receiver:bool) -> void
     ∀[const owner S, const owner N, owner B, const owner W, owner R] {
+    bindings[name].owner_path <- state.owner_path
     if (symbolic && (cap_qualifier(nodes, name) != no_node() ||
         (bindings[name].kind == symbolic_selection() && bindings[name].declaration == name))) {
         if (!symbol_binding(bindings[name].kind)) { reject_name(state, name, expected_symbol_binding()); return };
@@ -2903,8 +2909,10 @@ func resolve_list_items(source:const SourceBytes in S, nodes:const ExprNodes in 
     inline_actuals:bool, numerals:IntegerContext, call_actuals:bool, call_site:UInt64) -> void
     ∀[const owner S, const owner N, owner B, owner W, owner R] {
     val item <- first;
+    ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() }
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
     val saved_inline <- state.inline_field_input;
+    val outer_path <- state.owner_path
     val saved_region_actual <- state.region_actual;
     val preceding <- no_node();
     val actual <- no_node();
@@ -2949,13 +2957,16 @@ func resolve_list_items(source:const SourceBytes in S, nodes:const ExprNodes in 
             }
         };
         if (kind == BlockSequence) {
+            if (inspect_conditional(nodes, state.syntax_revision, state.syntax_used, entry.item, branch)) {
+                (state.owner_path <- entry.item * 3:UInt64 + 2:UInt64):void
+            }
             remember_null_guard_read(nodes, bindings, work, preceding, entry.item, state.syntax_used, state.syntax_revision);
             (preceding <- entry.item):void
         };
         if (kind == BlockSequence && bindings[entry.item].kind == inferred_return_guard()) {
             mark_returning_action(nodes, bindings, state, entry.item, tail)
         };
-        if (item == tail) return;
+        if (item == tail) { state.owner_path <- outer_path; return }
         item <- work[item].next;
     };
     reject_name(state, tail, invalid_module_tree());
@@ -3236,7 +3247,22 @@ func resolve_local(source:const SourceBytes in S, nodes:const ExprNodes in N, bi
     ref assertion = make ReadinessAssertionSites { operand <- no_node(); annotation <- no_node(); readonly <- false };
     val readiness <- mode == ReferenceLocal && inspect_ref_readiness_assertion(nodes, state.syntax_revision,
         state.syntax_used, ungrouped(nodes, state.syntax_revision, state.syntax_used, initializer.index), assertion);
-    resolve_annotation(source, nodes, bindings, work, state, binding.index, mode, readiness);
+    # A fresh owner is in scope only after the initializer. Operand
+    # checking must find a corresponding bounded loan on this reception.
+    val opened <- no_node()
+    ref loan = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    }
+    if (mode == ReferenceLocal &&
+        inspect_binding(nodes, state.syntax_revision, state.syntax_used, binding.index, loan) == TypedBinding &&
+        loan.owner_name < at && !lexical_owner_spelling(source, nodes, loan.owner_name) &&
+        !static_owner_spelling(source, nodes, loan.owner_name) && !handle_owner_spelling(source, nodes, loan.owner_name) &&
+        lookup(source, nodes, work, loan.owner_name, 0:UInt64, state.used) == no_node()) {
+        opened <- loan.owner_name
+        resolve_type_reference(source, nodes, bindings, work, state, loan.target_type, OrdinaryTypeName:TypeNamePurpose)
+    } else {
+        resolve_annotation(source, nodes, bindings, work, state, binding.index, mode, readiness)
+    }
     if (state.diagnostic != 0:UInt8) return;
     if (mode == ValueLocal) {
         ref annotated = make BindingSites {
@@ -3289,6 +3315,10 @@ func resolve_local(source:const SourceBytes in S, nodes:const ExprNodes in N, bi
     state.lexical_reference_initializer <- previous_reference_initializer;
     state.inline_field_input <- previous_inline;
     if (state.diagnostic != 0:UInt8) return;
+    if (opened != no_node()) {
+        declare_name(source, nodes, bindings, work, state, opened, opened, owner_binding(), duplicate_binding())
+        if (state.diagnostic != 0:UInt8) return
+    }
     declare_local(source, nodes, bindings, work, state, at,
         binder_name(nodes, state.syntax_revision, state.syntax_used, binding.index))
 }
@@ -5052,8 +5082,11 @@ func resolve_logical(source:const SourceBytes in S, nodes:const ExprNodes in N, 
     if (state.diagnostic != 0:UInt8 || mode == LogicalNot) return;
     val enclosing_guard <- state.guard;
     val incoming <- state.effect_prefix;
+    val outer_path <- state.owner_path
+    state.owner_path <- sites.left_operand * 3:UInt64 + (if (mode == LogicalAnd) { 0:UInt64 } else { 1:UInt64 })
     state.guard <- sites.right_operand;
     resolve_expression(source, nodes, bindings, work, state, sites.right_operand);
+    state.owner_path <- outer_path
     join_effect_prefix(state, incoming);
     (state.guard <- enclosing_guard):void;
 }
@@ -5306,6 +5339,8 @@ func resolve_conditional(source:const SourceBytes in S, nodes:const ExprNodes in
         }
     };
     mark_conditional_integer(nodes, work, consequent.index, state.syntax_used, state.syntax_revision);
+    val outer_path <- state.owner_path
+    state.owner_path <- condition.index * 3:UInt64
     state.guard <- consequent.index;
     resolve_child_expression(source, nodes, bindings, work, state, at, consequent);
     if (state.diagnostic == 0:UInt8) {
@@ -5318,11 +5353,13 @@ func resolve_conditional(source:const SourceBytes in S, nodes:const ExprNodes in
     };
     val yes <- state.effect_prefix;
     if (state.diagnostic == 0:UInt8) {
+        state.owner_path <- condition.index * 3:UInt64 + 1:UInt64
         state.guard <- alternative.index;
         state.effect_prefix <- incoming;
         mark_conditional_integer(nodes, work, alternative.index, state.syntax_used, state.syntax_revision);
         resolve_child_expression(source, nodes, bindings, work, state, at, alternative);
     };
+    state.owner_path <- outer_path
     if (state.effect_prefix != yes) {
         (state.effect_prefix <- state.syntax_used):void
     };
@@ -6071,6 +6108,24 @@ func mark_tail_invocation(nodes:const ExprNodes in N, bindings:const NameBinding
     return true
 }
 
+func resolve_identity_side(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
+    work:NameWork in W, state:NameState in R, at:UInt64, side:const NodeId in I)
+    -> void ∀[const owner S, const owner N, owner B, owner W, owner R, const owner I] {
+    if (published_syntax_id(nodes, state.syntax_revision, at, side) &&
+        name_syntax(nodes, state.syntax_used, side.index) == OrdinaryName) {
+        val name <- side.index
+        val bound <- lookup(source, nodes, work, name, 0:UInt64, state.used)
+        if (bound < state.syntax_used && bindings[bound].kind == owned_region_binding()) {
+            val holder <- bindings[bound].declaration
+            if (!live_region_holder(bindings, state, name, holder)) return;
+            bindings[name].scope <- state.scope_node
+            remember(bindings, name, region_identity(bindings, holder), owner_binding())
+            return
+        }
+    }
+    resolve_child_expression(source, nodes, bindings, work, state, at, side)
+}
+
 func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
                          work:NameWork in W, state:NameState in R, at:UInt64) -> void
     ∀[const owner S, const owner N, owner B, owner W, owner R] {
@@ -6082,6 +6137,7 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in 
     case nodes[at:AstRow] of {
         (Vacant) -> { reject_name(state, no_node(), invalid_module_tree()); return; };
         (Occupied { val syntax <- node, }) -> {
+            bindings[at].owner_path <- state.owner_path
             bindings[at].scope <- state.scope_node;
             bindings[at].finalizer <- state.finalizer;
             work[at].effect_prefix <- state.effect_prefix;
@@ -6344,9 +6400,9 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in 
                     return;
                 };
                 (ReferenceIdentity { val operands <-, }) -> {
-                    resolve_child_expression(source, nodes, bindings, work, state, at, operands.left_operand);
+                    resolve_identity_side(source, nodes, bindings, work, state, at, operands.left_operand)
                     if (state.diagnostic != 0:UInt8) return;
-                    resolve_child_expression(source, nodes, bindings, work, state, at, operands.right_operand);
+                    resolve_identity_side(source, nodes, bindings, work, state, at, operands.right_operand)
                     return
                 };
                 (ComparisonExpression { val operands <- operands, val relation <-, }) -> {
@@ -9144,6 +9200,33 @@ func resolve_knowhow_constraint(source:const SourceBytes in S, nodes:const ExprN
     }
 }
 
+func bind_result_bound(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
+    work:const NameWork in W, state:NameState in R, clause:UInt64, annotation:UInt64, binder:UInt64) -> void
+    ∀[const owner S, const owner N, owner B, const owner W, owner R] {
+    ref result = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    }
+    val past <- result_owner_prefix(nodes, clause, true)
+    if (past > annotation || binder + 1:UInt64 >= past ||
+        !inspect_type_annotation(nodes, state.syntax_revision, state.syntax_used, annotation, result) ||
+        result.owner_name >= clause || !same_name(source, nodes, binder, result.owner_name) ||
+        lookup(source, nodes, work, binder, 0:UInt64, state.used) != no_node() ||
+        lexical_owner_spelling(source, nodes, binder) || static_owner_spelling(source, nodes, binder)) {
+        reject_name(state, binder, expected_owner_binding())
+        return
+    }
+    for (site in binder + 1:UInt64 .. past) {
+        resolve_owner(source, nodes, bindings, work, state, site, state.used, false)
+        if (state.diagnostic != 0:UInt8) return
+        if (bindings[site].kind != owner_binding()) {
+            reject_name(state, site, expected_owner_binding())
+            return
+        }
+    }
+    resolve_type_reference(source, nodes, bindings, work, state, result.target_type, OrdinaryTypeName:TypeNamePurpose)
+    remember(bindings, result.owner_name, binder, owner_binding())
+}
+
 func resolve_header_types(source:const SourceBytes in S, nodes:const ExprNodes in N, bindings:NameBindings in B,
                           work:NameWork in W, state:NameState in R, head:UInt64) -> void
     ∀[const owner S, const owner N, owner B, owner W, owner R] {
@@ -9246,6 +9329,11 @@ func resolve_header_types(source:const SourceBytes in S, nodes:const ExprNodes i
                             explicit_value_result_type(nodes, state.syntax_revision, state.syntax_used, clause) == no_node()) {
                             LexicalRecordTypeName:TypeNamePurpose
                         } else { OrdinaryTypeName:TypeNamePurpose };
+                        val binder <- result_owner_prefix(nodes, clause, false)
+                        if (binder != no_node()) {
+                            bind_result_bound(source, nodes, bindings, work, state, clause, signature.annotation, binder)
+                            return
+                        }
                         resolve_type_annotation_for(source, nodes, bindings, work, state, signature.annotation, state.used,
                             ValueLocal, false, purpose)
                     }};
@@ -10940,6 +11028,7 @@ func resolve_nested_callable(source:const SourceBytes in S, nodes:const ExprNode
     # The active declarations stay visible. Control destinations and new
     # declarations belong to the nested activation and never enter its caller.
     ref body = make NameState {
+        owner_path <- no_node();
         syntax_revision <- state.syntax_revision; syntax_used <- state.syntax_used; cap_count <- state.cap_count;
         used <- state.used; first <- state.used; module_names <- state.module_names; local_equality <- state.local_equality; scope_node <- definition;
         generic_method <- no_node(); type_default_before <- no_node(); inside_type_argument <- false; has_closed_application <- false; rune_traversal <- state.rune_traversal;
@@ -12737,6 +12826,7 @@ export func resolve_module_names_recovering(caps:CapTable in H, source:const Sou
         bindings[at].mixed_defer <- false;
         bindings[at].finalizer <- no_node();
         bindings[at].guarded_local_link <- no_node();
+        bindings[at].owner_path <- no_node()
         bindings[at].guard_site <- no_node();
         work[at].local_symbol_conflict <- no_node();
         work[at].inline_sum_initializer <- false;
@@ -12777,6 +12867,7 @@ export func resolve_module_names_recovering(caps:CapTable in H, source:const Sou
     };
     if (!link_entries(nodes, work, tree.revision, tree.used)) return false;
     ref state = make NameState {
+        owner_path <- no_node();
         syntax_revision <- tree.revision; syntax_used <- tree.used; cap_count <- 0:UInt64;
         used <- 0:UInt64; first <- 0:UInt64; module_names <- 0:UInt64; local_equality <- no_node(); runtime_floor <- 0:UInt64; scope_node <- tree.root;
         postpon_start <- no_node(); numeric_defaults <- no_node();

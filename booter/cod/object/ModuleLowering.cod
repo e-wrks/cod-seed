@@ -15,7 +15,7 @@ using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, Symb
 using "./../graph/ModuleExportStorage.cod" { BackedLayout, InterfacePayload { DisplayPair } };
 using "./../semantics/OperandChecking.cod" { CallTarget, CallTargets, owner_parameter };
 using "./../semantics/OperandChecking.cod" {
-    static_function_value, CallableEvidence { SessionRoot, SessionAccess, ProductMethod, ReceiptInvocation, UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DirectTailInvocation, DisplayPairInvocation, DerivedEqualityInvocation, ProjectionComparison }
+    static_function_value, bounded_owner, CallableEvidence { OwnerTest, SessionRoot, SessionAccess, ProductMethod, ReceiptInvocation, UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DirectTailInvocation, DisplayPairInvocation, DerivedEqualityInvocation, ProjectionComparison }
 };
 using "./../semantics/NameResolution.cod" { enclosing_callable, implicit_receiver_binding, named_member_call_head };
 using "./../semantics/OperandChecking.cod" scalar_rune;
@@ -3348,7 +3348,7 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
         else { (facts[at].product_words) }
     } else {
         if (fitted_result) { fitted_descriptor_words() } else {
-            if (facts[at].kind == stored_action_loan()) { 2:UInt64 } else { bits_call_words(state, at) }
+            if (facts[at].kind == stored_action_loan() || bounded_owner(facts, at)) { 2:UInt64 } else { bits_call_words(state, at) }
         }
     };
     if (case facts[at].callable of { ProjectionComparison -> true; _ -> false }) {
@@ -3393,6 +3393,19 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
         position(code, plan, state, joined);
         return
     };
+    if (bounded_owner(facts, at)) {
+        if (result_area == no_node() || facts[at].owner_chain == no_node()) {
+            plan.diagnostic <- invalid_native_module()
+            return
+        }
+        val no_allocator <- new_slot(plan)
+        emit(code, plan, word_constant(), no_allocator, 0:UInt64)
+        write_storage_owner_view(code, plan, slot(facts[at].owner_chain),
+            descriptor_load(code, plan, result_area, 1:UInt64), no_allocator, no_node())
+        emit(code, plan, load_target(), slot(at), result_area)
+        receive_record_call_result(facts, code, plan, state, at)
+        return
+    }
     if (result_area != no_node()) { emit(code, plan, copy_word(), slot(at), result_area) };
     val loan_bytes <- placed_scalar_loan_bytes(facts, at);
     if (loan_bytes != 0:UInt64) {
@@ -10501,7 +10514,7 @@ func lower_generic_operations(operations:const GenericBodyOperations in O,
                 finish_block(code, plan, state, state.return_target)
             };
             ReturnGenericAction { val input <-, } -> {
-                deliver_action_view(code, plan, frame.action_destination, frame.base + input);
+                deliver_word_pair(code, plan, frame.action_destination, frame.base + input);
                 emit(code, plan, word_constant(), returned_word(), 0:UInt64);
                 finish_block(code, plan, state, state.return_target)
             };
@@ -10834,12 +10847,12 @@ func invoke_nominal_action(nodes:const ExprNodes in N, names:const NameBindings 
     if (loan_bytes != 0:UInt64) { receive_scalar_call_result(facts, code, plan, state, at, loan_bytes) }
 }
 
-func deliver_action_view(code:NativeCommands in C, plan:NativePlan in P, destination:UInt64, selection:UInt64)
+func deliver_word_pair(code:NativeCommands in C, plan:NativePlan in P, destination:UInt64, selection:UInt64)
     -> void ∀[owner C, owner P] {
     val locator <- descriptor_load(code, plan, selection, 0:UInt64);
-    val tag <- descriptor_load(code, plan, selection, 1:UInt64);
+    val companion <- descriptor_load(code, plan, selection, 1:UInt64);
     emit(code, plan, store_target(), destination, locator);
-    emit(code, plan, store_target(), descriptor_word(code, plan, destination, 1:UInt64), tag)
+    emit(code, plan, store_target(), descriptor_word(code, plan, destination, 1:UInt64), companion)
 }
 
 func lower_functor_selection(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -10852,7 +10865,7 @@ func lower_functor_selection(nodes:const ExprNodes in N, names:const NameBinding
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     if (facts[input].kind == stored_action_loan()) {
         emit(code, plan, allocate_words(), slot(at), 2:UInt64);
-        deliver_action_view(code, plan, slot(at), slot(input))
+        deliver_word_pair(code, plan, slot(at), slot(input))
     } else {
         val controller <- extent_region_controller(facts, code, plan, state, facts[at].owner);
         if (plan.diagnostic != 0:UInt8) return;
@@ -10861,7 +10874,7 @@ func lower_functor_selection(nodes:const ExprNodes in N, names:const NameBinding
         snapshot_action_selection(code, plan, slot(at), locator, entry, false)
     };
     if (destination != at) {
-        deliver_action_view(code, plan, slot(destination), slot(at))
+        deliver_word_pair(code, plan, slot(destination), slot(at))
     }
 }
 
@@ -11673,6 +11686,20 @@ func finish_region_return(code:NativeCommands in C, plan:NativePlan in P, state:
 func save_return_word(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:LoweringState in R, result:UInt64, site:UInt64, value:UInt64, destination:UInt64, prepared:UInt64) -> void
     ∀[const owner F, owner C, owner P, owner R] {
+    if (product_loan_result(facts, result) && bounded_owner(facts, facts[result].owner)) {
+        # The two words travel together through pending return replacement
+        # and cleanup. The caller's destination is filled only on success.
+        val selected_controller <- record_controller(facts, code, plan, state, facts[value].owner)
+        if (selected_controller == no_node()) { plan.node <- site; plan.diagnostic <- native_unsupported(); return }
+        val locator <- new_slot(plan)
+        emit(code, plan, copy_word(), locator, prepared)
+        retain_storage_address_from(facts, code, plan, state, facts[value].owner,
+            direct_record_controller(facts, code, plan, state, value), locator)
+        emit(code, plan, allocate_words(), destination, 2:UInt64)
+        emit(code, plan, store_target(), destination, locator)
+        emit(code, plan, store_target(), descriptor_word(code, plan, destination, 1:UInt64), selected_controller)
+        return
+    }
     emit(code, plan, copy_word(), destination, prepared);
     val nullable_word <- placed_word_loan(facts, result);
     if (nullable_word || product_loan_result(facts, result)) {
@@ -12222,7 +12249,7 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
         val selected <- here_formal_word(code, plan, state, at, names[at].declaration);
         if (facts[at].action_function_only) {
             emit(code, plan, allocate_words(), slot(at), 2:UInt64);
-            deliver_action_view(code, plan, slot(at), selected)
+            deliver_word_pair(code, plan, slot(at), selected)
         } else {
             emit(code, plan, copy_word(), slot(at), selected)
         };
@@ -12627,6 +12654,14 @@ func lower_reference_identity(nodes:const ExprNodes in N, names:const NameBindin
     at:UInt64, binary:const BinarySites in Q) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R, const owner Q] {
+    if (case facts[at].callable of { OwnerTest -> true; _ -> false }) {
+        val a <- record_controller(facts, code, plan, state, facts[binary.left_operand].owner)
+        val b <- record_controller(facts, code, plan, state, facts[binary.right_operand].owner)
+        if (a == no_node() || b == no_node()) { plan.diagnostic <- native_unsupported(); return }
+        command(code, plan, compare_words(), slot(at), a, b,
+            if (binary.relation == Equal) { equal_words() } else { unequal_words() })
+        return
+    }
     if (facts[binary.left_operand].kind == stateless_receiver() &&
         facts[binary.left_operand].owner != facts[binary.right_operand].owner) {
         lower_identity_locator(names, code, plan, state, binary.left_operand);
@@ -16152,10 +16187,11 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
     val return_ready <- if (tracks_return) { new_slot(plan) } else { no_node() };
     val result_layout <- bits_result_layout(state, scope);
     val fitted_result <- result_kind == fitted_extent();
-    val action_result <- result_kind == stored_action_loan();
+    val pair_result <- result_kind == stored_action_loan() ||
+        (product_loan_result(facts, scope) && bounded_owner(facts, facts[scope].owner));
     val view_result <- result_kind == lexical_record_result();
     if (view_result && observes_value) { plan.diagnostic <- native_unsupported(); return };
-    val result_destination <- if (result_layout != no_node() || fitted_result || action_result || view_result) {
+    val result_destination <- if (result_layout != no_node() || fitted_result || pair_result || view_result) {
         new_slot(plan)
     } else { no_node() };
     val return_slot <- if (scalar_kind(result_kind) || result_kind == function_value_result() ||
@@ -16309,8 +16345,8 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
             position(code, plan, state, present);
             emit(code, plan, word_constant(), returned_word(), 1:UInt64)
         } else {
-            if (action_result) {
-                deliver_action_view(code, plan, result_destination, returned_word())
+            if (pair_result) {
+                deliver_word_pair(code, plan, result_destination, returned_word())
             } else {
                 copy_active_bits(code, plan, state, result_destination, returned_word(), result_layout)
             };
@@ -17591,7 +17627,8 @@ func write_checked_activations(nodes:const ExprNodes in N, tree:const ParseResul
                 return false;
             };
             result_destination <- bits_result_layout(state, at) != no_node() || facts[at].kind == fitted_extent() ||
-                facts[at].kind == stored_action_loan() || facts[at].kind == lexical_record_result();
+                facts[at].kind == stored_action_loan() || facts[at].kind == lexical_record_result() ||
+                (product_loan_result(facts, at) && bounded_owner(facts, facts[at].owner));
             if (result_destination && is_here_formal(nodes, tree.used, first)) {
                 plan.diagnostic <- native_unsupported();
                 return false

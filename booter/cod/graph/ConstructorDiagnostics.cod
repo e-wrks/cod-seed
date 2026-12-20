@@ -23,13 +23,13 @@ using "./ModuleExports.cod" SelectedExports;
 using "./../syntax/ParserStorage.cod" {
     local_resource_name, ungrouped, AssertionSites, inspect_type_assertion, BindingSites, inspect_type_annotation,
     CallableSites, inspect_callable, CallableSyntax { ModuleCallable, LexicalCallable },
-    SignatureSites, inspect_signature, SignatureSyntax { BorrowedResultClause, PointerResultClause, ValueResultClause, SignatureHead },
+    SignatureSites, inspect_signature, SignatureSyntax { OwnerSignatureClause, BorrowedResultClause, PointerResultClause, ValueResultClause, SignatureHead },
     name_syntax, NameSyntax { OrdinaryName }
 };
 using "./../semantics/NameResolution.cod" { string_brand_type, builtin_rune, builtin_i8 };
 using "./../semantics/OperandChecking.cod" {
     ConstructorAlternatives, OperandCheckResult, OperandFacts, reported_operand, interface_scalar,
-    CallableEvidence { RejectedInput, RejectedOutput }
+    CallableEvidence { RejectedInput, RejectedOutput, RejectedOwner, RejectedBound, OwnerBound }
 };
 
 data ApplicationText {
@@ -530,6 +530,48 @@ func format_comparison(out:SourceBytes in O, expected:const ComparisonName in R,
     return write_comparison_name(out, end, actual, source, nodes, used, keys, rows, spellings)
 }
 
+proc owner_note(source:const SourceBytes in S, lines:const SourceLines in S, nodes:const ExprNodes in N,
+    used:UInt64, site:UInt64, name:UInt64, explanation:const String in T, handle diagnostic:DiagnosticDestination in D,
+    finding:UInt64, keys:const SourceBytes in G, first:UInt64, past:UInt64)
+    -> bool ∀[const owner S, const owner N, const owner T, owner D, const owner G] {
+    val start <- syntax_first(nodes, used, name)
+    val end <- syntax_past(nodes, used, name)
+    ref message = make SourceBytes(end - start + utf8_size(explanation), 0:UInt8)
+    val cursor <- copy_part(message, 0:UInt64, source, start, end)
+    ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 }
+    locate_source_position(source, lines, syntax_first(nodes, used, site), position)
+    return write_text(message, cursor, explanation) == message.size &&
+        report_text_note(diagnostic, finding, keys, first, past, message, position.line, position.column)
+}
+
+proc explain_owner(source:const SourceBytes in S, lines:const SourceLines in S, nodes:const ExprNodes in N,
+    used:UInt64, revision:UInt64, facts:const OperandFacts in F, owner_site:UInt64, explanation:const String in T,
+    handle diagnostic:DiagnosticDestination in D, finding:UInt64, keys:const SourceBytes in G, first:UInt64, past:UInt64)
+    -> bool ∀[const owner S, const owner N, const owner F, const owner T, owner D, const owner G] {
+    if (owner_site >= used) return true;
+    val left <- owner_site
+    val right <- owner_site
+    case facts[owner_site].callable of {
+        OwnerBound { val a <- first, val b <- second, } -> { left <- a; (right <- b):void }
+        _ -> {}
+    }
+    ref clause = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    }
+    val site <- left
+    for (i in 0:UInt64 .. 2:UInt64) {
+        if (site >= used) return true;
+        if (inspect_signature(nodes, revision, used, site, clause) == OwnerSignatureClause) {
+            (site <- clause.annotation):void
+        }
+        if (!owner_note(source, lines, nodes, used, site, site, explanation, diagnostic, finding, keys, first, past))
+            return false;
+        if (left == right) return true;
+        site <- right
+    }
+    return true
+}
+
 export proc report_operand_comparison(source:const SourceBytes in S, lines:const SourceLines in S,
     nodes:const ExprNodes in N, used:UInt64, revision:UInt64, selected:const SelectedExports in E,
     facts:const OperandFacts in F, at:UInt64, handle diagnostic:DiagnosticDestination in D, finding:UInt64,
@@ -546,6 +588,21 @@ export proc report_operand_comparison(source:const SourceBytes in S, lines:const
         home <- make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 } };
     val ordinal <- 0:UInt64;
     case facts[at].callable of {
+        RejectedBound { val supplied <-, val required <-, } -> {
+            return explain_owner(source, lines, nodes, used, revision, facts, supplied, " is a possible owner of the supplied loan",
+                diagnostic, finding, keys, first, past) &&
+                explain_owner(source, lines, nodes, used, revision, facts, required, " is allowed by the required result",
+                    diagnostic, finding, keys, first, past)
+        }
+        RejectedOwner { val prior <-, val conflict <-, } -> {
+            if (!owner_note(source, lines, nodes, used, prior, prior, " was bound to the owner selected here",
+                diagnostic, finding, keys, first, past)) return false;
+            if (conflict < used) return owner_note(source, lines, nodes, used, conflict, prior,
+                " differs from the supplied owner on this path", diagnostic, finding, keys, first, past);
+            return owner_note(source, lines, nodes, used, operand, prior,
+                " cannot be proved equal. Independent calls may select different owners. Omit the owner or bind a fresh name and test identity",
+                diagnostic, finding, keys, first, past)
+        }
         RejectedInput { val header <- expected, val index <- position, } -> {
             ordinal <- index;
             (expected.header <- header):void
