@@ -7203,12 +7203,21 @@ func inherit_origin(caps:CapTable in H, head:UInt64, parent:UInt64) -> bool ∀[
     return true
 }
 
-func add_cap_requirement(caps:CapTable in H, head:UInt64, member:const CapMember in M) -> bool
-    ∀[owner H, const owner M] {
+# A member may be reachable under several spellings. Preserve each
+# exposed name. The closed effect set already compares defining identities.
+func add_cap_requirement(source:const SourceBytes in S, catalog:const SourceBytes in I,
+    caps:CapTable in H, head:UInt64, member:const CapMember in M) -> bool
+    ∀[const owner S, const owner I, owner H, const owner M] {
     val at <- caps.count;
     for (i in caps.heads[head].first .. at) {
-        if (caps.members[i].identity == member.identity && caps.members[i].module == member.module)
-            return caps.members[i].shape == member.shape && caps.members[i].visible == member.visible
+        if (caps.members[i].identity == member.identity && caps.members[i].module == member.module) {
+            if (caps.members[i].shape != member.shape || caps.members[i].visible != member.visible) return false;
+            if (member.in_catalog) {
+                if (same_member_name(source, catalog, caps.members[i], catalog, member.first, member.past)) return true;
+            } else {
+                if (same_member_name(source, catalog, caps.members[i], source, member.first, member.past)) return true;
+            }
+        }
     };
     if (at == caps.members.size) {
         if (at >= no_node() / 2:UInt64) return false;
@@ -7226,14 +7235,19 @@ func add_cap_requirement(caps:CapTable in H, head:UInt64, member:const CapMember
     return true
 }
 
+func same_member_name(source:const SourceBytes in S, catalog:const SourceBytes in I, member:const CapMember in H,
+    written:const SourceBytes in W, first:UInt64, past:UInt64) -> bool
+    ∀[const owner S, const owner I, const owner H, const owner W] {
+    if (member.in_catalog)
+        return same_resource_name(written, first, past, catalog, member.first, member.past);
+    return same_resource_name(written, first, past, source, member.first, member.past)
+}
+
 func matches_cap_name(source:const SourceBytes in S, nodes:const ExprNodes in N, spelling:UInt64,
     catalog:const SourceBytes in I, member:const CapMember in H) -> bool
     ∀[const owner S, const owner N, const owner I, const owner H] {
-    val first <- spelling_start(nodes, spelling);
-    val past <- spelling_end(source, nodes, spelling);
-    if (member.in_catalog)
-        return same_resource_name(source, first, past, catalog, member.first, member.past);
-    return same_resource_name(source, first, past, source, member.first, member.past)
+    return same_member_name(source, catalog, member, source, spelling_start(nodes, spelling),
+        spelling_end(source, nodes, spelling))
 }
 
 func find_cap_member(source:const SourceBytes in S, nodes:const ExprNodes in N,
@@ -7270,7 +7284,7 @@ func unavailable_cap_member(source:const SourceBytes in S, nodes:const ExprNodes
     reject_name(state, at, 232:UInt8)
 }
 
-func receive_cap_members(caps:CapTable in H, head:UInt64, selected:const SelectedExports in E,
+func receive_cap_members(catalog:const SourceBytes in I, caps:CapTable in H, head:UInt64, selected:const SelectedExports in E,
     published:const ModuleInterfaces in I, count:UInt64) -> bool ∀[owner H, const owner E, const owner I] {
     const ref cap = selected[caps.heads[head].site:AstRow];
     val header <- find_interface(published, count, cap.origin_module, cap.identity);
@@ -7295,7 +7309,7 @@ func receive_cap_members(caps:CapTable in H, head:UInt64, selected:const Selecte
                 member.shape <- shape
                 member.visible <- visible
                 if (member.first >= member.past || (module == 0:UInt64 && shape != print_cap_shape()) ||
-                    identity == no_node() || !add_cap_requirement(caps, head, member)) return false;
+                    identity == no_node() || !add_cap_requirement(catalog, catalog, caps, head, member)) return false;
             };
             _ -> { return false }
         }
@@ -7390,7 +7404,7 @@ func complete_cap(source:const SourceBytes in S, nodes:const ExprNodes in N, cat
                     return
                 }
                 for (i in caps.heads[parent].first .. caps.heads[parent].past) {
-                    if (!add_cap_requirement(caps, head, caps.members[i])) {
+                    if (!add_cap_requirement(source, catalog, caps, head, caps.members[i])) {
                         reject_name(state, form, invalid_module_tree()); return
                     }
                 }
@@ -7399,11 +7413,13 @@ func complete_cap(source:const SourceBytes in S, nodes:const ExprNodes in N, cat
                 if (row == no_node()) { unavailable_cap_member(source, nodes, catalog, caps, parent, form, state); return };
                 bind_cap_symbol(nodes, bindings, work, selected, state, form, caps.members[row]);
                 if (state.diagnostic != 0:UInt8) return;
-                if (!add_cap_requirement(caps, head, caps.members[row])) {
+                if (!add_cap_requirement(source, catalog, caps, head, caps.members[row])) {
                     reject_name(state, form, invalid_module_tree()); return
                 }
             }
         } else {
+            # This scratch member is reused for each direct entry.
+            member.module <- 0:UInt64
             if (entry.kind == DeclaredSymbol) {
                 shape <- inspect_declaration(nodes, revision, used, form, declared);
                 name <- declared.name;
@@ -7423,16 +7439,29 @@ func complete_cap(source:const SourceBytes in S, nodes:const ExprNodes in N, cat
                 kind <- bindings[site].kind;
                 member.declaring <- no_node();
                 member.identity <- bindings[site].declaration;
-                if (kind == symbolic_selection() && member.identity < used &&
-                    selected[member.identity:AstRow].kind == symbol_export() &&
-                    selected[member.identity:AstRow].origin_module == 0:UInt64 &&
-                    selected[member.identity:AstRow].identity == print_export_identity()) {
-                    remember(bindings, name, member.identity, kind)
-                    member.identity <- print_export_identity()
-                    member.visible <- true;
-                    (shape <- OtherDeclaration):void
+                if (kind == symbolic_selection()) {
+                    # The written name can be an alias. Installations and
+                    # inheritance use the symbol delivered by the selection.
+                    site <- member.identity
+                    if (site >= used || selected[site:AstRow].kind != symbol_export()) {
+                        reject_name(state, name, expected_symbol_binding())
+                        return
+                    }
+                    member.module <- selected[site:AstRow].origin_module
+                    member.identity <- selected[site:AstRow].identity
+                    if (member.module == 0:UInt64 && member.identity == print_export_identity()) {
+                        (shape <- OtherDeclaration):void
+                    } else { if (member.module != 0:UInt64 && selected[site:AstRow].shape == u64_symbol_shape()) {
+                        (shape <- ValueSymbolDeclaration):void
+                    } else { if (member.module != 0:UInt64 && selected[site:AstRow].shape == exit_symbol_shape()) {
+                        (shape <- HereSymbolDeclaration):void
+                    } else {
+                        reject_name(state, name, expected_symbol_binding())
+                        return
+                    } } }
+                    remember(bindings, name, site, kind);
+                    (member.visible <- true):void
                 } else {
-                    if (kind == symbolic_selection()) { reject_name(state, name, expected_symbol_binding()); return };
                     shape <- inspect_declaration(nodes, revision, used, member.identity, declared);
                     if (shape != HereSymbolDeclaration && shape != ViewSymbolDeclaration && shape != ValueSymbolDeclaration) {
                         reject_name(state, name, expected_symbol_binding()); return
@@ -7451,7 +7480,7 @@ func complete_cap(source:const SourceBytes in S, nodes:const ExprNodes in N, cat
                     if (shape == ValueSymbolDeclaration) { u64_symbol_shape() } else { 0:UInt8 }
                 }
             };
-            if (!add_cap_requirement(caps, head, member)) {
+            if (!add_cap_requirement(source, catalog, caps, head, member)) {
                 reject_name(state, form, invalid_module_tree()); return
             }
             if (entry.kind == DeclaredSymbol) {
@@ -7604,7 +7633,7 @@ func bind_caps(source:const SourceBytes in S, nodes:const ExprNodes in N,
             heads[head].identity <- selected[at:AstRow].identity;
             heads[head].entries <- selection.members;
             heads[head].imported <- true;
-            if (!receive_cap_members(caps, head, selected, interfaces, published)) {
+            if (!receive_cap_members(spellings, caps, head, selected, interfaces, published)) {
                 reject_name(state, at, unproved_module_binding()); return
             };
             (head <- head + 1:UInt64):void

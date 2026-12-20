@@ -108,6 +108,25 @@ cap Demand extends Left, Right {}""")
         'import "./Parent.cod" { Root as Policy }\nexport import "./Parent.cod" Child'))
     check(pair.replace("Policy", "Child"), trace="41 61")
 
+    # The same exported fee can arrive by both inheritance and
+    # inclusion. Its defining module determines the required supply.
+    provider.write_text(select.replace("export cap Policy;",
+        "export val symbol @fee:UInt64;\nexport cap Policy { using @fee }"))
+    (work / "Other.cod").write_text("export val symbol @fee:UInt64;\n")
+    for symbol in ("@fee", "@fee as @extra"):
+        name = symbol.split()[-1]
+        paid = pair.replace("cap Demand extends Policy {}",
+            f'using symbol "./Select.cod" {symbol};\ncap Demand extends Policy {{ using {name} }}')
+        check(paid, "unproved")
+        paid = paid.replace("    behave @print(kept())", f"    effect {name} <- 1:UInt64\n    behave @print(kept())", 1)
+        check(paid, trace="41 61")
+        for spelling in dict.fromkeys((name, "@fee")):
+            check(paid.replace(f"effect {name}", f"effect Demand::{spelling}"), trace="41 61")
+        check(paid.replace(f"using {name} }}", "using Policy::@fee }"), trace="41 61")
+        check(paid.replace("extends Policy ", ""), "no selected knowhow")
+        check(paid.replace('symbol "./Select.cod"', 'symbol "./Other.cod"'), "unproved")
+        check(paid.replace(f"using {name} }}", f"using {name}, using {name} }}"), trace="41 61")
+
     # Both implementations have the same operation identity. The more
     # specific provider keeps y even for a caller one generation down.
     second = select[select.index("export knowhow"):].replace("Policy", "Other").replace("return x", "return y")
