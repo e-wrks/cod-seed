@@ -98,6 +98,30 @@ check "$here/Entry.cod"
 diff -u <(echo "0 119 121 0 119 121 1 120 1 120 1 121 1 121 0 113 119 121 0 119 121") <(paste -sd ' ' "$stage/report")
 echo "Both groupings and nested recovery passed"
 
+# Reuse the two original callers. Change imports and the identity of
+# the public rejection symbol. Both spellings of trace literals must run.
+run_rule() {
+    check "$1"
+    "$tool" --run "$1" > "$stage/report"
+    diff -u <(echo "$2") <(paste -sd ' ' "$stage/report")
+}
+cut_cases=$here/../parser-authoring/cut
+sed 's/"pcl\/Boundary.cod"/"pcl"/' "$cut_cases/Free.cod" > "$src/Free.cod"
+sed -e 's/"pcl\/Boundary.cod"/"pcl\/Parsing.cod"/' \
+    -e 's/^using symbol "pcl\/Parsing.cod" @reject/using "pcl" Parsing/' \
+    -e 's/@reject/Parsing::@reject/g' "$cut_cases/Nested.cod" > "$src/Nested.cod"
+for name in Free Nested; do
+    expected='1 2 0'
+    if [[ $name == Nested ]]; then expected='4 0 3 1'; fi
+    run_rule "$src/$name.cod" "$expected"
+    sed -E 's/@print\(([0-9]+)\)/@print(\1:UInt64)/g' "$src/$name.cod" > "$src/Typed.cod"
+    run_rule "$src/Typed.cod" "$expected"
+done
+run_rule "$here/Steps.cod" "0 119 121 0 119 121 1 120 1 120 1 121 1 121"
+run_rule "$here/Commit.cod" "2 0 2 7 41 2 8 1"
+run_rule "$here/Unwind.cod" "50 51 41 52 1 7"
+echo "Current-session calls matched hints, commitment, recovery and failed delivery"
+
 mkdir "$stage/rejected"
 for count in published offset; do
     sed "s/run.state.visible <- 1:GrammarMark;/run.state.visible <- run.state.$count;/" "$here/Layers.cod" > "$src/Wrong.cod"

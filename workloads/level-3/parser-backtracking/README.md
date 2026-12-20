@@ -16,3 +16,23 @@ The [operator reader](../operator-declarations/Reader.cod) learns a definition, 
 [The library](../../../booter/library/pcl/Choice.cod) retains links to immutable expectations and registered diagnostics. The working issue is copied on a failed first arm. The second arm receives the incoming checkpoint and a fresh outcome. On failure, the cursor for an enclosing retry stays separate from the selected diagnostic and its recovery position. Neither reader requires a library patch or another language toolchain for this check.
 
 The [earlier staged comparison](https://github.com/e-wrks/cod-seed/tree/e8b6ea5e9aed3bbfbc7e7255019373c09736593d/workloads/level-3/parser-backtracking) keeps the pre-switch scripts, cost observations and comparator pins. The [tolerant list check](../operator-declarations/missing) also uses this regular library.
+
+## Calling the current session
+
+[Commit](Commit.cod) calls the two child procedures of the regular
+[Parsing module](../../../booter/library/pcl/Parsing.cod) directly. A cut in
+the first step still permits a later choice to retry. The successful second
+step delivers false. On rejection after a cut, the caller keeps 41. Remove
+the cut and the permissive fallback succeeds. The command tests these paths
+in one program and checks that the enclosing count of five returns.
+
+[Steps](Steps.cod) repeats the two groupings from Entry. The empty success
+retains w and y at byte zero. Exhaustion retains x at one. Consuming success
+keeps y at one. [Unwind](Unwind.cod) fails during producer cleanup and
+observes 41 before the checked exit reaches the handler. The continuation
+and alternative stay idle. The caller's cut count returns to seven.
+
+The driver also checks the previous Free and Nested inputs with selected
+library names and both literal spellings. These calls exercise the session
+and [commitment rule](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Parser.md#committing-to-a-production).
+The operator implementations need separate evidence.

@@ -36,3 +36,16 @@ value and a stored mapping. The explicit request and the mapping operand
 must share a target. Calling the mapping again after changing the count
 must see the change. The additional movement check calls both a retained
 receiver alias and an ordinary instance.
+
+[Copy](Copy.cod) declares a local procedure under Manifest. Its direct
+caller prints 8 and has no reference to the singleton lookup in its object.
+The complete program prints 2, 8, 2, 2. The ordinary placement and explicit
+℩ request produce one creation and one reuse. Copying the selection and
+calling it again need no further lookup. [Procedure](Procedure.cod)
+exercises an empty cap and the unary procedure. It cannot initialize a
+function value. Removing the qualifier changes that declaration to a
+function with the same two results.
+
+These procedure cases use the checked booter. Export of a qualified
+functor still stops at the declaration. The trusted translator supports
+the plain direct and function-value clients in this suite.

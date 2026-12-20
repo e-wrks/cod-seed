@@ -148,8 +148,37 @@ with tempfile.TemporaryDirectory() as directory:
                         ("data isEmpty {}", declaration)]:
         exercise(f"{first}\n{last}\n", errors=(":2:", "code 5)"))
     exercise(declaration.replace("n == 0", "self == 0"), errors=(":1:44:", "name binding failed"))
-    exercise("Empty::" + declaration + "\nproc later( -> void {}\n",
-             errors=("cap-qualified functor", ":1:1:", ":2:"))
+    exercise("export Empty::" + declaration + "\nproc later( -> void {}\n",
+             errors=("cap-qualified functor", ":1:", ":2:"))
+    procedure = (here / "Copy.cod").read_text()
+    exercise(procedure, "2 8 2 2", trusted=False)
+    observe(procedure, "2 8 2 2", ["new", "reuse"])
+    prefix = procedure.split("proc demo()")[0]
+    direct_only = prefix + "behave @print(direct());\n"
+    exercise(direct_only, "8", trusted=False)
+    subprocess.run([tool, work / "__main__.cod", "direct.o"], cwd=work, check=True)
+    symbols = subprocess.check_output(["nm", "-u", "direct.o"], cwd=work, text=True)
+    assert "cod_lang_region_singleton" not in symbols
+    exercise(prefix.replace("Manifest { using @adjust }", "Manifest {}"), errors=("::@adjust",))
+    quiet = procedure.replace("return @adjust", "return 41:UInt64")
+    exercise(quiet, "41 41 41 41", trusted=False)
+    exercise(quiet.replace("    effect @adjust <- 2:UInt64", ""), errors=("unproved",))
+    inherited = quiet.replace("    effect @adjust <- 8:UInt64", "")
+    exercise(inherited, "41 41 41 41", trusted=False)
+    exercise(inherited.split("proc demo()")[0] + "proc use() -> void { behave @print(direct()) }\nuse();\n", errors=("unproved",))
+    empty = quiet.replace("using @adjust", "")
+    exercise(empty, "41 41 41 41", trusted=False)
+    exercise(empty.replace("Manifest::action", "Alias::action"), errors=("required type",))
+    exercise(empty.replace("action retained", "Alias::action retained"), errors=("required type",))
+    exercise(empty.replace("    effect @adjust <- 8:UInt64", "").replace("proc direct", "func direct"), errors=("a function cannot invoke a procedure",))
+    unary = (here / "Procedure.cod").read_text()
+    exercise(unary, trusted=False)
+    conversion = unary.replace("    own region g:Grammar <- make region {}\n", "").replace(
+        "action selected in g = zero", "func selected = zero")
+    exercise(conversion, errors=("required type",))
+    exercise(conversion.replace("Empty::", ""), trusted=False)
+    exercise(prefix + "proc shadow() -> void { val readCopy <- 74:UInt64\n    behave @print(readCopy) }\nshadow();\n",
+             "74", trusted=False)
     qualified = (here.parent / "type-qualified/PriceContract.cod").read_text()
     exercise(qualified.replace("minimum", "functor"), "100", trusted=False)
     shadow = direct.replace(declaration, declaration + "\nfunc other(n:UInt64) -> bool { return false }")

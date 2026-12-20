@@ -52,3 +52,16 @@ ambient supply cannot admit an idle receiver under a narrower cap. A repeated
 direct member name fails at declaration. Distinct inherited members fail only
 when a selector would have to choose between them. Each diagnostic retains
 the competing origins.
+
+[Idle](Idle.cod) exercises the [output obligation](https://github.com/e-wrks/cod-lang/issues/71#issuecomment-7878933192)
+before the command supplies output. It must fail at the presentation even
+without a call. The positive control includes the selected symbol and
+prints 19 on demand. The test varies aliases, cleanup, local and imported
+helpers and an unused overload. [Selected](Selected.cod) exercises a
+procedure functor, its singleton and the direct call under Manifest.
+
+[Numeric inference](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Source.md#numeric-inference-and-text-literals)
+applies once a formal is known. The checked output operation currently asks
+for UInt64. The trusted translator can output additional primitive scalars.
+A selected UInt8 action accepts 255, rejects 256 and keeps an already typed
+UInt64 distinct. A numeric brand still needs an explicit assertion.

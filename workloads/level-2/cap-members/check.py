@@ -122,6 +122,32 @@ pay();
               errors=("Child::@fee", "Parent::@fee", "Other::@fee"))
     check(inherited.replace("extends Parent, Other {}", "extends Parent { using Parent::@fee }") + pay, "")
 
+    idle = (here / "Idle.cod").read_text()
+    trace = "proc trace(n:UInt64) -> void { behave @print(n) }\n"
+    (root / "Trace.cod").write_text('using symbol "std:io" @print;\nexport ' + trace)
+    via = idle.replace("behave @print(self.x)", "trace(self.x)")
+    overload = "proc trace(n:bool) -> void { behave @print(18:UInt64) }\nproc trace(n:UInt64) -> void {}\n"
+    for program in (idle, idle.replace("behave @print(self.x);", "defer { behave @print(self.x) }"),
+                    via.replace("data Leaf", trace + "data Leaf"),
+                    'using "./Trace.cod" trace\n' + via):
+        check(program, errors=("Free::action", "std:io::@print"))
+        check(program.replace("cap Free;", "cap Free { using @print }"), "")
+        entered = program.replace("cap Free;", "cap Free { using @print }").replace(
+            "\n}\ndemo();", "\n    idle():void\n}\ndemo();")
+        check(entered, "19")
+    check(via.replace("data Leaf", overload + "data Leaf"), errors=("Free::action", "std:io::@print"))
+    moved = idle.replace("behave @print(self.x); ", "").replace(
+        "\n}\ndemo();", "\n    behave @print(idle())\n}\ndemo();")
+    check(moved, "19")
+    alias = idle.replace("@print", "@record").replace('"std:io" @record', '"std:io" @print as @record')
+    check(alias, errors=("Free::action", "std:io::@print"))
+    check(alias.replace("cap Free;", "cap Free { using @record }"), "")
+    check(alias.replace("cap Free;", "cap Other { val @print:UInt64 }\ncap Free extends Other {}"),
+          errors=("Free::action", "std:io::@print"))
+    direct = idle.split("data Leaf")[0] + "Free::functor show() -> void { behave @print(19) }\n"
+    check(direct, errors=("Free", "std:io::@print"))
+    check(direct.replace("cap Free;", "cap Free { using @print }") + "show();\n", "19")
+
     # The two caps with each ceiling really differ. Switching a saved
     # selection to the other one fails even when there is no call.
     contracts = (here / "Contracts.cod").read_text()
@@ -166,6 +192,53 @@ pay();
     check(read.replace("cap Manifest", "cap Silent {}\ncap Manifest")
           .replace("Manifest::action", "Silent::action").replace("return read()", "return 7:UInt64"),
           errors=("Silent::action read", "Library.cod::Parsing::@active"))
+
+    procedure = (here / "Selected.cod").read_text()
+    check(procedure, "41 41 41")
+    silent = procedure.replace("number() + @draft.mark", "41:UInt64")
+    check(silent, "41 41 41")
+    check(silent.replace("    effect @draft = local", ""), errors=("unproved",))
+    check(silent.replace(handler, ""), errors=("Library.cod::Parsing::@reject",))
+    check(silent.replace("during(8:UInt64) {{ run() }}", "run()"),
+          errors=("Library.cod::Parsing::@active",))
+    check(procedure.split("proc run()")[0].replace("Manifest::functor", "Parsing::functor"),
+          errors=("'Parsing'", "Use.cod::@draft"))
+
+    # In this checked profile only the selected std:io procedure has
+    # this UInt64 contract. Exercise the body, even in declaration mode.
+    for suffix, name in (("", "@print"), (" as @record", "@record")):
+        trace = ('using symbol "std:io" @print' + suffix + ';\n'
+                 'proc show() -> void { behave ' + name + '(71) }\nshow();\n')
+        check(trace, "71")
+        check(trace.replace("71", "(71)"), "71")
+        check(trace.replace("71", "71:UInt64"), "71")
+        check(trace.replace("71", "-0"), "0")
+        check(trace.replace("71", "-1"), errors=("range",))
+        check(trace.replace("71", "71:Int64"), errors=("required type",))
+    receive = """using symbol "std:io" @print
+cap Empty;
+data Leaf { amount:UInt64 }
+const proc Leaf.(())(n:UInt8) -> UInt64 { return self.amount + n:UInt64 }
+region Grammar {}
+proc demo() -> UInt64 {
+    own region g:Grammar <- make region {}
+    Empty::action x = make Leaf in g { amount <- 41:UInt64 }
+    action y = x
+    return y(255)
+}
+behave @print(demo());
+"""
+    check(receive, "296")
+    check(receive.replace("255", "255:UInt8"), "296")
+    check(receive.replace("255", "256"), errors=("range",))
+    check(receive.replace("255", "41:UInt64"), errors=("required type",))
+    check(receive.replace("255", "-1"), errors=("range",))
+    check(receive.replace("255", "-0"), "41")
+    check(receive.replace("255", "(255)"), "296")
+    branded = receive.replace("cap Empty;", "type Code =: UInt8\ncap Empty;").replace(
+        "n:UInt8", "n:Code").replace("n:UInt64", "(n:UInt8):UInt64")
+    check(branded.replace("255", "255:Code"), "296")
+    check(branded, errors=("error:",))
 
     # Keep the earlier client's algorithm identical. Change just the two
     # symbol declarations and qualify their uses in this temporary module.

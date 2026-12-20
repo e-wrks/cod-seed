@@ -1,0 +1,179 @@
+"""Run grammar rules with the current parse session and a synchronous rejection destination."""
+default {}
+
+using "./IndexedSource.cod" { SourceBytes, SourceLines, ByteSpan, try_line_past }
+using "./Session.cod" { ParseOutcome, ParseSession }
+using "./Diagnostics.cod" Diagnostic
+using "./Choice.cod" {
+    ordered_choice, sequence_with_diagnostics, label, repeat_to_end, succeed, end_of_input,
+}
+using "./ByteStream.cod" {
+    expect_chunk, match_keyword, read_byte_count, skip_line_trivia, take_bounded_bytes,
+    take_byte_run, with_line_recovery,
+}
+
+view Context[owner S, owner P] {
+    const ref source:const SourceBytes in S,
+    const ref lines:const SourceLines in S,
+    const ref run:ParseSession in P,
+    const ref issue:Diagnostic in P,
+}
+
+export cap Parsing {
+    view @active:Context[S, P] ∀[const owner S, owner P],
+    export here @reject() -> ⊥,
+}
+
+func borrow_input(source:const SourceBytes in S, lines:const SourceLines in S,
+                  ref run:ParseSession in P, issue:Diagnostic in P) -> Context[S, P]
+    ∀[const owner S, owner P] {
+    return { source -> source, lines -> lines, run -> run, issue -> issue }
+}
+
+export proc during(here parse() -> void, source:const SourceBytes in S, lines:const SourceLines in S,
+                   ref run:ParseSession in P, issue:Diagnostic in P) -> void ∀[const owner S, owner P] {
+    val previous <- run.cuts
+    defer { (run.cuts <- previous):void }
+    view current := borrow_input(source, lines, run, issue)
+    effect Parsing::@active = current
+    parse()
+}
+
+export proc cut() -> void {
+    var cuts -> Parsing::@active.run.cuts
+    cuts <-:+ 1
+}
+
+export proc offset() -> UInt64 { return Parsing::@active.run.state.offset }
+
+# Only a rejection answers this handler. A checked exit skips the rest of
+# the child protocol. A delivered Boolean or number is the grammar's value.
+proc delivered(here parse() -> void) -> bool {
+    effect Parsing::@reject = () => { return false }
+    parse()
+    return true
+}
+
+proc failed() -> bool {
+    val outcome <- Parsing::@active.run.outcome
+    return outcome == (EmptyFailure:ParseOutcome) || outcome == (ConsumedFailure:ParseOutcome)
+}
+
+# The enclosing combinator starts a fresh outcome. Recover consumption
+# from earlier steps when the final step was empty.
+proc child(here parse() -> void) -> void {
+    val entry <- offset()
+    val accepted <- delivered(parse) && !failed()
+    if (offset() > entry) {
+        (Parsing::@active.run.outcome <- if (accepted) {
+            ConsumedSuccess:ParseOutcome
+        } else { ConsumedFailure:ParseOutcome }):void
+    } else {
+        if (!accepted && !failed()) { (Parsing::@active.run.outcome <- EmptyFailure:ParseOutcome):void }
+    }
+}
+
+export proc combine(here first() -> void, here second() -> void) -> void {
+    ordered_choice(() => {{ child(second) }}, Parsing::@active.run, Parsing::@active.issue) {{
+        child(first)
+    }}
+    if (failed()) { behave Parsing::@reject() }
+}
+
+export proc advance(here first() -> void, here next() -> void) -> void {
+    sequence_with_diagnostics(() => {{ child(next) }}, Parsing::@active.run, Parsing::@active.issue) {{
+        child(first)
+    }}
+    if (failed()) { behave Parsing::@reject() }
+}
+
+export proc item(here parse() -> void) -> void {
+    succeed(Parsing::@active.run)
+    child(parse)
+}
+
+export proc described(here parse() -> void, name:const String in T) -> void ∀[const owner T] {
+    label(Parsing::@active.run, Parsing::@active.issue, name) {{ item(parse) }}
+    if (failed()) { behave Parsing::@reject() }
+}
+
+export proc token(spelling:const String in T) -> void ∀[const owner T] {
+    if (!expect_chunk(Parsing::@active.run, Parsing::@active.source, Parsing::@active.issue, spelling)) {
+        behave Parsing::@reject()
+    }
+}
+
+func horizontal(byte:UInt8) -> bool { return byte == 32 || byte == 9 }
+export proc space() -> void {
+    skip_line_trivia(horizontal, Parsing::@active.run, Parsing::@active.source, Parsing::@active.source.size, "")
+}
+export proc lexeme(spelling:const String in T) -> void ∀[const owner T] {
+    token(spelling)
+    space()
+}
+
+export proc byte_count(maximum:UInt64, name:const String in T) -> UInt64 ∀[const owner T] {
+    return byte_count(maximum, name, name)
+}
+
+export proc byte_count(maximum:UInt64, name:const String in T, subject:const String in U)
+    -> UInt64 ∀[const owner T, const owner U] {
+    val count <- 0:UInt64
+    if (!read_byte_count(Parsing::@active.run, Parsing::@active.source, Parsing::@active.issue,
+                         count, maximum, name, subject)) { behave Parsing::@reject() }
+    space()
+    return count
+}
+
+export proc bytes(count:UInt64, destination:ByteSpan in D, name:const String in T)
+    -> UInt64 ∀[const owner D, const owner T] {
+    val limit <- 0:UInt64
+    assert try_line_past(Parsing::@active.source, Parsing::@active.lines, offset(), limit)
+    if (!take_bounded_bytes(Parsing::@active.run, Parsing::@active.source, Parsing::@active.issue,
+                            destination, count, limit, name)) { behave Parsing::@reject() }
+    return count
+}
+
+func initial(byte:UInt8) -> bool { return byte >= 97 && byte <= 122 }
+func following(byte:UInt8) -> bool {
+    return initial(byte) || byte == 95 || (byte >= 48 && byte <= 57)
+}
+
+export proc keyword(word:const String in T) -> void ∀[const owner T] {
+    if (!match_keyword(following, Parsing::@active.run, Parsing::@active.source, Parsing::@active.issue, word)) {
+        behave Parsing::@reject()
+    }
+    space()
+}
+
+export proc identifier(destination:ByteSpan in D, name:const String in T) -> void ∀[const owner D, const owner T] {
+    if (!take_byte_run(initial, following, Parsing::@active.run, Parsing::@active.source,
+                       Parsing::@active.issue, destination, name)) { behave Parsing::@reject() }
+    space()
+}
+
+export proc end_line() -> void {
+    space()
+    label(Parsing::@active.run, Parsing::@active.issue, "end of declaration") {{
+        ordered_choice(() => {{ end_of_input(Parsing::@active.run, Parsing::@active.issue, Parsing::@active.source) }},
+                       Parsing::@active.run, Parsing::@active.issue) {{
+            expect_chunk(Parsing::@active.run, Parsing::@active.source, Parsing::@active.issue, "\n"):void
+        }}
+    }}
+    if (failed()) { behave Parsing::@reject() }
+}
+
+export proc read_lines(here step() -> void, here recover() -> void, source:const SourceBytes in S,
+                       lines:const SourceLines in S, ref run:ParseSession in P, issue:Diagnostic in P)
+    -> void ∀[const owner S, owner P] {
+    repeat_to_end(source, run, issue) {{
+        val before <- run.state.registered
+        with_line_recovery(source, lines, run, issue) {{
+            item() {{
+                space()
+                step()
+            }}
+        }}
+        if (run.state.registered != before) { recover() }
+    }}
+}

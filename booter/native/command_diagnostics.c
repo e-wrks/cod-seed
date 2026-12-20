@@ -896,6 +896,8 @@ static void report_symbol(const cod_booter_symbol_diagnostic *diagnostic) {
         fputs("no installed here symbol for '", stderr);
     else if (diagnostic->location.stage == 3 && diagnostic->location.code == 232)
         fputs("private cap member is inaccessible through '", stderr);
+    else if (diagnostic->location.stage == 5 && diagnostic->location.code == 215)
+        fputs("the cap omits a required symbol at '", stderr);
     else if (diagnostic->location.code == 213)
         fputs("this scalar symbol supply is unproved at its use '", stderr);
     else if (missing_startup_procedure)
