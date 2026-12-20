@@ -87,6 +87,21 @@ with tempfile.TemporaryDirectory() as directory:
     provider = work / "Select.cod"
     provider.write_text(select)
     check(pair, trace="41 61")
+
+    # A group must forward the complete selection after normal completion.
+    # Keep the earlier unsupported raw receiver case separate.
+    def groups(program, call, trace):
+        assert program.count(call) == 1
+        for expression in (f"({call})", f"(({call}))"):
+            check(program.replace(call, expression), trace=trace)
+        check(program.replace("= " + call, "= " + call + "; action retained = (kept)").replace(
+            "@print(kept())", "@print(retained())"), trace=trace)
+
+    for method, answer in ((select, "41 61"), (select.replace("return x", "return y"), "43 63")):
+        provider.write_text(method)
+        groups(pair, "(<|>)(first, second)", answer)
+    provider.write_text(select)
+    check(pair.replace("first, second", "first, (second)"), "required type")
     (work / "Facade.cod").write_text('export import "./Select.cod" { Policy, (<|>) }\n')
     check(pair.replace("Select.cod", "Facade.cod"), trace="41 61")
     check(pair.replace('using symbol', 'using "./Facade.cod" (<|>)\nusing symbol'), trace="41 61")
@@ -264,6 +279,12 @@ cap Demand extends Left, Right {}""")
 
     width = caller("bind-widening/WidthBind.cod")
     check(width, trace="42 141 400")
+    for grouped in ("((>>=)(single, large))", "(((>>=)(single, large)))", "(prior)"):
+        text = width.replace("(>>=)(single, large)", grouped)
+        if grouped == "(prior)":
+            text = text.replace("    action wider", "    action prior = (>>=)(single, large);\n    action wider")
+        check(text, trace="42 141 400")
+    check(width.replace("single, large", "(single), large"), "required type")
     high = width.replace("41:UInt8", "255:UInt8").replace("300:UInt64", "4294967297:UInt64")
     check(high, trace="256 355 4294967397")
     check(width.replace("single, small", "small -> k, single -> x").replace(
@@ -478,6 +499,9 @@ exercise();
 exercise();
 """
     check(chain, trace="1150 750")
+    for before, after in (("(>>=)(x,k)", "((>>=)(x,k))"), ("one,h", "(one),h"),
+                          ("(>>=)(one,h)", "((>>=)(one,h))")):
+        check(chain.replace(before, after), trace="1150 750")
     check(forwarded(chain), trace="1150 750")
     check(chain.replace("x,k", "k -> k, x -> x").replace("one,h", "h -> k, one -> x"), trace="1150 750")
 

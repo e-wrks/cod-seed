@@ -279,6 +279,8 @@ behave @print(demo());
     swap = (here / "Replace.cod").read_text()
     answer = "41 73 79 41"
     check(swap, answer)
+    check(swap.replace("saved = grammar.plan.read", "saved = (grammar.plan.read)"), answer)
+    check(swap.replace("action saved = grammar.plan.read", "action prior = grammar.plan.read; action saved = (prior)"), answer)
     initial = swap.replace("data Leaf", "Manifest::functor choose() -> UInt64 { return 41 }\ndata Leaf").replace(
         "Manifest::action x = make Leaf in g { value <- 41:UInt64 }", "action x in g = choose")
     for original in (initial, swap):
