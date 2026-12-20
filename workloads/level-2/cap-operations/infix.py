@@ -220,6 +220,76 @@ outer();
         check(charged, error="supply is unproved")
         check(charged.replace("    for (i in", outer + "    for (i in"), "81 82 83 143")
 
+    # This call needs no Monad. Its two witnesses describe the same
+    # reception, with different modes in either order.
+    receiving = examples / "two-formals"
+    ordinary_decision = (receiving / "Decision.cod").read_text().replace(" where [const owner", " ∀[const owner")
+    concrete_decision = (receiving / "Concrete.cod").read_text()
+    decision = (receiving / "Decide.cod").read_text()
+    answer = "50 50 49 1 50 49 49 0"
+    check(ordinary_decision, answer)
+    check(concrete_decision, error="generic call instantiation is outside")
+    check(decision, answer)
+    check(decision.replace("plus,change", "change,plus"), "50 49 49 1 50 50 49 0")
+    check(decision.replace("plus,change", "change,change"), "50 50 49 1 50 50 49 0")
+    check(decision.replace("arg Q, A -> Q] action k:[Q", "arg P, A -> P] action k:[P"), answer)
+    check(decision.replace("self.current.value <- 49", "self.current.value <- 72"), "73 73 49 1 73 72 49 0")
+    check(decision.replace("(self.post <- !self.post):void", "(self.post <- !self.post):void; return self.current.value"),
+          "50 49 50 1 50 49 49 0")
+    readonly = decision.replace("-> ref UInt64", "-> ref const UInt64")
+    check(readonly.replace("plus,change", "plus,plus"), "50 49 49 1 50 49 49 0")
+    later = "\nproc late() -> UInt64 { return false }\n"
+    check(readonly.replace("exercise(false);", "") + later, error="writable", status=8, later=True)
+    check(readonly.replace("plus,change", "change,plus").replace("exercise(true);", "") + later,
+          error="writable", status=8, later=True)
+    call = "    behave @print(decide(read,plus,change,pick.post));"
+    check(decision.replace(call, call + "\n" + call), "50 50 50 49 0 50 50 49 50 1")
+    other = "    const ref other = make Pick in g { current = old; next = next; post <- write };\n"
+    check(decision.replace(call, other + call.replace("pick.post", "other.post")), "50 49 49 1 50 50 49 0")
+    foreign = """    own region h:Arena <- make region {}
+    const ref c = make Counter in h { value <- 41:UInt64 }
+    const ref other = make Pick in h { current = c; next = c; post <- write }
+"""
+    check(decision.replace(call, foreign + call.replace("pick.post", "other.post")) + later,
+          error="actual owner disagrees", status=8, later=True)
+    for bad in ("return k(x())", "return f(saved)"):
+        check(decision.split("proc exercise(")[0].replace("return k(saved)", bad), error=unproved)
+    check(decision.replace("view A", "A"), error="requires a lexical record")
+    charged = decision.replace("region Arena", "cap Fee extends Ordinary { val @fee:UInt64 }\nregion Arena")
+    charged = charged.replace("with Ordinary", "with Fee")
+    check(charged, error="supply is unproved")
+    check(charged.replace(call, outer + call), answer)
+    check(charged.replace(call, call + "\n" + outer), error="supply is unproved")
+    check(charged.replace(call, "    {{ " + outer + call + " }};\n" + call), error="supply is unproved")
+    check(charged.replace(call, outer + call).replace("n + 1:UInt64", "n + Fee::@fee"),
+          "52 52 49 1 52 49 49 0")
+
+    marked = decision.replace("region Arena", 'proc "C" mark(n:UInt64) -> UInt64;\nregion Arena')
+    marked = marked.replace("    defer {", "    mark(10:UInt64):void; defer { mark(11:UInt64):void;")
+    marked = marked.replace("{ return n +", "{ mark(20:UInt64):void; return n +")
+    marked = marked.replace("    n <- n +", "    mark(30:UInt64):void; n <- n +")
+    observe(build, tool, client, marked, answer, visits(10, 11, 30, 10, 11, 20))
+    bad = marked.replace("region Arena", interrupt + "region Arena")
+    bad = bad.replace("(self.post <- !self.post):void", "(self.post <- !self.post):void; interrupt()")
+    bad = bad.replace(call, """    val pending <- 41:UInt64
+    try { (pending <- decide(read,plus,change,pick.post)):void }
+    catch (bad:const UnhandledDeferError) { behave @print(91) };
+    behave @print(pending)""")
+    observe(build, tool, client, bad, "91 41 49 49 1 91 41 49 49 0", visits(10, 11, 10, 11))
+
+    for bits in (32, 64):
+        moved = marked.replace("region Arena", "array Growth[UInt64]:UInt8\nregion Arena")
+        moved = moved.replace("make region {}", f"make region(128:UInt64 -> capacity_hint, {bits}:UInt64 -> ptr_bits) {{}}")
+        moved = moved.replace(call, "    const ref pad = make Growth(1048576:UInt64, 7:UInt8) in g;\n" + call)
+        observe(build, tool, client, moved, answer, visits("move", 10, 11, 30, "move", 10, 11, 20), 2)
+    check(charged.replace("region Arena", "cap Rate extends Fee {}\nregion Arena").replace(
+        "with Fee in g = step", "with Rate in g = step").replace(call, outer + call) + later,
+          error=mismatch, status=8, later=True)
+    check(decision.replace("    const ref step", "    own region h:Arena <- make region {}\n    const ref step").replace(
+        "make Add in g", "make Add in h").replace("with Ordinary in g = step", "with Ordinary in h = step") + later,
+          error="actual owner disagrees", status=8, later=True)
+    check(decision.replace(call, call.replace("pick.post", "true")), error=mismatch, status=8)
+
     # These two bodies distinguish the chosen operand. They do not implement
     # parser retry. At rank 600 the choice groups before the bind at 500.
     pair = (here / "Pair.cod").read_text().replace("./Select.cod", "monad").replace(

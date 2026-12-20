@@ -1,4 +1,4 @@
-using "./ActionRequirements.cod" { matches_action_operation, check_action_relay }
+using "./ActionRequirements.cod" { matches_action_operation, check_action_relay, receipt_roles, ReceiptRoles }
 using "./../syntax/ParserStorage.cod" parameter_kind
 using "./NameResolution.cod" { cap_requirement, cap_head_parameter, cap_parameter_binding, argument_binding }
 using "./../syntax/ParserStorage.cod" cap_qualifier
@@ -102,7 +102,7 @@ using "./../graph/ModuleExportStorage.cod" {
     generic_callable_interface, receiver_call_interface, ordinary_here_interface, closed_member_term_interface, published_region_root,
     RecipeExtentPart, RecipeExtentPart { NoExtentPart, ExtentBytes, PrefixBytes, LeftoverBytes },
     RecipeResultMode { ValueRecipe, ReferenceRecipe, PointerRecipe, FittedRecipe },
-    GenericMethodExit { UnprovedMethodBody, EmptyMethodBody, NullMethodResult, FieldOperationsBody },
+    GenericMethodExit { UnprovedMethodBody, EmptyMethodBody, NullMethodResult, FieldOperationsBody, ReceiptBranchBody },
     FamilyMembership { PromiseOnly }, InterfaceCallableKind { CheckedFunction, CheckedProcedure },
     InterfacePayload { KnowhowImplementationHead, BoundedArgument, FulfilledFamily, KnowhowHead, KnowhowLink, RequiredFamily, KnowhowSignature, NoInterfacePayload, GenericProduct, ProductSpecialization, GenericArray, GenericAbstract, GenericSum, RecipeSumArm, GenericCallable,
         ReceiverCallMethod, RecipeReceiver, RecipeReceiverInvoke, RecipeReceiverInvokeField, RecipeReceiverPackedArguments,
@@ -4583,6 +4583,70 @@ func append_product_receiver(nodes:const ExprNodes in N, names:const NameBinding
             names[target.target_type].declaration, count)
 }
 
+func receipt_invocation(nodes:const ExprNodes in N, names:const NameBindings in B, writer:const RecipeWriter in W,
+    site:UInt64, formal:UInt64, saved:UInt64) -> bool ∀[const owner N, const owner B, const owner W] {
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() }
+    if (inspect_invocation(nodes, writer.revision, writer.used, site, call) != OrdinaryInvocation ||
+        name_syntax(nodes, writer.used, call.callee) != OrdinaryName || names[call.callee].declaration != formal) return false;
+    if (saved == no_node()) return call.arguments == no_node();
+    ref arg = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    return inspect_sequence_entry(nodes, writer.revision, writer.used, call.arguments, arg) == ArgumentSequence &&
+        arg.previous == no_node() && !checked_ref_argument(nodes, call.arguments) &&
+        name_syntax(nodes, writer.used, arg.item) == OrdinaryName && names[arg.item].declaration == saved
+}
+
+func receipt_return(nodes:const ExprNodes in N, names:const NameBindings in B, writer:const RecipeWriter in W,
+    site:UInt64, formal:UInt64, saved:UInt64) -> bool ∀[const owner N, const owner B, const owner W] {
+    ref value = make UInt64 { no_node() }
+    return completion_syntax(nodes, site) == ReturnCompletion &&
+        completion_operand(nodes, writer.revision, writer.used, site, value) &&
+        receipt_invocation(nodes, names, writer, value, formal, saved)
+}
+
+# The recipe describes one reception and a live predicate, in that order.
+# The declaration identities include the saved binding and both arm uses.
+func check_receipt_branch(nodes:const ExprNodes in N, names:const NameBindings in B,
+    writer:const RecipeWriter in W, body:UInt64, roles:const ReceiptRoles in R)
+    -> bool ∀[const owner N, const owner B, const owner W, const owner R] {
+    val revision <- writer.revision
+    val used <- writer.used
+    ref tail = make UInt64 { no_node() }
+    ref last = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    ref middle = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    ref first = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    if (is_scope_block(nodes, body) || !block_tail(nodes, revision, used, body, tail) ||
+        inspect_sequence_entry(nodes, revision, used, tail, last) != BlockSequence ||
+        inspect_sequence_entry(nodes, revision, used, last.previous, middle) != BlockSequence ||
+        inspect_sequence_entry(nodes, revision, used, middle.previous, first) != BlockSequence ||
+        first.previous != no_node()) return false;
+    val saved <- first.item
+    ref sites = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    }
+    val read <- case nodes[saved:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            LexicalRecordBinding { val binding <-, val initializer <-, }
+                | published_syntax_id(nodes, revision, saved, binding) &&
+                  published_syntax_id(nodes, revision, saved, initializer) &&
+                  inspect_binding(nodes, revision, used, binding.index, sites) == TypedBinding &&
+                  sites.owner_name == no_node() && !sites.readonly && names[sites.target_type].declaration == roles.delivered ->
+                initializer.index;
+            _ -> no_node()
+        };
+        Vacant -> no_node()
+    }
+    ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() }
+    ref arm = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    return read < saved && receipt_invocation(nodes, names, writer, read, roles.source, no_node()) &&
+        inspect_conditional(nodes, revision, used, middle.item, branch) &&
+        block_tail(nodes, revision, used, branch.alternative, tail) && tail == no_node() &&
+        name_syntax(nodes, used, branch.test) == OrdinaryName && names[branch.test].declaration == roles.flag &&
+        !is_scope_block(nodes, branch.consequent) && block_tail(nodes, revision, used, branch.consequent, tail) &&
+        inspect_sequence_entry(nodes, revision, used, tail, arm) == BlockSequence && arm.previous == no_node() &&
+        receipt_return(nodes, names, writer, arm.item, roles.on_true, saved) &&
+        receipt_return(nodes, names, writer, last.item, roles.on_false, saved)
+}
+
 func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
     work:const NameWork in L,
     imported:const ModuleInterfaces in G, spellings:const SourceBytes in G, interfaces:ModuleInterfaces in I, writer:RecipeWriter in W,
@@ -4655,6 +4719,21 @@ func stage_callable_recipe(source:const SourceBytes in S, nodes:const ExprNodes 
     val body_first <- writer.next;
     writer.calls_member <- false;
     writer.dependency_sites <- 0:UInt64;
+    if (constructor_of == no_node() && count == 2:UInt64) {
+        ref receipt = make ReceiptRoles {
+            source <- no_node(); on_false <- no_node(); on_true <- no_node(); flag <- no_node(); delivered <- no_node()
+        }
+        if (receipt_roles(interfaces, start + 1:UInt64, body_first, receipt)) {
+            if (callable.function_form || !check_receipt_branch(nodes, names, writer, callable.body, receipt)) {
+                report.node <- callable.body
+                report.diagnostic <- 195:UInt8
+                return false
+            }
+            seal_callable_recipe(nodes, interfaces, writer, start, site, name, count, constructor_of,
+                false, false, ReceiptBranchBody, source.size, work[site].next_method, work[family].first_promise)
+            return true
+        }
+    }
     val field_initialization <- constructor_of != no_node() &&
         append_field_initializers(source, nodes, names, selected, work, imported, spellings, interfaces, writer, callable.body);
     if (!field_initialization) { (writer.next <- body_first):void };

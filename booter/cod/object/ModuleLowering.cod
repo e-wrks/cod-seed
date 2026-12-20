@@ -15,7 +15,7 @@ using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, Symb
 using "./../graph/ModuleExportStorage.cod" { BackedLayout, InterfacePayload { DisplayPair } };
 using "./../semantics/OperandChecking.cod" { CallTarget, CallTargets, owner_parameter };
 using "./../semantics/OperandChecking.cod" {
-    static_function_value, CallableEvidence { UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DirectTailInvocation, DisplayPairInvocation, DerivedEqualityInvocation, ProjectionComparison }
+    static_function_value, CallableEvidence { ReceiptInvocation, UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DirectTailInvocation, DisplayPairInvocation, DerivedEqualityInvocation, ProjectionComparison }
 };
 using "./../semantics/NameResolution.cod" { enclosing_callable, implicit_receiver_binding, named_member_call_head };
 using "./../semantics/OperandChecking.cod" scalar_rune;
@@ -3120,6 +3120,14 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
                 plan:NativePlan in P, state:LoweringState in R, at:UInt64, arguments:UInt64, first:UInt64,
                 symbolic:bool, callee:UInt64) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R] {
+    case facts[at].callable of {
+        ReceiptInvocation { val false_loan <-, val true_loan <-, } -> {
+            lower_receipt_branch(nodes, names, links, interfaces, facts, sites, code, plan, state, at, arguments,
+                false_loan, true_loan)
+            return
+        }
+        _ -> {}
+    }
     if (facts[at].generic_operand == FirstActionResult || facts[at].generic_operand == SecondActionResult) {
         lower_selected_argument(nodes, names, links, interfaces, facts, sites, code, plan, state, at, arguments)
         return
@@ -9378,14 +9386,11 @@ func project_generic_action_result(code:NativeCommands in C, plan:NativePlan in 
     }
 }
 
-func invoke_generic_receiver_action(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    base:UInt64, action_slot:UInt64, argument:UInt64, output:UInt64, forwarded_words:UInt64,
-    borrowed_argument:bool, read_word:bool, area_words:UInt64)
-    -> void ∀[owner C, owner P, owner R] {
-    val selection <- base + action_slot;
+func invoke_prepared_selection(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    controller:UInt64, selection:UInt64, argument:UInt64, output:UInt64, first_word:UInt64, forwarded_words:UInt64,
+    borrowed_argument:bool, area_words:UInt64) -> void ∀[owner C, owner P, owner R] {
     val receiver <- descriptor_load(code, plan, selection, 0:UInt64);
     val tag <- descriptor_load(code, plan, selection, 1:UInt64);
-    val controller <- base + 1:UInt64;
     val owner_view <- no_node();
     if (borrowed_argument) {
         owner_view <- new_slot(plan);
@@ -9398,23 +9403,86 @@ func invoke_generic_receiver_action(code:NativeCommands in C, plan:NativePlan in
     emit(code, plan, pass_argument(), receiver, 0:UInt64);
     emit(code, plan, pass_argument(), controller, 0:UInt64);
     if (argument != no_node()) {
-        emit(code, plan, pass_argument(), base + argument, 0:UInt64)
+        emit(code, plan, pass_argument(), argument, 0:UInt64)
     };
     if (owner_view != no_node()) { emit(code, plan, pass_argument(), owner_view, 0:UInt64) };
     for (word in 0:UInt64 .. forwarded_words) {
-        emit(code, plan, pass_argument(), base + 2:UInt64 + word, 0:UInt64)
+        emit(code, plan, pass_argument(), first_word + word, 0:UInt64)
     };
     if (area_words != 0:UInt64) { emit(code, plan, pass_argument(), result_area, 0:UInt64) };
-    command(code, plan, invoke_stored_action(), tag, base + output, call_category(), call_site());
-    propagate_invocation_failure(code, plan, state, base + output, no_node());
-    if (read_word) {
-        val extent <- new_slot(plan)
-        val target <- new_slot(plan)
-        emit(code, plan, word_constant(), extent, 8:UInt64)
-        command(code, plan, region_address(), target, controller, base + output, extent)
-        emit(code, plan, load_target(), base + output, target)
+    command(code, plan, invoke_stored_action(), tag, output, call_category(), call_site());
+    propagate_invocation_failure(code, plan, state, output, no_node());
+    if (area_words != 0:UInt64) { emit(code, plan, copy_word(), output, result_area) }
+}
+
+func load_received_word(code:NativeCommands in C, plan:NativePlan in P, controller:UInt64, word:UInt64) -> void
+    ∀[owner C, owner P] {
+    val extent <- new_slot(plan)
+    val target <- new_slot(plan)
+    emit(code, plan, word_constant(), extent, 8:UInt64)
+    command(code, plan, region_address(), target, controller, word, extent)
+    emit(code, plan, load_target(), word, target)
+}
+
+func lower_receipt_arm(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    controller:UInt64, receiver:UInt64, saved:UInt64, result:UInt64, loan:bool, joined:UInt64)
+    -> void ∀[owner C, owner P, owner R] {
+    if (!loan) { load_received_word(code, plan, controller, saved) }
+    invoke_prepared_selection(code, plan, state, controller, receiver, saved, result,
+        no_node(), 0:UInt64, loan, 0:UInt64)
+    if (state.live) { finish_block(code, plan, state, joined) }
+}
+
+func lower_receipt_branch(nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F,
+    sites:const CompletionSites in S, code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    at:UInt64, tail:UInt64, false_loan:bool, true_loan:bool)
+    -> void ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R] {
+    ref first = make UInt64 { no_node() }
+    if (!first_sequence_entry(nodes, state.syntax_revision, state.syntax_used, tail, ArgumentSequence, first) ||
+        first >= tail || tail >= at || links[first].next >= tail || links[links[first].next].next >= tail) {
+        plan.diagnostic <- invalid_native_module()
+        return
     }
-    if (area_words != 0:UInt64) { emit(code, plan, copy_word(), base + output, result_area) }
+    val left <- links[first].next
+    val right <- links[left].next
+    if (links[right].next != tail) { plan.diagnostic <- invalid_native_module(); return }
+    val item <- first
+    val actual <- no_node()
+    for (position in 0:UInt64 .. 3:UInt64) {
+        actual <- ordinary_argument_value(nodes, state.syntax_used, state.syntax_revision, item)
+        if (actual >= item) { plan.diagnostic <- invalid_native_module(); return }
+        prepare_argument(nodes, names, links, interfaces, facts, sites, code, plan, state, item, actual)
+        if (!state.live || plan.diagnostic != 0:UInt8) return;
+        (item <- links[item].next):void
+    }
+    # Prepare the flag place last. Only its locator lives across the
+    # producer. Its final value and the successful return are independent.
+    val flag <- ordinary_argument_value(nodes, state.syntax_used, state.syntax_revision, tail)
+    if (flag >= tail) { plan.diagnostic <- invalid_native_module(); return }
+    val owner <- facts[tail].owner
+    val controller <- extent_region_controller(facts, code, plan, state, owner)
+    if (plan.diagnostic != 0:UInt8) return;
+    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, flag)
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    val bytes <- selected_record_scalar(facts, state, flag)
+    if (bytes != 1:UInt64 && bytes != 8:UInt64) { plan.diagnostic <- native_unsupported(); return }
+    val test <- slot(tail)
+    command(code, plan, region_locator(), test, controller, slot(flag), 0:UInt64)
+    val saved <- new_slot(plan)
+    invoke_prepared_selection(code, plan, state, controller, slot(first), no_node(), saved,
+        no_node(), 0:UInt64, false, 0:UInt64)
+    resolve_storage_address(facts, code, plan, state, owner, test, bytes)
+    emit(code, plan, scalar_load(bytes), test, test)
+    val yes <- new_block(plan)
+    val no <- new_block(plan)
+    val joined <- new_block(plan)
+    command(code, plan, branch_equal(), test, 0:UInt64, no, yes)
+    position(code, plan, state, yes)
+    lower_receipt_arm(code, plan, state, controller, slot(right), saved, slot(at), true_loan, joined)
+    position(code, plan, state, no)
+    lower_receipt_arm(code, plan, state, controller, slot(left), saved, slot(at), false_loan, joined)
+    position(code, plan, state, joined)
 }
 
 func lower_generic_operations(operations:const GenericBodyOperations in O,
@@ -9597,8 +9665,12 @@ func lower_generic_operations(operations:const GenericBodyOperations in O,
                 capture_generic_receiver_action(code, plan, state, frame.base, output, offset32, offset64, extent32, extent64);
             InvokeGenericReceiverAction { val action_slot <-, val argument <-, val output <-, val forwarded_words <-,
                 val borrowed_argument <-, val read_word <-, val area_words <-, } ->
-                invoke_generic_receiver_action(code, plan, state, frame.base, action_slot, argument, output,
-                    forwarded_words, borrowed_argument, read_word, area_words);
+                {
+                    invoke_prepared_selection(code, plan, state, frame.base + 1:UInt64, frame.base + action_slot,
+                        if (argument == no_node()) { no_node() } else { frame.base + argument }, frame.base + output,
+                        frame.base + 2:UInt64, forwarded_words, borrowed_argument, area_words)
+                    if (read_word) { load_received_word(code, plan, frame.base + 1:UInt64, frame.base + output) }
+                };
             ProjectGenericActionResult { val output <-, val offset32 <-, val offset64 <-, val extent32 <-, val extent64 <-, val bytes <-, } ->
                 project_generic_action_result(code, plan, state, frame.base, output, offset32, offset64, extent32, extent64, bytes);
             TransferGenericValue { val destination <-, val input <-, val words <-, } -> {

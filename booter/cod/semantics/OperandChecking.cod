@@ -139,7 +139,7 @@ using "./GenericTypes.cod" { GenericMethodKey, GenericMethodEntry, GenericMethod
 using "./GenericTypes.cod" { append_specialization_knowhow, append_specialization_keys, append_specialization_record_context, append_specialization_builtin_context };
 using "./../graph/ModuleExportStorage.cod" {
     InterfaceRow, CallableObjectView { ReceiverIndependentBody },
-    interned_named_member, interned_header_member, generic_abstract_interface, generic_callable_interface, generic_recipe_arity, closed_member_term_interface, GenericMethodExit, GenericMethodExit { UnprovedMethodBody, EmptyMethodBody, NullMethodResult, FieldOperationsBody, ActionRelayBody },
+    interned_named_member, interned_header_member, generic_abstract_interface, generic_callable_interface, generic_recipe_arity, closed_member_term_interface, GenericMethodExit, GenericMethodExit { UnprovedMethodBody, EmptyMethodBody, NullMethodResult, FieldOperationsBody, ActionRelayBody, ReceiptBranchBody },
     RecipeResultMode { ValueRecipe, ReferenceRecipe, PointerRecipe },
     begins_generic_body, shallow_array_spare_interface,
     InterfacePayload { NoInterfacePayload, RecipeBodyCollector, RecipeBodyMember, RecipeBodyKeyQuery, RecipeBodyKeyUpdate, RecipeBodyVisit, AppliedConformance, GenericAbstract, RecordConformance, GenericCallable, GenericReexportView, GenericReexportMember, GenericProduct, GenericArray, RecipeApplication, RecipeParameter, RecipeUpperBound, RecipeKnowhow, RecipeTypeParameter, RecipeBuiltin, RecipeNominal,
@@ -423,6 +423,7 @@ enum PayloadReadiness:UInt8 { ReadyPayload, RawArrayElements, RawElementPlace, }
 
 export data CallableEvidence = NoCallableEvidence {} |
     OutputInvocation {} |
+    ReceiptInvocation { false_loan:bool, true_loan:bool, } |
     CappedSelection { module:UInt64, identity:UInt64, construction:UInt64, } |
     # Rooted at a checked type application, literal or substituted result.
     # Children are full type terms, independent of their source spelling.
@@ -30918,6 +30919,113 @@ func relay_rejection(facts:OperandFacts in F, at:UInt64, input:UInt64, issue:UIn
     return issue
 }
 
+# The open signature establishes A -> P and A -> Q separately. Check
+# the selected one-word presentations even when their branch is dead.
+func receipt_formal(rows:const ModuleInterfaces in I, limit:UInt64, actual:const PreparedActionActual in A,
+    producer:bool, access:bool in P, loan:bool in P) -> UInt8 ∀[const owner I, const owner A, owner P] {
+    ref shape = make ActionRecipeShape {
+        receiver <- no_node(); slots <- 0:UInt64; result <- no_node(); effects <- no_node(); past <- no_node(); function_only <- false
+    }
+    if (actual.recipe >= limit || !read_action_recipe(rows, actual.recipe, limit, shape) || shape.function_only)
+        return unsupported_generic_type();
+    if (shape.slots != (if (producer) { 1:UInt64 } else { 2:UInt64 }) ||
+        (!producer && !relay_scalar(rows, actual, limit, false))) return wrong_operand_type();
+    val term <- if (producer) { (shape.result) } else { actual.recipe + 2:UInt64 }
+    if (!(case rows[term:InterfaceRow].payload of {
+        RecipeBuiltin { val kind <-, val mode <-, } -> kind == builtin_u64() && mode == 0:UInt8;
+        _ -> false
+    })) return wrong_operand_type();
+    if (!producer && value_action_slot(rows, term - 1:UInt64)) {
+        loan <- false
+        return 0:UInt8
+    }
+    case rows[(term - 1:UInt64):InterfaceRow].payload of {
+        RecipeActionSlot { val mode <-, val readonly <-, val owner_role <-, }
+            | mode == ReferenceFormal && owner_role != no_node() && owner_role == shape.receiver -> {
+            if (producer) { (access <- readonly):void }
+            else { if (access && !readonly) return expected_writable_place() }
+            loan <- true
+            return 0:UInt8
+        }
+        _ -> { return wrong_operand_type() }
+    }
+}
+
+func apply_receipt_branch(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    selected:const SelectedExports in E, facts:OperandFacts in F, members:ConcreteMembers in M,
+    rows:const ModuleInterfaces in I, published:UInt64, local:const ModuleInterfaces in S, local_count:UInt64,
+    work:GenericCallWork in W, at:UInt64, first:UInt64, tail:UInt64, used:UInt64, revision:UInt64, object:bool)
+    -> UInt8 ∀[const owner N, const owner B, const owner L, const owner E, owner F, owner M,
+        const owner I, const owner S, owner W] {
+    if (is_function(nodes, enclosing_callable(nodes, names, names[at].scope))) return procedure_call_in_function();
+    if (first >= tail || tail >= at) return wrong_argument_count();
+    val second <- links[first].next
+    if (second >= tail) return wrong_argument_count();
+    val third <- links[second].next
+    if (third >= tail || links[third].next != tail) return wrong_argument_count();
+    val source <- ordinary_argument_value(nodes, used, revision, first)
+    val flag <- ordinary_argument_value(nodes, used, revision, tail)
+    if (source >= first || flag >= tail) return invalid_operand_tree();
+    const ref unknown = make TypeKey {
+        category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
+    }
+    ref key = make TypeKey {
+        category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
+    }
+    if (!read_cap_actual(facts, source, key)) return wrong_operand_type();
+    val cap <- visible_cap(members, key.module, key.identity)
+    val owner <- facts[source].owner
+    if (cap == no_node() || owner >= used || region_placement_access(nodes, owner) == NotRegionHolder)
+        return unsupported_generic_type();
+    ref actuals = make PreparedActionActuals(4:UInt64, make PreparedActionActual {
+        recipe <- no_node(); owner_site <- no_node(); throwing <- no_node(); incoming <- no_node()
+        input_type <- unknown; result_type <- unknown; value_type <- unknown; loan_type <- unknown; function_only <- false
+        method <- no_node(); method_module <- 0:UInt64; member <- no_node(); named_family <- no_node():InterfaceRow
+    })
+    ref count = make UInt64 { 0:UInt64 }
+    val issue <- prepare_action_actuals(nodes, names, selected, links, facts, local, local_count, rows, published,
+        work.module, members, first, at, used, revision, true, actuals, count)
+    if (issue != 0:UInt8) return issue;
+    if (count != 4:UInt64) return wrong_argument_count();
+    ref readonly = make bool { false }
+    ref loan = make bool { false }
+    val argument <- first
+    val operand <- no_node()
+    val by_ref <- false
+    for (i in 0:UInt64 .. 3:UInt64) {
+        operand <- ordinary_argument_value(nodes, used, revision, argument)
+        if (operand >= argument || facts[operand].kind != action_receiver_loan() ||
+            actuals[i].throwing >= members.argument_count) return unsupported_generic_type();
+        if (!agrees_with_cap(facts, operand, key.module, key.identity) ||
+            members.arguments[actuals[i].throwing].identity != 0:UInt64)
+            return relay_rejection(facts, at, operand, wrong_operand_type());
+        if (facts[operand].owner != owner)
+            return relay_rejection(facts, at, operand, owner_conflict(nodes, owner, facts[operand].owner));
+        issue <- receipt_formal(local, local_count, actuals[i], i == 0:UInt64, readonly, loan)
+        if (issue != 0:UInt8) return relay_rejection(facts, at, operand, issue);
+        if (i == 1:UInt64) { (by_ref <- loan):void };
+        (argument <- links[argument].next):void
+    }
+    if (facts[flag].kind != scalar_bool() || !borrowed_reception(facts[flag].reception) ||
+        facts[flag].target_presence != present_target() || facts[flag].reservation != no_node())
+        return relay_rejection(facts, at, flag, wrong_operand_type());
+    if (facts[flag].owner != owner)
+        return relay_rejection(facts, at, flag, owner_conflict(nodes, owner, facts[flag].owner));
+    ref named = make NamedActionDemands(4:UInt64, make NamedActionDemand {
+        formal <- no_node(); method <- no_node():InterfaceRow; owner_site <- no_node(); reference <- false
+    })
+    named[3:UInt64].reference <- true
+    issue <- prepare_generic_action_arguments(nodes, names, links, facts, members, work,
+        local, local_count, rows, published, actuals, named, first, count, used, revision, object)
+    if (issue != 0:UInt8) return issue;
+    val symbols <- retain_cap_symbols(members, cap)
+    if (symbols == no_node()) return operand_storage_exhausted();
+    set_fact(facts, at, scalar_u64(), independent_value(), no_node(), no_node(), 0:UInt8)
+    facts[at].action_symbols <- symbols
+    facts[at].callable <- make ReceiptInvocation { false_loan <- by_ref; true_loan <- loan }
+    return 0:UInt8
+}
+
 func apply_action_relay(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     selected:const SelectedExports in E, facts:OperandFacts in F, members:ConcreteMembers in M,
     rows:const ModuleInterfaces in I, published:UInt64, local:const ModuleInterfaces in S, local_count:UInt64,
@@ -31073,7 +31181,7 @@ func try_generic_call(source:const SourceBytes in X, spellings:const SourceBytes
     val first_argument <- argument;
     val first_actual <- if (dotted) { (projection.receiver) } else { ordinary_argument_value(nodes, used, revision, argument) };
     if (case interfaces[header:InterfaceRow].payload of {
-        GenericCallable { val method_exit <-, } -> method_exit == ActionRelayBody;
+        GenericCallable { val method_exit <-, } -> method_exit == ActionRelayBody || method_exit == ReceiptBranchBody;
         _ -> false
     }) {
         if (!local || dotted || supplier != no_node() || written_supplier_count != 0:UInt64 ||
@@ -31083,6 +31191,13 @@ func try_generic_call(source:const SourceBytes in X, spellings:const SourceBytes
                     next_method == no_node() && first_promise == no_node();
                 _ -> false
             })) return unsupported_generic_type();
+        if (case interfaces[header:InterfaceRow].payload of {
+            GenericCallable { val method_exit <-, } -> method_exit == ReceiptBranchBody;
+            _ -> false
+        }) {
+            return apply_receipt_branch(nodes, names, links, selected, facts, members, contracts, contract_count,
+                local_interfaces, local_count, work, at, first_argument, tail, used, revision, object)
+        }
         return apply_action_relay(nodes, names, links, selected, facts, members, contracts, contract_count,
             local_interfaces, local_count, work, schemas, header, at, first_argument, tail, used, revision, object)
     }
@@ -36628,9 +36743,13 @@ func check_operand(source:const SourceBytes in S,
                         local_interfaces, local_count, views, members, schemas, generic, at, recipe_header, tail, used, revision, !source_only);
                     if (forwarding != 0:UInt8) return forwarding
                 };
-                return check_bound_generic_call(source, spellings, nodes, names, links, views, selected, facts, interfaces, published, local_interfaces,
+                forwarding <- check_bound_generic_call(source, spellings, nodes, names, links, views, selected, facts, interfaces, published, local_interfaces,
                     local_count, members, schemas, generic, at, used, revision, recipe_header, local_definition, tail, supplier,
                     links[at].forwarding_context_owner, !source_only)
+                if (forwarding == 0:UInt8 && case facts[at].callable of { ReceiptInvocation -> true; _ -> false }) {
+                    (links[at].action_incoming <- facts[at].action_symbols):void
+                }
+                return forwarding
             };
             _ -> {}
         }

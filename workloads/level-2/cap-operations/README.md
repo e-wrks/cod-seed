@@ -188,3 +188,31 @@ Discarding a plan requires no handler. Removing any one handler while
 retaining the call rejects it before provider emission or execution.
 This exercises the stored result. A direct generic receiver method call
 still has only one checked exception slot.
+
+### One live receipt, two independent parameters
+
+[Decide.cod](../../level-3/two-formals/Decide.cod) exercises
+[passability at an action parameter](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Calls.md#passability-at-an-action-parameter)
+without calling an operator. The same loan can feed an addition by
+value or an increment through a writable reference. The producer
+changes the selected counter to 49, redirects the field to another
+49 and flips the borrowed flag during cleanup. With the flag initially
+false the increment sees the original target and gives **50 50 49 1**.
+Starting true instead selects addition and gives **50 49 49 0**.
+Reversing the two arguments reverses which call writes.
+
+The checker recognizes this local three-action body with a single
+regional UInt64 loan, two independently qualified inputs and a borrowed
+Boolean field. It checks that the result can supply each parameter.
+A readonly delivery can feed two additions. An increment must be
+rejected even on the untaken path. The helper invokes the selected
+actions, so a child cap's requirements are due there. The linked
+observers check both calls after relocation and count the producer,
+cleanup and selected arm. Failed cleanup leaves 41 pending and visits
+neither arm.
+
+The ordinary Decision control changes only declaration introducers.
+The independent [concrete action-formal spelling](../../level-3/two-formals/Concrete.cod)
+still stops at 22:5. These checks cover the written view-parameter
+reception in Decide. Arbitrary view-parameter bodies and general
+loan transport are outside this specialization.
