@@ -13,9 +13,11 @@ select = (here / "Select.cod").read_text()
 checks = 0
 
 
-def check(program, error=""):
+def check(program, error="", trace=""):
     global checks
-    client.write_text(program + '\nusing symbol "std:io" @print;\nbehave @print(77:UInt64);\n')
+    if 'using symbol "std:io" @print' not in program:
+        program += '\nusing symbol "std:io" @print;\n'
+    client.write_text(program + '\nbehave @print(77:UInt64);\n')
     dest = work / str(checks)
     dest.mkdir()
     for mode in ["--check-declarations", "--emit-c-provider", "--run"]:
@@ -32,7 +34,7 @@ def check(program, error=""):
             assert not result.stdout and not any(dest.iterdir()), case
         else:
             assert not result.returncode and not result.stderr, case
-            assert result.stdout.split() == (["77"] if mode == "--run" else []), case
+            assert result.stdout.split() == (trace.split() + ["77"] if mode == "--run" else []), case
             if mode == "--emit-c-provider":
                 assert all((dest / ("cod_providers." + ext)).stat().st_size for ext in ["c", "h"]), case
 
@@ -60,5 +62,66 @@ with tempfile.TemporaryDirectory() as directory:
                           ("with Policy throwing X in", "with Other throwing X in"),
                           ("return x", "return 17:UInt64"), ("return x", "")]:
         check(other.replace(before, after), "does not satisfy the required knowhow signature")
+
+    pair = (here / "Pair.cod").read_text()
+    provider = work / "Select.cod"
+    provider.write_text(select)
+    check(pair, trace="41 61")
+    (work / "Facade.cod").write_text('export import "./Select.cod" { Policy, (<|>) }\n')
+    check(pair.replace("Select.cod", "Facade.cod"), trace="41 61")
+    check(pair.replace('using symbol', 'using "./Facade.cod" (<|>)\nusing symbol'), trace="41 61")
+    check(pair.replace("first, second", "(<|>)(first, second), second"), trace="41 61")
+    check(pair.replace("region Grammar", "Demand::functor read() -> UInt64 { return 71 }\nregion Grammar").replace(
+        "Demand::action first = a", "action first in g = read;"), trace="71 71")
+    check(pair.replace("region Grammar", "data Different {}\nconst proc Different.(())() -> bool { return true }\nregion Grammar").replace(
+        "Demand::action second = b", "Demand::action second = make Different in g {}"), "required type")
+    check(pair.replace("-> UInt64 { return self.n }", "-> bool { return self.n == 61:UInt64 }").replace(
+        "behave @print(kept())", "behave @print(if (kept()) { 1:UInt64 } else { 0:UInt64 })"), trace="0 1")
+    check(pair.replace("first, second", "second, first"), trace="43 63")
+    check(pair.replace("first, second", "second -> y, first -> x"), trace="41 61")
+    check(pair.replace("first, second", "first -> x, second -> x"), "more than once")
+    check(pair.replace("first, second", "first -> w, second"), "no parameter with this label")
+    check(pair.replace("extends Policy ", ""), "no selected knowhow")
+    # The implementation's private names are absent from the call.
+    provider.write_text(select.replace("y:", "other:").replace("return x", "return other"))
+    check(pair.replace("first, second", "first -> x, second -> y"), trace="43 63")
+    check(pair.replace("first, second", "first -> x, second -> other"), "no parameter with this label")
+    provider.write_text(select)
+    demand = pair.replace("cap Demand extends Policy {}", """val symbol @draft:UInt64;
+cap Demand extends Policy { using @draft }""")
+    check(demand, "unproved")
+    check(demand.replace("    behave @print(kept())", "    effect @draft <- 1:UInt64\n    behave @print(kept())", 1),
+          trace="41 61")
+    check(demand.split("    behave @print")[0] + "}\ndemo();")
+    check(pair.replace("    ref a", "    own region h:Grammar <- make region {}\n    ref a").replace(
+        "make Leaf in g", "make Leaf in h", 1), "owner")
+    check(pair.replace("region Grammar", "cap Peer extends Policy {}\nregion Grammar").replace(
+        "Demand::action first", "Peer::action first"), "no selected knowhow")
+    diamond = pair.replace("cap Demand extends Policy {}", """cap Left extends Policy {}
+cap Right extends Policy {}
+cap Demand extends Left, Right {}""")
+    check(diamond, trace="41 61")
+    # A client need not select the ancestor by name. Its canonical
+    # defining declaration survives the provider's local alias.
+    (work / "Parent.cod").write_text("export cap Root {}\nexport cap Child extends Root {}\n")
+    provider.write_text(select.replace("export cap Policy;",
+        'import "./Parent.cod" { Root as Policy }\nexport import "./Parent.cod" Child'))
+    check(pair.replace("Policy", "Child"), trace="41 61")
+
+    # Both implementations have the same operation identity. The more
+    # specific provider keeps y even for a caller one generation down.
+    second = select[select.index("export knowhow"):].replace("Policy", "Other").replace("return x", "return y")
+    two = pair.replace("Policy,", "Policy, Other,").replace("extends Policy {}", "extends Policy, Other {}")
+    for parent in ("", " extends Policy"):
+        heads, first = select.split("export knowhow", 1)
+        head = heads + "export cap Other" + parent + " {}\n"
+        for methods in ("export knowhow" + first + second, second + "export knowhow" + first):
+            provider.write_text(head + methods)
+            check(pair.replace("Policy,", "Other,").replace("Demand::", "Other::").replace(
+                "cap Demand extends Policy {}", ""), trace="43 63")
+            if parent:
+                check(two, trace="43 63")
+            else:
+                check(two, "multiple selected knowhow")
 
 print(checks, "cap operation commands passed")
