@@ -1400,7 +1400,7 @@ class BodyExtraction {
     const bool eager = fixed_eager_method(declarations_.declarations_, method);
     expect(source.body && !source.implicit_scope && !source.supplied_scope && !source.supplied_group &&
            !source.case_scan_scope && !source.symbolic &&
-           (!method.interpretation || eager || method.string_place_transfer() || inherited_void_procedure(method)) &&
+           (!method.interpretation || source.owned_callable || eager || method.string_place_transfer() || inherited_void_procedure(method)) &&
            !method.sum_initializer && !method.exception_initializer &&
            (method.operation.empty() || method.operation == "<-" || method.operation == "[]" ||
             method.operation == "[]<-" || eager) &&
@@ -3423,7 +3423,7 @@ class BodyExtraction {
       if (context && fixed_function_value(*context)) {
         const auto &argument = ungrouped_expression(source);
         if (argument.kind == Kind::name && !visible_local(argument.text))
-          return function_value_source(source, *context);
+          return function_value_source(source, context);
       }
       if (source.kind != Kind::symbol) return extract(source, false, false, use, context);
       require_executable_expression(source, use);
@@ -3718,7 +3718,8 @@ class BodyExtraction {
         const auto i = call.argument_order.empty() ? written : call.argument_order[written];
         const auto &type = inputs[i];
         const auto &source = call.argument(expr, i);
-        const auto &value = inline_aggregate_type(type) ? bits_copy_operand(source) : extract(source);
+        const auto *literal = contextual_numeric_operand(source, type);
+        const auto &value = literal ? *literal : inline_aggregate_type(type) ? bits_copy_operand(source) : extract(source);
         if (value.type == Type::never) {
           call.arguments[i] = {ArgumentMode::value, Type::never};
           std::vector<const Expression *> sources;
@@ -7677,6 +7678,8 @@ class BodyExtraction {
     CheckedOperation make(const Expression &expr, AggregateTarget target = AggregateTarget::object,
                           ConstructionBinding *binding = nullptr, const std::string &contextual_owner = {},
                           const Type *destination = nullptr) {
+      if (expr.singleton)
+        implementation_gap(expr.at, "a singleton requires a stateless owned callable and a live controller");
       if (expr.construction_reuser) {
         if (target != AggregateTarget::object || expr.construction_type_query || expr.owner_root_view)
           implementation_gap(expr.construction_reuser->at, "managed construction in this placement");
@@ -8476,7 +8479,7 @@ class BodyExtraction {
       return extract(expr, false, false, use, destination);
     }
 
-    const CheckedOperation &function_value_source(const Expression &expr, const Type &expected) {
+    const CheckedOperation &function_value_source(const Expression &expr, const Type *expected = nullptr) {
       require_executable_expression(expr);
       if (expr.kind == Kind::grouped)
         return remember(expr, grouped_result(function_value_source(*expr.children.front(), expected)));
@@ -8496,10 +8499,13 @@ class BodyExtraction {
           }))
         implementation_gap(expr.at, overload_name(expr, target) +
                           " must select a capture-free ordinary function with a fixed signature");
-      if (Declarations::callable_signature(target) != expected)
+      const auto signature = Declarations::callable_signature(target);
+      if (expected && signature != *expected)
         fail(expr.at, overload_name(expr, target) + " does not match the declared function value signature");
+      if (!expected && (!fixed_function_value(signature) || !signature.throws_types.empty()))
+        implementation_gap(expr.at, "inferring a local function value needs a fixed scalar signature");
       CheckedOperation op;
-      op.type = expected;
+      op.type = signature;
       op.function_value_entry = extraction_.select_body(id, expr.at);
       return remember(expr, std::move(op));
     }
@@ -8508,7 +8514,7 @@ class BodyExtraction {
       const auto &value = *expr.children.front();
       if (result.type && result.mode == ResultMode::value && fixed_function_value(*result.type) &&
           ungrouped_expression(value).kind == Kind::name)
-        return function_value_source(value, *result.type);
+        return function_value_source(value, &*result.type);
       if (result.type && result.mode == ResultMode::value)
         if (const auto *literal = contextual_numeric_operand(value, *result.type)) return *literal;
       if (result.type == Type::int32 && result.mode == ResultMode::value)
@@ -8591,7 +8597,8 @@ class BodyExtraction {
         body_.instance.bindings.at(local.binding).nullable = source.targets.contains(null_target);
         return local_declaration(source.type, local, false);
       }
-      const bool value = expr.declaration_kind == "val";
+      const bool function = expr.declaration_kind == "func";
+      const bool value = function || expr.declaration_kind == "val";
       const bool nullable = expr.declaration_kind == "ptr";
       expect((value || nullable || expr.declaration_kind == "ref") && expr.children.size() == 1 &&
              (!value || (expr.owner_name.empty() && !expr.read_only)) && (!nullable || expr.binding == "="),
@@ -8607,6 +8614,11 @@ class BodyExtraction {
           static_array_site(written, static_array_element_head(written)))
         inferred = resolve_annotation(*expr.annotation, expr.at);
       if (inferred) destination = &*inferred;
+      if (function) {
+        expect(!initial && !destination && !declared && written.kind == Kind::name, expr.at,
+               "seed needs a named function for an inferred local function binding");
+        initial = &function_value_source(input);
+      }
       if (!initial && value && (destination || declared))
         initial = contextual_numeric_operand(input, destination ? *destination : *declared);
       if (!initial && !scope_value)
@@ -8649,6 +8661,7 @@ class BodyExtraction {
       size_t owner = 0;
       if (value) {
         if (scope_value) prepare_scope_value(input, type);
+        else if (function) takes_complete_value(expr, *initial, type);
         else if (inline_aggregate_type(type)) takes_payload(*initial, type, input.at);
         else takes_value(*initial, type, expr.at);
       } else {

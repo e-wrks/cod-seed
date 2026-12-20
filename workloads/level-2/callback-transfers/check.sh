@@ -5,7 +5,7 @@ src=$(dirname "$0")
 old=$src/../tail-transfer
 root=$src/../../..
 clang=$root/.deps/llvm/bin/clang
-runtime=$root/build/lib/libcod-runtime.a
+runtime=$(dirname "$(realpath "$booter")")/../lib/libcod-runtime.a
 tmp=$(mktemp -d)
 trap 'rm -r -- "$tmp"' EXIT
 

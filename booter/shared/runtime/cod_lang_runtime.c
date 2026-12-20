@@ -522,7 +522,7 @@ static uint64_t acquire_file_region(const char *hint, uint64_t capacity_hint, si
             : growable_region_result(file_region_error(map_error));
     }
     builder->region.backing.storage = (cod_region_storage){
-        base, length, 0, grow_file_region, close_file_region, 0
+        base, length, 0, grow_file_region, close_file_region, 0, NULL
     };
     builder->region.backing.current_manager = (cod_lang_manager_selection){0};
     *result = &builder->region.backing.storage;
@@ -544,7 +544,7 @@ void *cod_lang_region_acquire(uint64_t capacity) {
         free(region);
         return NULL;
     }
-    region->storage = (cod_region_storage){bytes, (size_t)capacity, 0, activate_region_pages, close_host_region, 0};
+    region->storage = (cod_region_storage){bytes, (size_t)capacity, 0, activate_region_pages, close_host_region, 0, NULL};
     region->page_size = (size_t)page_size;
     region->current_manager = (cod_lang_manager_selection){0};
     return &region->storage;
@@ -592,7 +592,7 @@ uint64_t cod_lang_region_acquire_growable(uint64_t capacity_hint, uint64_t max_c
     if (prefault) (void)madvise(base, prefault, MADV_POPULATE_WRITE);
 #endif
     region->backing.storage = (cod_region_storage){
-        base, length, 0, grow_region_pages, close_host_region, 0
+        base, length, 0, grow_region_pages, close_host_region, 0, NULL
     };
     region->backing.page_size = page_size;
     region->backing.current_manager = (cod_lang_manager_selection){0};
@@ -947,7 +947,7 @@ static uint64_t read_dbmr(const char *filename, uint64_t ptr_bits, const cod_lan
     if (!status) {
         struct cod_dbmr_reader *reader = malloc(sizeof(*reader));
         if (reader) {
-            reader->storage = (cod_region_storage){graph, extent, extent, NULL, close_dbmr_reader, (uint8_t)ptr_bits};
+            reader->storage = (cod_region_storage){graph, extent, extent, NULL, close_dbmr_reader, (uint8_t)ptr_bits, NULL};
             reader->file_bytes = file_bytes;
             *result = &reader->storage;
             return 0;
@@ -1112,6 +1112,27 @@ uint64_t cod_lang_region_reserve(void *owner, uint64_t bytes, uint64_t alignment
     case COD_REGION_STORAGE_NO_MEMORY: return COD_RUNTIME_REGION_NO_BACKING;
     default: return COD_RUNTIME_REGION_FULL;
     }
+}
+
+uint64_t cod_lang_region_singleton(void *owner, uint64_t module, uint64_t declaration) {
+    cod_region_storage *storage = owner;
+    if (!storage) return COD_RUNTIME_REGION_FULL;
+    for (cod_singleton_extent *cell = storage->singletons; cell; cell = cell->next)
+        if (cell->module == module && cell->declaration == declaration) return cell->offset;
+
+    cod_singleton_extent *cell = malloc(sizeof(*cell));
+    if (!cell) return COD_RUNTIME_REGION_NO_BACKING;
+    /* An unmaterialized lexical controller is the only live owner with no
+       backing. Its first reservation also establishes the graph prefix. */
+    const uint64_t offset = storage->bytes ? cod_lang_region_reserve(owner, 1, 1)
+                                          : cod_lang_lexical_span_reserve(owner, 1, 1);
+    if (offset > PTRDIFF_MAX) {
+        free(cell);
+        return offset;
+    }
+    *cell = (cod_singleton_extent){storage->singletons, module, declaration, offset};
+    storage->singletons = cell;
+    return offset;
 }
 
 static void *resolve_region_storage(const cod_region_storage *owner, uint64_t offset, uint64_t bytes) {

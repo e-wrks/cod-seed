@@ -7,6 +7,7 @@ dest=$(realpath "${1:?pass a fresh private directory}")
 mkdir -p "$dest"/{lib,bin}
 test ! -e "$dest/lib/cod" && test ! -L "$dest/lib/cod" || exit 1
 cp -a booter/library "$dest/lib/cod"
-ln -s "$PWD"/build/lib/*.a "$dest/lib/"
+booter=$(realpath "${2:-build/checked/bin/cod-booter}")
+ln -s "$(dirname "$booter")"/../lib/*.a "$dest/lib/"
 ln -s "$PWD/.deps/llvm/bin/clang" "$dest/bin/"
-cp "${2:-build/checked/bin/cod-booter}" "$dest/bin/cod-booter"
+cp "$booter" "$dest/bin/cod-booter"

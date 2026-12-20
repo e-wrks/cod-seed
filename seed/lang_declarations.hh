@@ -175,8 +175,10 @@ class ModuleBinder {
           method.type_bounds.front().second.kind == Type::abstract_type && binder(method, input.type) == 0));
   }
 
-  void check_variadic_family_member(std::span<const size_t> members, const CheckedMethod &addition,
+  void check_family_member(std::span<const size_t> members, const CheckedMethod &addition,
                                     const Location &at) const {
+    if (!members.empty() && (addition.source->owned_callable || program_.methods[members.front()].source->owned_callable))
+      fail(at, "a functor introduces one nominal declaration");
     if (!variadic(addition)) return;
     for (const auto member : members) {
       const auto &existing = program_.methods[member];
@@ -748,6 +750,8 @@ class ModuleBinder {
         implementation_gap(at, "competing knowhow implementations in one selected view");
       for (const auto existing : methods) {
         const auto &other = program_.methods[existing];
+        if (method.source->owned_callable || other.source->owned_callable)
+          fail(at, "conflicting functor declarations for '" + alias + "'");
         if (!same_declared_signature(method, other)) continue;
         const auto describe = [&](const CheckedMethod &candidate) {
           auto name = location_text(candidate.source->at);
@@ -3139,7 +3143,7 @@ class ModuleBinder {
           module_names().families.emplace(*symbol, register_family(symbol, form->at, operation));
         prepared.family = module_names().families.at(*symbol);
         const auto &family = program_.families[*prepared.family];
-        if (form->body) check_variadic_family_member(family.methods, prepared, form->at);
+        if (form->body) check_family_member(family.methods, prepared, form->at);
         if (form->body && family.module == module_ && family.imported_from)
           module_names().extensions[*prepared.family].emplace(form->name, form->at);
       } else {
@@ -3150,7 +3154,7 @@ class ModuleBinder {
           check_knowhow_signature(*block->second, prepared);
         else if (knowhow_requirements_.contains(program_.families[*prepared.family].origin))
           fail(form->at, "a knowhow operation requires a fulfillment block");
-        if (form->body) check_variadic_family_member(program_.families[*prepared.family].methods, prepared, form->at);
+        if (form->body) check_family_member(program_.families[*prepared.family].methods, prepared, form->at);
         if (module_names().imported_aliases.contains(form->name))
           module_names().extensions[*prepared.family].emplace(form->name, form->at);
       }

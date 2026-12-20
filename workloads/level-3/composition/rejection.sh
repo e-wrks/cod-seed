@@ -10,7 +10,7 @@ trap 'rm -r -- "$tmp"' EXIT
 bash "$here/../parser-backtracking/stage.sh" "$tmp" "${1:-build/checked/bin/cod-booter}"
 tool=$tmp/bin/cod-booter
 clang=.deps/llvm/bin/clang
-runtime=build/lib/libcod-runtime.a
+runtime=$tmp/lib/libcod-runtime.a
 ulimit -s 65536
 
 check() {

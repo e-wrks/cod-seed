@@ -291,7 +291,7 @@ static inline cod_source_revision *cod_source_create(void) {
   cod_source_revision *source = (cod_source_revision *)malloc(sizeof(*source));
   if (source) {
     const cod_source_view empty = {NULL, 0, NULL, 0};
-    const cod_region_storage empty_storage = {NULL, 0, 0, NULL, NULL, 0};
+    const cod_region_storage empty_storage = {0};
     source->view = empty;
     source->line_storage = empty_storage;
     source->backing = COD_SOURCE_UNACQUIRED;

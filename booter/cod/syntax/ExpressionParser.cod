@@ -1,3 +1,4 @@
+using "./Lexer.cod" singleton_token;
 using "ASCII" ASCII {
     LF, CR, EXCLAMATION, DOUBLE_QUOTE, APOSTROPHE, PERCENT, AMPERSAND, LEFT_PAREN, RIGHT_PAREN, ASTERISK, PLUS,
     COMMA, MINUS, PERIOD, SLASH, DIGIT_0, DIGIT_9,
@@ -80,7 +81,7 @@ using "./ParserStorage.cod" BindingSyntax { TypedBinding };
 using "./Lexer.cod" {
     exception_word, own_word, owner_word, here_word, handle_word, ref_word, make_word, typeof_word, from_word,
     rethrow_word, reserved_value_name, reserved_lexical_binder, reserved_module_name, proc_word,
-    func_word, region_word, view_word, capacity_word, capacity_hint_word, max_capacity_word, ptr_bits_word, publish_hint_word,
+    func_word, functor_word, region_word, view_word, capacity_word, capacity_hint_word, max_capacity_word, ptr_bits_word, publish_hint_word,
     identifier, integer_literal, real_literal, defer_word,
     catch_word, finally_word, try_word, const_word, behave_word, perform_word, throw_word, symbol_name, in_word, by_word,
     ptr_word, raw_word, val_word, null_word, return_word, void_word, if_word, returning_word, for_word, while_word, continue_word,
@@ -294,6 +295,9 @@ func follows_completed_statement(source:const SourceBytes in S, tokens:const Tok
             SymbolicInvocation -> true;
             HereInvocation -> true;
             DiscardedExpression -> true;
+            CaseExpression -> true;
+            RangeLoop -> true;
+            WhileLoop -> true;
             _ -> false
         };
         _ -> false
@@ -2529,7 +2533,7 @@ func parse_effect(source:const SourceBytes in S, tokens:const Tokens in T,
 
 func append_grouped_method(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
     result:ParseResult in R, close:UInt64, common_header:UInt64, previous:UInt64,
-    function_form:bool, published:bool, defaulted:bool, forwarding:bool) -> bool
+    function_form:bool, published:bool, defaulted:bool) -> bool
     ∀[const owner S, const owner T, owner A, owner R] {
     val first <- tokens[result.next].first;
     if (!parse_group_method_head(source, tokens, nodes, result, close, common_header)) {
@@ -2561,7 +2565,7 @@ func append_grouped_method(source:const SourceBytes in S, tokens:const Tokens in
         body <- make NodeId { revision <- result.revision; index <- body };
         function_form <- function_form;
         lexical <- false; in_knowhow <- false;
-        forwarding <- forwarding;
+        owned_callable <- false;
         group_header <- make LinkTo { node <- make NodeId { revision <- result.revision; index <- common_header } }
     });
     if (result.diagnostic != 0:UInt8) return false;
@@ -2579,7 +2583,7 @@ func finish_grouped_methods(tokens:const Tokens in T, nodes:ExprNodes in A, resu
 
 func parse_grouped_methods(source:const SourceBytes in S, tokens:const Tokens in T, nodes:ExprNodes in A,
     result:ParseResult in R, past:UInt64, header:UInt64, previous:UInt64, function_form:bool,
-    published:bool, defaulted:bool, forwarding:bool) -> void
+    published:bool, defaulted:bool) -> void
     ∀[const owner S, const owner T, owner A, owner R] {
     val opening <- result.next + 1:UInt64;
     val close <- closing_token(tokens, opening, past);
@@ -2594,14 +2598,29 @@ func parse_grouped_methods(source:const SourceBytes in S, tokens:const Tokens in
             finish_grouped_methods(tokens, nodes, result, opening, close, tail);
             return
         };
-        if (!append_grouped_method(source, tokens, nodes, result, close, header, tail, function_form, published, defaulted, forwarding))
+        if (!append_grouped_method(source, tokens, nodes, result, close, header, tail, function_form, published, defaulted))
             return;
         (tail <- result.root):void
     };
     (result.diagnostic <- expected_block()):void
 }
 
-export func forwarding_callable_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64)
+# Recognize the entire head so that functor(n) and T::functor()
+# remain ordinary invocations.
+export func functor_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64)
+    -> bool ∀[const owner S, const owner T] {
+    return at + 2:UInt64 < past && functor_word(source, tokens[at]) &&
+        tokens[at + 1:UInt64].kind == identifier() && punct_at(source, tokens, at + 2:UInt64, past) == LEFT_PAREN
+}
+
+export func cap_functor_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64)
+    -> bool ∀[const owner S, const owner T] {
+    return at + 4:UInt64 < past && tokens[at].kind == identifier() &&
+        punct_pair_at(source, tokens, at + 1:UInt64, past, COLON, COLON) &&
+        functor_head(source, tokens, at + 2:UInt64, past)
+}
+
+export func former_owned_head(source:const SourceBytes in S, tokens:const Tokens in T, at:UInt64, past:UInt64)
     -> bool ∀[const owner S, const owner T] {
     return at + 1:UInt64 < past && own_word(source, tokens[at]) &&
         (func_word(source, tokens[at + 1:UInt64]) || proc_word(source, tokens[at + 1:UInt64]))
@@ -2643,7 +2662,7 @@ export func parse_knowhow_operation(source:const SourceBytes in S, tokens:const 
     };
     append_syntax_node(nodes, result, tokens[at].first, syntax_past(nodes, result.used, result.root), make CallableDefinition {
         header <- header; body <- make NodeId { revision <- result.revision; index <- result.root };
-        function_form <- function_form; lexical <- false; forwarding <- false; group_header <- make NoLink {};
+        function_form <- function_form; lexical <- false; owned_callable <- false; group_header <- make NoLink {};
         in_knowhow <- true
     })
 }
@@ -2653,16 +2672,16 @@ export func parse_callable(source:const SourceBytes in S, tokens:const Tokens in
                     previous:UInt64, published:bool, defaulted:bool) -> void
     ∀[const owner S, const owner T, owner A, owner R] {
     val first <- tokens[result.next].first;
-    val forwarding <- forwarding_callable_head(source, tokens, result.next, past);
+    val owned_callable <- !lexical && functor_head(source, tokens, result.next, past);
     val short_readonly <- !lexical && const_word(source, tokens[result.next]);
-    if (forwarding || short_readonly) { (result.next <- result.next + 1:UInt64):void };
+    if (short_readonly) { (result.next <- result.next + 1:UInt64):void };
     result.next <- result.next + 1:UInt64;
     if (!lexical && result.next < past && const_word(source, tokens[result.next])) {
         result.diagnostic <- if (function_form) { misplaced_func_const() } else { misplaced_proc_const() };
         return
     };
     val native <- result.next < past && tokens[result.next].kind == quoted_text();
-    if (forwarding && (native || result.next >= past || tokens[result.next].kind == symbol_name() ||
+    if (owned_callable && (native || result.next >= past || tokens[result.next].kind == symbol_name() ||
         starts_member_method(source, tokens, result.next, past))) {
         result.diagnostic <- expected_name();
         return
@@ -2686,7 +2705,8 @@ export func parse_callable(source:const SourceBytes in S, tokens:const Tokens in
         return
     };
     if (!native && !lexical && !symbolic && result.next < past && of_word(source, tokens[result.next])) {
-        parse_grouped_methods(source, tokens, nodes, result, past, header, previous, function_form, published, defaulted, forwarding);
+        if (owned_callable) { result.diagnostic <- expected_block(); return };
+        parse_grouped_methods(source, tokens, nodes, result, past, header, previous, function_form, published, defaulted);
         return
     };
     if (native && punct_at(source, tokens, result.next, past) == SEMICOLON) {
@@ -2697,7 +2717,7 @@ export func parse_callable(source:const SourceBytes in S, tokens:const Tokens in
         return;
     } else {};
     if (!native && !lexical && !symbolic && punct_at(source, tokens, result.next, past) == SEMICOLON) {
-        if (forwarding) { result.diagnostic <- expected_block(); return };
+        if (owned_callable) { result.diagnostic <- expected_block(); return };
         append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, header),
             make CallablePromise {
             in_knowhow <- false; header <- make NodeId { revision <- result.revision; index <- header; };
@@ -2720,7 +2740,7 @@ export func parse_callable(source:const SourceBytes in S, tokens:const Tokens in
     } else {
         append_syntax_node(nodes, result, first, end, make CallableDefinition {
             header <- signature; body <- implementation; function_form <- function_form; lexical <- lexical;
-            forwarding <- forwarding; group_header <- make NoLink {}; in_knowhow <- false
+            owned_callable <- owned_callable; group_header <- make NoLink {}; in_knowhow <- false
         });
     };
 }
@@ -2848,8 +2868,8 @@ func parse_primary(source:const SourceBytes in S, tokens:const Tokens in T,
         return
     };
     if (callable_local_head(source, tokens, at, past)) { parse_callable_local(source, tokens, nodes, result, past); return; } else {};
-    if (forwarding_callable_head(source, tokens, at, past)) {
-        parse_callable(source, tokens, nodes, result, past, func_word(source, tokens[at + 1:UInt64]), true, no_node(), false, false);
+    if (former_owned_head(source, tokens, at, past)) {
+        result.diagnostic <- 161:UInt8;
         return
     };
     if (var_word(source, tokens[at]) ||
@@ -3655,6 +3675,15 @@ func parse_construction(source:const SourceBytes in S, tokens:const Tokens in T,
     val first <- tokens[result.next].first;
     result.next <- result.next + 1:UInt64;
     val at <- result.next;
+    val singleton <- at < past && tokens[at].kind == singleton_token();
+    if (singleton) {
+        if (at + 2:UInt64 >= past || tokens[at + 1:UInt64].kind != identifier() ||
+            !in_word(source, tokens[at + 2:UInt64])) {
+            result.diagnostic <- 163:UInt8;
+            return
+        };
+        (result.next <- at + 1:UInt64):void
+    };
     val readonly_region <- at + 1:UInt64 < past && const_word(source, tokens[at]) && region_word(source, tokens[at + 1:UInt64]);
     if (readonly_region) {
         result.next <- at + 1:UInt64;
@@ -3714,6 +3743,11 @@ func parse_construction(source:const SourceBytes in S, tokens:const Tokens in T,
         }
     };
     val braced <- !positional && punct_at(source, tokens, result.next, past) == LEFT_BRACE;
+    if (singleton && (braced || reuser != no_node() || placement == no_node() ||
+        punct_at(source, tokens, result.next, past) == LEFT_PAREN)) {
+        result.diagnostic <- 163:UInt8;
+        return
+    };
     if (braced) {
         if (exception) {
             arguments <- parse_initializer_fields(source, tokens, nodes, result, past);
@@ -3772,7 +3806,7 @@ func parse_construction(source:const SourceBytes in S, tokens:const Tokens in T,
         });
     } else {
         append_syntax_node(nodes, result, first, end, make NamedConstruction {
-            requested <- requested; initializer <- initializer;
+            singleton <- singleton; requested <- requested; initializer <- initializer;
         });
     } };
 }

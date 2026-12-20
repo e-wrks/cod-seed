@@ -236,6 +236,12 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: generic declarations use 'forall' or '∀' before '['. Use 'where' at a call.\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 159)
         fputs(": error: explicit call arguments use 'where' before '['. Use '∀' or 'forall' on a declaration.\n", stderr);
+    else if (diagnostic->stage == 1 && diagnostic->code == 161)
+        fputs(": error: replace own func or own proc with a functor declaration or an explicit receiver method\n", stderr);
+    else if (diagnostic->stage == 1 && diagnostic->code == 163)
+        fputs(": error: expected make ℩ Type in owner without arguments or an initializer\n", stderr);
+    else if (diagnostic->stage == 1 && diagnostic->code == 162)
+        fputs(": error: a cap-qualified functor requires a checked procedure cap outside this compiler profile\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 160)
         fputs(": error: expected a nonempty bracketed list of generic parameters or requirements\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code == 156)
@@ -682,7 +688,7 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
     else if (diagnostic->stage == 4 && diagnostic->code == 253)
         fputs(": error: no linked claim for this allocation under the active Reuse scope\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 254)
-        fputs(": error: the selected callable family needs an own func or own proc declaration to construct a forwarding receiver\n", stderr);
+        fputs(": error: the selected name must denote an owned callable to supply a receiver\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 147)
         fputs(": error: assertion condition is provably false\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 20)

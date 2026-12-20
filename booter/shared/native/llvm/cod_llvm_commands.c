@@ -1592,6 +1592,14 @@ static bool cod_llvm_construct_region(cod_llvm_construction *state, cod_llvm_com
       cod_llvm_write_word(state, a, cod_llvm_runtime_call(state, name, state->word, types, args, 1));
       return true;
     }
+    case COD_LLVM_REGION_SINGLETON: {
+      if (b >= slots) return false;
+      LLVMTypeRef types[] = {state->pointer, state->word, state->word};
+      LLVMValueRef args[] = {cod_llvm_read_address(state, b), cod_llvm_word(state, c), cod_llvm_word(state, d)};
+      LLVMValueRef offset = cod_llvm_runtime_call(state, "cod_lang_region_singleton", state->word, types, args, 3);
+      cod_llvm_write_word(state, a, offset);
+      return true;
+    }
     case COD_LLVM_REGION_RESERVE:
     case COD_LLVM_LEXICAL_SPAN_RESERVE: {
       if (b >= slots || c >= slots || !d || d > _Alignof(max_align_t) || (d & (d - 1))) return false;
@@ -2103,6 +2111,7 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
     case COD_LLVM_GRAPH_ACQUIRE:
     case COD_LLVM_GRAPH_WIDTH:
     case COD_LLVM_GRAPH_ROOT:
+    case COD_LLVM_REGION_SINGLETON:
     case COD_LLVM_REGION_RESERVE:
     case COD_LLVM_REGION_ADDRESS:
     case COD_LLVM_REGION_RELEASE:

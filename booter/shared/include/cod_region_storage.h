@@ -20,6 +20,12 @@ typedef enum cod_region_storage_status {
   COD_REGION_STORAGE_IO
 } cod_region_storage_status;
 
+/* Private to the live controller. Neither keys nor links enter graph bytes. */
+typedef struct cod_singleton_extent {
+  struct cod_singleton_extent *next;
+  uint64_t module, declaration, offset;
+} cod_singleton_extent;
+
 /* Initialize the control record to zero before first use. One caller owns
    the backing allocation. Payload locators are byte offsets in that owner. */
 typedef struct cod_region_storage {
@@ -30,6 +36,7 @@ typedef struct cod_region_storage {
   void (*close)(struct cod_region_storage *);
   /* Ordinary native work storage has no graph format. */
   uint8_t graph_ptr_bits;
+  cod_singleton_extent *singletons;
 } cod_region_storage;
 
 typedef struct cod_region_extent {
@@ -57,6 +64,11 @@ static inline cod_region_storage_status cod_region_storage_open_layout(cod_regio
 }
 
 static inline void cod_region_storage_release(cod_region_storage *region) {
+  while (region->singletons) {
+    cod_singleton_extent *entry = region->singletons;
+    region->singletons = entry->next;
+    free(entry);
+  }
   if (region->close) region->close(region);
   else free(region->bytes);
   region->bytes = NULL;

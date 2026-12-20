@@ -48,6 +48,7 @@ struct SyntaxErrorReference {
 };
 
 enum class TokenKind { identifier, symbol, integer, real, string, multiline_string, punctuation, invalid, end };
+inline constexpr char singleton_token[] = "℩";
 inline constexpr char universal_token[] = "∀";
 inline constexpr char bottom_result_token[] = "⊥";
 inline constexpr char bottom_result_description[] = "bottom type (`⊥`): never returns normally";
@@ -118,6 +119,11 @@ inline std::vector<Token> tokenize(const std::shared_ptr<const IndexedSource> &r
       continue;
     }
     const auto offset = cursor;
+    if (source.substr(cursor).starts_with(singleton_token)) {
+      cursor += std::string_view(singleton_token).size();
+      emit(TokenKind::punctuation, singleton_token, offset);
+      continue;
+    }
     if (source.substr(cursor).starts_with(universal_token)) {
       cursor += std::string_view(universal_token).size();
       emit(TokenKind::punctuation, universal_token, offset);
@@ -218,8 +224,6 @@ inline std::vector<Token> tokenize(const std::shared_ptr<const IndexedSource> &r
       const auto spelling = source.substr(offset, cursor - offset);
       if (spelling == "//")
         emit_error(offset, "'//' is reserved for fraction construction; use '#' for line comments");
-      else if (spelling == "::")
-        emit_error(offset, "use a single colon for type annotations, or -> for callable results");
       else emit(TokenKind::punctuation, std::string(spelling), offset);
       continue;
     }
@@ -538,6 +542,7 @@ struct Expression {
   bool intrinsic_region = false;
   InitializerSyntax initializer_syntax = InitializerSyntax::single_or_empty;
   SourceSpan span = {};
+  bool singleton = false;
   bool constructor_arguments = false;
   bool construction_type_query = false;
   bool construction_label = false;
@@ -738,6 +743,7 @@ struct Form {
   bool owning_handle_symbol = false;
   bool explicit_value_symbol = false;
   bool explicit_procedure_symbol = false;
+  bool owned_callable = false;
   bool conversion = false;
   bool operation = false;
   bool named_receiver = false;
@@ -1606,7 +1612,10 @@ class Parser {
     if (token.text == "CString") return Type::c_string;
     return {Type::named, token.text};
   }
-  void type_separator() { expect(":"); }
+  void type_separator() {
+    if (is("::")) fail(peek().at, "use a single colon for type annotations, or -> for callable results");
+    expect(":");
+  }
   Expr make(Expression::Kind kind, const Token &token) {
     auto expression = std::make_unique<Expression>();
     expression->kind = kind;
@@ -2034,7 +2043,8 @@ class Parser {
     const bool readonly = !inline_effect && !expression_form && !knowhow_operation && take("const");
     form.conversion = !readonly && take("conversion");
     if (form.conversion && !is("function")) fail(peek().at, "conversion requires a pure function");
-    const bool function = take("function") || take("func");
+    form.owned_callable = !inline_effect && !expression_form && !knowhow_operation && functor_head() && take("functor");
+    const bool function = form.owned_callable || take("function") || take("func");
     if (!function && !(inline_effect && peek().kind == TokenKind::symbol) && !take("proc")) expect("procedure");
     form.kind = function ? Form::Kind::function : Form::Kind::procedure;
     if (peek().kind == TokenKind::string) {
@@ -2182,6 +2192,7 @@ class Parser {
     const bool declaration = take(";") || (knowhow_operation &&
         (is("}") || is("proc") || is("func") || is("export") || is("default") ||
          peek().kind == TokenKind::multiline_string));
+    if (declaration && form.owned_callable) fail(form.at, "a functor declaration requires a body");
     if (declaration && !parameter_list) fail(form.at, "a callable declaration requires a parameter list");
     if (form.named_receiver && !long_receiver) {
       auto &receiver = form.parameters.front();
@@ -2214,6 +2225,19 @@ class Parser {
     if (inline_effect && (!form.symbolic || declaration || function))
       fail(form.at, "effect proc requires a symbolic procedure definition");
   }
+  bool functor_head(size_t ahead = 0) const {
+    return is("functor", ahead) && is("(", ahead + 2) &&
+           tokens_[cursor_ + ahead + 1].kind == TokenKind::identifier;
+  }
+
+  bool cap_functor_head(size_t ahead = 0) const {
+    return is("::", ahead + 1) && functor_head(ahead + 2) && tokens_[cursor_ + ahead].kind == TokenKind::identifier;
+  }
+
+  bool former_owned_head(size_t ahead = 0) const {
+    return is("own", ahead) && (is("func", ahead + 1) || is("proc", ahead + 1));
+  }
+
   bool callable_binding(size_t ahead = 0) const {
     const size_t prefix = ahead + (is("const", ahead) ? 1 : 0);
     return (is("func", prefix) || is("proc", prefix)) && tokens_[cursor_ + prefix + 1].kind == TokenKind::identifier &&
@@ -2230,7 +2254,7 @@ class Parser {
     if (is("export", head)) ++head;
     if (cursor_ + head + 1 >= tokens_.size()) return false;
     const auto next = tokens_[cursor_ + head + 1].kind;
-    if (readonly_member_head(head)) return true;
+    if (readonly_member_head(head) || functor_head(head) || cap_functor_head(head) || former_owned_head(head)) return true;
     if (is("handle", head)) return is("type", head + 1);
     if (value_symbol_head(head) || here_symbol_head(head)) return tokens_[cursor_ + head + 2].kind == TokenKind::symbol;
     if (is("symbol", head)) return next == TokenKind::symbol ||
@@ -2877,6 +2901,7 @@ class Parser {
       binding->children.push_back(expression());
       return binding;
     }
+    if (former_owned_head()) fail(token.at, "own func and own proc are retired");
     if (callable_binding()) {
       const bool fixed_binding = take("const");
       const auto mode = tokens_[cursor_++].text;
@@ -2941,6 +2966,17 @@ class Parser {
       return expr;
     }
     if (take("make")) {
+      if (take(singleton_token)) {
+        const auto type = name(TokenKind::identifier);
+        auto expr = make(Expression::Kind::make_object, type);
+        expr->singleton = true;
+        expr->annotation = simple_type(type);
+        expect("in");
+        expr->owner_name = ordinary_name().text;
+        if (is("{") || is("(") || is("by"))
+          fail(peek().at, "a singleton request has no constructor arguments or initializer");
+        return expr;
+      }
       if (is("const") && is("region", 1)) {
         expect("const");
         expect("region");
@@ -3625,6 +3661,39 @@ class Parser {
     const ParseEntry entry(recursion_, peek().at, "a block");
     return finish(block_impl(initializer, allow_positional, quoted, callable_body));
   }
+  // Postfix calls and operators have already attached to the preceding
+  // expression. Recognize a fresh statement without inspecting line breaks.
+  bool follows_complete_statement(const Expression &before) const {
+    using K = Expression::Kind;
+    switch (before.kind) {
+    case K::pointer_group: case K::view_binding: case K::region_binding: case K::alias:
+    case K::predicate_assertion: case K::rebind: case K::transfer: case K::augmented_transfer:
+    case K::call: case K::value_call: case K::behave: case K::perform:
+    case K::case_expression: case K::range_for: break;
+    case K::typed_expression:
+      if (!before.annotation || before.annotation->kind != Type::void_type) return false;
+      break;
+    default: return false;
+    }
+    if (peek().kind != TokenKind::identifier && peek().kind != TokenKind::symbol) return false;
+    if (is("return") || is("val") || is("ref") || is("var") || is("ptr") || is("const") || is("own") ||
+        is("behave") || is("perform") || is("view") || is("if") || is("try") || is("throw") ||
+        is("defer") || is("for") || is("while") || is("effect") || is("assert") || callable_binding()) return true;
+    size_t next = 1;
+    while (is(".", next) || is("[", next)) {
+      if (is(".", next)) {
+        if (tokens_[cursor_ + next + 1].kind != TokenKind::identifier) return false;
+        next += 2;
+      } else {
+        const auto closing = closing_delimiter_[cursor_ + next];
+        if (closing >= tokens_.size()) return false;
+        next = closing + 1 - cursor_;
+      }
+    }
+    return is("=", next) || is("(", next) || is("<-", next) ||
+        (cursor_ + next < tokens_.size() && augmented_transfer_token(tokens_[cursor_ + next].text));
+  }
+
   bool starts_block_item() const {
     switch (peek().kind) {
     case TokenKind::identifier: case TokenKind::symbol: case TokenKind::integer: case TokenKind::real:
@@ -3711,7 +3780,7 @@ class Parser {
         continue;
       }
       if (is("}") || quoted_block_close(quoted)) continue;
-      if (!initializer && result->children.back()->kind == Expression::Kind::pointer_group && is("return"))
+      if (!initializer && follows_complete_statement(*result->children.back()))
         continue;
       if (!initializer &&
           (result->children.back()->kind == Expression::Kind::while_loop ||
@@ -4031,7 +4100,10 @@ private:
     const size_t definition = is("default") && is("export", 1) ? 2 : is("export") ? 1 : 0;
     // A recognized callable keyword belongs to the current declaration,
     // even when its publication prefix spans several tokens.
-    if (value_symbol_head(definition) || here_symbol_head(definition) || readonly_member_head(definition))
+    if (cap_functor_head(definition)) cursor_ += definition + 3;
+    else if (functor_head(definition)) cursor_ += definition + 1;
+    else if (former_owned_head(definition) || value_symbol_head(definition) || here_symbol_head(definition) ||
+             readonly_member_head(definition))
       cursor_ += definition + 2;
     else if (is("func", definition) || is("function", definition) ||
              is("proc", definition) || is("procedure", definition))
@@ -4154,6 +4226,11 @@ public:
         append(std::move(form));
         return;
       }
+      const auto prefix = is("export") ? 1u : 0u;
+      if (former_owned_head(prefix))
+        fail(tokens_[cursor_ + prefix].at, "replace own func or own proc with a functor declaration or an explicit receiver method");
+      if (cap_functor_head(prefix))
+        fail(tokens_[cursor_ + prefix].at, "a cap-qualified functor requires a checked procedure cap outside this profile");
       if (take("export")) {
         if ((is("var") || (is("proc") && !is("(", 2))) && tokens_[cursor_ + 1].kind == TokenKind::symbol) {
           if (form->default_exporting) fail(start.at, "default export requires a named definition");
@@ -4178,7 +4255,7 @@ public:
         const bool named_type = native_handle_head() || (is("data") && (next == TokenKind::identifier || next == TokenKind::string)) ||
             (is("view") && next == TokenKind::identifier && (is("{", 2) || is("[", 2))) ||
             ((is("type") || is("array") || is("enum")) && next == TokenKind::identifier);
-        const bool named_callable = readonly_member_head() ||
+        const bool named_callable = functor_head() || readonly_member_head() ||
             ((is("func") || is("function") || is("proc") || is("procedure")) && !callable_binding());
         const bool named_definition = (is("symbol") && next == TokenKind::symbol) || value_symbol_head() ||
             here_symbol_head() || reference_symbol_head() || named_type || named_callable || is("knowhow");
@@ -4507,7 +4584,7 @@ public:
         if (form->c_data && form->parameters.empty())
           fail(start.at, "a data \"C\" record requires at least one field; declare native handles with 'handle type'");
         take(";");
-      } else if (readonly_member_head() || (!callable_binding() &&
+      } else if (functor_head() || readonly_member_head() || (!callable_binding() &&
                  (is("function") || is("func") || is("procedure") || is("proc") || is("conversion")))) {
         callable(*form);
       } else if (take("global")) {

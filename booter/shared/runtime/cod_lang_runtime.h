@@ -99,6 +99,8 @@ uint64_t cod_lang_graph_region_kind(const void *owner);
 /* The owner must be a live graph backing. The root offset is always positive. */
 uint64_t cod_lang_graph_region_root_offset(const void *owner);
 uint64_t cod_lang_region_reserve(void *owner, uint64_t bytes, uint64_t alignment);
+/* Reserve a distinct byte once for a stateless type in this live owner. */
+uint64_t cod_lang_region_singleton(void *owner, uint64_t module, uint64_t declaration);
 void *cod_lang_region_address(void *owner, uint64_t offset, uint64_t bytes);
 /* The live owner holds the current selection. An explicit managed
    construction saves the previous value in its own activation. */
@@ -217,7 +219,7 @@ typedef struct cod_lang_lexical_span {
     cod_region_storage storage;
     size_t page;
 } cod_lang_lexical_span;
-#define COD_RUNTIME_LEXICAL_SPAN_WORDS 7
+#define COD_RUNTIME_LEXICAL_SPAN_WORDS 8
 uint64_t cod_lang_lexical_span_reserve(cod_lang_lexical_span *span, uint64_t bytes, uint64_t alignment);
 void *cod_lang_lexical_span_address(const cod_lang_lexical_span *span, uint64_t offset, uint64_t bytes);
 void cod_lang_lexical_span_release(cod_lang_lexical_span *span);

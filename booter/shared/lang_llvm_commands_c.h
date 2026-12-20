@@ -63,7 +63,8 @@ typedef enum cod_llvm_command_kind {
   /* Terminal invocation. a is the direct entry or here descriptor slot.
      b, c and d must be zero. Pass on the current caller's result address. */
   COD_LLVM_TRANSFER, COD_LLVM_TRANSFER_HERE,
-  COD_LLVM_F32_INTEGER, COD_LLVM_F64_INTEGER, COD_LLVM_F32_COMPARE, COD_LLVM_F64_COMPARE
+  COD_LLVM_F32_INTEGER, COD_LLVM_F64_INTEGER, COD_LLVM_F32_COMPARE, COD_LLVM_F64_COMPARE,
+  COD_LLVM_REGION_SINGLETON
 } cod_llvm_command_kind;
 
 /* DBMR_SCHEMA defines both immutable width descriptors under module-wide ID a.
