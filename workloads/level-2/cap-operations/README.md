@@ -109,3 +109,43 @@ between delivery and use or between construction and invocation. The
 failure controls observe 91, 41 and 5 with no scorer or scaler entry.
 These checks cover the explicit view and two concrete calls. The generic
 scoreAndScale helper and the standard infix route remain separate.
+
+### Selecting the infix operations
+
+From the checkout root, pass the build directory and optionally the
+checked successor's path.
+
+```sh
+python3 -B workloads/level-2/cap-operations/infix.py build
+python3 -B workloads/level-2/cap-operations/infix.py build build/checked/bin/cod-booter
+```
+
+The script copies the regular driver and its library into an isolated
+directory. It checks the working Boolean operator first. In that copy
+alone it replaces the monad root with the following re-export and the
+Ordinary provider from this directory.
+
+```cod
+export import "./Operations.cod" { Monad, Alternative, (>>=), (<|>) }
+```
+
+[Source § Standard operator vocabulary](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/Source.md#standard-operator-vocabulary)
+places the fixity at the defining family. The child declares left 500 for
+Monad's bind and left 600 for Alternative's choice. A second declaration
+at the root fails. Selection through a renamed import or a further
+re-export preserves the original child and declaration. The
+[cap operations](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Monad.md#proposed-capabilities-for-composition)
+remain proposals in this release.
+
+WidthBind and PickBind run unedited. The choice controls add a provider
+that returns its first or second argument. In `full <|> single >>= large`
+the choice must match both producers before the bind. Their widths
+disagree, so the expression fails. In `full <|> (single >>= large)` both
+arms return UInt64. The two providers give 300 and 141. This control
+tests grouping and the selected method. Parser retry needs its own
+implementation. Neither proposal operation falls back to Boolean
+disjunction.
+
+The direct and infix routes both check explicit parentheses around a
+stored result. Grouping a raw receiver in the direct calls still fails
+at operand checking. No installation or public module changes are needed.
