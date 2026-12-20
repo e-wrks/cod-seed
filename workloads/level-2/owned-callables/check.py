@@ -61,6 +61,9 @@ def controllers():
     subprocess.run([tool, work / "__main__.cod", "plain.o"], cwd=work, check=True)
     plain = subprocess.check_output(["nm", "-u", "plain.o"], cwd=work, text=True)
     assert "cod_lang_region_singleton" not in plain, plain
+    combined = (here / "Counted.cod").read_text()
+    exercise(combined, trusted=False)
+    observe(combined, "41 43", ["new", "reuse"])
     reuse = (here / "Reuse.cod").read_text()
     exercise(reuse, "41", trusted=False)
     observe(reuse, "41", ["new", "reuse"])
@@ -75,7 +78,17 @@ def controllers():
     moved = reuse.replace("region Grammar", "array Padding[UInt64]:UInt8;\nregion Grammar").replace(
         "    const ref other", "    const ref large = make Padding(1048576, 1) in g;\n    const ref other")
     observe(moved, "41", ["new", "large move", "reuse"])
-    same = reuse.replace(declaration, 'using "./F.cod" isEmpty;\nusing "./Api.cod" check;').replace(
+    via = moved.replace("    const ref large", "    const ref saved = first\n    const ref large")
+    via = via.replace("    assert first is second", """    assert first is second
+    assert saved is first
+    assert saved(0:UInt64)
+    assert !other(1:UInt64)""")
+    for head in [declaration, 'using "./IsEmpty.cod" isEmpty;']:
+        caller = via.replace(declaration, head)
+        exercise(caller, "41", trusted=False)
+        observe(caller, "41", ["new", "large move", "reuse"])
+        exercise(caller.replace("saved(0:UInt64)", "saved(false)"), errors=("code 2)",))
+    same = reuse.replace(declaration, 'using "./IsEmpty.cod" isEmpty;\nusing "./Api.cod" check;').replace(
         "second = make ℩ isEmpty", "second = make ℩ check")
     observe(same, "41", ["new", "reuse"])
     exercise(same.replace("first =", "first:const check in g ="), "41", trusted=False)
@@ -115,11 +128,11 @@ with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     direct = (here / "Direct.cod").read_text()
     declaration = next(row for row in direct.splitlines() if row.startswith("functor "))
-    (work / "F.cod").write_text("export " + declaration + "\n")
-    (work / "Api.cod").write_text('export import "./F.cod" isEmpty as check;\n')
+    (work / "IsEmpty.cod").write_bytes((here / "IsEmpty.cod").read_bytes())
+    (work / "Api.cod").write_text('export import "./IsEmpty.cod" isEmpty as check;\n')
     exercise(direct)
     exercise(direct.replace("functor ", "functor # named type\n").replace("test(7)", "test(7:UInt64)"))
-    for selection in ['using "./F.cod" isEmpty', 'import "./F.cod" isEmpty',
+    for selection in ['using "./IsEmpty.cod" isEmpty', 'import "./IsEmpty.cod" isEmpty',
                       'using "./Api.cod" check', 'import "./Api.cod" check']:
         exercise(direct.replace(declaration, "SELECT").replace("isEmpty", "empty")
                  .replace("SELECT", selection + " as empty;"))

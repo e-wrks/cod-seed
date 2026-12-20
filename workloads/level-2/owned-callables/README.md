@@ -30,3 +30,9 @@ and one byte of graph extent per requested declaration. A lookup compares
 at most one pair of defining identities per cell. Cells stay with the
 controller. No process pointer or transient declaration key enters graph
 storage. These tests concern live storage only.
+
+Counted uses one imported declaration in a direct call, a function
+value and a stored mapping. The explicit request and the mapping operand
+must share a target. Calling the mapping again after changing the count
+must see the change. The additional movement check calls both a retained
+receiver alias and an ordinary instance.
