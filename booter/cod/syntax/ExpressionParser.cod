@@ -1,4 +1,9 @@
-using "./Lexer.cod" singleton_token;
+using "./Lexer.cod" { singleton_token, same_resource_name };
+using "./ParserStorage.cod" {
+    SequenceEntry, inspect_sequence_entry, SequenceSyntax { ReferenceGroupSequence, BlockSequence },
+    block_tail, AssignmentSites, inspect_assignment, AssignmentSyntax { PlaceRebind },
+    ConstructionSites, inspect_construction, ConstructionSyntax { StorageReservation },
+};
 using "ASCII" ASCII {
     LF, CR, EXCLAMATION, DOUBLE_QUOTE, APOSTROPHE, PERCENT, AMPERSAND, LEFT_PAREN, RIGHT_PAREN, ASTERISK, PLUS,
     COMMA, MINUS, PERIOD, SLASH, DIGIT_0, DIGIT_9,
@@ -50,7 +55,7 @@ using "./ParserStorage.cod" ExprPayload {
     BooleanLiteral, Negation, Conjunction, Disjunction,
     RaisePending, RaiseValue, RaiseWithCause, RethrowWithCause, CatchBinding, CatchHandler, CatchClause,
     FinallyClause, ProtectedBlock, DeferredBlock, DeferredInvocation, DeferredClauses, LocalBinding,
-    BareReferenceBinding, ReferenceGroupItem, ReferenceBindingGroup, InitializeReservation, PredicateAssertion,
+    BareReferenceBinding, ReservedReferenceSlot, ReferenceGroupItem, ReferenceBindingGroup, InitializeReservation, PredicateAssertion,
     LexicalRecordBinding, LabelledResult,
     BlockSyntax, LocalCallableSlot, ReceiverCallableBinding, OwningHandleBinding, BorrowedHandleBinding, OwnHandleConstruction, BorrowHandleConstruction,
     OwningRegionBinding, RegionConstruction, RegionConstructionBinder, RegionOption,
@@ -948,7 +953,7 @@ func append_local_binding(nodes:ExprNodes in A, result:ParseResult in R, first:U
     append_syntax_node(nodes, result, first, syntax_past(nodes, result.used, initializer), make LocalBinding {
         binding <- make NodeId { revision <- result.revision; index <- binding; };
         initializer <- make NodeId { revision <- result.revision; index <- initializer; };
-        operator_at <- operator_at; mode <- mode; declaration_const <- declaration_const;
+        operator_at <- operator_at; mode <- mode; declaration_const <- declaration_const; joint_end <- no_node();
     });
 }
 
@@ -1080,6 +1085,85 @@ func parse_reference_item(source:const SourceBytes in S, tokens:const Tokens in 
     return recover_syntax(source, tokens, nodes, result, start, past, ReferenceGroupEntryRole)
 }
 
+func attach_reserved_slot(nodes:ExprNodes in A, revision:UInt64, used:UInt64, member:UInt64,
+    item:UInt64, binding:UInt64, body:UInt64, write:const AssignmentSites in W) -> void ∀[owner A, const owner W] {
+    val first <- no_node()
+    val past <- no_node()
+    first <- syntax_first(nodes, used, member)
+    past <- syntax_past(nodes, used, member)
+    nodes[member:AstRow] <- make Occupied { node <- make ExprNode {
+        span <- make SourceSpan { first <- first; past <- past }
+        payload <- make ReservedReferenceSlot { binding <- make NodeId { revision <- revision; index <- binding } }
+    } }
+    first <- syntax_first(nodes, used, item)
+    past <- syntax_past(nodes, used, item);
+    (nodes[item:AstRow] <- make Occupied { node <- make ExprNode {
+        span <- make SourceSpan { first <- first; past <- past }
+        payload <- make LocalBinding {
+            binding <- make NodeId { revision <- revision; index <- binding }
+            initializer <- make NodeId { revision <- revision; index <- write.input }
+            operator_at <- write.operator_at; mode <- ReferenceLocal; declaration_const <- false; joint_end <- body
+        }
+    } }):void
+}
+
+# In the straight-line form the reservations form a prefix of the block.
+# Give each its written slot and type, keeping the make at its original
+# position. All remaining operations stay in source order. The checker
+# proves the complete group before any of the bindings can be read.
+func attach_reservations(source:const SourceBytes in S, nodes:ExprNodes in A, result:ParseResult in R,
+    last:UInt64, body:UInt64) -> bool ∀[const owner S, owner A, owner R] {
+    val revision <- result.revision
+    val used <- result.used
+    ref cursor = make UInt64 { no_node() }
+    if (!block_tail(nodes, revision, used, body, cursor)) return false;
+    ref member = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    ref item = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    ref slot = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    }
+    ref write = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- no_node() }
+    ref make_site = make ConstructionSites {
+        requested <- no_node(); queried_operand <- no_node(); placement <- no_node();
+        initializer <- no_node(); contents <- no_node()
+    }
+    val prefix <- no_node()
+    while (cursor != no_node() && prefix == no_node()) {
+        if (inspect_sequence_entry(nodes, revision, used, cursor, item) != BlockSequence) return false;
+        if (inspect_assignment(nodes, revision, used, item.item, write) == PlaceRebind &&
+            inspect_construction(nodes, revision, used, write.input, make_site) == StorageReservation) {
+            (prefix <- cursor):void
+        }
+        cursor <- item.previous
+    }
+    val group <- last
+    val binding <- no_node()
+    for (step in 0:UInt64 .. used) {
+        if (group == no_node()) return prefix == no_node();
+        if (prefix == no_node() ||
+            inspect_sequence_entry(nodes, revision, used, group, member) != ReferenceGroupSequence ||
+            inspect_sequence_entry(nodes, revision, used, prefix, item) != BlockSequence) return false;
+        binding <- case nodes[member.item:AstRow] of {
+            Occupied { val syntax <- node, } -> case syntax.payload of {
+                BareReferenceBinding { val id <- binding, } -> id.index;
+                _ -> no_node()
+            };
+            _ -> no_node()
+        }
+        if (binding >= member.item || inspect_binding(nodes, revision, used, binding, slot) != TypedBinding ||
+            slot.readonly || inspect_assignment(nodes, revision, used, item.item, write) != PlaceRebind ||
+            inspect_construction(nodes, revision, used, write.input, make_site) != StorageReservation ||
+            make_site.placement == no_node() || !same_resource_name(source,
+                syntax_first(nodes, used, slot.name), syntax_past(nodes, used, slot.name),
+                source, syntax_first(nodes, used, write.destination), syntax_past(nodes, used, write.destination)))
+            return false;
+        attach_reserved_slot(nodes, revision, used, member.item, item.item, binding, body, write)
+        group <- member.previous
+        prefix <- item.previous
+    }
+    return false
+}
+
 func parse_reference_group(source:const SourceBytes in S, tokens:const Tokens in T,
                            nodes:ExprNodes in A, result:ParseResult in R, past:UInt64) -> void
     ∀[const owner S, const owner T, owner A, owner R] {
@@ -1106,6 +1190,7 @@ func parse_reference_group(source:const SourceBytes in S, tokens:const Tokens in
             parse_block(source, tokens, nodes, result, past);
             if (result.diagnostic != 0:UInt8) return;
             end <- syntax_past(nodes, result.used, result.root);
+            if (attach_reservations(source, nodes, result, last, result.root)) return;
             append_reference_group(nodes, result, first, end, last, result.root);
             return
         };

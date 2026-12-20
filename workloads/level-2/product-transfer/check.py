@@ -165,3 +165,31 @@ main();
 check(client, '41', definitions=ops)
 check(client.replace(' as assign', '').replace('assign(dst', '(<-)(dst'), '41', definitions=ops)
 print('Selected methods, explicit and renamed calls, order, failure, cleanup and symbol obligations matched')
+
+rings = (here / 'Rings.cod').read_text()
+check(rings, '41 42 ' * 2)
+check(rings.replace('root <- a', 'root <- b'), '42 41 ' * 2)
+check(rings.replace('ref a:Link, b:Link', 'ref a:Link in s, b:Link in s'), '41 42 ' * 2)
+for old, new, failure in (
+        ('a.key <- 41:UInt64', 'a.key <- b.key', 'joint initialization'),
+        ('a.next = b', 'root.next = b', 'joint initialization'),
+        ('a.next = b', 'behave @print(a.key)\n            a.next = b', 'joint initialization'),
+        ('a.next = b', '', 'uninitialized field'),
+        ('a.next = b', 'a.next = b\n            a.next = b', 'already initialized'),
+        ('b = make Link in s', 'b = make Link in d', 'owner disagrees'),
+        ('b = make Link in s', 'a = make Link in s', 'ref groups'),
+        ('a.next = b', 'a = make Link in s\n            a.next = b', 'ref groups')):
+    check(rings.replace(old, new), error=failure)
+bounded = 'using "std:exceptions" RegionCapacityExceededError\n' + rings.replace(
+    'width -> ptr_bits', 'width -> ptr_bits, 48:UInt64 -> max_backing_size').replace(
+    '        root <- a', '''        try { (root <- a):void }
+        catch (e:const RegionCapacityExceededError) { behave @print(73) }''').replace(
+    '    assert root.next is not root', '    assert root.next is root').replace(
+    'run(32); run(64)', 'run(64)')
+check(bounded, '73 7 7')
+print('Required edges, joint writes, premature reads, owner mismatch and failed child publication checked')
+collision = rings.replace('region Pool {}', '''region Pool {}
+proc (<-)(dst:Link in D, src:const Link in S) -> void ∀[owner D, const owner S] {
+    dst.key <- src.key
+}''')
+check(collision, error="duplicate signature")

@@ -52,3 +52,12 @@ matching ordinary product fields. It does not yet combine multiple
 different procedures, nullable components, or a component method with
 mapped children. The imported example uses explicit calls. Imported
 infix selection is separate.
+
+Rings reserves the members of a required-reference cycle, writes each
+field directly and compares the closing edge with the original root.
+The group profile uses a prefix of regional reservations in declaration
+order. It admits integer writes and direct peer edges. The check rejects
+an unbound or premature use, a missing or repeated write, a different
+owner and publication to an outside slot. The 48-byte limit control
+uses this runtime's 64-bit layout to fail the single new child reservation.
+The old root must still point to itself with key 7.

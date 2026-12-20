@@ -27,7 +27,7 @@ using "./../SourceStorage.cod" SourceBytes;
 using "./../SourceAccess.cod" same_bytes;
 using "./../syntax/Lexer.cod" source_spelling_is;
 using "./../syntax/ParserStorage.cod" {
-    AstRow, AstSlot { Occupied }, ExprPayload { Formal, RegionDefinition, OwningRegionBinding, DiscardedExpression },
+    AstRow, joint_limit, AstSlot { Occupied }, ExprPayload { IntegerLiteral, TypedIntegerLiteral, Formal, RegionDefinition, OwningRegionBinding, DiscardedExpression },
     ExprNodes, no_node, checked_ref_argument, block_tail, ungrouped, binds_local_storage, syntax_first, syntax_past, DeclarationSites, inspect_declaration,
     SumArmSites, inspect_sum_arm, first_sequence_entry, FormalSites, inspect_formal, formal_binding_is_fixed, formal_raw_target,
     BindingSites, inspect_binding, DeclarationSyntax { ArrayTypeDeclaration, NativeRecord, NominalRecord, NominalSum, GenericSumDeclaration, NamedRegion },
@@ -5344,6 +5344,79 @@ func prepare_placed_product_member(source:const SourceBytes in S, nodes:const Ex
     return case_problem(report, at, unsupported_bits_construction())
 }
 
+# The first group profile admits only direct field writes after its
+# reservations. Each slot owes every declared field exactly once. While
+# a peer may still be incomplete, its identity can only supply an edge.
+func incomplete_joint_target() -> UInt8 { return 202:UInt8 }
+func duplicate_joint_field() -> UInt8 { return 203:UInt8 }
+func unsupported_joint_use() -> UInt8 { return 204:UInt8 }
+
+array JointFields[UInt64]:bool
+
+func check_joint_writes(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:const NameBindings in B, work:const NameWork in W, block:UInt64, declaration:UInt64, record:UInt64,
+    used:UInt64, revision:UInt64, report:DeclaredExpressionResult in R) -> bool
+    ∀[const owner S, const owner N, const owner B, const owner W, owner R] {
+    ref schema = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    }
+    ref item = make UInt64 { no_node() }
+    if (inspect_declaration(nodes, revision, used, record, schema) != NominalRecord ||
+        schema.parent_type != no_node() || !block_tail(nodes, revision, used, block, item))
+        return case_problem(report, declaration, unsupported_joint_use());
+    ref written = make JointFields(record, false)
+    val remaining <- local_bits_field_count(nodes, work, schema.entries, used, revision)
+    ref entry = make SequenceEntry { item <- no_node(); previous <- no_node() }
+    ref assignment = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- no_node() }
+    ref target = make FieldSelectionSites { receiver <- no_node(); field <- no_node() }
+    ref formal = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal }
+    val field <- no_node()
+    val method <- OtherAssignmentSyntax
+    val region_member <- no_node()
+    for (step in 0:UInt64 .. used) {
+        if (item == no_node()) {
+            if (remaining == 0:UInt64) return true;
+            return case_problem(report, declaration, incomplete_joint_target())
+        }
+        if (inspect_sequence_entry(nodes, revision, used, item, entry) != BlockSequence)
+            return case_problem(report, item, unsupported_joint_use());
+        item <- entry.previous
+        if (joint_limit(nodes, used, entry.item) != block) {
+            method <- inspect_assignment(nodes, revision, used, entry.item, assignment)
+            if ((method != PlaceRebind && method != PlaceTransfer) ||
+                !inspect_field_selection(nodes, revision, used, assignment.destination, target) ||
+                names[target.receiver].kind != local_binding())
+                return case_problem(report, entry.item, unsupported_joint_use());
+            region_member <- names[target.receiver].declaration
+            if (joint_limit(nodes, used, region_member) != block)
+                return case_problem(report, entry.item, unsupported_joint_use());
+            if (region_member == declaration) {
+                field <- find_named_field(source, nodes, work, schema.entries, target.field, revision, used)
+                if (field < record && written[field]) return case_problem(report, target.field, duplicate_joint_field());
+                if (field >= record || inspect_formal(nodes, revision, used, field, formal) != OrdinaryFormal)
+                    return case_problem(report, target.field, unsupported_joint_use());
+                if (method == PlaceRebind) {
+                    if (formal.mode != ReferenceFormal || names[assignment.input].kind != local_binding() ||
+                        joint_limit(nodes, used, names[assignment.input].declaration) != block)
+                        return case_problem(report, assignment.input, unsupported_joint_use());
+                } else {
+                    if ((formal.mode != ValueFormal && formal.mode != ExplicitValueFormal) ||
+                        !(case nodes[assignment.input:AstRow] of {
+                            Occupied { val syntax <- node, } -> case syntax.payload of {
+                                IntegerLiteral -> true; TypedIntegerLiteral -> true; _ -> false
+                            };
+                            _ -> false
+                        })) return case_problem(report, assignment.input, unsupported_joint_use());
+                }
+                written[field] <- true
+                remaining <- remaining - 1:UInt64
+            }
+        }
+    }
+    return case_problem(report, declaration, unsupported_joint_use())
+}
+
 func prepare_product_reference(source:const SourceBytes in S, nodes:const ExprNodes in N,
     names:const NameBindings in B,
     selected:const SelectedExports in E, work:const NameWork in W, spellings:const SourceBytes in G,
@@ -5500,7 +5573,9 @@ func prepare_product_reference(source:const SourceBytes in S, nodes:const ExprNo
         };
         _ -> false
     };
-    if (!managed && (inspect_construction(nodes, revision, used, input, syntax) != BracedConstruction ||
+    val joint <- joint_limit(nodes, used, at)
+    val expected <- if (joint == no_node()) { BracedConstruction:ConstructionSyntax } else { StorageReservation:ConstructionSyntax }
+    if (!managed && (inspect_construction(nodes, revision, used, input, syntax) != expected ||
         syntax.queried_operand != no_node())) return true;
     ref type = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
     if (!describe_type(nodes, names, selected, syntax.requested, 0:UInt64, revision, used, type) ||
@@ -5568,6 +5643,21 @@ func prepare_product_reference(source:const SourceBytes in S, nodes:const ExprNo
             annotation.identity != type.identity)
             return case_problem(report, binding.annotation, wrong_construction_type())
     };
+    if (joint != no_node()) {
+        if (!reference_record || managed || !regional || owner_formal || type.defining_module != 0:UInt64 ||
+            lexical_graph || binding.readonly || shape != TypedBinding)
+            return case_problem(report, at, unsupported_bits_construction());
+        if (!check_joint_writes(source, nodes, names, work, joint, at, type.identity, used, revision, report)) return false;
+        # There are no initializer expressions on the make. The checked
+        # block supplies all writes separately, including the back edges.
+        facts[input] <- make ReferenceRecordConstruction {
+            record <- type; owner_site <- owner_site; root_initializer <- false
+            formal_region <- false; field_count <- 0:UInt64; first_initializer <- no_node()
+            last_initializer <- no_node(); lexical_graph <- false; tag <- no_node()
+        }
+        facts[at] <- make ConstructedProductReference { construction <- input; owner_site <- owner_site; readonly <- false }
+        return true
+    }
     if (reference_record || placed_bits) {
         if (!managed && !prepare_reference_record(source, nodes, names, selected, work, spellings, spelling_used,
             interfaces, published, aggregate, views, imported_fields, facts, input, type, owner_site, false, lexical_graph,
