@@ -1149,9 +1149,7 @@ class ModuleBinder {
     if (form.selected_members && resource.kind == Resource::Kind::knowhow) {
       const auto family = *resource.family;
       const auto &definition = program_.families.at(program_.families.at(family).origin);
-      const auto *operation = definition.requirement;
-      if (!operation || !operation->publishes_definition()) fail(form.at, "no visible operation on this knowhow");
-      const auto bind = [&](const Token &local) {
+      const auto bind = [&](const Token &local, size_t family) {
         const auto [prior, fresh] = module_names().callables.emplace(local.text, family);
         if (!fresh && program_.families.at(prior->second).uuid != program_.families.at(family).uuid)
           fail(local.at, "conflicting knowhow operation selections for '" + local.text + "'");
@@ -1163,9 +1161,10 @@ class ModuleBinder {
       const auto &selected = *form.selected_members;
       if (selected.empty()) implementation_gap(form.at, "wildcard selection of a knowhow");
       for (size_t i = 0; i < selected.size(); ++i) {
-        if (selected[i].text != operation->name) fail(selected[i].at, "unknown knowhow operation");
+        const auto member = definition.operation_view(program_.families, family, selected[i].text, module_);
+        if (!member) fail(selected[i].at, "unknown knowhow operation");
         const auto alias = form.member_aliases.find(i);
-        bind(alias == form.member_aliases.end() ? selected[i] : alias->second);
+        bind(alias == form.member_aliases.end() ? selected[i] : alias->second, *member);
       }
     } else if (form.selected_members) {
       if (!form.member_aliases.empty()) implementation_gap(form.at, "renaming a non-operation member");
@@ -1391,6 +1390,19 @@ class ModuleBinder {
         const auto &views = module_names().public_receiver_members;
         if (const auto members = views.find({resource->type.kind, resource->type.identity}); members != views.end())
           resource->receiver_members = members->second;
+      }
+      if (form.kind == Form::Kind::export_resource && form.selected_members) {
+        if (resource->kind != Resource::Kind::knowhow || form.selected_members->empty())
+          implementation_gap(form.at, "publication outside named shared operations");
+        auto &head = program_.families.at(*resource->family);
+        if (head.module != module_) implementation_gap(form.at, "foreign operation publication");
+        for (const auto &name : *form.selected_members) {
+          const auto selected = head.operation_view(program_.families, *resource->family, name.text, module_);
+          if (!selected) fail(name.at, "unknown shared operation");
+          for (auto &edge : head.shared)
+            if (edge.family == *selected) edge.visible = true;
+        }
+        return;
       }
       if (form.resource_nature && publication_nature(*resource) != form.resource_nature)
         fail(form.at, "symbolic resource kind does not match its definition");
@@ -2401,7 +2413,8 @@ class ModuleBinder {
     if (op.symbolic || (op.operation && op.name != "==") || op.named_receiver || op.c_linkage || op.conversion ||
         !op.grouped_methods.empty() || !op.throws_types.empty() || !op.captures.empty() ||
         op.type_parameters.size() != block.type_parameters.size() || !op.result_type ||
-        !op.result_owner.empty() || op.parameters.size() != 2 || op.owner_parameters.size() != 2)
+        !op.result_owner.empty() || (op.parameters.size() != 2 && op.parameters.size() != 1) ||
+        op.owner_parameters.size() != op.parameters.size())
       implementation_gap(op.at, "knowhow outside a two-loan scalar operation");
     std::set<std::string> roles;
     for (const auto &role : op.owner_parameters) {
@@ -2427,8 +2440,9 @@ class ModuleBinder {
             !binders.emplace(term.name, binders.size()).second)
           fail(block.at, "expected distinct knowhow type parameters");
       KnowhowRequirement requirement{&op, binders.size(), {}, resolve_type(*op.result_type)};
-      if (requirement.result.kind != Type::enumeration && requirement.result != Type::boolean)
-        implementation_gap(op.at, "expected a nominal enum or bool knowhow result");
+      if (requirement.result.kind != Type::enumeration && requirement.result != Type::boolean &&
+          requirement.result != Type::uint64)
+        implementation_gap(op.at, "expected a scalar knowhow result");
       for (const auto &input : op.parameters) {
         const auto position = binders.find(input.type.name);
         if (input.type.kind != Type::named || !input.type.parameters.empty() || input.type.target ||
@@ -2437,7 +2451,19 @@ class ModuleBinder {
       }
       requirement.uuid = defining_id(block.at, DeclarationRole::knowhow);
       const auto family = register_family({}, op.at, op.operation ? op.name : "");
-      program_.families[family].requirement = &op;
+      auto &original = program_.families[family];
+      original.requirement = &op;
+      for (const auto &[application, name] : head.references) {
+        const auto prior = names.knowhow_heads.find(application.name);
+        if (prior == names.knowhow_heads.end() || binders.size() != 1 || application.parameters.size() != 1 ||
+            application.parameters.front().kind != Type::named || !binders.contains(application.parameters.front().name))
+          implementation_gap(name.at, "shared operation outside unary binder correspondence");
+        const auto &target = program_.families.at(prior->second);
+        if (target.module != module_ || !target.requirement || target.requirement->name != name.text ||
+            knowhow_requirements_.at(target.origin).arity != 1)
+          implementation_gap(name.at, "expected a locally defined knowhow operation");
+        original.shared.push_back({prior->second});
+      }
       names.knowhow_heads.emplace(block.name, family);
       names.declared_operations.emplace(&op, family);
       const auto [previous, fresh] = names.callables.emplace(op.name, family);

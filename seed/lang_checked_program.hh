@@ -862,6 +862,22 @@ struct CheckedFamily {
   std::vector<size_t> union_members = {};
   const Form *requirement = nullptr;
   DeclarationUuid uuid;
+  // An explicit reference publishes the original operation under this
+  // head. The compact family index retains its declaring interpretation.
+  struct SharedOperation { size_t family; bool visible = false; };
+  std::vector<SharedOperation> shared;
+
+  std::optional<size_t> operation_view(const std::deque<CheckedFamily> &families, size_t view,
+                                       std::string_view spelling, size_t caller) const {
+    if (requirement && requirement->name == spelling &&
+        (module == caller || requirement->publishes_definition())) return view;
+    for (const auto &edge : shared) {
+      const auto &original = families.at(families.at(edge.family).origin);
+      if ((module == caller || edge.visible) && original.requirement->name == spelling)
+        return edge.family;
+    }
+    return {};
+  }
 };
 
 struct CheckedNativeOperation {

@@ -818,6 +818,7 @@ struct Form {
     std::optional<Type> prerequisite;
     std::vector<std::pair<Token, Token>> mappings;
     std::vector<Type> arguments;
+    std::vector<std::pair<Type, Token>> references;
     std::vector<std::unique_ptr<Form>> operations;
   };
   std::unique_ptr<Knowhow> knowhow;
@@ -4317,7 +4318,10 @@ public:
           form->kind = Form::Kind::export_resource;
           if (peek().kind == TokenKind::symbol) fail(peek().at, "symbolic exports require 'var' or 'proc'");
           form->name = integer_receiver_name() ? name(TokenKind::identifier).text : lexical_name(&form->operation).text;
-          expect(";");
+          if (take("{")) {
+            form->selected_members = member_selection();
+            take(";");
+          } else expect(";");
           append(std::move(form));
           return;
         }
@@ -4510,6 +4514,14 @@ public:
           operation->default_exporting = take("default");
           if (operation->default_exporting) expect("export");
           operation->exporting = operation->default_exporting || take("export");
+          if (take("using")) {
+            if (operation->exporting) fail(operation->at, "inline publication of a shared operation");
+            auto application = parse_type();
+            expect("::");
+            head.references.emplace_back(std::move(application), name(TokenKind::identifier));
+            take(";");
+            continue;
+          }
           operation->type_parameters = form->type_parameters;
           callable(*operation, false, false, true);
           operation->span = {operation->at.span.first, tokens_[cursor_ - 1].at.span.past};

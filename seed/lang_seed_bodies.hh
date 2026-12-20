@@ -1223,32 +1223,36 @@ class BodyExtraction {
   size_t specialize_arguments(size_t caller, size_t base, std::vector<Type> arguments, const Location &at) {
     const auto &source = declarations_.method(base);
     TextIterators iterators;
-    // In the two-loan profile each unary head requires one comparison.
     // The caller supplies an implementation view, never a new short name.
     OperationViews operations;
     for (const auto &[operation, parameter] : source.required_operations) {
       const auto &type = arguments.at(parameter);
-      std::optional<size_t> proof;
-      for (const auto &[label, view] : declarations_.modules_.at(caller).knowhow_heads) {
-        const auto &family = declarations_.declarations_.families.at(view);
-        if (family.uuid != operation) continue;
+      const auto &families = declarations_.declarations_.families;
+      const auto require = [&](size_t view) {
+        const auto &family = families.at(view);
+        std::optional<size_t> proof;
         for (const auto id : family.methods) {
           const auto &candidate = declarations_.method(id);
-          if (candidate.parameters.size() != 2 || candidate.parameters[0] != type || candidate.parameters[1] != type)
-            continue;
+          if (candidate.parameters.empty() ||
+              !std::ranges::all_of(candidate.parameters, [&](const auto &input) { return input == type; })) continue;
           if (proof) {
             const auto &prior = declarations_.method(*proof);
             if (prior.uuid != candidate.uuid || prior.interpretation != candidate.interpretation)
               implementation_gap(at, "competing knowhow implementations");
-          } else {
-            proof = id;
-            const auto [prior, fresh] = operations.emplace(operation, view);
-            if (!fresh && prior->second != view)
-              implementation_gap(at, "different views for one operation in the same specialization");
-          }
+          } else proof = id;
         }
+        if (!proof) implementation_gap(at, "specialization requires the declared knowhow operation");
+        const auto [prior, fresh] = operations.emplace(family.uuid, view);
+        if (!fresh && prior->second != view)
+          implementation_gap(at, "different views for one operation in the same specialization");
+      };
+      for (const auto &[label, view] : declarations_.modules_.at(caller).knowhow_heads) {
+        const auto &family = families.at(view);
+        if (family.uuid != operation) continue;
+        require(view);
+        for (const auto &reference : families.at(family.origin).shared) require(reference.family);
       }
-      if (!proof) implementation_gap(at, "specialization requires the declared knowhow operation");
+      if (!operations.contains(operation)) implementation_gap(at, "specialization requires the selected head");
     }
     for (const auto &[ordinal, bound] : source.type_bounds) {
       const auto required = nominal_layouts_.resolve(Declarations::apply_direct_types(source, bound, arguments), at);
@@ -5617,10 +5621,9 @@ class BodyExtraction {
         if (head == names().knowhow_heads.end()) fail(expr.at, "expected a knowhow head");
         const auto &view = declarations().families.at(head->second);
         const auto &original = declarations().families.at(view.origin);
-        if (!original.requirement || original.requirement->name != expr.text ||
-            (original.module != module_ && !original.requirement->publishes_definition()))
-          fail(expr.at, "unavailable operation in this knowhow");
-        member = &view;
+        const auto selected = original.operation_view(declarations().families, head->second, expr.text, module_);
+        if (!selected) fail(expr.at, "unavailable operation in this knowhow");
+        member = &declarations().families.at(*selected);
       }
       if (!member && !dotted_receiver && !expr.preceding_operator) {
         if (const auto *local = std::get_if<LocalProcedure>(find(expr.text)))

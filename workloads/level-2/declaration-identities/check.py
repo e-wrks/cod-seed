@@ -133,3 +133,59 @@ proc test()''').replace('assert heavy', 'assert cmp(a, b) == EQ\n    assert heav
         check(label, heads, reject='shipping.cod:17:17:', notes=(note,))
 
     check("host-identities", source("Host"), "41\n")
+
+    # A caller importing ByVolume's cmp must not bind a definition-site
+    # ByWeight::cmp, with or without a bare import in the definition.
+    shipping.write_text(source('shipping') + methods)
+    for qualifier, suffix in [('ByWeight', ' { cmp }'), ('ByWeight', ''), ('Weight', '')]:
+        definition = source('Weight').replace('ByWeight { cmp }',
+            'ByWeight' + (' as Weight' if qualifier == 'Weight' else suffix))
+        definition = definition.replace('ByWeight[T]', qualifier + '[T]')
+        (home / 'Weight.cod').write_text(definition.replace('return cmp', 'return ' + qualifier + '::cmp'))
+        check('qualified-definition-' + qualifier + ('-also-bare' if suffix else ''), helper, '41\n', translate=True)
+
+    # The second route names the same comparison. Keep the head
+    # constraint in the helper independent from the caller's bare cmp.
+    freight = source('Freight')
+    shared = source('Shared')
+    both_heads = source('shipping') + data
+    bodies = 'export knowhow ' + by_weight + 'export knowhow ' + by_volume
+    combined = both_heads + bodies + freight
+    qualified = shared.replace('ByWeight { cmp }, FreightOrder { cmp, surcharge }', 'FreightOrder')
+    qualified = qualified.replace('assert cmp(', 'assert FreightOrder::cmp(').replace('print(surcharge(', 'print(FreightOrder::surcharge(')
+    (home / 'Compare.cod').write_text(source('Weight').replace('ByWeight', 'FreightOrder'))
+    constrained = qualified.replace('using "ordering"', 'using "./Compare.cod" compare\nusing "ordering"')
+    constrained = constrained.replace('FreightOrder::cmp(', 'compare(')
+    for label, text in [('original-first', combined), ('reference-first', both_heads + freight + bodies)]:
+        shipping.write_text(text)
+        check(label + '-shared', shared, '12\n', translate=True)
+        check(label + '-qualified', qualified, '12\n', translate=True)
+        check(label + '-constrained', constrained, '12\n', translate=True)
+        check(label + '-volume-conflict', shared.replace('Parcel }', 'ByVolume { cmp }, Parcel }'),
+              reject='__main__.cod:1:', notes=('shipping.cod::ByWeight::cmp', 'shipping.cod::ByVolume::cmp'))
+
+    for label, text in [('missing-original', both_heads + 'export knowhow ' + by_volume + freight),
+                        ('different-term', combined.replace('using ByWeight[T]', 'using ByWeight[Parcel]')),
+                        ('wrong-member', combined.replace('::cmp', '::other')),
+                        ('replacement', combined.replace('    export func surcharge',
+                            '    export func cmp(a:const Parcel in L, b:const Parcel in R) -> Ordering '
+                            '∀[const owner L, const owner R] { return EQ }\n    export func surcharge'))]:
+        shipping.write_text(text)
+        check(label, heads, reject='shipping.cod:')
+    shipping.write_text(combined.replace('export FreightOrder { cmp }', ''))
+    check('hidden-reference', shared, reject='__main__.cod:1:')
+    check('hidden-qualified', qualified, reject='__main__.cod:7:')
+
+    # Identical declarations in another module create a different
+    # family. Reaching the first family through a facade does not.
+    for filename in ['prices', 'other']:
+        (home / (filename + '.cod')).write_text('export data Quote[T] { number:T }\n')
+    (home / 'desk.cod').write_text('using "./prices.cod" Quote as Offer\nexport Offer;\n')
+    member = source('Member')
+    for name in ['Quote', 'Offer']:
+        check('member-' + name, member.replace('make Offer', 'make ' + name), '19\n', translate=True)
+    check('other-family', member.replace('make Offer', 'make Fee'), reject='__main__.cod:10:19:')
+    boolean = member.replace('Quote[UInt64]', 'Quote[bool]').replace('return x.number', 'return 55:UInt64')
+    check('other-argument', boolean, reject='__main__.cod:10:19:')
+    check('boolean', boolean.replace('Offer[UInt64]', 'Offer[bool]').replace('19:UInt64', 'true'), '55\n',
+          translate=True)
