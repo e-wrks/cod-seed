@@ -9,13 +9,13 @@ using symbol "std:io" @print;
 using "pcl" { GrammarMark, ParseRun, fresh_run, Fixity, Fixities, ExpectedItem };
 using "pcl" {
     build_terms, build_arguments, ExpressionDrafts, ExpressionStep, expression_line_sites, open_call,
-    classify_operator, line_trivia_end, OptionalMatch, optional,
+    classify_operator, line_trivia_end,
     Associativity, ByteSpan, Diagnostic, Expectation, infix_table, InfixTable, OperatorSpan, ParseSession, ParseOutcome,
-    SourceBytes, SourceLines, ResultSlot, continue_with, ordered_choice, during, Parsing,
-    decimal_then, expect_chunk, reject_token, try_line_past, with_line_recovery, repeat_to_end,
+    SourceBytes, SourceLines, ResultSlot, ordered_choice, during, Parsing,
+    decimal_then, reject_token, try_line_past, with_line_recovery, repeat_to_end,
 };
 
-using "pcl/Parsing.cod" { keyword, lexeme, space, initial, following, symbol as codSymbol }
+using "pcl/Parsing.cod" { keyword, lexeme, optional_token, space, initial, following, symbol as codSymbol }
 using "pcl/RuneInput.cod" rune_end
 
 data Expr =
@@ -25,8 +25,7 @@ data Expr =
     Binary { first:UInt64, past:UInt64, definition:UInt64, const ref left:const Expr, const ref right:const Expr };
 
 data Argument { const ref expression:const Expr, ptr next:Argument }
-data Arguments { ptr first:const Argument }
-data ArgumentDraft { ptr first:const Argument, ptr last:Argument }
+data Arguments { ptr first:const Argument, ptr last:Argument }
 
 enum Kind:UInt8 { Parsed, Define, Reuse, Unknown, Conflict, Ambiguous, Syntax }
 data Row {
@@ -35,13 +34,7 @@ data Row {
     ptr expression:const Expr, ptr next:Row,
 }
 
-proc name_node(ref destination:ResultSlot[Expr] in N, first:UInt64, past:UInt64)
-    -> void ∀[owner N] {
-    const ref node = make Name in N { first <- first; past <- past };
-    (destination.node = node):void
-}
-
-proc append_argument(ref list:ArgumentDraft in N, ref expression:const Expr in N) -> void ∀[owner N] {
+proc append_argument(ref list:Arguments in N, ref expression:const Expr in N) -> void ∀[owner N] {
     ref entry = make Argument in N { expression = expression; next = null };
     case list.last of {
         null -> { (list.first = entry):void };
@@ -50,10 +43,9 @@ proc append_argument(ref list:ArgumentDraft in N, ref expression:const Expr in N
     (list.last = entry):void
 }
 
-proc write_call(ref output:ResultSlot[Expr] in N, ref draft:const ArgumentDraft in N,
+proc write_call(ref output:ResultSlot[Expr] in N, ref list:const Arguments in N,
     first:UInt64, past:UInt64, name_past:UInt64) -> void ∀[owner N] {
-    const ref arguments = make Arguments in N { first = draft.first };
-    const ref node = make Call in N { first <- first; past <- past; name_past <- name_past; arguments = arguments };
+    const ref node = make Call in N { first <- first; past <- past; name_past <- name_past; arguments = list };
     (output.node = node):void
 }
 
@@ -71,20 +63,11 @@ proc binary_node(ref destination:ResultSlot[Expr] in N, first:UInt64, past:UInt6
     (destination.node = node):void
 }
 
-proc open_arguments(ref slots:ExpressionDrafts[Expr,ArgumentDraft] in N) -> void ∀[owner N] {
-    # Published calls own their chain. Only the two construction cursors
-    # are reused when the next call opens at the same depth.
-    case slots.draft of {
-        null -> {{
-            const ref list = make ArgumentDraft in N { first = null; last = null };
-            (slots.draft = list):void
-        }};
-        ref list:ArgumentDraft in N -> {
-            list.first = null in N;
-            (list.last = null in N):void
-        }
-    }
+proc open_arguments(ref slots:ExpressionDrafts[Expr,Arguments] in N) -> void ∀[owner N] {
+    const ref list = make Arguments in N { first = null; last = null };
+    (slots.draft = list):void
 }
+
 data File {
     const ref bytes:SourceBytes, const ref rows:Fixities,
     ptr first:const Row, ptr last:Row,
@@ -92,7 +75,7 @@ data File {
 
 func new_row(ref file:File in N) -> ref Row in N ∀[owner N] {
     const ref row = make Row in N {
-        kind <- Parsed:Kind; first <- 0; past <- 0; original <- 0; end <- 0;
+        kind <- Syntax:Kind; first <- 0; past <- 0; original <- 0; end <- 0;
         rank <- 0; direction <- Leftward:Associativity; expression = null; next = null
     };
     return row
@@ -110,18 +93,15 @@ proc append_row(ref file:File in N, ref row:Row in N) -> void ∀[owner N] {
 func symbol(r:Rune) -> bool { return codSymbol(r) || r == ("?":Rune) }
 func horizontal(byte:UInt8) -> bool { return byte == 32:UInt8 || byte == 9:UInt8 }
 
-proc named(ref input:const SourceBytes in S, ref run:ParseSession in P, ref issue:Diagnostic in P,
-    ref step:ExpressionStep in P, ref output:ResultSlot[Expr] in N) -> void ∀[const owner S, owner P, owner N] {
+proc named(step:ExpressionStep in P, output:ResultSlot[Expr] in N) -> void ∀[owner P, owner N] {
     effect Parsing::@reject = () => { return }
     val name <- lexeme(initial, following, "term")
-    val opener <- Failed:OptionalMatch;
-    if (!continue_with(() => {{
-        (opener <- optional(() => {{ expect_chunk(run, input, issue, "("):void }}, run, issue)):void
-    }}, run, issue)) return;
-    if (opener == (Absent:OptionalMatch)) { name_node(output, name.first, name.past) };
-    if (opener == (Present:OptionalMatch)) {
+    if (optional_token("(")) {
         open_call(step, name.past, false)
+        return
     }
+    const ref node = make Name in N { first <- name.first; past <- name.past };
+    (output.node = node):void
 }
 
 proc scan(ref input:const SourceBytes in S, ref token:OperatorSpan in P, ref table:const InfixTable in G)
@@ -135,11 +115,11 @@ proc scan(ref input:const SourceBytes in S, ref token:OperatorSpan in P, ref tab
 proc expression(ref table:const InfixTable in G, ref input:const SourceBytes in S,
     ref run:ParseSession in P, ref issue:Diagnostic in P, ref operator:OperatorSpan in P,
     ref output:ResultSlot[Expr] in N, past:UInt64, ref prior:ByteSpan in P) -> bool ∀[const owner G, const owner S, owner P, owner N] {
-    const ref slots = make ExpressionDrafts[Expr,ArgumentDraft] in N { first = null; active = null; draft = null };
+    const ref slots = make ExpressionDrafts[Expr,Arguments] in N { first = null; active = null; draft = null };
     return expression_line_sites(
         (step) => {{
             build_terms(
-                (head, draft) => {{ named(input, run, issue, head, draft) }},
+                (head, draft) => {{ named(head, draft) }},
                 (child, span, draft) => {{ group_node(draft, span.first, span.past, child) }},
                 (left, right, token, draft) => {{
                     binary_node(draft, token.first, token.past, table.rows[token.row].first, left, right)
@@ -217,7 +197,8 @@ proc parsed(ref table:const InfixTable in N, ref input:const SourceBytes in S, r
     const ref prior = make ByteSpan in P { first <- 1; past <- 2 };
     if (expression(table, input, run, issue, token, output, past, prior)) {
         assert prior.first == prior.past;
-        row.expression = output.node;
+        row.expression = output.node
+        row.kind <- Parsed:Kind;
         return
     };
     if (token.first != issue.offset || token.first == token.past) return;
@@ -254,8 +235,9 @@ proc statement(ref file:File in N, ref input:const SourceBytes in S, ref lines:c
         rows[index].associativity <- row.direction;
         (run.state.visible <- (index + 1):GrammarMark):void
     };
-    if (row.kind != (Parsed:Kind)) {
+    if (row.expression is null) {
         if (run.state.offset != past) {
+            row.kind <- Syntax:Kind;
             reject_token(run, input, issue, 1:UInt64, Label:Expectation, "end of statement");
             run.outcome <- ConsumedFailure:ParseOutcome;
             return
@@ -267,15 +249,10 @@ proc statement(ref file:File in N, ref input:const SourceBytes in S, ref lines:c
 
 proc read_row(ref row:Row in N, ref file:File in N, ref input:const SourceBytes in S, ref lines:const SourceLines in S,
     ref run:ParseSession in P, ref issue:Diagnostic in P) -> void ∀[owner N, const owner S, owner P] {
-    val before <- run.state.registered;
     with_line_recovery(input, lines, run, issue) {{
         statement(file, input, lines, run, issue, row)
-    }};
-    if (run.state.registered != before &&
-        row.kind != (Unknown:Kind) && row.kind != (Conflict:Kind) && row.kind != (Ambiguous:Kind)) {
-        row.kind <- Syntax:Kind;
-        (row.first <- issue.offset):void
-    };
+    }}
+    if (row.kind == (Syntax:Kind)) { (row.first <- issue.offset):void }
     append_row(file, row)
 }
 

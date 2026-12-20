@@ -3,7 +3,7 @@
 The [two manifest productions](../InlineFrame.cod) now bind the accepted
 number as `size` in the rule that uses it. The same
 [decimal_then](../../../../booter/library/pcl/ByteStream.cod#L287-L302)
-also feeds [operator declarations](../../operator-declarations/Reader.cod#L189-L203).
+also feeds [operator declarations](../../operator-declarations/Reader.cod#L169-L187).
 The change removes two manifest adapters and an explicit operator rank slot.
 It still takes more work to compose these rules than with Megaparsec 9.8.3.
 In particular, the author has to know whether the next parser starts fresh

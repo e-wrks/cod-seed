@@ -99,15 +99,32 @@ ROWS
 
 # A later EOF requirement fails after both gaps. The next arm must
 # inherit the original diagnostic prefix and complete the same row.
-sed '1i using "pcl" end_of_input;
+sed '1i using "pcl" { end_of_input, continue_with };
  /proc read_file(/,/^}/ { /ref issue:Diagnostic/ r '"$here/retry.inc"'
  }' "$app/Edited.cod" > "$app/Retry.cod"
 build Retry
 compare Retry "$here/retry"
 
+# Move the independent count past append. Completion must still be decided
+# by the expression itself, even when an incomplete list has the same gaps.
+sed '/^    run.state.published <-/d
+ /    append_row(file, row)/a\    if (row.expression is not null || row.kind == (Define:Kind) || row.kind == (Reuse:Kind)) { (run.state.published <- run.state.published + 1:UInt64):void }
+ ' "$app/Edited.cod" > "$app/LateCount.cod"
+build LateCount
+compare LateCount "$here/calls"
+compare LateCount "$here/comparison"
+printf 'f(a,,g(x,y),,z\nok()\n' > "$tmp/unclosed"
+for exe in Edited LateCount; do
+    read_rows "$exe" "$tmp/unclosed"
+    diff -u - "$tmp/rows" <<'ROWS'
+error at 14 expected "(", ")", ","
+tree ok@15..17()@19
+ROWS
+done
+
 # Send the native progress error text through the same trace channel.
-sed '1i using "pcl" { succeed, CustomMessage };
- /proc named(/,/^}/ { /ref step:ExpressionStep/ r '"$here/no-progress.inc"'
+sed '1i using "pcl" CustomMessage; using "pcl/Parsing.cod" { offset, token };
+ /proc named(/,/^}/ { /effect Parsing::@reject/r '"$here/no-progress.inc"'
  }
  /behave @print(issue.offset)/a\    case issue.custom of { null -> {}; ref text:const CustomMessage in P -> {\n        behave @print(2:UInt64)\n        behave @print(text.bytes.size)\n        for (i in 0:UInt64 .. text.bytes.size) { behave @print(text.bytes[i]:UInt64) }\n    } };
  ' "$app/Edited.cod" > "$app/Stuck.cod"
@@ -116,6 +133,17 @@ printf 'f(,a)\nok()\n' > "$tmp/stuck"
 read_rows Stuck "$tmp/stuck"
 diff -u <(printf 'error at 2 expected argument expression must advance within input\ntree ok@6..8()@10\n') "$tmp/rows"
 echo 'Strict, trailing, missing, both, retry and progress passed'
+# Reusing an argument list by nesting depth would change the earlier siblings.
+printf 'f(g(a),h(b,c),z(),i(d))\n' > "$tmp/siblings"
 for exe in Strict Edited; do
+    for reader_exe in "$exe" "$exe.move"; do
+        read_rows "$reader_exe" "$tmp/siblings" 2> "$tmp/sibling.moves"
+        diff -u - "$tmp/rows" <<'ROWS'
+tree f@0..1(g@2..3(a@4..5)@6,h@7..8(b@9..10,c@11..12)@13,z@14..15()@17,i@18..19(d@20..21)@22)@23
+ROWS
+    done
     python3 -B "$level/reader-growth/rows.py" "$tmp/$exe" "$tmp/$exe.move" "$tmp"
+    echo "$exe storage for 600 calls and ok()"
+    "$tmp/$exe.cost" "$tmp/calls-600.input" > /dev/null 2> "$tmp/storage"
+    cat "$tmp/storage"
 done

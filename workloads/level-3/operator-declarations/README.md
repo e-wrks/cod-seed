@@ -8,21 +8,23 @@ with_line_recovery(input, lines, run, issue) {{
 }};
 ```
 
-[Statement](Reader.cod#L234-L267) tries a declaration and an expression. The declaration writes a fixity and advances `run.state.visible` before checking the end of the line. On line two the trailing junk invalidates that provisional definition. [Recovery](Reader.cod#L268-L292) restores the prior visible prefix, records the error at 27 and skips the line. No explicit undo appears in the grammar. The next `**` is unknown, `+` still works and a later clean declaration of `**` succeeds.
+[Statement](Reader.cod#L215-L248) tries a declaration and an expression. The declaration writes a fixity and advances `run.state.visible` before checking the end of the line. On line two the trailing junk invalidates that provisional definition. [Recovery](Reader.cod#L250-L269) restores the prior visible prefix, records the error at 27 and skips the line. No explicit undo appears in the grammar. The next `**` is unknown, `+` still works and a later clean declaration of `**` succeeds.
 
-[Expression construction](Reader.cod#L135-L157) supplies the application's tree and list operations to the library. Compare the arguments in the final `f(x + y ** z, (x + y) ** z)`. The second group changes which operator is at the root. [Report](Reader.cod#L402-L426) reads those results after parser scratch closes.
+[Expression construction](Reader.cod#L115-L137) supplies the application's tree and list operations to the library. Compare the arguments in the final `f(x + y ** z, (x + y) ** z)`. The second group changes which operator is at the root. [Report](Reader.cod#L379-L404) reads those results after parser scratch closes.
+
+[After a name](Reader.cod#L96-L105), `optional_token("(")` reads just the opener. An absent opener leaves the cursor alone and lets the grammar deliver a name. Each [open call](Reader.cod#L66-L69) starts an empty list in the result region. [Append](Reader.cod#L37-L44) keeps the tail for constant-time insertion. When the close arrives, [the call](Reader.cod#L46-L50) keeps a readonly reference to that same list. Opening another call at the same depth leaves the earlier list intact.
 
 [Keep missing arguments](missing/) compares this strict reader with the grammar-supplied recovery node, independent trailing-comma policy and the diagnostics retained after retry.
 
 ## Names and operators
 
 The [Unicode input](unicode.input) starts with `infixr 9 ( ·+ )`.
-[One installation](Reader.cod#L415-L420) supplies the file. The grammar
+[One installation](Reader.cod#L392-L397) supplies the file. The grammar
 extends CoD's `symbol` predicate by `?` to keep the earlier formula
-vocabulary. The [consuming rule](Reader.cod#L159-L174) reads
+vocabulary. The [consuming rule](Reader.cod#L139-L153) reads
 `lexeme(symbol, "operator")`. It gets [11,14) and the space takes the
 cursor to 15. Only a successful close lets the caller write the span
-and rank. The [expression probe](Reader.cod#L127-L133) applies that
+and rank. The [expression probe](Reader.cod#L107-L113) applies that
 same predicate up to the current line's byte limit without touching
 the session. Both see the full spelling, even when only `·` is known.
 The [rendered trees](unicode.expected) show the right and left groups,
@@ -34,11 +36,11 @@ identifier and the two spellings of é have different byte lengths.
 [Source and parser checks](../../level-2/unicode-profile) exercise the
 shared [v0.6.0 rules](https://github.com/e-wrks/cod-lang/blob/v0.6.0/spec/libraries/Parser.md#rune-predicates-and-lexemes).
 
-The complete reader has 412 nonblank lines, one fewer than at 5124c7f.
-Imports take 18, node and row setup 77, tokens and productions 115,
-statement handling and recovery 56, result storage and tracing 100,
-and the driver 46. These include the local rejection handlers, bounded
-probe and rank callback. The [renderer](render.py) slices the original
+The complete reader has 389 nonblank lines, down from 412 at [34726db](https://github.com/e-wrks/cod-seed/tree/34726db/workloads/level-3/operator-declarations).
+Imports take 18, node and row setup 61, tokens and productions 112,
+statement handling and recovery 52, result storage and tracing 100,
+and the driver 46. These counts include the local rejection handlers, bounded
+probe and rank callback. The [optional literal](../../../booter/library/pcl/Parsing.cod#L149-L159) adds nine lines of CoD, one import line and two comment lines to the library. The [renderer](render.py) slices the original
 bytes before decoding each spelling. The visible prefix is a
 [GrammarMark](../parser-backtracking) for one append-only table.
 Unrelated writes, allocations and I/O do not roll back.
@@ -75,10 +77,10 @@ from the previous left operand. The expected first sites are 112 and 133.
 
 ## Grammar and candidate
 
-[The current declaration](Reader.cod#L188-L208) uses the same
+[The current declaration](Reader.cod#L169-L188) uses the same
 `decimal_then` as the [manifest](../transfer-manifest/InlineFrame.cod).
 It turns off the digit hint and accepts the spelling before copying the
-rank into the draft. A wrong `(rank:bool)` receiver is rejected at 196:111.
+rank into the draft. A wrong `(rank:bool)` receiver is rejected at 176:111.
 
 Read `statement` for publication and `read_row` for recovery. Each statement gets
 a draft. A failed terminator rolls back the provisional visible prefix. The expression entry consumes its own terminator. A binary node

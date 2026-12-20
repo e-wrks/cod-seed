@@ -39,7 +39,7 @@ build() {
 
 # Insert only test operations before the normal file loop.
 probe() {
-    sed '1i using "pcl" { attempt, end_of_input, look_ahead, repeat_until };
+    sed '1i using "pcl" { attempt, continue_with, end_of_input, look_ahead, repeat_until };
         /proc read_file(/,/^}/ { /ref issue:Diagnostic/ r '"$here/$1.inc"'
         }' "$stage/plain" > "$src/Reader.cod"
     grep -q 'assert run.outcome' "$src/Reader.cod"
@@ -132,6 +132,8 @@ for name in Free Nested; do
     sed -E 's/@print\(([0-9]+)\)/@print(\1:UInt64)/g' "$src/$name.cod" > "$src/Typed.cod"
     run_rule "$src/Typed.cod" "$expected"
 done
+run_rule "$here/Literal.cod" "0 1 5 5"
+run_rule "$here/Optional.cod" "0 1 7 0 119 120 121 0 7 1 120 121 1 7 1 122 1"
 run_rule "$here/Steps.cod" "0 119 121 0 119 121 1 120 1 120 1 121 1 121"
 run_rule "$here/Commit.cod" "2 0 2 7 41 2 8 1"
 run_rule "$here/Unwind.cod" "50 51 41 52 1 7"

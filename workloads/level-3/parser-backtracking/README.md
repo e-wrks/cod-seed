@@ -19,6 +19,10 @@ The [earlier staged comparison](https://github.com/e-wrks/cod-seed/tree/e8b6ea5e
 
 ## Calling the current session
 
+[Literal](Literal.cod) calls [optional_token](../../../booter/library/pcl/Parsing.cod#L149-L159) within `during`. The [v0.6.0 literal rule](https://github.com/e-wrks/cod-lang/blob/v0.6.0/spec/libraries/Parser.md#rune-predicates-and-lexemes) matches an exact spelling without skipping space. Empty spelling succeeds. A partial match or absence at EOF returns false without advancing. The byte positions on `a 界` are 0, 1, 5, 5.
+
+[Optional](Optional.cod) checks empty success and retained consumption. After two misses and a required `y`, the expectations are `w`, `x`, `y` at zero. Matching `a` drops the earlier `w`. A cut keeps the later `x`, `y` error at one and prevents fallback. A pending rejection of `z` also survives an optional empty spelling.
+
 [Commit](Commit.cod) calls the two child procedures of the regular
 [Parsing module](../../../booter/library/pcl/Parsing.cod) directly. A cut in
 the first step still permits a later choice to retry. The successful second

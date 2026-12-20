@@ -20,7 +20,8 @@ sed 's/where \[\(const owner\|owner\)/∀[\1/g' "$reader/Original.cod" > "$reade
 # Vary only how the row reaches the statement and the spelling of its suppliers.
 {
     sed '/^proc line(/,$d' "$reader/Captured.cod"
-    sed -n '/^proc read_row(/,/^region Result /{ /^region Result /!p; }' "$here/../operator-declarations/Reader.cod"
+    git -C "$repo" show 34726dbf8e810cca4fa4061b77fb146054331e06:workloads/level-3/operator-declarations/Reader.cod |
+        sed -n '/^proc read_row(/,/^region Result /{ /^region Result /!p; }'
     sed -n '/^region Result /,$p' "$reader/Captured.cod"
 } > "$reader/Formal.cod"
 for version in Captured Formal; do
