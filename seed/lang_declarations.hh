@@ -2424,8 +2424,9 @@ class ModuleBinder {
       }
       if ((form->kind == Form::Kind::using_resource || form->kind == Form::Kind::import_resource) &&
           form->path == COD_LANG_OS_STORAGE_MODULE) {
-        if (program.bundled_os_path != module_ || form->using_symbol || form->selected_members || form->exporting)
-          fail(form->at, "operation belongs to the bundled path implementation");
+        const bool uuid_io = program.bundled_uuid == module_ && form->name == COD_LANG_RAISE_LOOKUP_IO_NAME;
+        if ((!uuid_io && program.bundled_os_path != module_) || form->using_symbol || form->selected_members || form->exporting)
+          fail(form->at, "operation belongs to a bundled host implementation");
         std::optional<cod_lang_export_kind> kind;
         if (form->name == COD_LANG_RAISE_LOOKUP_IO_NAME) kind = COD_LANG_RAISE_LOOKUP_IO_EXPORT;
         if (form->name == COD_LANG_RAISE_LOOKUP_OOM_NAME) kind = COD_LANG_RAISE_LOOKUP_OOM_EXPORT;

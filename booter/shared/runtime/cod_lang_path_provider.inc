@@ -47,12 +47,6 @@ enum {
 };
 
 enum {
-    COD_PATH_STORAGE_DIRECT = 0,
-    COD_PATH_STORAGE_REGION = 1,
-    COD_PATH_STORAGE_LEXICAL = 2,
-};
-
-enum {
     COD_PATH_RESOLVED = 0,
     COD_PATH_FAILED = 1,
     COD_PATH_NO_MEMORY = 2,
@@ -96,16 +90,6 @@ void cod_native_HostPathLookup_destroy_impl(uint64_t resource) {
 #endif
     free(lookup->bytes);
     free(lookup);
-}
-
-static const uint8_t *host_path_data(const uint8_t *base, uint64_t count, void *owner,
-                                    uint64_t offset, uint64_t storage) {
-    switch (storage) {
-    case COD_PATH_STORAGE_DIRECT: return base;
-    case COD_PATH_STORAGE_REGION: return cod_lang_region_address(owner, offset, count);
-    case COD_PATH_STORAGE_LEXICAL: return cod_lang_lexical_span_address(owner, offset, count);
-    default: return NULL;
-    }
 }
 
 #if defined(STATX_MNT_ID)
@@ -174,7 +158,7 @@ uint32_t cod_native_host_path_begin_impl(
     cod_native_HostPathLookup_borrow loan, cod_native_host_path_begin_view1 root, uint8_t *status) {
     *status = COD_PATH_FAILED;
 #if defined(STATX_MNT_ID)
-    const uint8_t *input = host_path_data(root.native_base, root.count, root.owner, root.offset, root.storage);
+    const uint8_t *input = host_byte_data(root.native_base, root.count, root.owner, root.offset, root.storage);
     if (!input || root.count < 2 || root.count > SIZE_MAX || input[0] != '/' ||
         input[root.count - 1] || memchr(input, 0, root.count - 1) ||
         !cod_utf8_valid(input, root.count - 1))
@@ -212,7 +196,7 @@ uint32_t cod_native_host_path_probe_impl(
     *status = COD_PATH_FAILED;
 #if defined(STATX_MNT_ID)
     struct cod_host_path_lookup *lookup = host_path_lookup(loan);
-    const uint8_t *input = host_path_data(name.native_base, name.count, name.owner, name.offset, name.storage);
+    const uint8_t *input = host_byte_data(name.native_base, name.count, name.owner, name.offset, name.storage);
     if (!input || used == 0 || used >= name.count || used > SIZE_MAX || input[used] ||
         memchr(input, 0, used) || memchr(input, '/', used) || !cod_utf8_valid(input, used))
         return COD_PATH_NATIVE_OK;
@@ -366,7 +350,7 @@ int cod_lang_host_path_resolve(const char *path, size_t length, char **resolved,
 
 uint32_t cod_native_host_path_realpath_impl(
     cod_native_HostPathLookup_borrow loan, cod_native_host_path_realpath_view1 path, uint8_t *status) {
-    const uint8_t *input = host_path_data(path.native_base, path.count, path.owner, path.offset, path.storage);
+    const uint8_t *input = host_byte_data(path.native_base, path.count, path.owner, path.offset, path.storage);
     if (!input || path.count < 2 || path.count > SIZE_MAX || input[0] != '/' ||
         input[path.count - 1] || memchr(input, 0, path.count - 1)) {
         *status = COD_PATH_FAILED;
@@ -395,7 +379,7 @@ uint32_t cod_native_host_path_size_impl(cod_native_HostPathLookup_borrow loan, u
 uint32_t cod_native_host_path_copy_impl(
     cod_native_HostPathLookup_borrow loan, cod_native_host_path_copy_view1 output, uint8_t *status) {
     const struct cod_host_path_lookup *lookup = host_path_lookup(loan);
-    uint8_t *destination = (uint8_t *)host_path_data(output.native_base, output.count, output.owner,
+    uint8_t *destination = (uint8_t *)host_byte_data(output.native_base, output.count, output.owner,
                                                    output.offset, output.storage);
     if (!lookup->bytes || !destination || output.count != lookup->count) {
         *status = COD_PATH_FAILED;

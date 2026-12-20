@@ -1599,7 +1599,46 @@ int cod_lang_lexical_working_directory(void **allocations, void **result) {
     return COD_WORKING_DIRECTORY_READY;
 }
 
+enum {
+    COD_BYTE_STORAGE_DIRECT = 0,
+    COD_BYTE_STORAGE_REGION = 1,
+    COD_BYTE_STORAGE_LEXICAL = 2,
+};
+
+static const uint8_t *host_byte_data(const uint8_t *base, uint64_t count, void *owner,
+                                    uint64_t offset, uint64_t storage) {
+    switch (storage) {
+    case COD_BYTE_STORAGE_DIRECT: return base;
+    case COD_BYTE_STORAGE_REGION: return cod_lang_region_address(owner, offset, count);
+    case COD_BYTE_STORAGE_LEXICAL: return cod_lang_lexical_span_address(owner, offset, count);
+    default: return NULL;
+    }
+}
+
 #include "cod_lang_path_provider.inc"
+
+/* Byte loan ABI from uuid/Entropy.cod. Leave interpretation of the
+   bytes and delivery of IOException to the requesting CoD operation. */
+typedef struct cod_native_host_random_bytes_view0 {
+    uint8_t *native_base;
+    uint64_t count;
+    void *owner;
+    uint64_t offset;
+    uint64_t storage;
+} cod_native_host_random_bytes_view0;
+
+uint32_t cod_native_host_random_bytes_impl(cod_native_host_random_bytes_view0 output, uint8_t *status) {
+    *status = 1;
+#if defined(__linux__) || defined(__APPLE__)
+    if (output.count > 256) return 0;
+    uint8_t *data = (uint8_t *)host_byte_data(output.native_base, output.count, output.owner,
+                                             output.offset, output.storage);
+    if (data && !getentropy(data, (size_t)output.count)) *status = 0;
+#else
+    (void)output;
+#endif
+    return 0;
+}
 
 uint64_t cod_lang_decode_utf8_span(uint64_t *result, uint64_t first, uint64_t past,
                                    const uint8_t *input, uint64_t size) {
