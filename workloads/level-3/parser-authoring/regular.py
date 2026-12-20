@@ -12,6 +12,26 @@ build = Path(sys.argv[1]).resolve()
 driver = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else build / "bin/cod-booter"
 
 
+def prior_inputs(exe):
+    author = here.parent / "transfer-manifest/authoring"
+    changes = (author / "changes.expected").read_text()
+    # In copycat the boundary fails *after* copy. Retain that farther
+    # evidence and the diagnostics for both shared frame prefixes.
+    expected = 'error | 343 | "frame" | "note" | "route"'
+    assert expected in changes
+    for name, rows in (
+        (author / "changes.manifest", changes.replace(expected, "error | 347")),
+        (author / "trivia.manifest", (author / "trivia.expected").read_text()),
+        (here / "group.manifest", 'error | 15 | "=" | "["\nalias | 17 | 42 | 22 | 30 | 36 | 42\n'),
+    ):
+        shutil.copyfile(name, work / "changes.manifest")
+        result = subprocess.run([exe], cwd=work, text=True, capture_output=True, check=True)
+        assert not result.stderr, result
+        rendered = subprocess.check_output([sys.executable, author / "rows.py", "cod"],
+                                           input=result.stdout, text=True)
+        assert rendered == rows * 2, (name, rendered, rows)
+
+
 def replay(source, manifest, expected, moved=False):
     client = app / "Regular.cod"
     client.write_text(source)
@@ -99,6 +119,7 @@ with tempfile.TemporaryDirectory() as directory:
             rows += [{"frame": 1, "alias": 2, "route": 3}[kind], *map(int, parts)]
     manifest = (here / "frames.manifest").read_text()
     replay(composed, manifest, rows)
+    prior_inputs(work / "reader")
     # Move the returned grammar before either session starts. Change the
     # graph width independently of the two run widths.
     moving = composed.replace("region Grammar {", "array Growth[UInt64]:UInt8\nregion Grammar {").replace(
@@ -139,6 +160,18 @@ with tempfile.TemporaryDirectory() as directory:
     check_focus(fresh, [7, 1])
     check_focus(fresh.replace("        miss()\n", ""), [7, 1])
     check_focus(fresh.replace("start >>= after", "make ℩ start in g >>= after"), [7, 1])
+    outcomes = fresh.replace("ParseRun, SourceBytes", "ParseRun, ParseOutcome, SourceBytes")
+    for prior in ("EmptyFailure", "ConsumedFailure", "EmptySuccess", "ConsumedSuccess"):
+        check_focus(outcomes.replace("        miss()\n", "").replace(
+            "    during(input.", f"    p.session.outcome <- {prior}:ParseOutcome\n    during(input."), [7, 1])
+    # Consume in the producer alone. Its final whitespace scan is empty.
+    straight = outcomes.replace("token, offset", "token, offset, space").replace('    token("a")\n', '')
+    straight = straight.replace('start() -> bool { return false }',
+                                'start() -> bool { token("a"); space(); return false }')
+    check_focus(straight.replace("    }\n}\nproc main()", """    }
+    assert p.session.outcome == (ConsumedSuccess:ParseOutcome)
+}
+proc main()"""), [7, 1])
     groups = (here / "Hints.cod").read_text()
     for expression in ("initial <|> w <|> last", "initial <|> (w <|> last)"):
         check_focus(groups.replace("initial <|> w <|> last", expression), [0, 119, 121, 1, 120, 1, 121])
@@ -162,4 +195,15 @@ with tempfile.TemporaryDirectory() as directory:
         rules.write_text(accepted.replace(before, after, 1))
         check_focus(idle, reason=rejected)
     rules.write_text(accepted)
+    # Resolve the entry operation by declaration, not spelling. Even
+    # its immediate effects must fit Parsing, independently of Trace.
+    entry = "export proc begin_result() -> UInt64 {"
+    assert entry in regular
+    for replacement in ('using symbol "std:io" @print;\n' + entry + '\n    behave @print(71)',
+                        entry.replace("()", "(n:UInt64)")):
+        library.write_text(regular.replace(entry, replacement))
+        check_focus(idle, reason=rejected)
+    library.write_text(regular.replace("begin_result", "open_step"))
+    rules.write_text(accepted.replace("begin_result", "open_step"))
+    check_focus(fresh, [7, 1])
 print("Rooted copy, configured leaves, both projections and five-way retry matched at both widths")

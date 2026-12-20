@@ -48,6 +48,12 @@ bracket on the third line preserves the payload error at byte 60.
 The next frame has an empty payload. The grammar reports both copies
 and routes as successes even though the actions return false.
 
+The same executable reads the earlier [21 changes](../transfer-manifest/authoring/changes.manifest),
+[spacing cases](../transfer-manifest/authoring/trivia.manifest) and
+[shared prefix](group.manifest) at both widths. For `copycat` the failed
+keyword boundary is at 347. For `frame dispatch ?` both `[` and `=` are
+expected at 15. The recovered copy spans bytes 17 through 41 inclusive.
+
 [Crossing](Crossing.cod) checks the cut across a zero-valued bind.
 The inner choice retries in the continuation. In the outer choice a
 successful false ends the search, a committed rejection preserves 41
@@ -68,6 +74,40 @@ byte 1 on exhaustion and just y at byte 1 after consumption.
 [BoundCleanup](BoundCleanup.cod) throws during each of the producer,
 continuation and fallback cleanups in turn. Each handler must see 52
 and the old answer 41. Only ordinary rejection enters the fallback.
+
+### Regular reader cost and scope
+
+The [short review](../../pcl.sh) uses this same grammar. Adding copy
+changes six nonblank lines and removes one. Exchanging the frame rules
+or changing the byte limit each replaces one line. The reader uses three
+configured receivers, four stateless rules and one plain mapper. It
+performs two binds, two mappings and four choices to prepare the plan.
+No rule implements a checkpoint or inspects a session outcome.
+
+At [2baeec4](https://github.com/e-wrks/cod-seed/tree/2baeec4), the
+[storage observer](../declarative/observe_storage.c) counted 12 requests
+for 282 bytes in the 32-bit grammar, 344 bytes used including the root,
+alignment and other layout costs. Each run allocated one 48-byte result
+and made 58 scratch requests. Those requested 1,302 bytes with four-byte
+offsets and 1,714 with eight-byte offsets. The object’s executable text
+was 846,595 bytes on the Linux x86-64 host. These figures cover the
+seven lines above. The separate move control adds a one-megabyte array.
+
+The bind receiver starts the producer with a fresh outcome and saves
+the byte position in one local word. On success the library passes
+that position to the continuation boundary. A later empty step cannot
+erase earlier consumption. The compiler checks both helper signatures
+and their required symbols, including when the plan stays idle. The
+[replay](regular.py) changes the preparation helper’s name, arity and
+output requirement independently. The name change succeeds. An added
+parameter or a print requirement outside Parsing rejects the provider.
+
+The staged root selects the two proposed operators and retains the
+regular function mapping implementation. The operation checks cover the
+factory, constructor, fields and calls in [Rules](../../../booter/library/pcl/Rules.cod).
+They do not establish support for arbitrary generic provider bodies.
+The two scalar flags that track a pending return stay lexical. No extra
+parser-state field is stored in Plan.
 
 ## Earlier comparison
 
