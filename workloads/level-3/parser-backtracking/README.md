@@ -36,3 +36,13 @@ The driver also checks the previous Free and Nested inputs with selected
 library names and both literal spellings. These calls exercise the session
 and [commitment rule](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Parser.md#committing-to-a-production).
 The operator implementations need separate evidence.
+
+[Delivery](Delivery.cod) uses a single-brace supplier to return directly
+to the receiving procedure. After an empty false result the next miss
+expects x and y at zero. After consuming z it expects only y at one.
+The receiver marks a pending result after the child delivers. This lets
+choice and sequencing finish their hint and consumption work on the way
+out. [ReturnFailure](ReturnFailure.cod) checks both cleanup outcomes.
+The thrown 52 skips delivery and preserves 41. Successful cleanup
+publishes zero. These direct controls exercise the child modules without
+selecting a generic operator.

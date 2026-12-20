@@ -8,6 +8,11 @@ using "./Session.cod" { ParseOutcome, ParseSession, RegisteredDiagnostic };
 
 export enum OptionalMatch:UInt8 { Present, Absent, Failed }
 
+# A single-brace rule can complete its supplying method. Its receiver
+# marks delivery only after successful reception. Ordinary callbacks
+# and checked departures leave the flag clear.
+export data RuleReturn { delivered:bool, outward:bool }
+
 export proc attempt(here parser() -> void, ref session:ParseSession in P) -> void
     ∀[const owner P] {
     val offset <- session.state.offset;
@@ -91,24 +96,36 @@ export proc sequence_with_diagnostics(here first() -> void, here next() -> void,
 # Retain consumption separately from the choice's cut count.
 export proc continue_with(here next() -> void, ref session:ParseSession in P,
     ref diagnostic:Diagnostic in P) -> bool ∀[owner P] {
-    val previous <- session.outcome;
-    if (previous == (ConsumedFailure:ParseOutcome) || previous == (EmptyFailure:ParseOutcome)) return false;
-    resume_with_hints(next, session, diagnostic, "", false);
-    if (previous == (ConsumedSuccess:ParseOutcome)) { retain_consumption(session) };
+    const ref pending = make RuleReturn { delivered <- false; outward <- false }
+    resume_result(next, session, diagnostic, pending)
     return session.outcome == (ConsumedSuccess:ParseOutcome) || session.outcome == (EmptySuccess:ParseOutcome)
 }
 
 # The child can refresh its own hints before the earlier ones are applied.
 proc resume_with_hints(here parser() -> void, ref session:ParseSession in P,
-    ref diagnostic:Diagnostic in P, ref spelling:const String in T, relabel:bool)
-    -> void ∀[owner P, const owner T] {
-    val hint_offset <- session.hints.offset;
-    val entry <- session.state.offset;
-    val live_hint <- hint_offset == entry;
+    ref diagnostic:Diagnostic in P, ref spelling:const String in T, relabel:bool, pending:RuleReturn in R)
+    -> void ∀[owner P, const owner T, const owner R] {
+    val consumed <- session.outcome == (ConsumedSuccess:ParseOutcome)
+    val hint_offset <- session.hints.offset
+    val entry <- session.state.offset
+    val live_hint <- hint_offset == entry
     ptr hints:const ExpectedItem in P = session.continuation;
     session.continuation = null;
     succeed(session);
-    parser();
+    # A successful outward return skips the statements after parser().
+    # Rejection returns here normally and still needs its failure hints.
+    if (pending.outward) {
+        defer {
+            if (pending.delivered) {
+                if (live_hint && session.outcome == (EmptySuccess:ParseOutcome)) {
+                    session.retry = hints
+                    accept_hints(session, diagnostic)
+                }
+                if (consumed) { retain_consumption(session) }
+            }
+        }
+        parser()
+    } else { parser() }
     # An exhausted choice rewinds the cursor, not the diagnostic.
     if (session.outcome == (EmptyFailure:ParseOutcome) && diagnostic.offset != entry) return;
     if (relabel) { refresh_label(session, diagnostic, spelling) };
@@ -140,6 +157,14 @@ proc resume_with_hints(here parser() -> void, ref session:ParseSession in P,
     }
 }
 
+export proc resume_result(here next() -> void, ref session:ParseSession in P, ref diagnostic:Diagnostic in P,
+    pending:RuleReturn in R) -> void ∀[owner P, const owner R] {
+    val previous <- session.outcome
+    if (previous == (ConsumedFailure:ParseOutcome) || previous == (EmptyFailure:ParseOutcome)) return;
+    resume_with_hints(next, session, diagnostic, "", false, pending)
+    if (previous == (ConsumedSuccess:ParseOutcome)) { retain_consumption(session) }
+}
+
 proc retain_consumption(ref session:ParseSession in P) -> void ∀[const owner P] {
     if (session.outcome == (EmptySuccess:ParseOutcome)) {
         (session.outcome <- ConsumedSuccess:ParseOutcome):void
@@ -164,7 +189,8 @@ export proc end_of_input(ref session:ParseSession in P, ref diagnostic:Diagnosti
 
 export proc label(here parser() -> void, ref session:ParseSession in P,
     ref diagnostic:Diagnostic in P, ref spelling:const String in T) -> void ∀[owner P, const owner T] {
-    resume_with_hints(parser, session, diagnostic, spelling, true)
+    const ref pending = make RuleReturn { delivered <- false; outward <- false }
+    resume_with_hints(parser, session, diagnostic, spelling, true, pending)
 }
 
 proc refresh_label(ref session:ParseSession in P, ref diagnostic:Diagnostic in P,
@@ -265,7 +291,7 @@ func remember_entry(ref session:ParseSession in P, ref issue:const Diagnostic in
 
 # Keep the closer probe's consuming miss distinct from an ordinary choice.
 proc choose(here left() -> void, here right() -> void,
-    ref session:ParseSession in P, ref diagnostic:Diagnostic in P, alternatives:bool) -> void ∀[owner P] {
+    ref session:ParseSession in P, ref diagnostic:Diagnostic in P, alternatives:bool, pending:RuleReturn in R) -> void ∀[owner P, const owner R] {
     val offset <- session.state.offset
     val visible <- session.state.visible
     val published <- session.state.published
@@ -294,7 +320,15 @@ proc choose(here left() -> void, here right() -> void,
     session.hints.expected <- hint_expected;
     session.continuation = hint;
     succeed(session);
-    right();
+    if (pending.outward) {
+        defer {
+            if (pending.delivered && session.outcome == (EmptySuccess:ParseOutcome)) {
+                session.retry = earlier;
+                accept_hints(session, failure)
+            }
+        }
+        right()
+    } else { right() };
     if (session.outcome == (ConsumedSuccess:ParseOutcome)) return;
     if (session.outcome == (EmptySuccess:ParseOutcome)) {
         if (alternatives) {
@@ -345,9 +379,15 @@ proc choose(here left() -> void, here right() -> void,
     session.outcome <- EmptyFailure:ParseOutcome
 }
 
+export proc ordered_result(here left() -> void, here right() -> void,
+    ref session:ParseSession in P, ref diagnostic:Diagnostic in P, pending:RuleReturn in R) -> void ∀[owner P, const owner R] {
+    choose(left, right, session, diagnostic, true, pending)
+}
+
 export proc ordered_choice(here left() -> void, here right() -> void,
     ref session:ParseSession in P, ref diagnostic:Diagnostic in P) -> void ∀[owner P] {
-    choose(left, right, session, diagnostic, true)
+    const ref pending = make RuleReturn { delivered <- false; outward <- false }
+    choose(left, right, session, diagnostic, true, pending)
 }
 
 # Right-associated ordered alternatives. The same snapshot, commitment
@@ -489,11 +529,12 @@ proc repeat_until_step(here closer() -> void, here item() -> void,
     val first <- session.state.offset;
     val visible <- session.state.visible;
     val closed <- false;
+    const ref pending = make RuleReturn { delivered <- false; outward <- false };
     choose(() => {{
         closer();
         (closed <- session.outcome == (EmptySuccess:ParseOutcome) ||
             session.outcome == (ConsumedSuccess:ParseOutcome)):void
-    }}, item, session, diagnostic, false);
+    }}, item, session, diagnostic, false, pending);
     if (closed || session.outcome == (EmptyFailure:ParseOutcome) || session.outcome == (ConsumedFailure:ParseOutcome)) {
         if (!closed) { (session.state.visible <- visible):void };
         if (first != start) { retain_consumption(session) };

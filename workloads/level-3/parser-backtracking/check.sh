@@ -120,6 +120,13 @@ done
 run_rule "$here/Steps.cod" "0 119 121 0 119 121 1 120 1 120 1 121 1 121"
 run_rule "$here/Commit.cod" "2 0 2 7 41 2 8 1"
 run_rule "$here/Unwind.cod" "50 51 41 52 1 7"
+# Outward success must finish both the choice and the continuation.
+# An unwinding checked failure has no such normal delivery.
+run_rule "$here/Delivery.cod" "0 120 121 1 121 0 120 113 0 121 1 120 1 121 0 120 121"
+run_rule "$here/ReturnFailure.cod" "50 51 41 52 1 7"
+sed -e 's/    throw Fault.*/    return/' -e 's/assert !pending.delivered/assert pending.delivered/' \
+    "$here/ReturnFailure.cod" > "$src/Returned.cod"
+run_rule "$src/Returned.cod" "50 51 0 7"
 echo "Current-session calls matched hints, commitment, recovery and failed delivery"
 
 mkdir "$stage/rejected"
