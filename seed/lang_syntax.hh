@@ -3780,6 +3780,10 @@ class Parser {
         continue;
       }
       if (is("}") || quoted_block_close(quoted)) continue;
+      if (initializer && starts_field_initializer()) {
+        result->initializer_syntax = Expression::InitializerSyntax::statements;
+        continue;
+      }
       if (!initializer && follows_complete_statement(*result->children.back()))
         continue;
       if (!initializer &&
@@ -4652,7 +4656,7 @@ public:
           return;
         }
         resource_item(*form);
-        expect(";");
+        if (!take(";") && !default_mark_head() && !module_selection_boundary()) expect(";");
       } else {
         form->kind = Form::Kind::expression;
         form->body = is("assert") ? predicate_assertion() : expression();

@@ -7,7 +7,7 @@ using "./NameResolution.cod" qualified_header;
 using "./GenericTypes.cod" { TypeKeys, TypeCategory { IncomingSymbolSet } };
 using "./NameResolution.cod" SendOrder { DefaultCallTarget };
 using "./../syntax/ParserStorage.cod" {
-    ExprNodes, no_node, syntax_first, syntax_past, first_module_item, first_module_postpon,
+    ExprNodes, is_here_formal, DeclarationSites, DeclarationSyntax { ViewSymbolDeclaration }, inspect_declaration, no_node, syntax_first, syntax_past, first_module_item, first_module_postpon,
     module_tail, module_startup_catches, block_tail, ungrouped, first_sequence_entry,
     SequenceSyntax { ModuleSequence, BlockSequence, ClauseSequence },
     SequenceEntry, inspect_sequence_entry, GuardClauseSites, inspect_guard_clause,
@@ -19,12 +19,12 @@ using "./../syntax/ParserStorage.cod" {
 using "./../graph/ModuleExports.cod" error_root_identity;
 using "./../graph/ModuleExportStorage.cod" {
     InterfaceRow, ModuleInterfaces, find_interface,
-    InterfacePayload { IncomingSymbolNeed, ReceiverCallMethod, RecipeActionSymbol },
+    InterfacePayload { RecipeHereFormal, CallbackViewSupply, IncomingSymbolNeed, ReceiverCallMethod, RecipeActionSymbol },
 };
-using "./NameResolution.cod" { NameBindings, NameWork, enclosing_callable, shallow_spare_call, nominal_receiver_method_binding };
+using "./NameResolution.cod" { NameBindings, NameWork, formal_binding, enclosing_callable, shallow_spare_call, nominal_receiver_method_binding };
 using "./OperandChecking.cod" { OperandFacts, CallOwners, scopes_may_share_owner };
 using "./NativeDeclarations.cod" {
-    SuppliedViews, SuppliedView { OrdinaryHereCall, ImportedOrdinaryHereCall, OrdinaryHereBody, DynamicHereCall, HereSymbolInstallation, QualifiedBody, QualifiedParameters, QualifiedParticipant, ScalarSymbolRead, ScalarSymbolInstallation, ImportedOrdinaryValueCall, LocalProcedureActivation, LocalProcedureCall, NamedProcedureActivation, NamedProcedureCall, IncomingProcedureCall, BoundGenericCall, ManagedClaimFamilies, PreparedFixedConstruction, PreparedArrayConstruction }, prepared_native_scalars_only,
+    SuppliedViews, SuppliedView { OrdinaryHereInvocation, OrdinaryHereCall, ImportedOrdinaryHereCall, OrdinaryHereBody, DynamicHereCall, HereSymbolInstallation, QualifiedBody, QualifiedParameters, QualifiedParticipant, ScalarSymbolRead, ScalarSymbolInstallation, ImportedOrdinaryValueCall, LocalProcedureActivation, LocalProcedureCall, NamedProcedureActivation, NamedProcedureCall, IncomingProcedureCall, BoundGenericCall, ManagedClaimFamilies, PreparedFixedConstruction, PreparedArrayConstruction }, prepared_native_scalars_only,
 };
 using "./CompletionChecking.cod" {
     CompletionSites, no_user_nominal_exit, can_continue, checked_route, CheckedRoute { OpenCheckedRoute },
@@ -323,6 +323,8 @@ export func discover_path_policy(work:const NameWork in W, views:const SuppliedV
             }
         };
         case views[at] of {
+            ScalarSymbolInstallation { val contract <-, } | contract.mode == ViewFormal ->
+                (has_symbol_needs <- true):void;
             DynamicHereCall -> { (has_symbol_needs <- true):void };
             IncomingProcedureCall -> { (has_symbol_needs <- true):void };
             LocalProcedureActivation -> { (has_symbol_needs <- true):void };
@@ -347,10 +349,80 @@ data SymbolUse {
 }
 array SymbolUses[UInt64]:SymbolUse;
 
+# An installation in the called operation covers a callback only if every
+# reference to that formal has a checked synchronous entry under it. Unknown
+# and forwarded uses receive no credit from this direct-entry proof.
+data CallbackCoverage { references:UInt64, covered:UInt64 }
+array CallbackCounts[UInt64]:CallbackCoverage;
+
+func collect_view_guarantees(nodes:const ExprNodes in N, names:const NameBindings in B,
+    work:const NameWork in W, views:const SuppliedViews in V, sites:const CompletionSites in X,
+    ref var requirements:SymbolRequirementRows in R, count:UInt64 in R, home:UInt64,
+    view_identity:UInt64, root:UInt64, revision:UInt64) -> bool
+    ∀[const owner N, const owner B, const owner W, const owner V, const owner X, owner R] {
+    ref binding = make DeclarationSites {
+        name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
+        index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
+    };
+    if (inspect_declaration(nodes, revision, root + 1:UInt64, view_identity, binding) != ViewSymbolDeclaration)
+        return true;
+    ref need = make SymbolNeed {
+        root <- root; revision <- revision; module <- 0:UInt64;
+        identity <- view_identity; need_kind <- ScalarNeed; point <- no_node()
+    };
+    ref totals = make CallbackCounts(root, make CallbackCoverage { references <- 0:UInt64; covered <- 0:UInt64 });
+    val formal <- no_node();
+    val target <- no_node();
+    ref invocation = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    for (at in 0:UInt64 .. root) {
+        formal <- names[at].declaration;
+        if (formal < at && names[at].kind == formal_binding() && is_here_formal(nodes, root, formal)) {
+            (totals[formal].references <- totals[formal].references + 1:UInt64):void
+        };
+        target <- case views[at] of {
+            OrdinaryHereInvocation { val slot <- formal, } -> slot;
+            _ -> no_node()
+        };
+        if (target < at && sites[at].supplied_body == no_node() && sites[at].registration == no_node() &&
+            sites[at].delayed_action == no_node() && !work[at].tail_invocation &&
+            invocation_reached(nodes, sites, at, root + 1:UInt64, revision) &&
+            inspect_invocation(nodes, revision, root + 1:UInt64, at, invocation) == OrdinaryInvocation &&
+            invocation.callee > target && invocation.callee < at && names[invocation.callee].kind == formal_binding() &&
+            names[invocation.callee].declaration == target && names[target].scope == enclosing_callable(nodes, names, names[at].scope)) {
+            need.point <- at;
+            if (prefix_supplies(names, work, views, sites, need, no_node())) {
+                (totals[target].covered <- totals[target].covered + 1:UInt64):void
+            }
+        }
+    };
+    for (at in 0:UInt64 .. root) {
+        if (totals[at].covered != 0:UInt64 && totals[at].references == totals[at].covered &&
+            !push_requirement(requirements, count, at, home, view_identity, ScalarNeed, no_node())) return false
+    };
+    return true
+}
+
+func supplies_callback_view(interfaces:const ModuleInterfaces in I, count:UInt64,
+    formal:UInt64, need:const SymbolNeed in N) -> bool ∀[const owner I, const owner N] {
+    if (formal >= count || need.need_kind != ScalarNeed ||
+        !(case interfaces[formal:InterfaceRow].payload of { RecipeHereFormal -> true; _ -> false })) return false;
+    val first <- interfaces[formal:InterfaceRow].symbol_needs_first;
+    val size <- interfaces[formal:InterfaceRow].symbol_needs_count;
+    if (first > count || size > count - first) return false;
+    for (i in first .. first + size) {
+        if (case interfaces[i:InterfaceRow].payload of {
+            CallbackViewSupply { val module <-, val identity <-, } ->
+                need.module == module && need.identity == identity;
+            _ -> false
+        }) return true
+    };
+    return false
+}
+
 func scoped_symbol_supply(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
     views:const SuppliedViews in V, sites:const CompletionSites in X, need:SymbolNeed in K, at:UInt64,
-    caller:UInt64, entry:bool, command_default:bool, preparing:bool) -> bool
-    ∀[const owner N, const owner B, const owner W, const owner V, const owner X, owner K] {
+    interfaces:const ModuleInterfaces in I, count:UInt64, caller:UInt64, entry:bool, command_default:bool, preparing:bool) -> bool
+    ∀[const owner I, const owner N, const owner B, const owner W, const owner V, const owner X, owner K] {
     # Operand reads have their own prefix. The entered family runs
     # after all installations of the transferring invocation have gone.
     if (work[at].tail_invocation && !preparing) return false;
@@ -375,6 +447,11 @@ func scoped_symbol_supply(nodes:const ExprNodes in N, names:const NameBindings i
                 _ -> false
             }))
             return false;
+        if (case views[outline] of {
+            OrdinaryHereBody { val imported_formal <-, } ->
+                supplies_callback_view(interfaces, count, imported_formal, need);
+            _ -> false
+        }) return true;
         need.point <- opening;
         return prefix_supplies(names, work, views, sites, need, caller)
     };
@@ -711,7 +788,7 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
                                 SymbolInput { val module <-, val identity <-, } |
                                     same_path_policy(policy_module, policy_symbol, home, module, identity) -> {
                                     caller <- enclosing_callable(nodes, names, names[at].scope);
-                                    if (input >= ready_inputs || !scoped_symbol_supply(nodes, names, work, views, sites, need, at,
+                                    if (input >= ready_inputs || !scoped_symbol_supply(nodes, names, work, views, sites, need, at, interfaces, count,
                                             caller, entry, command_default, true)) {
                                         (direct <- true):void
                                     }
@@ -729,7 +806,7 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
                 uses[at].direct <- direct;
                 uses[at].command_body <- need_kind == ProcedureNeed && caller == root &&
                     sites[at].registration == no_node() && sites[at].supplied_body == no_node();
-                uses[at].supplied <- scoped_symbol_supply(nodes, names, work, views, sites, need, at, caller, entry, command_default, false);
+                uses[at].supplied <- scoped_symbol_supply(nodes, names, work, views, sites, need, at, interfaces, count, caller, entry, command_default, false);
                 # A borrowed requirement cannot enter the one-word
                 # procedure capture path. Admit locally supplied loans.
                 if (direct && !uses[at].supplied && (case views[at] of {
@@ -869,6 +946,7 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
     val first <- 0:UInt64;
     val length <- 0:UInt64;
     val activated <- 0:UInt64;
+    val installs_view <- false;
     missing_procedure <- false;
     val past_inputs <- 0:UInt64;
     for (at in 0:UInt64 .. root) {
@@ -879,6 +957,10 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
             case views[at] of {
                 LocalProcedureActivation { val method <-, } -> {
                     if (method >= root || !no_user_nominal_exit(sites, method)) return at
+                };
+                ScalarSymbolInstallation { val contract <-, } | contract.mode == ViewFormal && contract.module == 0:UInt64 -> {
+                    installs_view <- true;
+                    if (!note_required_symbol(symbols, symbol_count, home, contract.identity, ScalarNeed)) return at
                 };
                 ScalarSymbolRead { val contract <-, } -> {
                     origin <- if (contract.module == 0:UInt64) { home } else { (contract.module) };
@@ -962,6 +1044,9 @@ export func check_symbol_requirements(nodes:const ExprNodes in N, names:const Na
         origin <- symbols[i:SymbolRequirementId].module;
         identity <- symbols[i:SymbolRequirementId].identity;
         need_kind <- symbols[i:SymbolRequirementId].need_kind;
+        if (installs_view && origin == home && need_kind == ScalarNeed && identity < root &&
+            !collect_view_guarantees(nodes, names, work, views, sites, requirements, requirement_count,
+                home, identity, root, revision)) return identity;
         startup <- no_node();
         problem <- check_symbol_family(nodes, names, input_steps, work, views, interfaces, count, facts, sites, scopes, roles,
             arguments, argument_count, origin, identity, need_kind, families, home, root, revision, entry,
