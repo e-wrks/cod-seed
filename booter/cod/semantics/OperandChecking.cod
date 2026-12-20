@@ -10703,12 +10703,11 @@ func read_cap_actual(facts:const OperandFacts in F, operand:UInt64, key:TypeKey 
 func place_cap_operand(nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, links:NameWork in L, facts:OperandFacts in F, members:ConcreteMembers in M,
     rows:const ModuleInterfaces in I, published:UInt64, work:GenericCallWork in W,
-    input:UInt64, peer:UInt64, used:UInt64, revision:UInt64) -> UInt8
+    input:UInt64, owner:UInt64, used:UInt64, revision:UInt64) -> UInt8
     ∀[const owner N, const owner B, const owner E, owner L, owner F, owner M, const owner I, owner W] {
     val definition <- names[input].declaration
     val issue <- 0:UInt8
     if (names[input].kind == callable_binding() && definition < used && owned_callable_definition(nodes, definition)) {
-        val owner <- facts[peer].owner
         if (owner >= used || region_placement_access(nodes, owner) != WritableRegionHolder) return unproved_owner();
         issue <- place_stateless_at_owner(nodes, names, selected, facts, rows, input, owner, false, true,
             work.module, work.stateless_roles, published, input, used)
@@ -10752,6 +10751,9 @@ func prepare_cap_receipt(nodes:const ExprNodes in N, names:const NameBindings in
     if (!native_scalar(kind) || facts[input].action_throwing != no_node()) return unsupported_generic_type();
     copy_fact(facts, argument, input)
     facts[argument].kind <- stored_action_loan()
+    # This receipt has a scalar value result. Readonly access to the
+    # singleton itself stays on the receiver, never on the result bits.
+    facts[argument].target_readonly <- 0:UInt8
     facts[argument].identity <- 0:UInt64
     facts[argument].identity_module <- 0:UInt64
     facts[argument].scalar_backing <- kind
@@ -10787,10 +10789,13 @@ func specialize_handoff(nodes:const ExprNodes in N, names:const NameBindings in 
         rows, published, members, work, schemas, home, product, member, alternatives,
         owner, arguments, at, used, revision, mapping, object)
     if (issue != 0:UInt8) return issue;
-    return close_handoff(nodes, facts, members, rows, published, work, key, cap, member, owner, at, continuation)
+    return close_composed_selection(nodes, facts, members, rows, published, work, key, cap, member, owner, at, continuation)
 }
 
-func close_handoff(nodes:const ExprNodes in N, facts:OperandFacts in F, members:ConcreteMembers in M,
+# A bind constructs its receiver at the operation. A mapping factory
+# already returned the receiver, so the later action binding needs its
+# checked entry and locator only. It has no continuation argument here.
+func close_composed_selection(nodes:const ExprNodes in N, facts:OperandFacts in F, members:ConcreteMembers in M,
     rows:const ModuleInterfaces in I, published:UInt64, work:GenericCallWork in W,
     key:const TypeKey in K, cap:UInt64, member:UInt64, owner:UInt64, at:UInt64, continuation:UInt64) -> UInt8
     ∀[const owner N, owner F, owner M, const owner I, owner W, const owner K] {
@@ -10814,25 +10819,29 @@ func close_handoff(nodes:const ExprNodes in N, facts:OperandFacts in F, members:
     if (issue != 0:UInt8) {
         # Only the completed comparison against the selected continuation
         # can recover here. Unknown shapes and failed selection stay separate.
-        if (issue == wrong_operand_type() || issue == expected_writable_place()) {
+        if (continuation != no_node() && (issue == wrong_operand_type() || issue == expected_writable_place())) {
             (facts[at].callable <- make RejectedOperation { operand <- continuation; diagnostic <- issue }):void
         }
         return issue
     }
     if (result.result_type.category != ScalarType || result.result_type.mode != 0:UInt8 ||
         result.input_type.category != UnknownType || result.throwing >= members.argument_count ||
-        result.incoming >= members.argument_count || members.arguments[result.incoming].identity != 0:UInt64)
-        return unsupported_generic_type();
+        result.incoming >= members.argument_count) return unsupported_generic_type();
     val kind <- declared_scalar(result.result_type.type_kind)
     if (!native_scalar(kind)) return unsupported_generic_type();
     val symbols <- retain_cap_symbols(members, cap)
     if (symbols == no_node()) return operand_storage_exhausted();
+    if (continuation == no_node()) {
+        if (!action_set_covers(members.arguments, symbols, result.incoming, false)) return wrong_operand_type();
+    } else { if (members.arguments[result.incoming].identity != 0:UInt64) return unsupported_generic_type() }
     set_fact(facts, at, stored_action_loan(), borrowed_ref(), owner, 0:UInt64, 0:UInt8)
-    facts[at].allocation_owner <- owner
+    if (continuation != no_node()) { (facts[at].allocation_owner <- owner):void }
     facts[at].scalar_backing <- kind
     facts[at].action_symbols <- symbols
     facts[at].action_throwing <- if (members.arguments[result.throwing].identity == 0:UInt64) { no_node() } else { (result.throwing) }
-    facts[at].callable <- make CappedSelection { module <- key.module; identity <- key.identity; construction <- member }
+    facts[at].callable <- make CappedSelection { module <- key.module; identity <- key.identity
+        construction <- if (continuation == no_node()) { no_node() } else { member }
+    }
     if (owner_parameter(nodes, owner)) {
         require_owner(facts, owner, OwnerPlacement:OwnerRequirement)
         require_regional_owner(facts, owner);
@@ -10919,9 +10928,12 @@ func bind_cap_pair(source:const SourceBytes in S, spellings:const SourceBytes in
     val y <- ordinary_argument_value(nodes, used, revision, tail)
     if (x >= at || y >= at) return unsupported_imported_call();
     ref key = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() }
-    val issue <- place_cap_operand(nodes, names, selected, links, facts, members, rows, published, work, x, y, used, revision)
+    val context <- links[at].forwarding_context_owner
+    val placement <- if (context != no_node()) { context } else { (facts[y].owner) }
+    val issue <- place_cap_operand(nodes, names, selected, links, facts, members, rows, published, work, x, placement, used, revision)
     if (issue != 0:UInt8) return issue;
-    issue <- place_cap_operand(nodes, names, selected, links, facts, members, rows, published, work, y, x, used, revision)
+    issue <- place_cap_operand(nodes, names, selected, links, facts, members, rows, published, work, y,
+        if (context != no_node()) { context } else { (facts[x].owner) }, used, revision)
     if (issue != 0:UInt8) return issue;
     if (!read_cap_actual(facts, x, key) || !agrees_with_cap(facts, y, key.module, key.identity)) return 228:UInt8;
     if (facts[x].owner == no_node() || facts[x].owner != facts[y].owner)
@@ -26327,6 +26339,24 @@ func check_action_binding(nodes:const ExprNodes in N, names:const NameBindings i
             return unproved_owner();
         return bind_stateless_action(nodes, names, selected, facts, members, at, input, qualifier, used)
     }
+    if (facts[input].kind == generic_member_loan()) {
+        ref mapping = make TypeKey { category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node() }
+        if (read_cap_actual(facts, input, mapping)) {
+            if (!inferred || action.function_form || (qualifier != no_node() &&
+                !matches_cap_selection(names, selected, members, qualifier, mapping.module, mapping.identity)))
+                return wrong_operand_type();
+            val mapped_owner <- facts[input].owner
+            if (mapped_owner >= at || (action.placement != no_node() && names[action.placement].declaration != mapped_owner))
+                return unproved_owner();
+            val cap <- visible_cap(members, mapping.module, mapping.identity)
+            if (cap == no_node()) return unsupported_generic_type();
+            val mapped_issue <- close_composed_selection(nodes, facts, members, interfaces, published, work, mapping,
+                cap, facts[input].identity, mapped_owner, at, no_node())
+            if (mapped_issue != 0:UInt8) return mapped_issue;
+            facts[at].action_declaration <- at
+            return 0:UInt8
+        }
+    }
     if (inferred && facts[input].kind == action_receiver_loan() && action.placement == no_node() && !action.function_form)
         return forward_capped_action(names, links, selected, facts, members, qualifier, at, input);
     if (qualifier != no_node() && inferred && !action.function_form && facts[input].kind == stored_action_loan()) {
@@ -30937,7 +30967,7 @@ func relay_step(nodes:const ExprNodes in N, names:const NameBindings in B, links
     if (count != operands.size) return unproved_generic_body();
     issue <- record_argument_writes(rows, published, members, chosen, member, role, operands, facts, destination)
     if (issue != 0:UInt8) return issue;
-    return close_handoff(nodes, facts, members, rows, published, work, key, cap, member, owner, destination, continuation)
+    return close_composed_selection(nodes, facts, members, rows, published, work, key, cap, member, owner, destination, continuation)
 }
 
 func relay_scalar(rows:const ModuleInterfaces in I, actual:const PreparedActionActual in A,
@@ -31223,6 +31253,47 @@ func apply_action_relay(nodes:const ExprNodes in N, names:const NameBindings in 
     return 0:UInt8
 }
 
+# Resolve a local owned function for the unary mapping position. The
+# function supplies its own scalar signature, the checked action its owner.
+# Matching the generic recipe still proves the two formal contracts.
+func place_local_mapper(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    selected:const SelectedExports in E, facts:OperandFacts in F, rows:const ModuleInterfaces in I,
+    published:UInt64, members:ConcreteMembers in M, work:GenericCallWork in W, source:UInt64, mapper:UInt64,
+    used:UInt64, revision:UInt64) -> UInt8
+    ∀[const owner N, const owner B, const owner L, const owner E, owner F, const owner I, owner M, owner W] {
+    if (mapper >= used) return invalid_operand_tree();
+    val placed <- facts[mapper].kind == stateless_receiver() && allocation_before_initializers(facts, mapper)
+    val target <- if (placed) { (facts[mapper].selection) } else { mapper }
+    if (target >= used || names[target].kind != callable_binding()) return 0:UInt8;
+    val method <- names[target].declaration
+    if (method >= used || !owned_callable_definition(nodes, method)) return 0:UInt8;
+    ref formal = make UInt64 { no_node() }
+    if (!callable_formals(nodes, revision, used, method, formal) || formal >= used ||
+        !native_scalar(facts[formal].kind) || !native_scalar(facts[method].kind) ||
+        local_unary_function(nodes, names, links, facts, target, facts[formal].kind, facts[method].kind, used, revision) != method)
+        return wrong_operand_type();
+    val owner <- facts[source].owner
+    if (owner >= used || region_placement_access(nodes, owner) != WritableRegionHolder) return unproved_owner();
+    if (placed) {
+        if (owner != facts[mapper].owner) return owner_conflict(nodes, owner, facts[mapper].owner);
+    } else {
+        val issue <- place_stateless_at_owner(nodes, names, selected, facts, rows, mapper, owner, false, true,
+            work.module, work.stateless_roles, published, mapper, used)
+        if (issue != 0:UInt8) return issue;
+    }
+    ref inputs = make TypeKeys(1:UInt64, make TypeKey {
+        category <- ScalarType; type_kind <- interface_scalar(facts[formal].kind)
+        mode <- 0:UInt8; module <- 0:UInt64; identity <- 0:UInt64
+    })
+    val input <- retain_type_arguments(members, inputs)
+    if (input == no_node()) return operand_storage_exhausted();
+    facts[mapper].scalar_backing <- facts[method].kind
+    facts[mapper].action_input <- input
+    facts[mapper].action_function_only <- true
+    facts[mapper].action_declaration <- mapper
+    return 0:UInt8
+}
+
 func check_generic_call(source:const SourceBytes in X, spellings:const SourceBytes in Y, nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, views:const SuppliedViews in H,
     selected:const SelectedExports in E, facts:OperandFacts in F, interfaces:const ModuleInterfaces in I, contracts:const ModuleInterfaces in C,
     contract_count:UInt64, local_interfaces:const ModuleInterfaces in J, local_count:UInt64,
@@ -31321,6 +31392,12 @@ func try_generic_call(source:const SourceBytes in X, spellings:const SourceBytes
         ref no_constructor_conflicts = make ConstructorAlternatives(0:UInt64, make ConstructorAlternative {
             method <- no_node(); arguments <- no_node(); arity <- 0:UInt64; competing <- false
         });
+        if (!local && header == members.mapping_header && first_argument < tail && links[first_argument].next == tail &&
+            (facts[first_actual].kind == stored_action_loan() || facts[first_actual].kind == action_receiver_loan())) {
+            val placed <- place_local_mapper(nodes, names, links, selected, facts, contracts, contract_count, members,
+                work, first_actual, ordinary_argument_value(nodes, used, revision, tail), used, revision)
+            if (placed != 0:UInt8) return placed
+        }
         val action_issue <- select_action_generic_method(nodes, names, selected, links, facts, interfaces, local_interfaces,
             published, local_count, contracts, contract_count, members, work.module, header, first_argument, at, used, revision,
             context_owner, no_node(), no_node(), PositionalMapping:ActionMapping, action_actuals, selected_method, selected_named, selected_owners, no_constructor_conflicts, object);
@@ -31359,6 +31436,22 @@ func try_generic_call(source:const SourceBytes in X, spellings:const SourceBytes
             local_interfaces, local_count, members, schemas, selected_owners, at, action_first, action_past,
             selected_signature, selected_method.arguments, selected_method.arity, first_argument, object, local, work);
         if (prepared != 0:UInt8) return prepared;
+        if (!local && header == members.mapping_header) {
+            ref mapper = make ActionRecipeShape {
+                receiver <- no_node(); slots <- 0:UInt64; result <- no_node()
+                effects <- no_node(); past <- no_node(); function_only <- false
+            }
+            case facts[first_actual].callable of {
+                CappedSelection { val module <-, val identity <-, } -> {
+                    if (selected_signature.formal_count != 2:UInt64 || selected_signature.second_formal >= action_past ||
+                        !read_action_recipe(interfaces, selected_signature.second_formal + 1:UInt64, action_past, mapper) ||
+                        !mapper.function_only || facts[at].kind != generic_member_loan() ||
+                        facts[first_actual].owner != facts[at].owner) return unsupported_generic_type();
+                    (facts[at].callable <- make CappedSelection { module <- module; identity <- identity; construction <- no_node() }):void
+                };
+                _ -> {}
+            }
+        }
         return case interfaces[header:InterfaceRow].payload of {
             GenericCallable { val first_promise <-, } -> check_call_promises(nodes, links, facts, members, interfaces, published,
                 interfaces[header:InterfaceRow].defining_module, first_promise, selected_signature.function_form, false,

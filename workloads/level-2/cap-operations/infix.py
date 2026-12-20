@@ -170,16 +170,51 @@ view Hit[owner N]""")
     check(expired, error="supply is unproved")
     check(expired.replace("return Fee::@fee", "return 8:UInt64"), error="supply is unproved")
     check(rooted.replace("Fee::functor", "cap Equal extends Fee {}\nEqual::functor"), error="no selected knowhow implementation")
-    marked = (rooted.replace("region Grammar", 'proc "C" mark(n:UInt64) -> UInt64;\narray Growth[UInt64]:UInt8\nregion Grammar')
-              .replace("return Fee::@fee", "mark(10:UInt64):void; return Fee::@fee")
-              .replace("return n +", "mark(20:UInt64):void; return n +")
-              .replace("    own region g:Grammar <- prepare()", """    mark(1:UInt64):void
+    # Keep the released factory and mapped receiver, including the
+    # function-only second input. Build in the isolated root above.
+    mapping = ("infix left 700 (<$>)\ninfix left 500 (<&>)\n" +
+               released[released.index("export data (<$>)"):released.index("# Retain the two actions")])
+    root.write_text(imports + ordinary + mapping)
+    mapper = "functor isEmpty(n:UInt64) -> bool { return n == 103:UInt64 }"
+    mapped = (rooted.replace("Monad,", "Monad, (<&>),").replace("region Grammar", mapper + "\nregion Grammar")
+              .replace("action read:[-> UInt64]", "action read:[-> bool]")
+              .replace("behave @print(g.plan.read())", "behave @print(if (g.plan.read()) { 1:UInt64 } else { 0:UInt64 })")
+              .replace(expression, f"({expression}) <&> isEmpty"))
+    (work / "Mapper.cod").write_text("export " + mapper + "\n")
+    for sample in (mapped, mapped.replace(mapper, 'using "./Mapper.cod" isEmpty')):
+        check(sample, "1 0 1")
+        check(sample.replace("(<&>),", "(<&>) as mapResult,").replace(
+            f"({expression}) <&> isEmpty", f"mapResult({expression}, isEmpty)"), "1 0 1")
+        check(sample.replace("    effect Fee::@fee <- 3:UInt64", ""), error="supply is unproved")
+        check(sample.replace("region Grammar", "cap Equal extends Fee {}\nregion Grammar").replace(
+            "with Fee in G", "with Equal in G"), error=mismatch)
+        check(sample.replace("plan = make Plan in g { read = note }",
+                             "action saved = note\n        plan = make Plan in g { read = saved }"), "1 0 1")
+    check(mapped.replace("functor isEmpty", "Fee::functor isEmpty"), error=mismatch)
+    check(mapped.replace("<&> isEmpty", "<&> make ℩ isEmpty in g"), "1 0 1")
+    check(mapped.replace("isEmpty(n:UInt64)", "isEmpty(n:UInt8)").replace("103:UInt64", "103:UInt8"), error=mismatch)
+    check(mapped.replace("functor isEmpty", "func isEmpty"), error="outside the supported compiler profile")
+    local_map = (width.replace("Monad,", "Monad, (<&>),").replace("region Shop", mapper + "\nregion Shop")
+                 .replace("action batch = full >>= large;",
+                          "action batch = full >>= large; action mapped = batch <&> isEmpty; assert !mapped();"))
+    check(local_map, "42 141 400")
+    check(local_map.replace("own region g:", "own region h:Shop <- make region {};\n    own region g:")
+          .replace("batch <&> isEmpty", "batch <&> make ℩ isEmpty in h"), error="actual owner disagrees")
+    check(local_map.replace("action batch", "func alias = isEmpty; action batch")
+          .replace("batch <&> isEmpty", "batch <&> alias"), error="outside the supported compiler profile")
+    for program, answer in ((rooted, "103 107 103"), (mapped, "1 0 1")):
+        marked = (program.replace("region Grammar", 'proc "C" mark(n:UInt64) -> UInt64;\narray Growth[UInt64]:UInt8\nregion Grammar')
+                  .replace("return Fee::@fee", "mark(10:UInt64):void; return Fee::@fee")
+                  .replace("return n +", "mark(20:UInt64):void; return n +")
+                  .replace("    own region g:Grammar <- prepare()", """    mark(1:UInt64):void
     own region g:Grammar <- prepare();
     mark(2:UInt64):void
     const ref pad = make Growth(1048576:UInt64, 7:UInt8) in g"""))
-    for bits in (32, 64):
-        moved = marked.replace("make region g:Grammar {", f"make region(128:UInt64 -> capacity_hint, {bits}:UInt64 -> ptr_bits) g:Grammar {{")
-        observe(build, tool, client, moved, "103 107 103", visits(1, 2, "move", 10, 20, 10, 20, 10, 20), 1)
+        for bits in (32, 64):
+            moved = marked.replace("make region g:Grammar {", f"make region(128:UInt64 -> capacity_hint, {bits}:UInt64 -> ptr_bits) g:Grammar {{")
+            observe(build, tool, client, moved, answer, visits(1, 2, "move", 10, 20, 10, 20, 10, 20), 1)
+
+    root.write_text(imports + ordinary)
 
     # A receiver can be silent. Its child cap still governs each use.
     # Check the same two applications without the forwarding helper.
@@ -347,6 +382,13 @@ outer();
         check(bare.replace("first <|> second", "readCopy <|> readCopy"), error="code 5")
         check(bare.replace("second", "readCopy").replace("Demand extends Policy {}", "Demand extends Policy { val @fee:UInt64 }"),
               error="supply is unproved")
+        placed = bare.replace("region Grammar", "Demand::functor readRoute() -> UInt64 { return 45:UInt64 }\nregion Grammar")
+        other = placed.replace("    action kept", "    own region h:Grammar <- make region {}\n    action kept")
+        for owner in ("g", "h"):
+            check(other.replace("kept = first <|> second", f"kept in {owner} = readCopy <|> readRoute"),
+                  "45 45" if second else "43 43")
+        check(other.replace("kept = first <|> second", "kept in h = first <|> readCopy"),
+              error="actual owner disagrees")
         root.write_text(imports + ordinary + provider.replace("export cap Policy;", "").replace("Policy", "Ordinary"))
         for choice in ("full <|> full", "(full <|> full)"):
             check(combined.replace("single >>= large", choice + " >>= large"), "42 400 400")

@@ -231,3 +231,13 @@ The selection control uses two different implementations of choice to
 exercise both returned positions with the bare rule on either side.
 Neither implementation retries a failed parser. Two bare operands
 without an owner and a source with a distinct cap must fail.
+
+The same checks put a local or imported function receiver after the
+bound source with `<&>`. The mapped action retains Fee through a saved
+selection, a move, a renamed operator and the Plan field. The explicit
+singleton request and the bare local function return 1, 0, 1 for the
+test predicate. A procedure under Fee cannot serve as the mapper. A
+second cap with the same requirements cannot replace Fee at the field.
+Use `action pair in g = readCopy <|> readRoute` to supply placement
+when both names are bare. The provision of g cannot relocate an
+already selected operand from another region.

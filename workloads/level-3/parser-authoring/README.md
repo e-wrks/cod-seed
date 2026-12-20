@@ -21,8 +21,21 @@ widths. The invalid line starts at byte 14 and the next copy at 22.
 Two additional runs invoke message and payload independently from a
 temporary local owner. Each reads one byte, diagnoses a missing byte
 at 6 with its own label and reaches the next success at 7. No changes
-to the bundled library are required. The five-way composition and
-the view-taking Plan invocation below remain separate controls.
+to the bundled library are required.
+
+A second set of checks stages the proposed operators in an isolated
+copy of that build. It selects the enriched Monad and Alternative
+heads through the parser module, and the operations through monad.
+The grammar uses the [v0.5.2 manifest expression](https://github.com/e-wrks/cod-lang/blob/v0.5.2/design/ParserCombinatorLibSupport.md#stateless-rules-as-operands).
+The mapper comes from the regular library. A direct sequencing body
+and two providers returning opposite operands expose the selected
+rules through Plan. These controls exercise placement, storage and
+invocation. They do not exercise the parser's retry policy.
+
+With note first, the reader sees three bytes for 界, a missing note
+byte at 22 and a zero-length success starting at 23. With frame first,
+the error is at 28 and the zero-length frame starts at 29. Returning
+the right operand at each choice selects route for both lines.
 
 ## Earlier comparison
 
