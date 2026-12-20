@@ -6,10 +6,9 @@ See [the decision](https://github.com/e-wrks/cod-effects/issues/10#issuecomment-
 
 ## Replay
 
-From the repository root use a fresh [private driver](../../private-profile#build-and-verify) in `$driver`. The short review and the separate regression stage the same library.
+From the repository root use a fresh [private driver](../../private-profile#build-and-verify) in `$driver`. This historical regression uses its own matched library. The [short review](../../../README.md#writing-a-grammar-with-pcl) now uses the regular compiler.
 
 ```bash
-bash workloads/pcl.sh "$driver"
 bash workloads/level-3/parser-authoring/cut/check.sh "$driver"
 ```
 

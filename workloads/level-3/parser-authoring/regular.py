@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from operations import stage
 
 here = Path(__file__).resolve().parent
 repo = here.parents[2]
@@ -65,18 +66,7 @@ with tempfile.TemporaryDirectory() as directory:
     # and receivers survive. Neither projection implements parser retry.
     kit = repo / "workloads/level-2/cap-operations"
     trial = work / "trial"
-    (trial / "bin").mkdir(parents=True)
-    shutil.copy2(driver, trial / "bin/cod-booter")
-    driver = trial / "bin/cod-booter"
-    (trial / "bin/clang").symlink_to((build / "bin/clang").resolve())
-    shutil.copytree(build / "lib/cod", trial / "lib/cod")
-    for archive in (build / "lib").glob("*.a"):
-        (trial / "lib" / archive.name).symlink_to(archive)
-    monad = trial / "lib/cod/monad/__modu__.cod"
-    released = monad.read_text()
-    monad.write_text('export import "./Operations.cod" { Monad, Alternative, (>>=), (<|>) }\n'
-                     'infix left 700 (<$>)\ninfix left 500 (<&>)\n' +
-                     released[released.index("export data (<$>)"):released.index("# Retain the two actions")])
+    driver = stage(build, driver, trial)
     library = trial / "lib/cod/pcl/Parsing.cod"
     base = library.read_text() + '\nimport "monad" { Monad, Alternative }\n'
     binding = (kit / "Ordinary.cod").read_text().split("export cap Ordinary;", 1)[1].replace("Ordinary", "Parsing")

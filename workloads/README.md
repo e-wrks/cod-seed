@@ -16,23 +16,30 @@ From the repository root after [bootstrap and selfcheck](../README.md#build-on-l
 bash workloads/pcl.sh
 ```
 
-Use a checkout with Git history, Python 3 and GNU patch. The [runner](pcl.sh) builds the private compiler in scratch and checks the CoD results before displaying them. No reference compiler or sibling checkout is needed. With a matching [prepared driver](level-3/private-profile#build-and-verify), pass its directory as the sole argument to skip rebuilding.
+Use the regular build, Python 3 and GNU patch. The [runner](pcl.sh)
+checks every published row before displaying it. Pass a build directory
+and optionally the path to its checked successor to use a staged build.
+The proposed [Monad operations](https://github.com/e-wrks/cod-lang/blob/v0.5.2/spec/libraries/Monad.md#proposed-capabilities-for-composition)
+are selected in a disposable copy of that build's library. The working
+monad root and the installed tools stay unchanged. The earlier
+[private review](https://github.com/e-wrks/cod-seed/blob/5d26a7b6a18ef4f497704210e0b4c5c9f6ff945f/workloads/pcl.sh)
+remains available at its matching revision.
 
 ### Change a manifest grammar
 
-[Read the rules and factory](level-3/parser-authoring/Reader.cod#L10-L83) alongside [seven lines of input](level-3/parser-authoring/frames.manifest). The length selects how many **bytes** to read. The empty test maps the result without retrying a successful false.
+[Read the rules and factory](level-3/parser-authoring/Regular.cod#L10-L75) alongside [seven lines of input](level-3/parser-authoring/frames.manifest). The length selects how many **bytes** to read. The empty test maps the result without retrying a successful false.
 
 ```cod
-action note = (noteLength >>= message) <&> isEmpty
+action note = (readNote >>= message) <&> isEmpty
 action frame = (frameLength >>= payload) <&> isEmpty
-action rule = note <|> frame <|> reference <|> copy <|> route
+action rule = note <|> frame <|> readReference <|> readCopy <|> readRoute
 plan = make Plan in g { read = rule }
 ```
 
-* [Add copy](level-3/parser-authoring/copy.diff) with a rule, a receiver and a place in the choice (+8/−1 nonblank lines). The error at byte 90 becomes `spare -> first`.
-* [Try the reference first](level-3/parser-authoring/reverse.diff) by exchanging two operands on one line. Both rules can try the shared `frame` prefix. After `[` or `=`, [`cut()`](level-3/parser-authoring/cut) keeps a malformed frame in the recognized rule, even across `>>=`.
-* [Lower the maximum](level-3/parser-authoring/small.diff) with `prepare_grammar(3)`. The four-byte frame now fails at byte 14 with `payload length exceeds 3 bytes`. The reference, empty payload and three-byte `界` still succeed.
-* [Reuse the plan](level-3/parser-authoring/Reader.cod#L201-L225) from the delivered grammar owner. Each run has its own scratch and result. A short body leaves the last published value alone. After scratch closes the caller can still read the result and its source.
+* [Add copy](level-3/parser-authoring/edits/copy.diff) with one owned callable and a place in the choice (+6/−1 nonblank lines). The error at byte 90 becomes `spare -> first`.
+* [Try the reference first](level-3/parser-authoring/edits/reverse.diff) by exchanging two operands on one line. Both rules can try the shared `frame` prefix. After `[` or `=`, [`cut()`](level-3/parser-authoring/Regular.cod#L28-L50) keeps a malformed frame in the recognized rule, even across `>>=`.
+* [Lower the maximum](level-3/parser-authoring/edits/small.diff) with `prepare_grammar(3)`. The four-byte frame now fails at byte 14 with `payload length exceeds 3 bytes`. The reference, empty payload and three-byte `界` still succeed.
+* [Reuse the plan](level-3/parser-authoring/Regular.cod#L178-L202) from the delivered grammar owner. Each run has its own scratch and result. A short body leaves the last published value alone. After scratch closes the caller can still read the result and its source.
 
 ### Learn operators while reading
 

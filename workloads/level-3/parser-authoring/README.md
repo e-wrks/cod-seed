@@ -59,7 +59,7 @@ Ordinary tests exercise view and loan handoffs.
 
 ## Earlier comparison
 
-[Run both examples](../../README.md#writing-a-grammar-with-pcl) with `bash workloads/pcl.sh`. Compare the [seven lines](frames.manifest) with the [rule bodies](Reader.cod#L20-L63). A length of zero is a successful read. The body takes exactly three bytes for `界`, and a short body leaves the previous result intact.
+The [earlier private runner](https://github.com/e-wrks/cod-seed/blob/5d26a7b6a18ef4f497704210e0b4c5c9f6ff945f/workloads/pcl.sh) uses its matching checkout. Compare the [seven lines](frames.manifest) with the [rule bodies](Reader.cod#L20-L63). A length of zero is a successful read. The body takes exactly three bytes for `界`, and a short body leaves the previous result intact.
 
 Call [`cut()`](cut#inferring-the-update) once the delimiter distinguishes an inline frame from a reference. Returning a length through `>>=` keeps that decision in force while the body reads the payload. The next line gets a fresh choice.
 
@@ -139,10 +139,9 @@ The [storage observer](../declarative/observe_storage.c) counts 17 reservations 
 
 ### Byte-count support and replay
 
-Use a [prepared private driver](../private-profile#build-and-verify) from the repository root. These two commands need no reference library or sibling checkout.
+Use a [prepared private driver](../private-profile#build-and-verify) from the repository root. This command needs no reference library or sibling checkout.
 
 ```bash
-bash workloads/pcl.sh "$driver"
 bash workloads/level-3/parser-authoring/verify.sh "$driver" --byte-limit
 ```
 
