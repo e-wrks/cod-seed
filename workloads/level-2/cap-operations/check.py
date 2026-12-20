@@ -14,7 +14,7 @@ select = (here / "Select.cod").read_text()
 checks = 0
 
 
-def check(program, error="", trace="", *, notes=(), excluded=()):
+def check(program, error="", trace="", *, notes=(), excluded=(), incomplete=False, budget=None, sites=()):
     global checks
     if 'using symbol "std:io" @print' not in program:
         program += '\nusing symbol "std:io" @print;\n'
@@ -22,7 +22,7 @@ def check(program, error="", trace="", *, notes=(), excluded=()):
     dest = work / str(checks)
     dest.mkdir()
     for mode in ["--check-declarations", "--emit-c-provider", "--run"]:
-        args = [tool, mode, client]
+        args = [tool, mode, client] if budget is None else [tool, "--max-diagnostics", str(budget), mode, client]
         if mode == "--emit-c-provider":
             args.append(dest)
         result = subprocess.run(args, cwd=work, text=True, capture_output=True)
@@ -30,6 +30,11 @@ def check(program, error="", trace="", *, notes=(), excluded=()):
         case = (checks, program, result)
         if error:
             status = 2 if mode == "--run" and "knowhow signature" in error else 1
+            if incomplete:
+                status = 8
+                if sites:
+                    assert re.findall(r":\d+:\d+: error:", result.stderr) == sites, case
+                    assert ("return expects UInt64, got bool" in result.stderr) == (budget != 1), case
             assert result.returncode == status and error in result.stderr, case
             assert re.search(r"\.cod:\d+:\d+: error:", result.stderr), case
             assert not result.stdout and not any(dest.iterdir()), case
@@ -246,5 +251,161 @@ cap Demand extends Left, Right {}""")
     for methods in (explicit + near + side, near + explicit + side, near + side + explicit):
         provider.write_text(exported + methods + policy)
         check(remote.replace("first, second", "second -> y, first -> x"), trace="43 63")
+
+    # Use the original caller inputs with just a direct operation call
+    # and the local implementation route. Leave the live root untouched.
+    (work / "Ordinary.cod").write_text(ordinary)
+
+    def caller(path):
+        original = (here.parents[1] / "level-3" / path).read_text()
+        body, count = re.subn(r"(\w+) >>= (\w+)", r"(>>=)(\1, \2)", original.split("\n", 1)[1])
+        assert count == (3 if "WidthBind" in path else 2)
+        return 'using "./Ordinary.cod" { Ordinary, (>>=) }\n' + body
+
+    width = caller("bind-widening/WidthBind.cod")
+    check(width, trace="42 141 400")
+    high = width.replace("41:UInt8", "255:UInt8").replace("300:UInt64", "4294967297:UInt64")
+    check(high, trace="256 355 4294967397")
+    check(width.replace("single, small", "small -> k, single -> x").replace(
+        "single, large", "large -> k, single -> x"), trace="42 141 400")
+    check(width.replace("    behave @print(batch())", """    behave @print(batch())
+    seed.n <- 255:UInt8
+    behave @print(wider())
+    behave @print(exact())"""), trace="42 141 400 355 256")
+    check(width.split("    behave @print")[0] + "}\ndemo();")
+    narrow = width.replace("300:UInt64", "41:UInt64")
+    for site in ("    action exact", "    behave @print(exact())"):
+        check(narrow.replace(site, "    action unused = (>>=)(full, small);\n" + site), "required type", incomplete=True)
+    check(narrow.replace("action large:[UInt64", "action large:[UInt8"), "required type")
+    check(width.replace("full, large", "full, single"), "outside the supported compiler profile")
+    check(width.replace("single, small", "small, single"), "required type")
+    check(width.replace("single, large", "single, large -> next"), "label")
+    check(width.replace("    const ref high", "    own region h:Shop <- make region {}\n    const ref high")
+          .replace("Large in g", "Large in h").replace("with Ordinary in g = high", "with Ordinary in h = high"), "owner")
+
+    paid = width.replace("region Shop", "cap Fee extends Ordinary { val @fee:UInt64 }\nregion Shop")
+    paid = paid.replace("with Ordinary", "with Fee")
+    check(paid.split("    behave @print")[0] + "}\ndemo();")
+    check(paid, "supply is unproved")
+    check(paid.replace("    behave @print(exact())",
+                       "    effect Fee::@fee <- 3:UInt64\n    behave @print(exact())"), trace="42 141 400")
+    check(width.replace("return self.n", "behave @print(71); return self.n"), "cap omits")
+    check(width.replace("with Ordinary in g", "in g"), "no selected knowhow")
+    check(width.replace("Large.(())(n:UInt64)", "Large.(())(n:UInt64, m:UInt64)")
+          .replace("action large:[UInt64 ->", "action large:[UInt64, UInt64 ->"), "outside the supported")
+
+    # The binding stays fixed. Mutability belongs to the selected target.
+    loan = caller("bind-loan/PickBind.cod")
+    plain = (here.parents[1] / "level-3/bind-loan/PickLoan.cod").read_text()
+    check(plain.replace("where [const owner G]", "∀[const owner G]"), trace="50 49 49 50 50 49")
+    check(loan, trace="50 49 49 50 50 49")
+    preview = "    action preview = (>>=)(read, plus);"
+    commit = "    action commit = (>>=)(read, change);"
+    plans = preview + "\n" + commit
+    assert plans in loan
+    check(loan.replace(plans, commit + "\n" + preview), trace="50 49 49 50 50 49")
+    check(loan.replace("(read, plus)", "(plus -> k, read -> x)").replace(
+        "(read, change)", "(change -> k, read -> x)"), trace="50 49 49 50 50 49")
+    check(loan.replace("self.current = self.next", "self.current = self.next; return self.current.value"),
+          trace="50 49 49 50 49 50")
+
+    unused = loan.split("    if (write)")[0] + "}\nexercise(false);"
+    check(unused)
+    only_read = loan.split("    action preview")[0]
+    check(only_read + "    ref got = read()\n    behave @print(got)\n}\nexercise(false);", trace="49")
+    frozen = only_read.replace("    action read:", "    const ref frozen:const Pick in g = pick\n    action read:")
+    check(frozen.replace("in g = pick;", "in g = frozen;") + "}\nexercise(false);", "writable")
+    readonly = unused.replace("-> ref UInt64", "-> ref const UInt64")
+    check(readonly.replace(commit, "    behave @print(preview())"), trace="50")
+    check(readonly, "writable", incomplete=True)
+    check(unused.replace("-> ref UInt64 in G", "-> ref const UInt64 in G"), "required type")
+    check(unused.replace("    action change:", "    own region other:Arena <- make region {}\n    action change:")
+          .replace("[ref UInt64 in g ->", "[ref UInt64 in other ->"), "owner disagrees")
+
+    # Cleanup writes remain visible but a failed reception must skip both continuations.
+    # Use the same ordinary checked failure as the earlier passability caller.
+    source = (here.parents[1] / "level-3/bind-passability/Failure.cod").read_text()
+    helper = source[source.index('using "std:exceptions"'):source.index("region Arena")]
+    stopped = loan.replace("region Arena", helper + "region Arena")
+    stopped = stopped.replace("self.current = self.next", "self.current = self.next; interrupt()")
+    stopped = stopped.replace("    if (write)", "    val pending <- 41:UInt64;\n    try { if (write)")
+    stopped = re.sub(r"behave @print\(((?:preview|commit)\(\))\)", r"(pending <- \1):void", stopped)
+    stopped = stopped.replace("    behave @print(old.value)", """    } catch (bad:const UnhandledDeferError) { behave @print(91:UInt64) };
+    behave @print(pending);
+    behave @print(old.value)""")
+    check(stopped, trace="91 41 49 49 91 41 49 49")
+
+    scalar = only_read[:only_read.index("    defer")].replace("-> ref UInt64 in G", "-> UInt64")
+    scalar += "    return self.current.value\n" + only_read[only_read.index("}\ndata Add"):]
+    check(scalar.replace("-> ref UInt64 in g", "-> UInt64") +
+          "    behave @print(read())\n}\nexercise(false);", trace="41")
+    check(only_read + "    ref got = read(); behave @print(change(got))\n}\nexercise(false);", trace="50")
+    check(only_read + "    ref got = read(); got <- 73:UInt64; behave @print(old.value)\n}\nexercise(false);",
+          trace="73")
+    check(only_read.replace("-> ref UInt64 in g", "-> ref const UInt64 in g") +
+          "    ref got = read(); got <- 73:UInt64\n}\nexercise(false);", "writable")
+    check(loan.replace("    defer {", "    const ref extra = make Counter in G { value <- 7:UInt64 }\n    defer {"),
+          "const owner cannot supply allocation")
+    check(loan.replace("    if (write)", "    old.value <- 129:UInt64\n    if (write)").replace(
+        "self.current.value <- 49:UInt64;", "self.current.value <- self.current.value + 8:UInt64;"),
+        trace="138 137 49 138 138 49")
+
+    # The first error names the supplied continuation, even with labels.
+    # A dependent invocation supplies no result. Keep a separate bad return.
+    late = "\nproc wrong() -> UInt64 { return false }\n"
+    invalid = loan.replace("-> ref UInt64 in g", "-> ref const UInt64 in g")
+    for program, args, k, reason in [
+        (narrow.replace("single, small", "full, small"), "full, small", "small", "required type"),
+        (invalid, "read, change", "change", "writable"),
+    ]:
+        x = args.split(",")[0]
+        for order in (args, f"{k} -> k, {x} -> x"):
+            bad = program.replace(args, order) + late
+            lines = bad.splitlines()
+            row = next(i for i, line in enumerate(lines) if f"(>>=)({order})" in line)
+            first = f":{row + 1}:{lines[row].index(k) + 1}: error:"
+            last = f":{len(lines)}:{lines[-1].index('false') + 1}: error:"
+            for budget in (None, 1, 2):
+                check(bad, reason, incomplete=True, budget=budget, sites=[first] if budget == 1 else [first, last])
+
+    # Record visits from the caller and the original methods. The provider
+    # and its published permissions are identical in all runs.
+    def marked(text):
+        return (text.replace("region Arena", 'proc "C" mark(n:UInt64) -> UInt64;\nregion Arena')
+                .replace("    defer {", "    mark(10:UInt64):void; defer { mark(11:UInt64):void;")
+                .replace("{ return n +", "{ mark(20:UInt64):void; return n +")
+                .replace("    n <-", "    mark(30:UInt64):void; n <-")
+                .replace(plans, "    mark(1:UInt64):void;\n" + plans + "\n    mark(2:UInt64):void;"))
+
+    def linked(text, answer, visits, moves=0):
+        client.write_text(text)
+        obj = work / "client.o"
+        exe = work / "client"
+        examples = here.parents[1] / "level-3"
+        subprocess.run([tool, "--emit-c-provider", client, work], check=True)
+        subprocess.run([tool, client, obj], check=True)
+        subprocess.run([build / "bin/clang", "-O1", "-I", work, "-DTRACE_MOVES",
+                        "-Wl,--wrap=mremap", "-Wl,--wrap=cod_lang_region_reserve",
+                        examples / "fixity-expressions/observe_move.c",
+                        examples / "action-invocation-and-dispatch/reserve.c",
+                        examples / "bind-passability/visit.c", work / "cod_providers.c",
+                        obj, build / "lib/libcod-runtime.a", "-o", exe], check=True)
+        run = subprocess.run([exe], text=True, capture_output=True, check=True)
+        assert run.stdout.split() == answer.split(), run
+        events = run.stderr.splitlines()
+        assert [e for e in events if not e.startswith("requests ")] == visits, run
+        print(next(e for e in events if e.startswith("requests ")), "moves", moves)
+
+    def visits(*steps):
+        return ["large move" if s == "move" else f"visit {s}" for s in steps]
+
+    linked(marked(loan), "50 49 49 50 50 49", visits(1, 2, 10, 11, 20, 1, 2, 10, 11, 30))
+    linked(marked(stopped), "91 41 49 49 91 41 49 49", visits(1, 2, 10, 11) * 2)
+    for bits in (32, 64):
+        moved = marked(loan).replace("region Arena", "array Growth[UInt64]:UInt8\nregion Arena")
+        moved = moved.replace("make region {}", f"make region(128:UInt64 -> capacity_hint, {bits}:UInt64 -> ptr_bits) {{}}")
+        moved = moved.replace("    if (write)", """    const ref block = make Growth(1048576:UInt64, 7:UInt8) in g;
+    if (write)""")
+        linked(moved, "50 49 49 50 50 49", visits(1, 2, "move", 10, 11, 20, 1, 2, "move", 10, 11, 30), 2)
 
 print(checks, "cap operation commands passed")

@@ -1,6 +1,6 @@
-using "./CapOperations.cod" { cap_binder, applicable_cap, keep_origin }
+using "./CapOperations.cod" { cap_binder, applicable_cap, keep_origin, visible_cap }
 using "./ActionRequirements.cod" { ActionOperation, read_action_operation, returned_action_input }
-using "./GenericTypes.cod" TypeCategory { NominalActionCap }
+using "./GenericTypes.cod" TypeCategory { NominalActionCap, ReceiverWordLoan }
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeCap }
 using "./../syntax/ParserStorage.cod" cap_qualifier
 using "./../graph/ModuleExports.cod" { exit_symbol_shape, print_cap_shape }
@@ -128,6 +128,7 @@ using "./../syntax/ParserStorage.cod" {
 using "./../syntax/ParserStorage.cod" CaseFieldMode { CaseFieldValue, CaseFieldConstRef };
 using "./../syntax/ParserStorage.cod" HandleBindingSyntax { OwnHandleBinding, BorrowHandleBinding };
 using "./GenericBodyChecking.cod" {
+    ReceiverCheck { CheckedReceiver, ReadonlyHandoff, IncompatibleHandoff },
     plan_generic_field_body, check_receiver_invocations, plan_checked_receiver_body, ReceiverCallEffects,
     prepare_receiver_call_effects, selected_generic_member, GenericRecipeSite, GenericRecipeSites, recipe_argument_bit, GenericObjectCounts, GenericObjectBodies, GenericObjectBody, GenericBodyPlan,
     GenericBodyOperations, GenericBodyOperation { NoGenericOperation, ManagedClaimRequired, ManagedClaimChoice,
@@ -422,7 +423,7 @@ enum PayloadReadiness:UInt8 { ReadyPayload, RawArrayElements, RawElementPlace, }
 
 export data CallableEvidence = NoCallableEvidence {} |
     OutputInvocation {} |
-    CappedSelection { module:UInt64, identity:UInt64, } |
+    CappedSelection { module:UInt64, identity:UInt64, construction:UInt64, } |
     # Rooted at a checked type application, literal or substituted result.
     # Children are full type terms, independent of their source spelling.
     WitnessBuiltin { kind:UInt8, } |
@@ -432,7 +433,7 @@ export data CallableEvidence = NoCallableEvidence {} |
     # its failed comparison, using the already selected formal or result.
     RejectedInput { operand:UInt64, expected:InterfaceRow, position:UInt64, } |
     RejectedOutput { operand:UInt64, result:UInt64, } |
-    RejectedArithmetic { operand:UInt64, diagnostic:UInt8, } |
+    RejectedOperation { operand:UInt64, diagnostic:UInt8, } |
     ViewOwnerPair { role:UInt64, actual:UInt64, } |
     ImportedViewOwners { first:UInt64, second:UInt64, } |
     UnaryFunctionValue { method:InterfaceRow } |
@@ -1499,7 +1500,7 @@ func copy_static_function(facts:OperandFacts in F, destination:UInt64, source:UI
 func copy_action_cap(facts:OperandFacts in F, destination:UInt64, source:UInt64) -> void ∀[owner F] {
     case facts[source].callable of {
         CappedSelection { val module <-, val identity <-, } ->
-            (facts[destination].callable <- make CappedSelection { module <- module; identity <- identity }):void;
+            (facts[destination].callable <- make CappedSelection { module <- module; identity <- identity; construction <- no_node() }):void;
         _ -> {}
     }
 }
@@ -3075,7 +3076,8 @@ func check_formals(nodes:const ExprNodes in N, names:const NameBindings in B, li
         if (facts[formal].kind == string_kind() && first_text == no_node()) { (first_text <- formal):void };
         # An ordinary word loan travels with its owner view. Two distinct roles
         # can denote the same region, including a role that permits growth.
-        if (array_placement && names[definition].kind == callable_binding() &&
+        if (array_placement && (names[definition].kind == callable_binding() ||
+            names[definition].kind == nominal_receiver_method_binding()) &&
             facts[formal].kind == scalar_u64() && borrowed_reception(facts[formal].reception)) {
             mark_storage_locator_operand(facts, formal);
             if (!source_only) { require_owner(facts, owner_site, OwnerPlacement:OwnerRequirement) }
@@ -3595,14 +3597,14 @@ func check_signature(nodes:const ExprNodes in N, names:const NameBindings in B, 
     };
     if (names[definition].kind == nominal_receiver_method_binding()) {
         val receiver <- links[definition].receiver_parameter;
-        if (receiver >= used || !sites.readonly) {
+        if (receiver >= used) {
             report.node <- head;
             (report.diagnostic <- unproved_result_contract()):void;
             return
         };
         case cases[receiver] of {
             ProductMemberFormal { val bound <- definition, val member <-, val owner_site <-, val readonly <-, val words <-, } -> {
-                if (bound != definition || !readonly || owner_constraint_syntax(nodes, owner_site) != ReadonlyOwnerConstraint) {
+                if (bound != definition || readonly != sites.readonly || owner_constraint_syntax(nodes, owner_site) != ReadonlyOwnerConstraint) {
                     report.node <- receiver;
                     (report.diagnostic <- unproved_owner()):void;
                     return
@@ -3615,11 +3617,12 @@ func check_signature(nodes:const ExprNodes in N, names:const NameBindings in B, 
                 (report.regional_roles <- true):void
             };
             _ -> {
+                if (!sites.readonly) { report.node <- head; report.diagnostic <- unproved_result_contract(); return }
                 set_fact(facts, receiver, product_kind(), borrowed_ref(), receiver, names[definition].declaration, 0:UInt8);
                 if (!source_only) { require_owner(facts, receiver, OwnerPlacement:OwnerRequirement) }
             }
         };
-        facts[receiver].target_readonly <- 1:UInt8;
+        facts[receiver].target_readonly <- if (sites.readonly) { 1:UInt8 } else { 0:UInt8 };
         val failure <- links[definition].receiver_failure;
         if (failure < used) {
             report.diagnostic <- exception_annotation(nodes, names, selected, facts, failure, failure, module, used, revision);
@@ -3656,6 +3659,17 @@ func check_signature(nodes:const ExprNodes in N, names:const NameBindings in B, 
             }
         }
     };
+    if (report.diagnostic == 0:UInt8 && names[definition].kind == nominal_receiver_method_binding() &&
+        facts[definition].kind == scalar_u64() && facts[definition].reception == borrowed_ref()) {
+        val result_receiver <- links[definition].receiver_parameter
+        if (result_receiver >= used || facts[result_receiver].kind != generic_member_loan() ||
+            facts[definition].owner != facts[result_receiver].owner || sites.parameter_tail != no_node()) {
+            report.node <- head
+            report.diagnostic <- unproved_result_contract()
+            return
+        }
+        mark_storage_locator_operand(facts, definition)
+    }
     if (report.diagnostic == 0:UInt8 && (module_callable || has_fixed_value_signature(facts, definition)) &&
         facts[definition].kind == scalar_u64() && borrowed_reception(facts[definition].reception)) {
         # The caller and callee agree on the representation before any
@@ -10682,6 +10696,82 @@ func prepare_cap_receipt(nodes:const ExprNodes in N, names:const NameBindings in
     return 0:UInt8
 }
 
+# The declaration check has proved that this operation does nothing
+# except construct the receiver from both arguments. Close that exact
+# constructor and validate the call chain for this substitution, even
+# when the client will never invoke the resulting action.
+func specialize_handoff(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, links:const NameWork in L, facts:OperandFacts in F, members:ConcreteMembers in M,
+    rows:const ModuleInterfaces in I, published:UInt64, local:const ModuleInterfaces in J, local_count:UInt64,
+    work:GenericCallWork in W, schemas:const AggregateFacts in A, key:const TypeKey in K,
+    body:UInt64, owner:UInt64, at:UInt64, arguments:UInt64, used:UInt64, revision:UInt64,
+    continuation:UInt64, mapping:ActionMapping, object:bool) -> UInt8
+    ∀[const owner N, const owner B, const owner E, const owner L, owner F, owner M, const owner I,
+        const owner J, owner W, const owner A, const owner K] {
+    val home <- rows[body:InterfaceRow].defining_module
+    val product <- case rows[body:InterfaceRow].payload of {
+        RecipeBodyConstructProduct { val module <-, val family <-, val operands <-, val fixed <-, }
+            | module == home && !fixed && operands == 2:UInt64 -> family;
+        _ -> no_node()
+    }
+    if (product == no_node() || owner >= used) return unproved_generic_body();
+    val cap <- visible_cap(members, key.module, key.identity)
+    if (cap == no_node()) return unsupported_generic_type();
+    ref alternatives = make ConstructorAlternatives(0:UInt64, make ConstructorAlternative {
+        method <- no_node(); arguments <- no_node(); arity <- 0:UInt64; competing <- false
+    })
+    ref member = make UInt64 { no_node() }
+    val issue <- check_action_product_constructor(nodes, names, selected, links, facts, rows, published, local, local_count,
+        rows, published, members, work, schemas, home, product, member, alternatives,
+        owner, arguments, at, used, revision, mapping, object)
+    if (issue != 0:UInt8) return issue;
+    if (member >= members.product_count) return unsupported_generic_type();
+    const ref unknown = make TypeKey {
+        category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
+    }
+    ref result = make PreparedActionActual {
+        recipe <- no_node(); owner_site <- owner; throwing <- no_node(); incoming <- no_node()
+        input_type <- unknown; result_type <- unknown; value_type <- unknown; loan_type <- unknown; function_only <- false
+        method <- no_node(); method_module <- 0:UInt64; member <- no_node(); named_family <- no_node():InterfaceRow
+    }
+    ref chosen = make ActionMethodSelection {
+        method <- no_node(); first <- no_node(); past <- no_node(); field <- no_node();
+        result <- no_node(); owner_role <- no_node(); body_past <- no_node(); effects_past <- no_node();
+        readonly <- false; family_effects <- false
+    };
+    issue <- select_action_method(rows, published, members, member, false, NiladicAction:ReceiverActionShape, chosen)
+    if (issue != 0:UInt8) return issue;
+    issue <- prepare_selected_composed_action(rows, published, members, member, chosen, result)
+    if (issue != 0:UInt8) {
+        # Only the completed comparison against the selected continuation
+        # can recover here. Unknown shapes and failed selection stay separate.
+        if (issue == wrong_operand_type() || issue == expected_writable_place()) {
+            (facts[at].callable <- make RejectedOperation { operand <- continuation; diagnostic <- issue }):void
+        }
+        return issue
+    }
+    if (result.result_type.category != ScalarType || result.result_type.mode != 0:UInt8 ||
+        result.input_type.category != UnknownType || result.throwing >= members.argument_count ||
+        result.incoming >= members.argument_count || members.arguments[result.incoming].identity != 0:UInt64)
+        return unsupported_generic_type();
+    val kind <- declared_scalar(result.result_type.type_kind)
+    if (!native_scalar(kind)) return unsupported_generic_type();
+    val symbols <- retain_cap_symbols(members, cap)
+    if (symbols == no_node()) return operand_storage_exhausted();
+    set_fact(facts, at, stored_action_loan(), borrowed_ref(), owner, 0:UInt64, 0:UInt8)
+    facts[at].allocation_owner <- owner
+    facts[at].scalar_backing <- kind
+    facts[at].action_symbols <- symbols
+    facts[at].action_throwing <- if (members.arguments[result.throwing].identity == 0:UInt64) { no_node() } else { (result.throwing) }
+    facts[at].callable <- make CappedSelection { module <- key.module; identity <- key.identity; construction <- member }
+    if (owner_parameter(nodes, owner)) {
+        require_owner(facts, owner, OwnerPlacement:OwnerRequirement)
+        require_regional_owner(facts, owner);
+        (work.regional_roles <- true):void
+    }
+    return retain_composed_action_operand(rows, published, work, members.products[member], member, result.method, at)
+}
+
 # Labels belong to the selected operation in the requirement. Its
 # implementation may use different private names for both formals.
 func public_action_slot(source:const SourceBytes in S, spellings:const SourceBytes in I,
@@ -10703,8 +10793,11 @@ func public_action_slot(source:const SourceBytes in S, spellings:const SourceByt
 
 func bind_cap_pair(source:const SourceBytes in S, spellings:const SourceBytes in I, binder:UInt64, nodes:const ExprNodes in N, names:const NameBindings in B,
     links:NameWork in L, facts:OperandFacts in F, members:ConcreteMembers in M,
-    rows:const ModuleInterfaces in I, published:UInt64, at:UInt64, tail:UInt64, used:UInt64, revision:UInt64)
-    -> UInt8 ∀[const owner S, const owner N, const owner B, owner L, owner F, owner M, const owner I] {
+    rows:const ModuleInterfaces in I, published:UInt64, selected:const SelectedExports in E,
+    local:const ModuleInterfaces in J, local_count:UInt64, work:GenericCallWork in W, schemas:const AggregateFacts in A,
+    at:UInt64, tail:UInt64, used:UInt64, revision:UInt64, object:bool)
+    -> UInt8 ∀[const owner S, const owner I, const owner N, const owner B, owner L, owner F, owner M,
+        const owner E, const owner J, owner W, const owner A] {
     val original <- links[at].imported_interface
     val left <- first_argument_site(nodes, tail, used, revision)
     if (left >= at || left == tail || links[left].next != tail) return wrong_argument_count();
@@ -10757,6 +10850,15 @@ func bind_cap_pair(source:const SourceBytes in S, spellings:const SourceBytes in
             read_action_operation(rows, entry:UInt64 + 1:UInt64, end, no_node(), origin, cap, provider);
         _ -> false
     })) return unsupported_generic_type();
+    if (provider.qualification != no_node()) {
+        if (request.qualification == no_node() || provider.body >= end) return unproved_generic_body();
+        links[at].imported_interface <- (no_node()):InterfaceRow
+        issue <- specialize_handoff(nodes, names, selected, links, facts, members, rows, published, local, local_count,
+            work, schemas, key, provider.body, facts[x].owner, at, tail, used, revision,
+            if (swapped) { x } else { y }, if (swapped) { ReversedHandoff:ActionMapping } else { DirectHandoff:ActionMapping }, object)
+        if (issue == 0:UInt8) { (links[at].imported_interface <- entry):void }
+        return issue
+    }
     val returned <- returned_action_input(rows, provider, end)
     if (returned == no_node()) return unproved_generic_body();
     issue <- prepare_cap_receipt(nodes, names, links, facts, left, x, used, revision)
@@ -11795,7 +11897,7 @@ func check_direct_call(source:const SourceBytes in S,
             val operation_cap <- cap_binder(interfaces, published, links[at].imported_interface)
             if (operation_cap != no_node())
                 return bind_cap_pair(source, spellings, operation_cap, nodes, names, links, facts, members, interfaces, published,
-                    at, arguments, used, revision);
+                    selected, local_interfaces, local_count, generic, schemas, at, arguments, used, revision, !source_only);
             ref comparison = make UInt64 { no_node() };
             call_problem <- bind_knowhow_call(nodes, links, facts, members, interfaces, published, module,
                 at, arguments, used, revision, source_only, comparison);
@@ -12885,7 +12987,7 @@ export func reported_operand(facts:const OperandFacts in F, at:UInt64) -> UInt64
     return case facts[at].callable of {
         RejectedInput { val operand <-, } -> operand;
         RejectedOutput { val operand <-, } -> operand;
-        RejectedArithmetic { val operand <-, } -> operand;
+        RejectedOperation { val operand <-, } -> operand;
         _ -> at
     }
 }
@@ -12893,7 +12995,7 @@ export func reported_operand(facts:const OperandFacts in F, at:UInt64) -> UInt64
 export func rejected_operand_code(facts:const OperandFacts in F, at:UInt64) -> UInt8 ∀[const owner F] {
     return case facts[at].callable of {
         RejectedInput -> wrong_operand_type();
-        RejectedArithmetic { val diagnostic <-, } -> diagnostic;
+        RejectedOperation { val diagnostic <-, } -> diagnostic;
         _ -> wrong_return_type()
     }
 }
@@ -23253,8 +23355,8 @@ func infer_receiver_action(rows:const ModuleInterfaces in I, published:UInt64,
             input <- no_node(); pack <- no_node(); result <- no_node(); receiver_owner <- no_node()
         };
         if (!read_composed_action_method(rows, published, header, method) ||
-            !check_receiver_invocations(rows, published, members, member,
-                chosen.first, chosen.result, chosen.owner_role, method.input, chosen.past, chosen.body_past, chosen.effects_past)) return 186:UInt8;
+            check_receiver_invocations(rows, published, members, member,
+                chosen.first, chosen.result, chosen.owner_role, method.input, chosen.past, chosen.body_past, chosen.effects_past) != CheckedReceiver) return 186:UInt8;
         (output.method <- header):void;
         return 0:UInt8
     };
@@ -23431,7 +23533,7 @@ func record_action_contract(rows:const ModuleInterfaces in I, recipe:UInt64, sha
     if (!close_stored_ceiling(rows, recipe, shape, members, effects)) return false;
     case rows[recipe:InterfaceRow].payload of {
         RecipeActionType { val cap_module <-, val cap_identity <-, } | cap_identity != no_node() ->
-            (facts[site].callable <- make CappedSelection { module <- cap_module; identity <- cap_identity }):void;
+            (facts[site].callable <- make CappedSelection { module <- cap_module; identity <- cap_identity; construction <- no_node() }):void;
         _ -> {}
     }
     val input <- no_node();
@@ -23440,6 +23542,14 @@ func record_action_contract(rows:const ModuleInterfaces in I, recipe:UInt64, sha
             category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
         });
         if (!action_slot_type(rows, recipe + 2:UInt64, types[0:UInt64])) return false;
+        case rows[(recipe + 1:UInt64):InterfaceRow].payload of {
+            RecipeActionSlot { val mode <-, val readonly <-, } | mode == ReferenceFormal -> {
+                if (types[0:UInt64].type_kind != builtin_u64()) return false;
+                store_type_key(types[0:UInt64], ReceiverWordLoan, builtin_u64(), 0:UInt8, 0:UInt64,
+                    if (readonly) { 1:UInt64 } else { 0:UInt64 })
+            };
+            _ -> {}
+        }
         input <- retain_type_arguments(members, types);
         if (input == no_node()) return false
     };
@@ -25408,13 +25518,13 @@ data NominalActionContract {
 }
 
 func read_nominal_action(rows:const ModuleInterfaces in I, published:UInt64, header:UInt64, receiver:UInt64,
-    contract:NominalActionContract in C) -> bool ∀[const owner I, owner C] {
+    placed:bool, contract:NominalActionContract in C) -> bool ∀[const owner I, owner C] {
     if (header >= published || rows[header:InterfaceRow].interface_kind != receiver_call_interface() ||
         rows[header:InterfaceRow].entry_count >= published - header) return false;
     val effects <- no_node();
     case rows[header:InterfaceRow].payload of {
         ReceiverCallMethod { val parameters <-, val readonly <-, val niladic <-, val count <- effects, val next_method <-, } -> {
-            if (parameters != 0:UInt64 || !readonly || next_method != no_node()) return false;
+            if (parameters != 0:UInt64 || (!readonly && !placed) || next_method != no_node()) return false;
             contract.niladic <- niladic;
             (effects <- count):void
         };
@@ -25436,7 +25546,10 @@ func read_nominal_action(rows:const ModuleInterfaces in I, published:UInt64, hea
             RecipeFormal { val mode <-, val owner_role <-, val raw_target <-, val readonly <-, } -> {
                 if (raw_target || row + 1:UInt64 >= past) return false;
                 if (mode == ReferenceFormal) {
-                    if (!readonly || owner_role == no_node() ||
+                    if ((!readonly && (!placed || !(case rows[(row + 1:UInt64):InterfaceRow].payload of {
+                        RecipeBuiltin { val kind <-, } -> kind == builtin_u64();
+                        _ -> false
+                    }))) || owner_role == no_node() ||
                         (contract.input_owner != no_node() && contract.input_owner != owner_role)) return false;
                     (contract.input_owner <- owner_role):void
                 } else {
@@ -25451,7 +25564,9 @@ func read_nominal_action(rows:const ModuleInterfaces in I, published:UInt64, hea
                 (owner_clause <- rows[row:InterfaceRow].declaration):void
             };
             RecipeResult { val mode <-, val owner_role <-, } -> {
-                if (mode != ValueRecipe || owner_role != no_node() || row + 1:UInt64 >= past ||
+                if ((mode != ValueRecipe || owner_role != no_node()) &&
+                    (!placed || !contract.niladic || mode != ReferenceRecipe || owner_role == no_node())) return false;
+                if (row + 1:UInt64 >= past ||
                     contract.result != no_node()) return false;
                 (contract.result <- row + 1:UInt64):void
             };
@@ -25487,7 +25602,9 @@ func read_nominal_action(rows:const ModuleInterfaces in I, published:UInt64, hea
     val module <- rows[header:InterfaceRow].defining_module;
     return case rows[self_term:InterfaceRow].payload of {
         RecipeNominal { val defining_module <-, val declaration <-, } ->
-            contract.receiver_owner == no_node() && defining_module == module && declaration == receiver;
+            (contract.receiver_owner == no_node() ||
+                (placed && contract.receiver_owner == contract.input_owner && !contract.niladic)) &&
+            defining_module == module && declaration == receiver;
         RecipeApplication { val defining_module <-, val declaration <-, val arguments <-, val mode <-, } ->
             contract.receiver_owner != no_node() && defining_module == module && declaration == receiver &&
                 arguments == 0:UInt64 && mode == 0:UInt8;
@@ -25680,7 +25797,7 @@ func match_nominal_action_inputs(nodes:const ExprNodes in N, names:const NameBin
     val written <- if (offered == no_node()) { no_node() } else { offered + 1:UInt64 };
     for (row in method.argument .. method.effects_first) {
         case rows[row:InterfaceRow].payload of {
-            RecipeFormal { val mode <-, } -> {
+            RecipeFormal { val mode <-, val readonly <-, } -> {
                 if (input == no_node()) return wrong_argument_count();
                 if (inspect_sequence_entry(nodes, revision, used, input, entry) != ActionInputSequence ||
                     !inspect_action_slot(nodes, revision, used, entry.item, slot))
@@ -25693,9 +25810,16 @@ func match_nominal_action_inputs(nodes:const ExprNodes in N, names:const NameBin
                     if (!describe_type(nodes, names, selected, slot.target_type, module, revision, used, type))
                         return wrong_operand_type();
                     if (mode == ReferenceFormal) {
-                        if (slot.mode != ReferenceFormal || !slot.readonly || type.kind != record_type() ||
-                            !action_record_term(rows, row + 1:UInt64, type.defining_module, type.identity)) return wrong_operand_type();
-                        if (slot.owner_name >= used || names[slot.owner_name].declaration != owner) return unproved_owner()
+                        if (slot.mode != ReferenceFormal || (slot.readonly && !readonly)) return wrong_operand_type();
+                        if (type.kind == builtin_u64()) {
+                            if (!action_scalar_term(rows, row + 1:UInt64, type)) return wrong_operand_type();
+                        } else {
+                            if (!slot.readonly || type.kind != record_type() ||
+                                !action_record_term(rows, row + 1:UInt64, type.defining_module, type.identity)) return wrong_operand_type();
+                        }
+                        if (slot.owner_name >= used || names[slot.owner_name].declaration >= used) return unproved_owner();
+                        if (names[slot.owner_name].declaration != owner)
+                            return owner_conflict(nodes, owner, names[slot.owner_name].declaration)
                     } else {
                         if ((slot.mode != ValueFormal && slot.mode != ExplicitValueFormal) || slot.owner_name != no_node() ||
                             !action_scalar_term(rows, row + 1:UInt64, type)) return wrong_operand_type()
@@ -25720,7 +25844,8 @@ func bind_nominal_action(nodes:const ExprNodes in N, names:const NameBindings in
     val placed <- facts[input].kind == generic_member_loan();
     if (placed && (!local || facts[input].identity >= members.product_count)) return 186:UInt8;
     val receiver <- if (placed) { (members.products[facts[input].identity].declaration) } else { (facts[input].identity) };
-    if (home == 0:UInt64 || signature.result_mode != ValueFormal) return 186:UInt8;
+    val loan <- signature.result_mode == ReferenceFormal
+    if (home == 0:UInt64 || (signature.result_mode != ValueFormal && !(loan && placed && local))) return 186:UInt8;
     val definition <- no_node();
     if (local) {
         if (receiver >= used ||
@@ -25736,9 +25861,22 @@ func bind_nominal_action(nodes:const ExprNodes in N, names:const NameBindings in
         receiver_owner <- no_node(); argument <- no_node(); input_owner <- no_node(); result <- no_node();
         effects_first <- no_node(); past <- no_node(); inputs <- 0:UInt64; niladic <- false
     };
-    if (!read_nominal_action(rows, published, header:UInt64, receiver, method) ||
+    if (!read_nominal_action(rows, published, header:UInt64, receiver, local, method) ||
         (!source_only && !local && rows[header].native_function == no_node())) return 186:UInt8;
     if (!local && method.input_owner != no_node()) return 186:UInt8;
+    if (case rows[header].payload of {
+        ReceiverCallMethod { val readonly <-, } -> !readonly;
+        _ -> true
+    }) {
+        if (!placed || facts[input].target_readonly != 0:UInt8) return expected_writable_place();
+    }
+    if (!(case rows[(method.result - 1:UInt64):InterfaceRow].payload of {
+        RecipeResult { val mode <-, val owner_role <-, val readonly <-, } ->
+            if (loan) { mode == ReferenceRecipe && owner_role == method.receiver_owner &&
+                owner_role != no_node() && (!readonly || signature.readonly) }
+            else { mode == ValueRecipe };
+        _ -> false
+    })) return wrong_operand_type();
     if (signature.function_only && rows[header].callable_kind != CheckedFunction) return wrong_operand_type();
     val nested <- names[signature.result_type].kind == action_signature_type();
     if (local && (rows[header].declaration >= used ||
@@ -25747,6 +25885,8 @@ func bind_nominal_action(nodes:const ExprNodes in N, names:const NameBindings in
     ref result = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
     if (!nested && (!describe_type(nodes, names, selected, signature.result_type, current_module, revision, used, result) ||
         !action_scalar_term(rows, method.result, result))) return wrong_operand_type();
+    if (loan && (nested || result.kind != builtin_u64() || !method.niladic ||
+        !placed_word_loan(facts, definition))) return unsupported_generic_type();
     val annotation <- if (local) { (find_interface(rows, published, current_module, at)):UInt64 } else { no_node() };
     val inputs <- match_nominal_action_inputs(nodes, names, selected, links, rows, method, members, annotation, published, signature.input_tail,
         owner, current_module, used, revision);
@@ -25763,6 +25903,14 @@ func bind_nominal_action(nodes:const ExprNodes in N, names:const NameBindings in
         facts[at].scalar_backing <- declared_scalar(result.kind);
         (facts[at].identity_module <- if (result.defining_module == current_module) { 0:UInt64 } else { result.defining_module }):void
     };
+    if (loan) {
+        # A locator result cannot be used as a scalar value action.
+        facts[at].scalar_backing <- 0:UInt8
+        set_fact(facts, signature.result_type, scalar_u64(), borrowed_ref(), owner, 0:UInt64, 0:UInt8)
+        facts[signature.result_type].target_readonly <- if (signature.readonly) { 1:UInt8 } else { 0:UInt8 }
+        mark_storage_locator_operand(facts, signature.result_type);
+        (links[at].nominal_action_result <- signature.result_type):void
+    }
     links[at].nominal_action_local <- local;
     links[at].nominal_action_procedure <- rows[header].callable_kind == CheckedProcedure;
     links[at].nominal_action_header <- header;
@@ -25914,7 +26062,7 @@ func present_nominal_action(names:const NameBindings in B, links:NameWork in L,
         receiver_owner <- no_node(); argument <- no_node(); input_owner <- no_node(); result <- no_node();
         effects_first <- no_node(); past <- no_node(); inputs <- 0:UInt64; niladic <- false
     };
-    if (!read_nominal_action(rows, published, header:UInt64, receiver, method) ||
+    if (!read_nominal_action(rows, published, header:UInt64, receiver, false, method) ||
         method.receiver_owner != no_node() || method.input_owner != no_node() ||
         method.inputs > 1:UInt64 || method.effects_first != method.past) return 186:UInt8;
     val result <- case rows[method.result:InterfaceRow].payload of {
@@ -25928,7 +26076,7 @@ func present_nominal_action(names:const NameBindings in B, links:NameWork in L,
     facts[at].scalar_backing <- result;
     facts[at].action_declaration <- at;
     facts[at].action_symbols <- symbols;
-    facts[at].callable <- make CappedSelection { module <- cap_module; identity <- cap_identity };
+    facts[at].callable <- make CappedSelection { module <- cap_module; identity <- cap_identity; construction <- no_node() };
     links[at].nominal_action_local <- true;
     links[at].nominal_action_procedure <- rows[header].callable_kind == CheckedProcedure;
     links[at].nominal_action_header <- header;
@@ -25957,7 +26105,7 @@ func bind_stateless_action(nodes:const ExprNodes in N, names:const NameBindings 
     copy_fact(facts, at, input)
     facts[at].action_declaration <- at
     facts[at].action_symbols <- facts[declared].action_symbols
-    facts[at].callable <- make CappedSelection { module <- module; identity <- identity }
+    facts[at].callable <- make CappedSelection { module <- module; identity <- identity; construction <- no_node() }
     return 0:UInt8
 }
 
@@ -25984,12 +26132,13 @@ func forward_capped_action(names:const NameBindings in B, links:NameWork in L,
                 return wrong_operand_type();
             copy_fact(facts, at, source);
             facts[at].action_declaration <- at;
-            facts[at].callable <- make CappedSelection { module <- module; identity <- identity };
+            facts[at].callable <- make CappedSelection { module <- module; identity <- identity; construction <- no_node() };
             links[at].nominal_action_local <- links[source].nominal_action_local;
             links[at].nominal_action_procedure <- links[source].nominal_action_procedure;
             links[at].nominal_action_header <- links[source].nominal_action_header;
             links[at].nominal_action_entry <- links[source].nominal_action_entry;
             links[at].nominal_action_input <- links[source].nominal_action_input;
+            links[at].nominal_action_result <- links[source].nominal_action_result;
             (links[at].nominal_action_failure <- links[source].nominal_action_failure):void
         };
         _ -> { return wrong_operand_type() }
@@ -26124,6 +26273,23 @@ func check_action_binding(nodes:const ExprNodes in N, names:const NameBindings i
         if (nominal_problem != 0:UInt8) return nominal_problem;
         val recipe <- find_interface(local_interfaces, local_count, module, at):UInt64;
         if (record_closed_action_contract(local_interfaces, local_count, recipe, members, facts, at)) return 0:UInt8;
+        if (local && recipe < local_count && has_action_cap(local_interfaces, recipe)) {
+            # The local input recipe is the witness. A writable word is
+            # never interchangeable with a value having the same bits.
+            ref shape = make ActionRecipeShape {
+                receiver <- no_node(); slots <- 0:UInt64; result <- no_node()
+                effects <- no_node(); past <- no_node(); function_only <- false
+            }
+            if (!read_action_recipe(local_interfaces, recipe, local_count, shape) || shape.slots != 2:UInt64 ||
+                !(case local_interfaces[(recipe + 1:UInt64):InterfaceRow].payload of {
+                    RecipeActionSlot { val mode <-, val owner_role <-, } -> mode == ReferenceFormal && owner_role == owner;
+                    _ -> false
+                }) || !(case local_interfaces[(recipe + 2:UInt64):InterfaceRow].payload of {
+                    RecipeBuiltin { val kind <-, } -> kind == builtin_u64();
+                    _ -> false
+                }) || !record_action_contract(local_interfaces, recipe, shape, members, facts, at)) return unsupported_generic_type();
+            return 0:UInt8
+        }
         return if (signature.input_tail != no_node() || (signature.throwing == no_node() && signature.incoming == no_node())) {
             0:UInt8
         } else { unsupported_generic_type() }
@@ -26192,18 +26358,26 @@ func check_nominal_action_call(nodes:const ExprNodes in N, names:const NameBindi
                     origin <- if (facts[actual].identity_module == 0:UInt64) { module } else { (facts[actual].identity_module) };
                     term <- formal + 1:UInt64;
                     if (mode == ReferenceFormal) {
-                        if ((facts[actual].kind != source_product_loan() && facts[actual].kind != product_kind()) ||
-                            !action_record_term(rows, term, origin, facts[actual].identity)) return wrong_operand_type();
+                        parameter <- rows[formal:InterfaceRow].declaration
+                        if (parameter >= used) return unproved_operand();
+                        if (placed_word_loan(facts, parameter)) {
+                            if (!links[declaration].nominal_action_local || facts[actual].kind != scalar_u64() ||
+                                !storage_locator_operand(facts, actual)) return wrong_operand_type();
+                            if (facts[parameter].target_readonly == 0:UInt8 && facts[actual].target_readonly != 0:UInt8)
+                                return expected_writable_place();
+                        } else {
+                            if ((facts[actual].kind != source_product_loan() && facts[actual].kind != product_kind()) ||
+                                !action_record_term(rows, term, origin, facts[actual].identity)) return wrong_operand_type();
+                            if (!record_loan_operand(facts, parameter) ||
+                                facts[parameter].reception != borrowed_ref() || facts[parameter].target_readonly == 0:UInt8)
+                                return unproved_operand();
+                            if (uses_c_record_storage(facts, actual) != uses_c_record_storage(facts, parameter))
+                                return unsupported_product_layout();
+                        }
                         if (facts[actual].reception != borrowed_ref() || facts[actual].target_presence != present_target() ||
                             facts[actual].reservation != no_node()) return unproved_nonnull_borrow();
                         if (facts[actual].owner != facts[declaration].owner)
                             return owner_conflict(nodes, facts[actual].owner, facts[declaration].owner);
-                        parameter <- rows[formal:InterfaceRow].declaration;
-                        if (parameter >= used || !record_loan_operand(facts, parameter) ||
-                            facts[parameter].reception != borrowed_ref() || facts[parameter].target_readonly == 0:UInt8)
-                            return unproved_operand();
-                        if (uses_c_record_storage(facts, actual) != uses_c_record_storage(facts, parameter))
-                            return unsupported_product_layout();
                         copy_fact(facts, argument, actual);
                         facts[argument].target_readonly <- facts[parameter].target_readonly;
                         if (storage_locator_operand(facts, parameter)) { mark_storage_locator_operand(facts, argument) };
@@ -26253,8 +26427,13 @@ func check_nominal_action_call(nodes:const ExprNodes in N, names:const NameBindi
     };
     val nested <- links[declaration].nominal_action_result;
     if (nested != no_node()) {
-        if (nested >= at || facts[nested].kind != stored_action_loan()) return invalid_operand_tree();
+        if (nested >= at || (facts[nested].kind != stored_action_loan() && !placed_word_loan(facts, nested)))
+            return invalid_operand_tree();
         copy_fact(facts, at, nested);
+        if (placed_word_loan(facts, nested)) {
+            mark_storage_locator_operand(facts, at);
+            (facts[at].selection <- at):void
+        }
     } else {
         set_fact(facts, at, facts[declaration].scalar_backing, independent_value(), no_node(), facts[declaration].identity, 0:UInt8);
         (facts[at].identity_module <- facts[declaration].identity_module):void
@@ -26518,7 +26697,7 @@ func check_composed_action_call(nodes:const ExprNodes in N, rows:const ModuleInt
         facts[at].action_throwing <- if (members.arguments[throwing].identity == 0:UInt64) { no_node() } else { throwing };
         if (members.arguments[action_type].identity == 4:UInt64) {
             const ref cap = members.arguments[action_type + 4:UInt64]
-            facts[at].callable <- make CappedSelection { module <- cap.module; identity <- cap.identity };
+            facts[at].callable <- make CappedSelection { module <- cap.module; identity <- cap.identity; construction <- no_node() };
             (facts[at].action_symbols <- incoming):void
         } else {
             (facts[at].action_symbols <- if (members.arguments[incoming].identity == 0:UInt64) { no_node() } else { incoming }):void
@@ -28089,14 +28268,14 @@ func prepare_composed_action_contract(rows:const ModuleInterfaces in I, publishe
     if (method.input != no_node() &&
         (!scalar_generic_term(rows, method.first, method.body, method.input + 1:UInt64, members.arguments,
             product.arguments, product.arity, actual.input_type) ||
-         !check_receiver_invocations(rows, published, members, member, method.first, method.result - 1:UInt64,
-            method.receiver_owner, method.input, method.body, method.body_past, method.past)))
+         check_receiver_invocations(rows, published, members, member, method.first, method.result - 1:UInt64,
+            method.receiver_owner, method.input, method.body, method.body_past, method.past) != CheckedReceiver))
         return unsupported_generic_type();
     if (method.pack != no_node()) {
         val pack <- composed_formal_pack(rows, members, member, method);
-        if (pack == no_node() || !check_receiver_invocations(rows, published, members, member,
+        if (pack == no_node() || check_receiver_invocations(rows, published, members, member,
             method.first, method.result - 1:UInt64, method.receiver_owner, no_node(), method.body,
-            method.body_past, method.past)) return unsupported_generic_type();
+            method.body_past, method.past) != CheckedReceiver) return unsupported_generic_type();
         if (members.arguments[pack].identity != 0:UInt64) {
             if (members.arguments[pack].identity != 2:UInt64 ||
                 packed_input_words(members.arguments[pack + 1:UInt64]) != 1:UInt64) return unsupported_generic_type();
@@ -28205,7 +28384,7 @@ func prepare_nominal_action_actual(rows:const ModuleInterfaces in I, published:U
         receiver_owner <- no_node(); argument <- no_node(); input_owner <- no_node(); result <- no_node();
         effects_first <- no_node(); past <- no_node(); inputs <- 0:UInt64; niladic <- false
     };
-    if (!read_nominal_action(rows, published, header:UInt64, receiver, signature) ||
+    if (!read_nominal_action(rows, published, header:UInt64, receiver, false, signature) ||
         signature.inputs > 1:UInt64 || signature.input_owner != no_node() ||
         !valid_written_action_effects(rows, signature.effects_first, signature.past))
         return unsupported_generic_type();
@@ -28247,14 +28426,24 @@ func prepare_direct_composed_action(rows:const ModuleInterfaces in I, published:
     };
     val issue <- select_action_method(rows, published, members, member, readonly, shape, selected);
     if (issue != 0:UInt8) return issue;
+    return prepare_selected_composed_action(rows, published, members, member, selected, actual)
+}
+
+func prepare_selected_composed_action(rows:const ModuleInterfaces in I, published:UInt64,
+    members:ConcreteMembers in M, member:UInt64, selected:const ActionMethodSelection in S,
+    actual:PreparedActionActual in A) -> UInt8 ∀[const owner I, owner M, const owner S, owner A] {
     if (selected.field != no_node()) return unsupported_generic_type();
     val niladic <- case rows[(selected.first - 1:UInt64):InterfaceRow].payload of {
         ReceiverCallMethod { val niladic <- } -> niladic;
         _ -> { return invalid_operand_tree() }
     };
-    if (niladic && !check_receiver_invocations(rows, published, members, member, selected.first,
-        selected.result, selected.owner_role, no_node(), selected.past, selected.body_past, selected.effects_past))
-        return unsupported_generic_type();
+    if (niladic) {
+        val checked <- check_receiver_invocations(rows, published, members, member, selected.first,
+            selected.result, selected.owner_role, no_node(), selected.past, selected.body_past, selected.effects_past)
+        if (checked == ReadonlyHandoff) return expected_writable_place();
+        if (checked == IncompatibleHandoff) return wrong_operand_type();
+        if (checked != CheckedReceiver) return unsupported_generic_type()
+    }
     actual.member <- member;
     actual.method <- selected.first - 1:UInt64;
     actual.method_module <- members.products[member].module;
@@ -28513,7 +28702,7 @@ func read_action_recipe_slot(rows:const ModuleInterfaces in I, row:UInt64, slot:
 }
 
 func match_action_slot(rows:const ModuleInterfaces in I, source:const ModuleInterfaces in S, first:UInt64, past:UInt64,
-    wanted:UInt64, actual:UInt64, actual_limit:UInt64, receiver:UInt64, owner_site:UInt64, result:bool, result_action:UInt64,
+    wanted:UInt64, actual:UInt64, actual_limit:UInt64, receiver:UInt64, owner_site:UInt64, result:bool, result_action:UInt64, handoff:bool,
     members:ConcreteMembers in M, types:TypeKeys in T) -> UInt8
     ∀[const owner I, const owner S, owner M, owner T] {
     ref expected = make ActionSlotSites {
@@ -28524,6 +28713,20 @@ func match_action_slot(rows:const ModuleInterfaces in I, source:const ModuleInte
     };
     if (!read_action_recipe_slot(rows, wanted, expected) || !read_action_recipe_slot(source, actual, given))
         return unsupported_generic_type();
+    if (handoff && result && given.mode == ReferenceFormal && expected.mode == ValueFormal) {
+        if (given.owner_name != owner_site) return unproved_owner();
+        if (expected.owner_name != no_node() || result_action != no_node() ||
+            !(case source[(actual + 1:UInt64):InterfaceRow].payload of {
+                RecipeBuiltin { val kind <-, val mode <-, } -> kind == builtin_u64() && mode == 0:UInt8;
+                _ -> false
+            })) return unsupported_generic_type();
+        const ref loan = make TypeKey {
+            category <- ReceiverWordLoan; type_kind <- builtin_u64(); mode <- 0:UInt8
+            module <- 0:UInt64; identity <- if (given.readonly) { 1:UInt64 } else { 0:UInt64 }
+        }
+        return if (match_promise_term(rows, first, past, wanted + 1:UInt64, members, loan, types, true, false, 0:UInt64)
+            == wanted + 2:UInt64) { 0:UInt8 } else { wrong_operand_type() }
+    }
     val reference <- expected.mode == ReferenceFormal;
     if (reference != (given.mode == ReferenceFormal)) return wrong_operand_type();
     if (reference) {
@@ -28663,7 +28866,7 @@ func bind_action_tail(rows:const ModuleInterfaces in I, source:const ModuleInter
 func match_action_operand(nodes:const ExprNodes in N, rows:const ModuleInterfaces in I, source:const ModuleInterfaces in S,
     first:UInt64, past:UInt64, formal:UInt64, actual_limit:UInt64,
     actual:const PreparedActionActual in A, members:ConcreteMembers in M,
-    types:TypeKeys in T, owners:PreparedGenericOwners in O) -> UInt8
+    types:TypeKeys in T, owners:PreparedGenericOwners in O, handoff:bool) -> UInt8
     ∀[const owner N, const owner I, const owner S, const owner A, owner M, owner T, owner O] {
     ref expected = make ActionRecipeShape { receiver <- no_node(); slots <- 0:UInt64; result <- no_node(); effects <- 0:UInt64; past <- 0:UInt64; function_only <- false };
     ref given = make ActionRecipeShape { receiver <- no_node(); slots <- 0:UInt64; result <- no_node(); effects <- 0:UInt64; past <- 0:UInt64; function_only <- false };
@@ -28734,7 +28937,7 @@ func match_action_operand(nodes:const ExprNodes in N, rows:const ModuleInterface
         val given_slot <- actual.recipe + 1:UInt64;
         for (index in 1:UInt64 .. expected.slots) {
             diagnostic <- match_action_slot(rows, source, first, past, expected_slot, given_slot, given.past,
-                expected.receiver, owner_site, false, no_node(), members, types);
+                expected.receiver, owner_site, false, no_node(), false, members, types);
             if (diagnostic != 0:UInt8) return diagnostic;
             expected_slot <- action_slot_past(rows, expected_slot, expected.past);
             given_slot <- action_slot_past(source, given_slot, given.past);
@@ -28746,7 +28949,7 @@ func match_action_operand(nodes:const ExprNodes in N, rows:const ModuleInterface
             if (diagnostic != 0:UInt8) return diagnostic
         };
         diagnostic <- match_action_slot(rows, source, first, past, expected.result - 1:UInt64, given.result - 1:UInt64, given.past,
-            expected.receiver, owner_site, true, nested, members, types);
+            expected.receiver, owner_site, true, nested, handoff, members, types);
         if (diagnostic != 0:UInt8) return diagnostic
     };
     diagnostic <- bind_action_effect_argument(rows, first, past, expected, CheckedExceptionSet, actual.throwing, members, types);
@@ -29014,13 +29217,17 @@ func match_factory_value(rows:const ModuleInterfaces in I, first:UInt64, past:UI
     return true
 }
 
+enum ActionMapping:UInt8 { PositionalMapping, DirectHandoff, ReversedHandoff }
+
 func match_action_method_arguments(nodes:const ExprNodes in N, rows:const ModuleInterfaces in I,
     source:const ModuleInterfaces in S, local_count:UInt64, defining:const ModuleInterfaces in D,
     defining_count:UInt64, members:ConcreteMembers in M, first:UInt64, past:UInt64,
     actuals:const PreparedActionActuals in A, count:UInt64, types:TypeKeys in T,
-    owners:PreparedGenericOwners in O, named:NamedActionDemands in R, context_owner:UInt64, object:bool) -> UInt8
+    owners:PreparedGenericOwners in O, named:NamedActionDemands in R, context_owner:UInt64, mapping:ActionMapping, object:bool) -> UInt8
     ∀[const owner N, const owner I, const owner S, const owner D, owner M, const owner A,
         owner T, owner O, owner R] {
+    if (mapping != (PositionalMapping:ActionMapping) && count != 2:UInt64) return wrong_argument_count();
+    val formal <- 0:UInt64
     val argument <- 0:UInt64;
     val diagnostic <- 0:UInt8;
     val result_role <- no_node();
@@ -29033,7 +29240,8 @@ func match_action_method_arguments(nodes:const ExprNodes in N, rows:const Module
             RecipeResult { val mode <-, val role <- owner_role, } | mode == ReferenceRecipe ->
                 { (result_role <- role):void };
             RecipeFormal { val mode <-, val owner_role <-, val readonly <-, val raw_target <-, } -> {
-                if (argument == count) return wrong_argument_count();
+                if (formal == count) return wrong_argument_count();
+                argument <- if (mapping == (ReversedHandoff:ActionMapping)) { 1:UInt64 - formal } else { formal };
                 named[argument].method <- (no_node()):InterfaceRow;
                 named[argument].formal <- no_node();
                 named[argument].reference <- false;
@@ -29058,15 +29266,16 @@ func match_action_method_arguments(nodes:const ExprNodes in N, rows:const Module
                     (named[argument].formal <- row + 1:UInt64):void
                 } else {
                     diagnostic <- match_action_operand(nodes, rows, source, first, past, row + 1:UInt64,
-                        local_count, actuals[argument], members, types, owners);
+                        local_count, actuals[argument], members, types, owners,
+                        mapping != (PositionalMapping:ActionMapping) && formal == 0:UInt64);
                     if (diagnostic != 0:UInt8) return diagnostic
                 } } };
-                (argument <- argument + 1:UInt64):void
+                (formal <- formal + 1:UInt64):void
             };
             _ -> {}
         }
     };
-    if (argument != count) return wrong_argument_count();
+    if (formal != count) return wrong_argument_count();
     # Resolve static selections separately from preparation. A supplier's
     # result can determine the formal input of the earlier written operand.
     for (position in 0:UInt64 .. count) {
@@ -29125,7 +29334,7 @@ func select_action_generic_method(nodes:const ExprNodes in N, names:const NameBi
     source:const ModuleInterfaces in S, published:UInt64, local_count:UInt64,
     defining:const ModuleInterfaces in D, defining_count:UInt64, members:ConcreteMembers in M,
     module:UInt64, header:UInt64, arguments:UInt64, at:UInt64, used:UInt64, revision:UInt64, context_owner:UInt64,
-    family:UInt64, fixed_member:UInt64, actuals:PreparedActionActuals in A, chosen:SelectedGenericMethod in R, selected_named:NamedActionDemands in V,
+    family:UInt64, fixed_member:UInt64, mapping:ActionMapping, actuals:PreparedActionActuals in A, chosen:SelectedGenericMethod in R, selected_named:NamedActionDemands in V,
     ref var selected_owners:PreparedGenericOwners in O, ref var alternatives:ConstructorAlternatives in C, object:bool) -> UInt8
     ∀[const owner N, const owner B, const owner E, const owner L, const owner F, const owner I, const owner S, const owner D,
         owner M, owner A, owner R, owner V, owner O, owner C] {
@@ -29135,7 +29344,7 @@ func select_action_generic_method(nodes:const ExprNodes in N, names:const NameBi
     };
     ref count = make UInt64 { 0:UInt64 };
     val preparation <- prepare_action_actuals(nodes, names, selected, links, facts, source, local_count, defining, defining_count, module, members,
-        arguments, at, used, revision, family != no_node(), actuals, count);
+        arguments, at, used, revision, family != no_node() && mapping == (PositionalMapping:ActionMapping), actuals, count);
     if (preparation != 0:UInt8) return preparation;
     ref types = make TypeKeys(0:UInt64, unknown);
     ref winner = types;
@@ -29192,7 +29401,7 @@ func select_action_generic_method(nodes:const ExprNodes in N, names:const NameBi
         };
         if (issue == 0:UInt8) {
             (issue <- match_action_method_arguments(nodes, rows, source, local_count, defining, defining_count, members,
-                first, past, actuals, count, types, owners, named, context_owner, object)):void
+                first, past, actuals, count, types, owners, named, context_owner, mapping, object)):void
         };
         if (issue == 0:UInt8) {
             if (chosen.method == no_node() || more_specific_functor_formals(rows, method, chosen.method, count)) {
@@ -29273,7 +29482,7 @@ func prepare_generic_action_arguments(nodes:const ExprNodes in N, names:const Na
 array ConstructorArguments[UInt64]:UInt64;
 
 func check_argument_constructor_writes(rows:const ModuleInterfaces in I, published:UInt64, members:ConcreteMembers in M,
-    chosen:const SelectedGenericMethod in S, member:UInt64, owner_role:UInt64, first_argument:UInt64, count:UInt64,
+    chosen:const SelectedGenericMethod in S, member:UInt64, owner_role:UInt64, first_argument:UInt64, count:UInt64, mapping:ActionMapping,
     links:const NameWork in L, facts:OperandFacts in F, at:UInt64) -> UInt8
     ∀[const owner I, owner M, const owner S, const owner L, owner F] {
     val first <- chosen.method + 1:UInt64;
@@ -29292,7 +29501,7 @@ func check_argument_constructor_writes(rows:const ModuleInterfaces in I, publish
     val argument <- first_argument;
     for (position in 0:UInt64 .. count) {
         if (argument >= at) return wrong_argument_count();
-        actuals[position] <- argument;
+        actuals[if (mapping == (ReversedHandoff:ActionMapping)) { 1:UInt64 - position } else { position }] <- argument;
         (argument <- links[argument].next):void
     };
     if (argument != no_node()) return wrong_argument_count();
@@ -29313,7 +29522,7 @@ func check_action_product_constructor(nodes:const ExprNodes in N, names:const Na
     rows:const ModuleInterfaces in I, published:UInt64, local:const ModuleInterfaces in S, local_count:UInt64,
     defining:const ModuleInterfaces in D, defining_count:UInt64, members:ConcreteMembers in M, work:GenericCallWork in W,
     schemas:const AggregateFacts in A, family_module:UInt64, family:UInt64, member:UInt64 in K, ref var alternatives:ConstructorAlternatives in R,
-    owner_site:UInt64, tail:UInt64, at:UInt64, used:UInt64, revision:UInt64, object:bool) -> UInt8
+    owner_site:UInt64, tail:UInt64, at:UInt64, used:UInt64, revision:UInt64, mapping:ActionMapping, object:bool) -> UInt8
     ∀[const owner N, const owner B, const owner E, const owner L, owner F, const owner I, const owner S, const owner D,
         owner M, owner W, const owner A, owner K, owner R] {
     val product <- (find_interface(rows, published, family_module, family)):UInt64;
@@ -29342,7 +29551,7 @@ func check_action_product_constructor(nodes:const ExprNodes in N, names:const Na
     });
     val issue <- select_action_generic_method(nodes, names, selected, links, facts, rows, local,
         published, local_count, defining, defining_count, members, work.module, header, first_argument,
-        at, used, revision, owner_site, family, member, actuals, chosen, named, owners, alternatives, object);
+        at, used, revision, owner_site, family, member, mapping, actuals, chosen, named, owners, alternatives, object);
     if (issue != 0:UInt8) return issue;
     if ((case rows[chosen.method:InterfaceRow].payload of {
         GenericCallable { val function_form <-, } -> !function_form;
@@ -29377,7 +29586,7 @@ func check_action_product_constructor(nodes:const ExprNodes in N, names:const Na
             _ -> {}
         }
     };
-    issue <- check_argument_constructor_writes(rows, published, members, chosen, member, role, first_argument, count, links, facts, at);
+    issue <- check_argument_constructor_writes(rows, published, members, chosen, member, role, first_argument, count, mapping, links, facts, at);
     if (issue != 0:UInt8) return issue;
     return prepare_generic_action_arguments(nodes, names, links, facts, members, work, local, local_count,
         defining, defining_count, actuals, named, first_argument, count, used, revision, object)
@@ -29520,7 +29729,7 @@ func check_scalar_product_constructor(nodes:const ExprNodes in N, names:const Na
     val count <- linked_argument_count(links, first_argument, at);
     if (count == no_node()) return wrong_argument_count();
     return check_argument_constructor_writes(rows, published, members, chosen, member, owner_role,
-        first_argument, count, links, facts, at)
+        first_argument, count, PositionalMapping:ActionMapping, links, facts, at)
 }
 
 func check_prepared_product_construction(nodes:const ExprNodes in N, names:const NameBindings in B,
@@ -29567,11 +29776,11 @@ func check_prepared_product_construction(nodes:const ExprNodes in N, names:const
         problem <- if (family_module == work.module) {
             check_action_product_constructor(nodes, names, selected, links, facts, local_interfaces, local_count,
                 local_interfaces, local_count, interfaces, published, members, work, schemas, family_module,
-                family, resolved, alternatives, owner_site, arguments, at, used, revision, !source_only)
+                family, resolved, alternatives, owner_site, arguments, at, used, revision, PositionalMapping:ActionMapping, !source_only)
         } else {
             check_action_product_constructor(nodes, names, selected, links, facts, interfaces, published,
                 local_interfaces, local_count, interfaces, published, members, work, schemas, family_module,
-                family, resolved, alternatives, owner_site, arguments, at, used, revision, !source_only)
+                family, resolved, alternatives, owner_site, arguments, at, used, revision, PositionalMapping:ActionMapping, !source_only)
         };
     };
     if (problem != 0:UInt8) return problem;
@@ -29612,8 +29821,9 @@ func prepare_action_operand_entry(imported:const ModuleInterfaces in I, publishe
                     _ -> false
                 }) {
                     formal <- local[row:InterfaceRow].declaration;
-                    if (formal >= facts.size || !record_loan_operand(facts, formal) ||
-                        uses_c_record_storage(facts, formal) || facts[formal].passes_owner == 0:UInt8 ||
+                    if (formal >= facts.size ||
+                        (!placed_word_loan(facts, formal) && (!record_loan_operand(facts, formal) || uses_c_record_storage(facts, formal))) ||
+                        facts[formal].passes_owner == 0:UInt8 ||
                         (object && (!storage_locator_operand(facts, formal) ||
                             facts[facts[formal].owner].owner_requirement != (OwnerPlacement:OwnerRequirement))))
                         return unsupported_generic_type()
@@ -30475,7 +30685,7 @@ func try_generic_call(source:const SourceBytes in X, spellings:const SourceBytes
         });
         val action_issue <- select_action_generic_method(nodes, names, selected, links, facts, interfaces, local_interfaces,
             published, local_count, contracts, contract_count, members, work.module, header, first_argument, at, used, revision,
-            context_owner, no_node(), no_node(), action_actuals, selected_method, selected_named, selected_owners, no_constructor_conflicts, object);
+            context_owner, no_node(), no_node(), PositionalMapping:ActionMapping, action_actuals, selected_method, selected_named, selected_owners, no_constructor_conflicts, object);
         if (action_issue != 0:UInt8) return action_issue;
         if ((case interfaces[selected_method.method:InterfaceRow].payload of {
             GenericCallable { val function_form <-, } -> !function_form;
@@ -36968,7 +37178,8 @@ func check_operand(source:const SourceBytes in S,
     if (sequence == InvalidSequence) return invalid_operand_tree();
     if (sequence == BlockSequence || sequence == ModuleSequence) {
         check_sequence_item(nodes, facts, at, entry, sequence == ModuleSequence &&
-            (names[entry.item].kind == callable_binding() || names[entry.item].kind == named_member_binding()) &&
+            (names[entry.item].kind == callable_binding() || names[entry.item].kind == named_member_binding() ||
+                names[entry.item].kind == nominal_receiver_method_binding()) &&
             module_callable_item(nodes, entry.item, used, revision));
         return 0:UInt8;
     };
@@ -37334,6 +37545,7 @@ func rejected_comparison_body(nodes:const ExprNodes in N, names:const NameBindin
         _ -> false
     };
     if (!arithmetic && !(case facts[at].callable of {
+        RejectedOperation { val reason <- diagnostic, } -> reason == diagnostic;
         RejectedInput -> diagnostic == wrong_operand_type();
         RejectedOutput { val operand <-, } -> diagnostic == wrong_return_type() &&
             facts[scope].kind == string_brand_type() && facts[operand].kind == string_brand_type();
@@ -37347,7 +37559,7 @@ func rejected_comparison_body(nodes:const ExprNodes in N, names:const NameBindin
         facts[at].object_callee <- no_node();
         facts[at].imported_arithmetic <- (no_node()):InterfaceRow;
         set_arithmetic_call(facts, at, 0:UInt64);
-        (facts[at].callable <- make RejectedArithmetic { operand <- site; diagnostic <- diagnostic }):void
+        (facts[at].callable <- make RejectedOperation { operand <- site; diagnostic <- diagnostic }):void
     };
     return scope
 }
@@ -38033,7 +38245,7 @@ proc check_operand_range(source:const SourceBytes in S,
             if (at == past) return true
         };
         if (statement != no_node() && (at == statement ||
-            (names[at].kind == local_binding() && names[at].declaration < at &&
+            ((names[at].kind == local_binding() || names[at].kind == action_local_binding()) && names[at].declaration < at &&
              unavailable_return_result(facts[names[at].declaration].kind)))) {
             (resume <- resume_after_statement(recovery_sites, facts, statement, at, statement_owner)):void
         };

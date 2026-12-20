@@ -3376,17 +3376,7 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
     if (result_area != no_node()) { emit(code, plan, copy_word(), slot(at), result_area) };
     val loan_bytes <- placed_scalar_loan_bytes(facts, at);
     if (loan_bytes != 0:UInt64) {
-        val controller <- direct_record_controller(facts, code, plan, state, at);
-        if (controller == no_node() && moving_array_owner(state, facts[at].owner)) {
-            plan.node <- at;
-            plan.diagnostic <- native_unsupported();
-            return
-        };
-        if (facts[at].reception == nullable_ptr()) {
-            nullable_storage_address_from(facts, code, plan, state, facts[at].owner, controller, slot(at), loan_bytes, false)
-        } else {
-            resolve_storage_range_from(facts, code, plan, state, facts[at].owner, controller, slot(at), loan_bytes, loan_bytes)
-        };
+        receive_scalar_call_result(facts, code, plan, state, at, loan_bytes);
         return
     };
     if (product_loan_result(facts, at) && storage_locator_operand(facts, at)) {
@@ -3407,6 +3397,24 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
         };
         resolve_storage_address(facts, code, plan, state, owner_site, slot(at), 1:UInt64)
     }
+}
+
+# A regional result crosses cleanup as a locator. Resolve it exactly
+# once before the caller reads the selected place or retains its own loan.
+func receive_scalar_call_result(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+    state:LoweringState in R, at:UInt64, loan_bytes:UInt64) -> void
+    ∀[const owner F, owner C, owner P, owner R] {
+    val controller <- direct_record_controller(facts, code, plan, state, at);
+    if (controller == no_node() && moving_array_owner(state, facts[at].owner)) {
+        plan.node <- at;
+        plan.diagnostic <- native_unsupported();
+        return
+    };
+    if (facts[at].reception == nullable_ptr()) {
+        nullable_storage_address_from(facts, code, plan, state, facts[at].owner, controller, slot(at), loan_bytes, false)
+    } else {
+        resolve_storage_range_from(facts, code, plan, state, facts[at].owner, controller, slot(at), loan_bytes, loan_bytes)
+    };
 }
 
 func receive_record_call_result(facts:const OperandFacts in F, code:NativeCommands in C,
@@ -9372,7 +9380,7 @@ func project_generic_action_result(code:NativeCommands in C, plan:NativePlan in 
 
 func invoke_generic_receiver_action(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
     base:UInt64, action_slot:UInt64, argument:UInt64, output:UInt64, forwarded_words:UInt64,
-    borrowed_argument:bool, action_result:bool)
+    borrowed_argument:bool, read_word:bool, action_result:bool)
     -> void ∀[owner C, owner P, owner R] {
     val selection <- base + action_slot;
     val receiver <- descriptor_load(code, plan, selection, 0:UInt64);
@@ -9399,6 +9407,13 @@ func invoke_generic_receiver_action(code:NativeCommands in C, plan:NativePlan in
     if (action_result) { emit(code, plan, pass_argument(), result_area, 0:UInt64) };
     command(code, plan, invoke_stored_action(), tag, base + output, call_category(), call_site());
     propagate_invocation_failure(code, plan, state, base + output, no_node());
+    if (read_word) {
+        val extent <- new_slot(plan)
+        val target <- new_slot(plan)
+        emit(code, plan, word_constant(), extent, 8:UInt64)
+        command(code, plan, region_address(), target, controller, base + output, extent)
+        emit(code, plan, load_target(), base + output, target)
+    }
     if (action_result) { emit(code, plan, copy_word(), base + output, result_area) }
 }
 
@@ -9581,9 +9596,9 @@ func lower_generic_operations(operations:const GenericBodyOperations in O,
                 val extent32 <-, val extent64 <-, } ->
                 capture_generic_receiver_action(code, plan, state, frame.base, output, offset32, offset64, extent32, extent64);
             InvokeGenericReceiverAction { val action_slot <-, val argument <-, val output <-, val forwarded_words <-,
-                val borrowed_argument <-, val action_result <-, } ->
+                val borrowed_argument <-, val read_word <-, val action_result <-, } ->
                 invoke_generic_receiver_action(code, plan, state, frame.base, action_slot, argument, output,
-                    forwarded_words, borrowed_argument, action_result);
+                    forwarded_words, borrowed_argument, read_word, action_result);
             ProjectGenericActionResult { val output <-, val offset32 <-, val offset64 <-, val extent32 <-, val extent64 <-, val bytes <-, } ->
                 project_generic_action_result(code, plan, state, frame.base, output, offset32, offset64, extent32, extent64, bytes);
             TransferGenericValue { val destination <-, val input <-, val words <-, } -> {
@@ -10128,7 +10143,9 @@ func invoke_nominal_action(nodes:const ExprNodes in N, names:const NameBindings 
     if (result_area != no_node()) { emit(code, plan, pass_argument(), result_area, 0:UInt64) };
     command(code, plan, invoke_function(), method, slot(at), call_category(), call_site());
     propagate_invocation_failure(code, plan, state, slot(at), no_node());
-    if (result_area != no_node()) { emit(code, plan, copy_word(), slot(at), result_area) }
+    if (result_area != no_node()) { emit(code, plan, copy_word(), slot(at), result_area) };
+    val loan_bytes <- placed_scalar_loan_bytes(facts, at)
+    if (loan_bytes != 0:UInt64) { receive_scalar_call_result(facts, code, plan, state, at, loan_bytes) }
 }
 
 func deliver_action_view(code:NativeCommands in C, plan:NativePlan in P, destination:UInt64, selection:UInt64)
@@ -10223,6 +10240,10 @@ func lower_prepared_member_arguments(nodes:const ExprNodes in N, names:const Nam
     at:UInt64, arguments:UInt64, first_write:UInt64, layout:const BackedLayout in A) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R, const owner A] {
+    # A specialized factory receives both actuals before entering its
+    # returned constructor. Ordinary direct make retains its own order.
+    val handoff <- facts[at].kind == stored_action_loan()
+    if (handoff && !prepare_member_call_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, at, arguments)) return;
     val controller <- extent_region_controller(facts, code, plan, state, facts[at].allocation_owner);
     if (plan.diagnostic != 0:UInt8) return;
     val width <- new_slot(plan);
@@ -10231,12 +10252,18 @@ func lower_prepared_member_arguments(nodes:const ExprNodes in N, names:const Nam
     choose_graph_word(code, plan, state, extent, width, layout.size32, layout.size64);
     val locator <- reserve_backed_locator(code, plan, state, controller, extent, width, layout.align32, layout.align64,
         syntax_first(nodes, state.syntax_used, at));
-    if (!prepare_member_call_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, at, arguments)) return;
+    if (!handoff && !prepare_member_call_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, at, arguments)) return;
     command(code, plan, region_address(), slot(at), controller, locator, extent);
     val field <- new_slot(plan);
     val write <- first_write;
     for (unused in 0:UInt64 .. state.aggregates.size) {
-        if (write == no_node()) return;
+        if (write == no_node()) {
+            if (handoff) {
+                if (facts[at].object_callee == no_node()) { plan.diagnostic <- invalid_native_module(); return }
+                snapshot_action_selection(code, plan, slot(at), locator, facts[at].object_callee, false)
+            }
+            return
+        }
         if (write >= state.aggregates.size) { plan.diagnostic <- invalid_native_module(); return };
         case state.aggregates[write] of {
             InitializeStoredAction { val operand <-, val next <-, val offset32 <-, val offset64 <-, val materialized <-, }

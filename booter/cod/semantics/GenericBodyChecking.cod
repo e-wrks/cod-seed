@@ -3,7 +3,7 @@ using "./../graph/KnowhowViews.cod" { fulfilled_entry, supplied_operation, relat
 using "./../graph/ModuleExportStorage.cod" knowhow_operation_interface;
 using "./DeclarationTypes.cod" fixed_enum_result;
 using "./GenericTypes.cod" {
-    same_contract_type, bind_fixed_constructor_parameters, constructor_result_row, more_specific_functor_formals, reset_type_arguments,
+    same_contract_type, widens_received_word, bind_fixed_constructor_parameters, constructor_result_row, more_specific_functor_formals, reset_type_arguments,
     match_promise_term, type_argument_domain_choice, type_key_has_bits, value_action_slot,
 };
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { GenericProduct, RecipeUpperBound, RecipeArgumentInitializer, RecipeWordInitializer, RecipeNullInitializer, RecipeBodyConstructProduct };
@@ -33,7 +33,7 @@ using "./GenericTypes.cod" {
     Products, Product, ArrayMembers, TypeKeys, TypeKey, MemberFields, MemberField, TypeCategory, store_type_key,
     ActionRecipeShape, read_action_recipe, read_action_pattern, action_slot_past, packed_input_words,
     GenericMethodEntry, canonical_element_mode, same_underlying_type, type_argument_domain_choice,
-    TypeCategory { UnknownType, ScalarType, BitsNominal, NonBitsNominal, ConcreteProductType, ConcreteArrayType, CheckedExceptionSet, IncomingSymbolSet, ActionEffectMember, ClosedActionType, FormalPackType },
+    TypeCategory { UnknownType, ScalarType, BitsNominal, NonBitsNominal, ConcreteProductType, ConcreteArrayType, CheckedExceptionSet, IncomingSymbolSet, ActionEffectMember, ClosedActionType, FormalPackType, FormalPackSlot, ReceiverWordLoan },
     matches_member_application, matches_counted_type_parameter, find_member_field, type_argument_ordinal, array_recipe_past, array_recipe_body, same_type,
 };
 using "./../graph/ModuleExportStorage.cod" {
@@ -45,7 +45,7 @@ using "./../graph/ModuleExportStorage.cod" {
     RecipeExtentPart, RecipeExtentPart { NoExtentPart, ExtentBytes, PrefixBytes, LeftoverBytes },
     RecipeResultMode { ValueRecipe, ReferenceRecipe, PointerRecipe, FittedRecipe },
     InterfacePayload { RecipeParameter, RecipeApplication, RecipeTypeParameter, RecipeBuiltin, RecipeNominal,
-        RecipeActionType, RecipeActionSlot, RecipeActionException, RecipeActionSymbol, RecipeActionEffectParameter,
+        RecipeActionType, RecipeActionSlot, RecipeActionPack, RecipeActionException, RecipeActionSymbol, RecipeActionEffectParameter,
         ReceiverCallMethod, RecipeReceiverInvoke, RecipeReceiverInvokeField, RecipeReceiverPackedArguments,
         RecipeFormal, RecipeFormalPack, RecipeHereFormal, RecipeHereOffer, RecipeOwner, RecipeResult, RecipeBodyOperand, RecipeBodyHereCall, RecipeBodyOfferField, RecipeBodyRawTarget, RecipeBodyPointerLocal, RecipeBodyLayoutMeasure, RecipeBodyCountedLayoutMeasure, RecipeBodyRetain, RecipeBodyManagedArray, RecipeBodyManagedProduct, RecipeBodyMake, RecipeBodyTextAssertion, RecipeBodyCopyString, RecipeBodyBoolean, RecipeBodyMakeOffer, RecipeBodyNominalField, RecipeBodyNominalStore, RecipeBodyInitialize, RecipeBodyStore,
         RawExtentField, RecordReferenceField, RecordConformance, RecipeBodyLoanCall,
@@ -161,7 +161,7 @@ export data GenericBodyOperation =
     CaptureGenericReceiverAction {
         output:UInt64, offset32:UInt64, offset64:UInt64, extent32:UInt64, extent64:UInt64,
     } |
-    InvokeGenericReceiverAction { action_slot:UInt64, argument:UInt64, output:UInt64, forwarded_words:UInt64, borrowed_argument:bool, action_result:bool, } |
+    InvokeGenericReceiverAction { action_slot:UInt64, argument:UInt64, output:UInt64, forwarded_words:UInt64, borrowed_argument:bool, read_word:bool, action_result:bool, } |
     ProjectGenericActionResult {
         output:UInt64, offset32:UInt64, offset64:UInt64, extent32:UInt64, extent64:UInt64, bytes:UInt64,
     } |
@@ -943,14 +943,58 @@ func check_packed_receiver(rows:const ModuleInterfaces in I, published:UInt64,
         receiver_covers_field_effects(rows, members.arguments, method, field, target.effects, target.past)
 }
 
+# The continuation has one complete formal. A pack with any other
+# arity cannot describe the single argument in next(first()).
+func continuation_slot(rows:const ModuleInterfaces in I, arguments:const TypeKeys in A,
+    field:const BoundBodyAction in F) -> UInt64 ∀[const owner I, const owner A, const owner F] {
+    val pack <- case rows[(field.term + 1:UInt64):InterfaceRow].payload of {
+        RecipeActionPack { val binder <-, } -> closed_action_pack(rows, arguments, field, binder);
+        _ -> no_node()
+    }
+    if (pack >= arguments.size || arguments.size - pack < 3:UInt64 || arguments[pack].identity != 2:UInt64)
+        return no_node();
+    return pack + 1:UInt64
+}
+
+func word_input(arguments:const TypeKeys in A, formal:UInt64) -> bool ∀[const owner A] {
+    return arguments[formal].category == FormalPackSlot && arguments[formal].type_kind == 3:UInt8 &&
+        arguments[formal].module == 0:UInt64 && arguments[formal + 1:UInt64].category == ScalarType &&
+        arguments[formal + 1:UInt64].type_kind == builtin_u64() && arguments[formal + 1:UInt64].mode == 0:UInt8
+}
+
+# ReceiverWordLoan is a locator in this receiver's controller. A value
+# input receives a post-cleanup read. A loan input keeps the target.
+func passes_result(arguments:const TypeKeys in A, formal:UInt64,
+    expected:const TypeKey in E, given:const TypeKey in G) -> bool
+    ∀[const owner A, const owner E, const owner G] {
+    if (formal == no_node()) return same_underlying_type(expected, given);
+    if (word_input(arguments, formal)) {
+        return given.category == ReceiverWordLoan &&
+            (given.identity == 0:UInt64 || arguments[formal].mode == 1:UInt8)
+    }
+    if (packed_input_words(arguments[formal]) != 1:UInt64) return false;
+    if (given.category == ReceiverWordLoan) {
+        return expected.category == ScalarType && expected.type_kind == builtin_u64() && expected.mode == 0:UInt8
+    }
+    return same_underlying_type(expected, given) || widens_received_word(given, expected)
+}
+
+export enum ReceiverCheck:UInt8 {
+    CheckedReceiver, UnsupportedReceiver, ReadonlyHandoff, IncompatibleHandoff,
+}
+
+func receiver_check(proved:bool) -> ReceiverCheck {
+    return if (proved) { CheckedReceiver:ReceiverCheck } else { UnsupportedReceiver:ReceiverCheck }
+}
+
 # A checked nested argument is the preceding call's result when running
 # inside out. Walking the written order lets each enclosing input supply
 # the expected type, owner and access for its nested result.
 export func check_receiver_invocations(rows:const ModuleInterfaces in I, published:UInt64,
     members:const ConcreteMembers in M, member:UInt64, signature:UInt64, result:UInt64, receiver_owner:UInt64,
-    input:UInt64, first:UInt64, body_past:UInt64, effects_past:UInt64) -> bool ∀[const owner I, const owner M] {
+    input:UInt64, first:UInt64, body_past:UInt64, effects_past:UInt64) -> ReceiverCheck ∀[const owner I, const owner M] {
     if (signature == 0:UInt64 || signature > result || result + 1:UInt64 >= first || first >= body_past ||
-        body_past > effects_past || effects_past > published) return false;
+        body_past > effects_past || effects_past > published) return UnsupportedReceiver:ReceiverCheck;
     val function_body <- rows[(signature - 1:UInt64):InterfaceRow].callable_kind == CheckedFunction;
     const ref product = members.products[member];
     const ref arguments = members.arguments;
@@ -969,19 +1013,19 @@ export func check_receiver_invocations(rows:const ModuleInterfaces in I, publish
             reference <- mode == ReferenceRecipe;
             readonly <- access;
             if (reference) {
-                if (receiver_owner == no_node() || owner_role != receiver_owner) return false
-            } else { if (mode != ValueRecipe || owner_role != no_node()) return false }
+                if (receiver_owner == no_node() || owner_role != receiver_owner) return UnsupportedReceiver:ReceiverCheck
+            } else { if (mode != ValueRecipe || owner_role != no_node()) return UnsupportedReceiver:ReceiverCheck }
         };
-        _ -> { return false }
+        _ -> { return UnsupportedReceiver:ReceiverCheck }
     };
-    if (!close_action_atom(rows, arguments, method, result + 1:UInt64, expected)) return false;
+    if (!close_action_atom(rows, arguments, method, result + 1:UInt64, expected)) return UnsupportedReceiver:ReceiverCheck;
     if (case rows[(body_past - 1:UInt64):InterfaceRow].payload of { RecipeReceiverPackedArguments -> true; _ -> false }) {
-        return input == no_node() && !reference && !function_body &&
-            check_packed_receiver(rows, published, members, member, method, expected, signature, first, body_past)
+        return receiver_check(input == no_node() && !reference && !function_body &&
+            check_packed_receiver(rows, published, members, member, method, expected, signature, first, body_past))
     };
     val short_circuit <- case rows[first:InterfaceRow].payload of { RecipeBodyShortCircuit -> true; _ -> false };
     if (short_circuit && (reference || expected.category != ScalarType || expected.type_kind != builtin_bool() ||
-        input != no_node() || receiver_short_circuit_rhs(rows, first, body_past) == no_node())) return false;
+        input != no_node() || receiver_short_circuit_rhs(rows, first, body_past) == no_node())) return UnsupportedReceiver:ReceiverCheck;
     val call <- if (short_circuit) { first + 1:UInt64 } else { first };
     val fields <- 0:UInt64;
     val unary <- false;
@@ -992,75 +1036,95 @@ export func check_receiver_invocations(rows:const ModuleInterfaces in I, publish
     val count <- 0:UInt64;
     val owner <- no_node();
     val returned <- no_node();
+    val formal <- no_node();
+    val continuation <- no_node();
     for (step in first .. body_past) {
-        if (call >= body_past) return false;
+        if (call >= body_past) return UnsupportedReceiver:ReceiverCheck;
         case rows[call:InterfaceRow].payload of {
             RecipeReceiverInvoke { val choices <- fields, val argument <- unary, val follows <- invoke_result, } -> {
                 fields <- choices;
                 unary <- argument;
                 (invoke_result <- follows):void
             };
-            _ -> { return false }
+            _ -> { return UnsupportedReceiver:ReceiverCheck }
         };
-        if (fields == 0:UInt64 || fields >= body_past - call) return false;
+        if (fields == 0:UInt64 || fields >= body_past - call) return UnsupportedReceiver:ReceiverCheck;
         declaration <- receiver_call_field(rows, call + 1:UInt64, call + 1:UInt64 + fields, product.specialization);
         member_field <- find_member_field(members.fields, product.first_field, declaration);
         if (member_field == no_node() || members.fields[member_field].target.type_kind != action_signature_type() ||
-            !action_field_scope(rows, published, members.products[member], members.fields[member_field].target.identity, field)) return false;
+            !action_field_scope(rows, published, members.products[member], members.fields[member_field].target.identity, field)) return UnsupportedReceiver:ReceiverCheck;
         if (invoke_result) {
-            return !function_body && input == no_node() && !unary && !reference &&
-                call == first && call + 1:UInt64 + fields == body_past && check_returned_action_invocation(rows, arguments, method, field, expected)
+            return receiver_check(!function_body && input == no_node() && !unary && !reference &&
+                call == first && call + 1:UInt64 + fields == body_past && check_returned_action_invocation(rows, arguments, method, field, expected))
         };
         case rows[field.term:InterfaceRow].payload of {
             RecipeActionType { val length <- entries, val input_count <- inputs, val receiver_role <-, val function_only <-, } -> {
-                if (function_body && !function_only) return false;
+                if (function_body && !function_only) return UnsupportedReceiver:ReceiverCheck;
                 entries <- length;
                 count <- input_count;
                 (owner <- receiver_role):void
             };
-            _ -> { return false }
+            _ -> { return UnsupportedReceiver:ReceiverCheck }
         };
         if (owner == no_node() || count != (if (unary) { 1:UInt64 } else { 0:UInt64 }) ||
-            entries >= field.past - field.term || entries < 2:UInt64 * (count + 1:UInt64)) return false;
-        returned <- field.term + 1:UInt64 + count * 2:UInt64;
+            entries >= field.past - field.term || entries < 2:UInt64 * (count + 1:UInt64)) return UnsupportedReceiver:ReceiverCheck;
+        formal <- if (unary) { continuation_slot(rows, arguments, field) } else { no_node() };
+        if (formal != no_node() && call != first)
+            return UnsupportedReceiver:ReceiverCheck;
+        returned <- field.term + 1:UInt64 + if (formal == no_node()) { count * 2:UInt64 } else { 1:UInt64 };
         case rows[returned:InterfaceRow].payload of {
             RecipeActionSlot { val mode <-, val owner_role <-, val access <- readonly, } -> {
                 if (reference) {
-                    if (mode != ReferenceFormal || owner_role != owner || (access && !readonly)) return false
-                } else { if (mode != ValueFormal || owner_role != no_node()) return false }
+                    if (mode != ReferenceFormal || owner_role != owner || (access && !readonly)) return UnsupportedReceiver:ReceiverCheck
+                } else { if (mode != ValueFormal || owner_role != no_node()) return UnsupportedReceiver:ReceiverCheck }
             };
-            _ -> { return false }
+            _ -> { return UnsupportedReceiver:ReceiverCheck }
         };
         if (!close_action_atom(rows, arguments, field, returned + 1:UInt64, given) ||
-            !same_underlying_type(expected, given) ||
             !receiver_covers_field_effects(rows, arguments, method, field, returned + 2:UInt64, field.term + 1:UInt64 + entries))
-            return false;
+            return UnsupportedReceiver:ReceiverCheck;
+        if (!passes_result(arguments, continuation, expected, given)) {
+            if (continuation == no_node()) return UnsupportedReceiver:ReceiverCheck;
+            if (word_input(arguments, continuation) && given.category == ReceiverWordLoan)
+                return ReadonlyHandoff:ReceiverCheck;
+            return IncompatibleHandoff:ReceiverCheck
+        }
         call <- call + 1:UInt64 + fields;
         if (!unary) {
-            if (!short_circuit || call == body_past) return input == no_node() && call == body_past;
+            if (!short_circuit || call == body_past) return receiver_check(input == no_node() && call == body_past);
         } else {
-            case rows[(field.term + 1:UInt64):InterfaceRow].payload of {
-                RecipeActionSlot { val mode <-, val owner_role <-, val access <- readonly, } -> {
-                    reference <- mode == ReferenceFormal;
-                    readonly <- access;
-                    if (reference) {
-                        if (owner_role != owner) return false
-                    } else { if (mode != ValueFormal && mode != ExplicitValueFormal || owner_role != no_node()) return false }
+            if (formal != no_node()) {
+                if (input != no_node() || call >= body_past) return UnsupportedReceiver:ReceiverCheck;
+                reference <- false;
+                readonly <- false;
+                continuation <- formal;
+                store_type_key(expected, arguments[formal + 1:UInt64].category, arguments[formal + 1:UInt64].type_kind,
+                    arguments[formal + 1:UInt64].mode, arguments[formal + 1:UInt64].module, arguments[formal + 1:UInt64].identity)
+            } else {
+                continuation <- no_node();
+                case rows[(field.term + 1:UInt64):InterfaceRow].payload of {
+                    RecipeActionSlot { val mode <-, val owner_role <-, val access <- readonly, } -> {
+                        reference <- mode == ReferenceFormal;
+                        readonly <- access;
+                        if (reference) {
+                            if (owner_role != owner) return UnsupportedReceiver:ReceiverCheck
+                        } else { if (mode != ValueFormal && mode != ExplicitValueFormal || owner_role != no_node()) return UnsupportedReceiver:ReceiverCheck }
+                    };
+                    _ -> { return UnsupportedReceiver:ReceiverCheck }
                 };
-                _ -> { return false }
-            };
-            if (!close_action_atom(rows, arguments, field, field.term + 2:UInt64, expected)) return false;
+                if (!close_action_atom(rows, arguments, field, field.term + 2:UInt64, expected)) return UnsupportedReceiver:ReceiverCheck;
+            }
             if (input != no_node() && call + 1:UInt64 == body_past) {
-                return !reference && (case rows[call:InterfaceRow].payload of {
+                return receiver_check(!reference && (case rows[call:InterfaceRow].payload of {
                     RecipeBodyOperand { val binding <-, val field <-, val owner_role <-, } ->
                         binding == rows[input:InterfaceRow].declaration && field == no_node() && owner_role == no_node();
                     _ -> false
                 }) && close_action_atom(rows, arguments, method, input + 1:UInt64, given) &&
-                    same_underlying_type(expected, given)
+                    same_underlying_type(expected, given))
             }
         }
     };
-    return false
+    return UnsupportedReceiver:ReceiverCheck
 }
 
 # An action field is checked using the member's substitution. The supplied
@@ -6423,11 +6487,11 @@ func record_receiver_capture(operations:GenericBodyOperations in O, at:UInt64, o
 }
 
 func record_receiver_invocation(operations:GenericBodyOperations in O, at:UInt64, action_slot:UInt64,
-    argument:UInt64, output:UInt64, forwarded_words:UInt64, borrowed_argument:bool, action_result:bool) -> bool ∀[owner O] {
+    argument:UInt64, output:UInt64, forwarded_words:UInt64, borrowed_argument:bool, read_word:bool, action_result:bool) -> bool ∀[owner O] {
     if (at >= operations.size) return false;
     (operations[at] <- make InvokeGenericReceiverAction {
         action_slot <- action_slot; argument <- argument; output <- output; forwarded_words <- forwarded_words;
-        borrowed_argument <- borrowed_argument; action_result <- action_result
+        borrowed_argument <- borrowed_argument; read_word <- read_word; action_result <- action_result
     }):void;
     return true
 }
@@ -6500,7 +6564,7 @@ func record_receiver_predicate(rows:const ModuleInterfaces in I, members:const C
     val field <- find_member_field(members.fields, members.products[member].first_field, declaration);
     if (field == no_node()) return false;
     return record_receiver_capture(operations, start, 2:UInt64, members.products[member], members.fields[field]) &&
-        record_receiver_invocation(operations, start + 1:UInt64, 2:UInt64, no_node(), 3:UInt64, 0:UInt64, false, false)
+        record_receiver_invocation(operations, start + 1:UInt64, 2:UInt64, no_node(), 3:UInt64, 0:UInt64, false, false, false)
 }
 
 func plan_receiver_short_circuit(rows:const ModuleInterfaces in I, members:const ConcreteMembers in M, member:UInt64,
@@ -6574,7 +6638,7 @@ export func plan_checked_receiver_body(rows:const ModuleInterfaces in I, publish
                     return false
             };
             if (!record_receiver_invocation(operations, start + 2:UInt64, selection_slot, capture_slot, answer_slot,
-                forwarded, captured_owner, false)) return false
+                forwarded, captured_owner, false, false)) return false
         };
         return finish_action_receiver_plan(plan, operations, start, start + 3:UInt64, selection_slot, answer_slot, false)
     };
@@ -6607,7 +6671,9 @@ export func plan_checked_receiver_body(rows:const ModuleInterfaces in I, publish
     val term <- no_node();
     val mode <- ValueFormal;
     val borrowed <- false;
+    val formal <- no_node();
     val action_result <- false;
+    val read_word <- false;
     ref returned = make TypeKey {
         category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- no_node()
     };
@@ -6630,14 +6696,20 @@ export func plan_checked_receiver_body(rows:const ModuleInterfaces in I, publish
                 if (unary || has_input || call != first || call + 1:UInt64 + fields != chain_past) return false;
                 if (plan.emit_operations &&
                     (!record_receiver_capture(operations, start, 2:UInt64, members.products[member], members.fields[field]) ||
-                     !record_receiver_invocation(operations, start + 1:UInt64, 2:UInt64, no_node(), 3:UInt64, 0:UInt64, false, true) ||
-                     !record_receiver_invocation(operations, start + 2:UInt64, 3:UInt64, no_node(), 4:UInt64, 0:UInt64, false, false)))
+                     !record_receiver_invocation(operations, start + 1:UInt64, 2:UInt64, no_node(), 3:UInt64, 0:UInt64, false, false, true) ||
+                     !record_receiver_invocation(operations, start + 2:UInt64, 3:UInt64, no_node(), 4:UInt64, 0:UInt64, false, false, false)))
                     return false;
                 return finish_action_receiver_plan(plan, operations, start, start + 3:UInt64, formals, 4:UInt64, false)
             };
-            slots <- if (unary) { 2:UInt64 } else { 1:UInt64 };
-            if (slots * 2:UInt64 >= scope.past - scope.term) return false;
+            formal <- if (unary) { continuation_slot(rows, members.arguments, scope) } else { no_node() }
             borrowed <- false;
+            if (formal != no_node()) {
+                borrowed <- word_input(members.arguments, formal)
+                if (!borrowed && packed_input_words(members.arguments[formal]) != 1:UInt64) return false;
+                (scope.term <- scope.term + 1:UInt64):void
+            }
+            slots <- if (unary && formal == no_node()) { 2:UInt64 } else { 1:UInt64 };
+            if (slots * 2:UInt64 >= scope.past - scope.term) return false;
             for (index in 0:UInt64 .. slots) {
                 term <- scope.term + 1:UInt64 + index * 2:UInt64;
                 case rows[term:InterfaceRow].payload of {
@@ -6648,9 +6720,13 @@ export func plan_checked_receiver_body(rows:const ModuleInterfaces in I, publish
                     _ -> { return false }
                 };
                 if (mode != ValueFormal && mode != ExplicitValueFormal && mode != ReferenceFormal) return false;
-                if (unary && index == 0:UInt64) { (borrowed <- mode == ReferenceFormal):void }
+                if (unary && formal == no_node() && index == 0:UInt64) { (borrowed <- mode == ReferenceFormal):void }
             };
             if (!close_action_atom(rows, members.arguments, scope, scope.term + 2:UInt64 * slots, returned)) return false;
+            if (returned.category == ReceiverWordLoan) {
+                if (unary || slot != formals + 1:UInt64 || has_input) return false;
+                if (plan.emit_operations) { (read_word <- !inputs[0:UInt64]):void }
+            }
             if (returned.category == ClosedActionType) {
                 if (call != first) return false;
                 (action_result <- true):void
@@ -6671,7 +6747,7 @@ export func plan_checked_receiver_body(rows:const ModuleInterfaces in I, publish
         for (step in formals .. result) {
             slot <- slot - 1:UInt64;
             if (!record_receiver_invocation(operations, next, slot, input, result, 0:UInt64,
-                inputs[slot - formals], slot == formals && action_result)) return false;
+                inputs[slot - formals], slot != formals && read_word, slot == formals && action_result)) return false;
             input <- result;
             (next <- next + 1:UInt64):void
         }

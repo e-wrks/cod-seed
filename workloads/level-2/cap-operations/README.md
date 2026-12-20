@@ -57,4 +57,36 @@ exchanging independent writes and reordering or repeating exits work.
 Changing a field, the source of the passability requirement, the handoff
 or the result fails even when idle. An extra operation in any of the
 three bodies is outside this specialization and must be diagnosed.
-These tests do not exercise a concrete call to the provider.
+## Applying the selected operation
+
+The same script reads the original [WidthBind](../../level-3/bind-widening/WidthBind.cod)
+and [PickBind](../../level-3/bind-loan/PickBind.cod) clients. It changes
+the import to this directory’s provider and writes direct calls such as
+`(>>=)(read, change)` for the infix expressions. No receiver edits or
+conversion helpers are needed. The bundled root still has its earlier
+operators. These calls exercise the proposed method through its checked
+implementation independently of that root.
+
+For this single constructor return the compiler specializes the two field
+writes and the nested call. Each continuation supplies its own complete
+formal. Construction checks the handoff even if no invocation follows.
+Both written orders are checked, including `(>>=)(change -> k, read -> x)`.
+The failure cases retain the continuation's location and the independent
+bad return within the diagnostic budget. Status 8 identifies incomplete
+checks. Rejected runs do not emit a provider or execute the final marker.
+
+| Caller | Observation |
+| --- | --- |
+| WidthBind | 42, 141 and 400. Editing the byte and using a batch above 32 bits gives 256, 355 and 4294967397. |
+| PickBind with Add | 50, 49 and 49. The value read follows producer cleanup. |
+| PickBind with Increment | 50, 50 and 49. The writable input keeps the original target across redirection. |
+| Replacement return in cleanup | 50, 49 and 50 for Increment. The replacement selects the other target. |
+| Failed cleanup | 91, 41, 49 and 49 for each plan. The handler observes the old pending value and no continuation enters. |
+
+Four separate linked observations on Linux use the existing native visit,
+reservation and movement observers. Markers 1 and 2 surround both plan
+constructions, 10 and 11 record producer entry and cleanup, and 20 or 30
+records the continuation. The 32- and 64-bit arena variants force movement
+after construction. The earlier ordinary producer is a separate control.
+The handoff here covers fixed unsigned values and a UInt64 loan in the
+receiver's owner. It does not establish a general view or loan ABI.
