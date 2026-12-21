@@ -17,7 +17,7 @@ class DbmrSchemaEmission {
     llvm::Type *layout = nullptr;
     std::vector<cod_llvm_dbmr_field> fields = {};
     std::vector<cod_llvm_dbmr_member> members = {};
-    std::string scalar_name = {};
+    std::string scalar_name = {}, defining_key = {};
     size_t axis = 0, element = 0;
   };
   const CheckedProgram &program_;
@@ -106,6 +106,13 @@ class DbmrSchemaEmission {
       completed.kind = 'S';
       shape.scalar_name = type_name(type);
       completed.name = text(shape.scalar_name);
+    }
+    if (completed.kind != 'S') {
+      const auto id = program_.nominal_id(type.kind, type.identity);
+      if (id.stable()) {
+        shape.defining_key = canonical_octets(id);
+        completed.module = text(shape.defining_key);
+      }
     }
     return completed;
   }

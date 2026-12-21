@@ -934,7 +934,13 @@ struct CheckedProgram {
   DeclarationUuid nominal_id(Type::Kind kind, size_t id) const {
     const auto found = nominal_ids.find({kind, id});
     if (found != nominal_ids.end()) return found->second;
-    // The primitive domains, built-in exception categories, the intrinsic
+    switch (kind) {
+    case Type::uint64: case Type::uint32: case Type::uint8: case Type::integer:
+    case Type::int32: case Type::boolean: case Type::float32: case Type::float64:
+      return builtin_uuid("cod/lang", "type", type_name(Type{kind}));
+    default: break;
+    }
+    // The remaining built-in exception categories, the intrinsic
     // array and selector heads have fixed slots below all source entries.
     return definition_uuid(0, (id << 8) + kind, DeclarationRole::nominal);
   }

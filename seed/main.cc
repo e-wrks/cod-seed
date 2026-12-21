@@ -62,7 +62,7 @@ public:
     initializeToolchainRoot(executable_path);
   }
 
-  int compileLanguage(const fs::path &entry, const fs::path &project, LanguageAction action, bool verbose,
+  int compileLanguage(const fs::path &entry, cod::language::ModuleSearchInputs search, LanguageAction action, bool verbose,
                       const LanguageEmission &emission, const cod::language::WarningOptions &warnings,
                       std::optional<size_t> diagnostic_limit) const;
 };
@@ -75,6 +75,7 @@ static void printUsage(const char *prog_name) {
             << "  --translate FILE    Translate a trusted CoD command or C-entry closure\n"
             << "  --parse FILE        Parse a CoD entry and its reachable source modules\n"
             << "  --project PATH      Select the source project's package root\n"
+            << "  --project-git-url URL --project-stable-branch NAME  Supply the resolved package identity\n"
             << "  --emit-llvm FILE    Save directly emitted textual LLVM IR\n"
             << "  --emit-bc FILE      Save directly emitted LLVM bitcode\n"
             << "  --emit-c-provider DIR  Generate the checked C boundary header and stubs\n"
@@ -87,12 +88,13 @@ static void printUsage(const char *prog_name) {
             << "  -h, --help          Show this help message\n";
 }
 
-int CodTool::compileLanguage(const fs::path &entry, const fs::path &project, LanguageAction action, bool verbose,
+int CodTool::compileLanguage(const fs::path &entry, cod::language::ModuleSearchInputs search, LanguageAction action, bool verbose,
                             const LanguageEmission &emission, const cod::language::WarningOptions &warnings,
                             std::optional<size_t> diagnostic_limit) const {
   try {
     cod::language::Compiler compiler{warnings, emission.bounds_checks, emission.lexical_ptr_bits.value_or(32)};
-    auto parsed = compiler.parse(fs::absolute(entry), {getLanguageLibrary(), project}, diagnostic_limit);
+    search.bundle = getLanguageLibrary();
+    auto parsed = compiler.parse(fs::absolute(entry), search, diagnostic_limit);
     auto compilation = [&] {
       if (action == LanguageAction::parse) return compiler.report_parse(std::move(parsed));
       if (action == LanguageAction::check_declarations) return compiler.report_declarations(std::move(parsed));
@@ -143,7 +145,7 @@ int CodTool::compileLanguage(const fs::path &entry, const fs::path &project, Lan
 }
 
 int main(int argc, const char **argv) {
-  fs::path project;
+  cod::language::ModuleSearchInputs search;
   std::optional<fs::path> language_entry;
   LanguageEmission emission;
   LanguageAction action = LanguageAction::translate;
@@ -161,7 +163,14 @@ int main(int argc, const char **argv) {
         std::cerr << "Error: " << arg << " requires a path argument\n";
         return 1;
       }
-      project = fs::absolute(argv[++i]);
+      search.project = fs::absolute(argv[++i]);
+    } else if (arg == "--project-git-url" || arg == "--project-stable-branch") {
+      auto &field = arg == "--project-git-url" ? search.git_url : search.stable_branch;
+      if (!field.empty() || i + 1 >= argc || !*argv[i + 1]) {
+        std::cerr << "Error: expected one nonempty value for " << arg << "\n";
+        return 1;
+      }
+      field = argv[++i];
     } else if (arg == "--parse" || arg == "--check-declarations" || arg == "--translate") {
       if (i + 1 >= argc || language_entry) {
         std::cerr << "Error: provide exactly one entry with --parse, --check-declarations or --translate\n";
@@ -234,5 +243,10 @@ int main(int argc, const char **argv) {
     std::cerr << "Error: artifact emission requires --translate\n";
     return 1;
   }
-  return CodTool{}.compileLanguage(*language_entry, project, action, verbose, emission, warnings, diagnostic_limit);
+  if (search.git_url.empty() != search.stable_branch.empty()) {
+    std::cerr << "Error: supply both package identity arguments\n";
+    return 1;
+  }
+  CodTool tool;
+  return tool.compileLanguage(*language_entry, search, action, verbose, emission, warnings, diagnostic_limit);
 }
