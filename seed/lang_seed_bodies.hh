@@ -6396,7 +6396,8 @@ class BodyExtraction {
           input = input->children.front().get();
         }
         std::optional<size_t> pending;
-        if (!bind_capacity(*input, binding, pending)) return abrupt_place(std::move(op));
+        if ((op.stable_workspace || !contextual_numeric_operand(*input, Type::uint64)) &&
+            !bind_capacity(*input, binding, pending)) return abrupt_place(std::move(op));
         if (option->text == "ptr_bits") record_exception_departure(ExceptionCategory::invalid_capacity);
         if (pending) std::get<PendingFieldWrites>(binding->operands).region_options.emplace_back(input, *pending);
       }

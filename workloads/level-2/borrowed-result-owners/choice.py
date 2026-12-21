@@ -98,6 +98,9 @@ proc compare(""")
 
 ''' + src[src.index('proc test'):]
     check(home, 'Scalar', scalar, [19, 41, 43] * 2)
+    for n in (41, 0, 2**64 - 1):
+        bare = edit(scalar, '(41:UInt64) in g', f'({n}) in g')
+        check(home, f'Bare{n}', bare, [19, n, 43] * 2)
     local = edit(scalar, 'region Area', '''data Value { n:UInt64 }
 const proc Value.(())() -> UInt64 { return self.n }
 region Area''')

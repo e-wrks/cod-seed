@@ -112,9 +112,10 @@ done
   Constructing the choice prints 19 without opening a session.
   [Projected.cod](Projected.cod) calls both orders inside `during`. The
   results read 41 and 43, then 47 and 53 after growth and mutation.
-  Its two scalar controls use `pure[val UInt64](41:UInt64)` and a local
-  receiver. Both give 41 and 43. An untyped numeral in that generic
-  constructor still stops before selection. Under the existing
+  Its typed `pure[val UInt64](41:UInt64)` and local receiver controls
+  give 41 and 43. The same choice with a bare first operand returns
+  41, zero or the UInt64 maximum when selected first, and 43 when
+  the other reader runs first. Under the existing
   `cap-operations/observe.py` reservation observer, adding the choice
   takes four requests to five. Total bytes go from 40 to 72 at 32 bits
   and 48 to 80 at 64 bits.
@@ -181,3 +182,35 @@ bounds are checked statically, including loss of each alternative. Both
 executions keep the tree and receiver in one backing, separate from the
 source. The trusted seed translates the booter. The two CoD booters check
 and run the reader.
+
+## Literals in a fixed constructor
+
+[LiteralPure.cod](LiteralPure.cod) and [LiteralItem.cod](LiteralItem.cod)
+preserve the [two original reductions](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7900077956).
+The applied member fixes the parameter type under CoD v0.7.0
+[Storage § Member type inference in make by ctor](https://github.com/e-wrks/cod-lang/blob/v0.7.0/spec/Storage.md#member-type-inference-in-make-by-ctor)
+and [Source § Numeric inference and text literals](https://github.com/e-wrks/cod-lang/blob/v0.7.0/spec/Source.md#numeric-inference-and-text-literals).
+
+```sh
+ulimit -s 65536
+for stage in bin checked/bin; do
+    python3 -B workloads/level-2/borrowed-result-owners/literals.py build/$stage/cod-booter
+    python3 -B workloads/level-2/borrowed-result-owners/choice.py build/$stage/cod-booter
+done
+```
+
+* [literals.py](literals.py) checks declarations, provider output and
+  hosted execution. A negative case must leave the provider directory
+  empty. The local and nongeneric constructors print the stored value.
+  The import alone checks construction. The choice above invokes it.
+* In [LiteralSelect.cod](LiteralSelect.cod), `7:UInt8` selects 41,
+  `7:UInt64` and bare 256 select 53. Bare 7 fits both and is ambiguous
+  in either declaration order. Only the separate `val tag <- 7` uses the
+  UInt8 default. A brand requires an explicit annotation.
+* [RegionOptions.cod](RegionOptions.cod) checks
+  [Storage § Region construction options](https://github.com/e-wrks/cod-lang/blob/v0.7.0/spec/Storage.md#region-construction-options).
+  The markers are 1, 2, 3, 4, 41 for widths 32 and 64. Width 17 gives
+  1, 2, 9. Substituting bare 17 for the second call gives 1, 9 and
+  skips the last option and root initialization. The trusted seed
+  translates and links the marked, bare and invalid-width runs separately.
+  The booters cover the generic constructors, reader and diagnostics.
