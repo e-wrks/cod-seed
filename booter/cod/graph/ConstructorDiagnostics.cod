@@ -15,7 +15,7 @@ using "./../semantics/GenericTypes.cod" {
     TypeKeys, TypeCategory, type_argument_ordinal, constructor_result_row,
     TypeCategory { ScalarType, BitsNominal, NonBitsNominal, CallableKindArgument },
 };
-using "./../semantics/NameResolution.cod" { NameBindings, abstract_type_binding, definition_name, same_name,
+using "./../semantics/NameResolution.cod" { NameBindings, ordinary_selection, abstract_type_binding, definition_name, same_name,
     builtin_u8, builtin_u32, builtin_u64, builtin_i32, builtin_i64, builtin_f32, builtin_f64,
     builtin_bool, builtin_string, builtin_c_string, builtin_void,
 };
@@ -365,11 +365,11 @@ func format_required_contract(message:SourceBytes in O, member:bool, written:con
 }
 
 func format_qualifier(message:SourceBytes in O, source:const SourceBytes in S, nodes:const ExprNodes in N,
-    used:UInt64, written:UInt64, selection:bool, canonical:const SourceBytes in T, name_first:UInt64, name_past:UInt64,
+    used:UInt64, written:UInt64, selection:bool, call:bool, canonical:const SourceBytes in T, name_first:UInt64, name_past:UInt64,
     keys:const SourceBytes in G, first:UInt64, past:UInt64)
     -> UInt64 ∀[owner O, const owner S, const owner N, const owner T, const owner G] {
     val end <- if (selection) { write_text(message, 0:UInt64, "selected type ") }
-        else { write_text(message, 0:UInt64, "qualifier ") };
+        else { if (call) { write_text(message, 0:UInt64, "callee ") } else { write_text(message, 0:UInt64, "qualifier ") } };
     end <- copy_part(message, end, source, syntax_first(nodes, used, written), syntax_past(nodes, used, written));
     end <- write_text(message, end, " resolves to ");
     end <- copy_part(message, end, keys, first, past);
@@ -393,7 +393,7 @@ export proc report_qualifier_alias(source:const SourceBytes in S, lines:const So
     if (written >= at || names[written].kind != abstract_type_binding()) return true;
     val canonical <- definition_name(nodes, revision, used, names[written].declaration);
     if (canonical >= used || same_name(source, nodes, written, canonical)) return true;
-    return qualifier_note(source, lines, nodes, used, written, false, source,
+    return qualifier_note(source, lines, nodes, used, written, false, false, source,
         syntax_first(nodes, used, canonical), syntax_past(nodes, used, canonical),
         diagnostic, finding, keys, first, past, first, past)
 }
@@ -407,22 +407,22 @@ export proc report_imported_type(source:const SourceBytes in S, lines:const Sour
     if (written >= used || header >= rows.size) return false;
     ref path = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 };
     if (!published_module_key(visits, visit_count, key_used, rows[header].defining_module, path)) return false;
-    return qualifier_note(source, lines, nodes, used, written, selection, spellings,
+    return qualifier_note(source, lines, nodes, used, written, selection, false, spellings,
         rows[header].name_first, rows[header].name_past, diagnostic, finding, keys, first, past, path.first, path.past)
 }
 
 proc qualifier_note(source:const SourceBytes in S, lines:const SourceLines in S, nodes:const ExprNodes in N,
-    used:UInt64, written:UInt64, selection:bool, canonical:const SourceBytes in T, name_first:UInt64, name_past:UInt64,
+    used:UInt64, written:UInt64, selection:bool, call:bool, canonical:const SourceBytes in T, name_first:UInt64, name_past:UInt64,
     handle diagnostic:DiagnosticDestination in D, finding:UInt64, keys:const SourceBytes in G, first:UInt64, past:UInt64,
     home_first:UInt64, home_past:UInt64)
     -> bool ∀[const owner S, const owner N, const owner T, owner D, const owner G] {
     ref measure = make SourceBytes(0:UInt64, 0:UInt8);
-    val size <- format_qualifier(measure, source, nodes, used, written, selection, canonical, name_first, name_past, keys, home_first, home_past);
+    val size <- format_qualifier(measure, source, nodes, used, written, selection, call, canonical, name_first, name_past, keys, home_first, home_past);
     if (size == no_node()) return false;
     ref message = make SourceBytes(size, 0:UInt8);
     ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 };
     locate_source_position(source, lines, syntax_first(nodes, used, written), position);
-    return format_qualifier(message, source, nodes, used, written, selection, canonical, name_first, name_past, keys, home_first, home_past) == size &&
+    return format_qualifier(message, source, nodes, used, written, selection, call, canonical, name_first, name_past, keys, home_first, home_past) == size &&
         report_text_note(diagnostic, finding, keys, first, past, message, position.line, position.column)
 }
 
@@ -573,13 +573,43 @@ proc explain_owner(source:const SourceBytes in S, lines:const SourceLines in S, 
 }
 
 export proc report_operand_comparison(source:const SourceBytes in S, lines:const SourceLines in S,
-    nodes:const ExprNodes in N, used:UInt64, revision:UInt64, selected:const SelectedExports in E,
+    nodes:const ExprNodes in N, names:const NameBindings in B, used:UInt64, revision:UInt64, selected:const SelectedExports in E,
     facts:const OperandFacts in F, at:UInt64, handle diagnostic:DiagnosticDestination in D, finding:UInt64,
     keys:const SourceBytes in G, first:UInt64, past:UInt64,
     visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64, key_used:UInt64,
     spellings:const SourceBytes in G, rows:const ModuleInterfaces in G, count:UInt64)
-    -> bool ∀[const owner S, const owner N, const owner E, const owner F, owner D, const owner G] {
-    if (at >= facts.size) return true;
+    -> bool ∀[const owner S, const owner N, const owner B, const owner E, const owner F, owner D, const owner G] {
+    if (at >= used || at >= facts.size) return true;
+    # The call can fail before argument matching retained a comparison.
+    # Use the resolved callee, not the import path or a name search.
+    val callee <- case nodes[at:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            Call { val target <- callee, } -> target.index;
+            _ -> at
+        };
+        Vacant -> no_node()
+    }
+    if (callee <= at && names[callee].kind == ordinary_selection() && names[callee].declaration < used) {
+        const ref chosen = selected[names[callee].declaration:AstRow]
+        val row <- find_interface(rows, count, chosen.origin_module, chosen.identity)
+        if (row < count && rows[row].name_first < rows[row].name_past && rows[row].name_past <= spellings.size) {
+            val start <- syntax_first(nodes, used, callee)
+            val written_size <- syntax_past(nodes, used, callee) - start
+            val alias <- written_size != rows[row].name_past - rows[row].name_first
+            if (!alias) {
+                for (index in 0:UInt64 .. written_size) {
+                    if (source[start + index] != spellings[rows[row].name_first + index]) { (alias <- true):void }
+                }
+            }
+            if (alias) {
+                ref path = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 }
+                if (published_module_key(visits, visit_count, key_used, rows[row].defining_module, path) &&
+                    !qualifier_note(source, lines, nodes, used, callee, false, true, spellings,
+                        rows[row].name_first, rows[row].name_past, diagnostic, finding, keys, first, past, path.first, path.past))
+                    return false
+            }
+        }
+    }
     val operand <- reported_operand(facts, at);
     if (operand >= at) return true;
     ref expected = make ComparisonName { builtin <- 0:UInt8; local_name <- no_node(); header <- no_node():InterfaceRow;

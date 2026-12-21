@@ -199,3 +199,15 @@ export Item;
     check('other-argument', boolean, reject='__main__.cod:10:19:')
     check('boolean', boolean.replace('Offer[UInt64]', 'Offer[bool]').replace('19:UInt64', 'true'), '55\n',
           translate=True)
+
+    # The visible call spelling and the defining declaration survive a
+    # rejected actual, including a two-hop selection with another alias.
+    (home / 'pricer.cod').write_text('using "./prices.cod" Quote\nexport ' +
+                                    member.splitlines()[4] + '\n')
+    call = ('using "./pricer.cod" price as cost\nusing "./other.cod" Quote as Offer\n'
+            'using symbol "std:io" @print\n' + member[member.index('region Pool'):].replace('price(item)', 'cost(item)'))
+    check('cost', call, reject='__main__.cod:8:19:', notes=('callee cost resolves to ', 'pricer.cod::price'))
+    (home / 'relay.cod').write_text('using "./pricer.cod" price as quote\nexport quote;\n')
+    check('relay-cost', call.replace('pricer.cod" price', 'relay.cod" quote'),
+          reject='__main__.cod:8:19:', notes=('callee cost resolves to ', 'pricer.cod::price'))
+    check('valid-cost', call.replace('other.cod', 'prices.cod'), '19\n')
