@@ -35,7 +35,7 @@ using "./ModuleExportStorage.cod" {
 using "./ModuleIndex.cod" { VisitId, VisitSlot, visit_at, VisitSlot { Checked }, VisitObject { CompletedVisitObject } }
 using "./ModuleExports.cod" {
     SelectedExports, CheckedSelections, CheckedSelection { SelectedResource }, StagedExportUses, selects_same_generic_reexport,
-    callable_export, generic_callable_export, direct_callable_shape, owned_callable_shape, array_slot_callable_shape, source_text_family_shape, compare_selected_bindings,
+    symbol_export, print_export_identity, callable_export, generic_callable_export, direct_callable_shape, owned_callable_shape, array_slot_callable_shape, source_text_family_shape, compare_selected_bindings,
     SelectionComparison { RepeatedSelection }, uses_contribution, staged_generic_reexport_shape,
 }
 using "./../object/NativeCommands.cod" { NativeCommands, NativeUnitRows, declare_function, begin_function };
@@ -293,9 +293,16 @@ export func primitive_receiver_namespace(source:const SourceBytes in S, nodes:co
         selection <- inspect_module_selection(nodes, revision, used, at, named);
         if (selection == InvalidSelection) return false;
         if (selection == SelectionReady) {
-            if (named.members != no_node() || named.symbolic ||
-                !completed_primitive_namespace(visits, visit_used, dependencies[at:AstRow].dependency_module))
-                return false
+            # Selecting the builtin output symbol adds no operator or method.
+            if (named.members != no_node()) return false;
+            if (named.symbolic) {
+                if (dependencies[at:AstRow].kind != symbol_export() ||
+                    dependencies[at:AstRow].origin_module != 0:UInt64 ||
+                    dependencies[at:AstRow].identity != print_export_identity()) return false
+            } else {
+                if (!completed_primitive_namespace(visits, visit_used, dependencies[at:AstRow].dependency_module))
+                    return false
+            }
         } else {
             selection <- inspect_bulk_selection(nodes, revision, used, at, expanded);
             if (selection == InvalidSelection ||
@@ -419,7 +426,7 @@ func declares_scalar_body(commands:const NativeCommands in C, count:UInt64, ordi
 
 export func mark_scalar_bodies(nodes:const ExprNodes in N, names:const NameBindings in B,
     links:const NameWork in L, operands:const OperandFacts in F, used:UInt64, revision:UInt64,
-    interfaces:ModuleInterfaces in I, count:UInt64, commands:const NativeCommands in C, command_count:UInt64) -> bool
+    interfaces:ModuleInterfaces in I, count:UInt64, executable:bool, commands:const NativeCommands in C, command_count:UInt64) -> bool
     ∀[const owner N, const owner B, const owner L, const owner F, owner I, const owner C] {
     if (count > interfaces.size) return false;
     val header <- 0:UInt64;
@@ -427,10 +434,10 @@ export func mark_scalar_bodies(nodes:const ExprNodes in N, names:const NameBindi
         if (header == count) return true;
         if (interfaces[header:InterfaceRow].entry_count >= count - header) return false;
         if (scalar_body_signature(interfaces, header, count) &&
-            declares_scalar_body(commands, command_count, interfaces[header:InterfaceRow].native_function,
-                interfaces[header:InterfaceRow].entry_count) &&
+            (!executable || declares_scalar_body(commands, command_count, interfaces[header:InterfaceRow].native_function,
+                interfaces[header:InterfaceRow].entry_count)) &&
             checked_scalar_body(nodes, names, links, operands, interfaces[header:InterfaceRow].declaration, used, revision))
-            { (interfaces[header:InterfaceRow].scalar_object_body <- true):void };
+            { (interfaces[header:InterfaceRow].closed_scalar_body <- true):void };
         (header <- header + 1:UInt64 + interfaces[header:InterfaceRow].entry_count):void
     };
     return header == count
@@ -527,43 +534,47 @@ func incoming_callable_context(expected:const UUID in A, visits:const vector[Vis
 
 func verified_scalar_ordinal(interfaces:const ModuleInterfaces in G, units:const NativeUnitRows in G,
     limits:const ObjectPrefixes in P, header:UInt64, definition:UInt64, unit:UInt64, key_first:UInt64, key_past:UInt64,
-    functions_first:UInt64, functions_past:UInt64, interfaces_first:UInt64, interfaces_past:UInt64)
+    functions_first:UInt64, functions_past:UInt64)
     -> UInt64 ∀[const owner G, const owner P] {
     if (unit >= limits.units || key_first >= key_past ||
         units[unit].name_first != key_first || units[unit].name_past != key_past ||
         units[unit].command_first >= units[unit].command_past || units[unit].command_past > limits.commands ||
         functions_first >= functions_past || functions_past > limits.functions ||
-        definition >= functions_past - functions_first ||
-        header < interfaces_first || header >= interfaces_past || interfaces_past > limits.interfaces ||
-        !scalar_body_signature(interfaces, header, interfaces_past) || !interfaces[header:InterfaceRow].scalar_object_body)
+        definition >= functions_past - functions_first)
         return no_node();
     val expected <- functions_first + definition;
     return if (interfaces[header:InterfaceRow].native_function == expected) { (expected) } else { no_node() }
 }
 
-export func completed_scalar_ordinal(visits:const vector[VisitSlot, VisitId] in G, interfaces:const ModuleInterfaces in G,
-    units:const NativeUnitRows in G, limits:const ObjectPrefixes in P, module:UInt64, definition:UInt64)
-    -> UInt64 ∀[const owner G, const owner P] {
+# A change of interpretation requires the same checked body in every
+# command. Only native delivery can additionally establish its ordinal.
+func completed_scalar_body(visits:const vector[VisitSlot, VisitId] in G, interfaces:const ModuleInterfaces in G,
+    units:const NativeUnitRows in G, limits:const ObjectPrefixes in P, module:UInt64, definition:UInt64,
+    executable:bool, ordinal:UInt64 in O) -> bool ∀[const owner G, const owner P, owner O] {
     if (module == 0:UInt64 || module > limits.visits || limits.visits > visits.length ||
-        limits.units > units.size || definition == no_node()) return no_node();
+        limits.units > units.size || definition == no_node()) return false;
     val header <- (find_interface(interfaces, limits.interfaces, module, definition)):UInt64;
-    if (header == no_node()) return no_node();
+    if (header == no_node()) return false;
     return case visit_at(visits, (module - 1:UInt64):VisitId) of {
         Checked { val first <- key_first, val past <- key_past, val primitive <- primitive_namespace,
                   val interfaces_first <- interfaces_first, val interfaces_past <- interfaces_past,
                   val object <- object, } -> {
-            if (!primitive) return no_node();
+            if (!primitive || header < interfaces_first || interfaces_past > limits.interfaces ||
+                !scalar_body_signature(interfaces, header, interfaces_past) ||
+                !interfaces[header:InterfaceRow].closed_scalar_body) return false;
+            if (!executable) return true;
             case object of {
                 CompletedVisitObject {
                     val unit <- unit_index, val functions_first <- functions_first, val functions_past <- functions_past,
                 } -> {
-                    return verified_scalar_ordinal(interfaces, units, limits, header, definition, unit,
-                        first, past, functions_first, functions_past, interfaces_first, interfaces_past)
+                    ordinal <- verified_scalar_ordinal(interfaces, units, limits, header, definition, unit,
+                        first, past, functions_first, functions_past)
+                    return ordinal != no_node()
                 };
-                _ -> no_node()
+                _ -> false
             }
         };
-        _ -> no_node()
+        _ -> false
     }
 }
 
@@ -573,24 +584,24 @@ func callable_view_shape(shape:UInt8, executable:bool) -> bool {
 }
 
 func prepare_callable_use(view:const ObjectExportSite in E, id:const UUID in A, mode:ModuleSelectionMode,
-    executable:bool, native_scope:UInt64, primitive_receiver:bool, visits:const vector[VisitSlot, VisitId] in G, exports:const ModuleExports in G,
+    executable:bool, receiver:UInt64, primitive_receiver:bool, visits:const vector[VisitSlot, VisitId] in G, exports:const ModuleExports in G,
     interfaces:const ModuleInterfaces in G, units:const NativeUnitRows in G, limits:const ObjectPrefixes in L,
     proof:CallableUseProofs in P, row:UInt64, site:AstRow, revision:UInt64)
     -> bool ∀[const owner A, const owner E, const owner G, const owner L, owner P] {
     # Importing a stateless type does not open an extensible family. Keep
     # the selected invocation attached to that declaration through aliases.
     val nominal <- view.shape == owned_callable_shape();
-    if (!nominal && !executable && mode != UseResource && mode != ReexportResource) return true;
     val incoming <- incoming_callable_context(id, visits, exports, interfaces, limits, view);
-    if (!executable && incoming != view.defining_module) return true;
+    if (!executable && !direct_callable_shape(view.shape) &&
+        (incoming != view.defining_module || (mode != UseResource && mode != ReexportResource))) return true;
     if (incoming == no_node()) return false;
-    val selected <- if (!nominal && mode == ImportResource) { native_scope } else { (incoming) };
-    val ordinal <- no_node();
-    if ((!nominal && mode == ImportResource) || incoming != view.defining_module) {
-        if (mode == ImportResource && !primitive_receiver) return false;
-        ordinal <- completed_scalar_ordinal(visits, interfaces, units, limits,
-            view.defining_module, view.declaration);
-        if (ordinal == no_node()) return false
+    val reinterpreted <- !nominal && mode == ImportResource
+    if (reinterpreted && !primitive_receiver) return false;
+    val selected <- if (reinterpreted) { receiver } else { (incoming) }
+    val ordinal <- no_node()
+    if (reinterpreted || incoming != view.defining_module) {
+        if (!completed_scalar_body(visits, interfaces, units, limits,
+            view.defining_module, view.declaration, executable, ordinal)) return false
     };
     proof[row] <- make CheckedCallableUse {
         definition <- id
@@ -773,7 +784,7 @@ func needs_callable_view(exports:const ModuleExports in E, uses:const StagedExpo
     val origin <- exports[at:ExportRow].origin_module;
     return exports[at:ExportRow].kind == callable_export() &&
         callable_view_shape(exports[at:ExportRow].shape, executable) && origin != publisher &&
-        (executable || checked_callable_context(proof, uses[at], revision) == origin)
+        (executable || checked_callable_context(proof, uses[at], revision) != no_node())
 }
 
 export func publish_callable_views(exports:const ModuleExports in E, uses:const StagedExportUses in E,
