@@ -866,6 +866,8 @@ struct CheckedFamily {
   // head. The compact family index retains its declaring interpretation.
   struct SharedOperation { size_t family; bool visible = false; };
   std::vector<SharedOperation> shared;
+  struct FreeRequirement { size_t family; const Form *signature; };
+  std::vector<FreeRequirement> minimums;
   // The head's first family carries its other declared operations.
   // Prerequisites contribute evidence only, never a lookup spelling.
   std::vector<size_t> additional_operations;
@@ -885,6 +887,9 @@ struct CheckedFamily {
       const auto &operation = families.at(families.at(*member).origin);
       if (module == caller || operation.requirement->publishes_definition()) return member;
     }
+    for (const auto &entry : minimums)
+      if (entry.signature->name == spelling && (module == caller || entry.signature->publishes_definition()))
+        return entry.family;
     for (const auto &edge : shared) {
       const auto &original = families.at(families.at(edge.family).origin);
       if ((module == caller || edge.visible) && original.requirement->name == spelling)

@@ -29,7 +29,7 @@ using "./ExceptionTypes.cod" { ExceptionType, resolve_exception_type };
 using "./NameResolution.cod" { bound_type_application, written_product_specialization, applied_product_binding };
 using "./NameResolution.cod" TypeAssertionSelection { ConstantEnumAssertion, ConstantNumericAssertion, ConstantRuneAssertion };
 using "./NameResolution.cod" { static_array_literal_binding, builtin_bool, builtin_i8 };
-using "./../syntax/Lexer.cod" source_spelling_is;
+using "./../syntax/Lexer.cod" { source_spelling_is, same_resource_name };
 using "./../graph/ModuleExports.cod" knowhow_export;
 using "./../graph/ModuleExportStorage.cod" { ModuleExports, ExportRow };
 using "./../NativeLLVM.cod" llvm_decimal_bits;
@@ -68,7 +68,7 @@ using "./../syntax/ParserStorage.cod" {
     ConstructionSites, inspect_construction, inspect_managed_construction, inspect_managed_array_construction, ConstructionSyntax { BracedConstruction, PositionalConstruction },
     AssignmentSyntax { OtherAssignmentSyntax, PlaceRebind, PlaceTransfer, FieldTransfer, FieldRebind }, NodeLink { NoLink, LinkTo }, AstSlot { Vacant, Occupied },
     ExprPayload { NullLiteral, DiscardedExpression, RaiseValue, LexicalRecordBinding },
-    CallableSites, inspect_callable, inspect_source_callable, SignatureSites, inspect_signature, find_signature_clause, signature_formals,
+    CallableSites, inspect_callable, inspect_source_callable, free_requirement, SignatureSites, inspect_signature, find_signature_clause, signature_formals,
     SequenceSyntax { ModuleSequence, TypeSequence, FormalSequence, BlockSequence, ArgumentSequence, HereReceiverSequence }, BindingSyntax { TypedBinding, BareBinding, InvalidBindingSyntax },
     FormalSyntax { OrdinaryFormal, HereFormalSyntax }, FormalMode { ValueFormal, ReferenceFormal, PointerFormal },
     module_item_publication, CallableSyntax { ModuleCallable, ModuleCallablePromise, KnowhowRequirement, KnowhowImplementation },
@@ -107,7 +107,7 @@ using "./../graph/ModuleExportStorage.cod" {
     RecipeResultMode { ValueRecipe, ReferenceRecipe, PointerRecipe, FittedRecipe },
     GenericMethodExit { UnprovedMethodBody, EmptyMethodBody, NullMethodResult, FieldOperationsBody, ReceiptBranchBody },
     FamilyMembership { PromiseOnly, FixedMethods }, InterfaceCallableKind { CheckedFunction, CheckedProcedure },
-    interface_u64_word, InterfacePayload { CheckedNiladicProcedureSignature, KnowhowImplementationHead, BoundedArgument, FulfilledFamily, SharedFamily, HeadPrerequisite, KnowhowHead, KnowhowLink, RequiredFamily, KnowhowSignature, NoInterfacePayload, GenericProduct, ProductSpecialization, GenericArray, GenericAbstract, GenericSum, RecipeSumArm, GenericCallable,
+    interface_u64_word, InterfacePayload { CheckedNiladicProcedureSignature, KnowhowImplementationHead, BoundedArgument, FulfilledFamily, SharedFamily, HeadPrerequisite, FreeOverload, KnowhowHead, KnowhowLink, RequiredFamily, KnowhowSignature, NoInterfacePayload, GenericProduct, ProductSpecialization, GenericArray, GenericAbstract, GenericSum, RecipeSumArm, GenericCallable,
         ReceiverCallMethod, RecipeReceiver, RecipeReceiverSupply, FixedValueField, RecipeReceiverInvoke, RecipeReceiverInvokeField, RecipeReceiverPackedArguments,
         RecipeActionType, RecipeActionSlot, RecipeActionPack, RecipeActionException, RecipeActionSymbol,
         RecipeActionEffectParameter, CallablePromise, ClosedMemberTerm, RecipeParameter, RecipeOwner, RecipeUpperBound, RecipeKnowhow,
@@ -781,10 +781,10 @@ func stage_sum_recipe(nodes:const ExprNodes in N, names:const NameBindings in B,
 # The head owns the ordered type binders. Each operation has its own
 # signature header, addressed by its original declaration in this module.
 func append_requirement(nodes:const ExprNodes in N, interfaces:ModuleInterfaces in I,
-    writer:RecipeWriter in W, site:UInt64, operation:UInt64, name:UInt64, visible:bool, shared:bool)
+    writer:RecipeWriter in W, site:UInt64, operation:UInt64, name:UInt64, visible:bool, shared:bool, minimum:UInt64)
     -> bool ∀[const owner N, owner I, owner W] {
     return append_recipe(interfaces, writer, operation, syntax_first(nodes, site, name),
-        syntax_past(nodes, site, name), make RequiredFamily { visible <- visible; shared <- shared })
+        syntax_past(nodes, site, name), make RequiredFamily { visible <- visible; shared <- shared; minimum <- minimum })
 }
 
 func stage_knowhow_head(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
@@ -812,13 +812,20 @@ func stage_knowhow_head(nodes:const ExprNodes in N, names:const NameBindings in 
             if (names[entry.item].declaration >= site || count != 1:UInt64 ||
                 !append_requirement(nodes, interfaces, writer, site, names[entry.item].declaration, name,
                     work[entry.item].module_kind == knowhow_operation_export() || module_item_publication(nodes, site, item),
-                    true)) return false
+                    true, no_node())) return false
         } else {
             if (inspect_callable(nodes, writer.revision, site, entry.item, operation) != KnowhowRequirement ||
                 names[entry.item].declaration != site) return false;
             name <- signature_name(nodes, writer.revision, site, operation.signature);
-            if (name >= site || !append_requirement(nodes, interfaces, writer, site, entry.item, name,
-                    module_item_publication(nodes, site, item), false)) return false
+            if (name >= site) return false;
+            if (free_requirement(nodes, entry.item)) {
+                if (count != 1:UInt64 || !append_requirement(nodes, interfaces, writer, site,
+                    work[entry.item].imported_type_identity, name, module_item_publication(nodes, site, item),
+                    false, entry.item)) return false
+            } else {
+                if (!append_requirement(nodes, interfaces, writer, site, entry.item, name,
+                    module_item_publication(nodes, site, item), false, no_node())) return false
+            }
         }
         item <- work[item].next
     };
@@ -2236,8 +2243,9 @@ func append_recipe_call(source:const SourceBytes in S, nodes:const ExprNodes in 
         (writer.dependency_sites <- writer.dependency_sites + 1:UInt64):void
     };
     val header <- writer.next;
-    if (!append_recipe(interfaces, writer, at, syntax_first(nodes, writer.used, at),
-        syntax_past(nodes, writer.used, at), make RecipeBodyFamilyCall {
+    if (!append_recipe(interfaces, writer, at, syntax_first(nodes, writer.used, call.callee),
+        syntax_past(nodes, writer.used, call.callee), make RecipeBodyFamilyCall {
+            line <- 0:UInt64; column <- 0:UInt64;
             negate <- false; rune_pair <- false; implementation <- no_node():InterfaceRow;
             module <- module; family <- identity; arity <- 0:UInt64; suppliers <- 0:UInt64
         })) return false;
@@ -2283,6 +2291,7 @@ func append_recipe_call(source:const SourceBytes in S, nodes:const ExprNodes in 
                 if (member_inputs != 0:UInt64 && (arity != 2:UInt64 || member_inputs != arity || suppliers != 0:UInt64))
                     return false;
                 (interfaces[header:InterfaceRow].payload <- make RecipeBodyFamilyCall {
+                    line <- 0:UInt64; column <- 0:UInt64;
                     negate <- false; rune_pair <- member_inputs == 2:UInt64; implementation <- no_node():InterfaceRow;
                     module <- module; family <- identity; arity <- arity; suppliers <- suppliers
                 }):void
@@ -2297,7 +2306,8 @@ func append_recipe_call(source:const SourceBytes in S, nodes:const ExprNodes in 
         } else {
             if (operation && append_body_member(nodes, names, interfaces, writer, entry.item, no_node())) {
                 (member_inputs <- member_inputs + 1:UInt64):void
-            } else { if (!append_body_operand(source, nodes, names, work, interfaces, writer, entry.item)) {
+            } else { if (!(!generic && append_body_u64_literal(nodes, names, interfaces, writer, entry.item)) &&
+                !append_body_operand(source, nodes, names, work, interfaces, writer, entry.item)) {
                 # The first producer may itself be a required operation.
                 # Retain the definition-world identity of both calls. Only
                 # their checked application can select an implementation.
@@ -2563,6 +2573,7 @@ func append_equality_call(source:const SourceBytes in S, nodes:const ExprNodes i
     writer.dependency_sites <- writer.dependency_sites + 1:UInt64;
     return append_recipe(interfaces, writer, at, syntax_first(nodes, writer.used, at),
         syntax_past(nodes, writer.used, at), make RecipeBodyFamilyCall {
+            line <- 0:UInt64; column <- 0:UInt64;
             negate <- binary.relation == Unequal; rune_pair <- false; implementation <- no_node():InterfaceRow;
             module <- selected[family:AstRow].origin_module; family <- selected[family:AstRow].identity;
             arity <- 2:UInt64; suppliers <- 0:UInt64
@@ -4245,6 +4256,64 @@ func append_shared_link(actual:ModuleInterfaces in I, writer:RecipeWriter in W, 
     })
 }
 
+# Reuse the head substitution and signature comparison for a minimum
+# imposed on a local free family. Only the checked contribution survives.
+func prove_free_overload(domains:const DefinitionDomains in D, source:const SourceBytes in S,
+    nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
+    work:const NameWork in L, rows:ModuleInterfaces in I, writer:RecipeWriter in W,
+    parameters:UInt64, arguments:UInt64, operation:UInt64, minimum:UInt64) -> bool
+    ∀[const owner D, const owner S, const owner N, const owner B, const owner E, const owner L, owner I, owner W] {
+    val mark <- writer.next
+    val contract <- find_interface(rows, mark, writer.module, minimum)
+    if (contract >= mark || rows[contract].interface_kind != knowhow_operation_interface() ||
+        operation >= writer.used || names[operation].kind != callable_binding() ||
+        writer.module >= domains.size || domains[writer.module] == no_node()) return false;
+    val method <- operation
+    val winner <- no_node()
+    val arity <- 0:UInt64
+    val inputs <- 0:UInt64
+    val head <- no_node()
+    val mismatch <- false
+    ref method_sites = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false }
+    ref syntax = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    }
+    while (method < writer.used) {
+        if (names[method].declaration != operation ||
+            inspect_callable(nodes, writer.revision, writer.used, method, method_sites) != ModuleCallable ||
+            !find_signature_clause(nodes, writer.revision, writer.used, method_sites.signature, SignatureHead, head) ||
+            inspect_signature(nodes, writer.revision, writer.used, head, syntax) != SignatureHead) return false;
+        if ((rows[contract].callable_kind != CheckedFunction || method_sites.function_form) &&
+            append_callable_signature(nodes, names, selected, work, rows, writer, method, head, false, no_node()) == 0:UInt64 &&
+            append_members(nodes, names, selected, work, rows, writer, syntax.parameter_tail, false, false) &&
+            matches_operation(rows, parameters, 1:UInt64, contract, rows, arguments, mark, writer.next)) {
+            mismatch <- false
+            inputs <- 0:UInt64
+            for (i in 0:UInt64 .. rows[contract].entry_count) {
+                if (case rows[mark:InterfaceRow + i].payload of { RecipeFormal -> true; _ -> false }) {
+                    if (!same_resource_name(source, rows[contract + 1:UInt64 + i].name_first,
+                        rows[contract + 1:UInt64 + i].name_past, source, rows[mark:InterfaceRow + i].name_first,
+                        rows[mark:InterfaceRow + i].name_past)) { (mismatch <- true):void }
+                    inputs <- inputs + 1:UInt64
+                }
+            }
+            if (!mismatch) {
+                if (winner != no_node()) return false;
+                winner <- method;
+                (arity <- inputs):void
+            }
+        }
+        writer.next <- mark;
+        (method <- work[method].next_method):void
+    }
+    if (winner == no_node() || writer.exhausted) return false;
+    return append_recipe(rows, writer, winner, 0:UInt64, 0:UInt64, make FreeOverload {
+        operation <- operation; arity <- arity
+        family <- make UUID { high <- domains[writer.module]; low <- definition_word(operation, family_role()) }
+        contributor <- make UUID { high <- domains[writer.module]; low <- definition_word(winner, method_role()) }
+    })
+}
+
 func stage_fulfillment(domains:const DefinitionDomains in D, source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
     work:const NameWork in L, required:const ModuleInterfaces in G, actual:ModuleInterfaces in I,
     writer:RecipeWriter in W, site:UInt64, report:NativeDeclarationResult in R) -> bool
@@ -4346,6 +4415,17 @@ func stage_fulfillment(domains:const DefinitionDomains in D, source:const Source
     # order of the actual implementation blocks in this module.
     for (r in definition:UInt64 + 1:UInt64 + count .. definition:UInt64 + 1:UInt64 + required[definition].entry_count) {
         case required[r:InterfaceRow].payload of {
+            RequiredFamily { val minimum <-, } | minimum != no_node() -> {
+                if (!local || count != 1:UInt64 ||
+                    !prove_free_overload(domains, source, nodes, names, selected, work, actual, writer,
+                        definition:UInt64 + 1:UInt64, args, required[r:InterfaceRow].declaration, minimum)) {
+                    report.node <- site
+                    report.first_origin <- minimum
+                    report.second_origin <- required[r:InterfaceRow].declaration
+                    report.diagnostic <- 213:UInt8
+                    return false
+                }
+            };
             RequiredFamily { val shared <-, } | shared -> {
                 if (!local || count != 1:UInt64 ||
                     !append_shared_link(actual, writer, site, required[r:InterfaceRow].declaration)) return false

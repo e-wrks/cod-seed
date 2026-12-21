@@ -1252,7 +1252,12 @@ class BodyExtraction {
         // Binding records prerequisites only to earlier local declarations.
         for (std::optional<size_t> current = view; current;) {
           const auto &head = families.at(families.at(*current).origin);
-          require(*current);
+          if (head.minimums.empty()) require(*current);
+          else operations.emplace(head.uuid, *current);
+          // The trusted input already established each required signature.
+          // Keep the same free family for ordinary overload selection.
+          for (const auto &entry : head.minimums)
+            operations.emplace(families.at(entry.family).uuid, entry.family);
           for (const auto member : head.additional_operations) require(member);
           for (const auto &reference : head.shared) require(reference.family);
           current = head.prerequisite_head;

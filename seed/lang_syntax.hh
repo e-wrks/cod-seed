@@ -819,6 +819,7 @@ struct Form {
     std::vector<std::pair<Token, Token>> mappings;
     std::vector<Type> arguments;
     std::vector<std::pair<Type, Token>> references;
+    std::vector<std::unique_ptr<Form>> minimums;
     std::vector<std::unique_ptr<Form>> operations;
   };
   std::unique_ptr<Knowhow> knowhow;
@@ -2231,7 +2232,7 @@ class Parser {
     }
     // Leave any doclet and publication prefix with the next operation.
     const bool declaration = take(";") || (knowhow_operation &&
-        (is("}") || is("proc") || is("func") || is("export") || is("default") ||
+        (is("}") || is("proc") || is("func") || is("using") || is("export") || is("default") ||
          peek().kind == TokenKind::multiline_string));
     if (declaration && form.owned_callable) fail(form.at, "a functor declaration requires a body");
     if (declaration && !parameter_list) fail(form.at, "a callable declaration requires a parameter list");
@@ -4515,6 +4516,11 @@ public:
           if (operation->default_exporting) expect("export");
           operation->exporting = operation->default_exporting || take("export");
           if (take("using")) {
+            if (is("proc") || is("func")) {
+              callable(*operation, false, false, true);
+              head.minimums.push_back(std::move(operation));
+              continue;
+            }
             if (operation->exporting) fail(operation->at, "inline publication of a shared operation");
             auto application = parse_type();
             expect("::");

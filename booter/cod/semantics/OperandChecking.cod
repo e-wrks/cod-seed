@@ -35,7 +35,7 @@ using "./NameResolution.cod" imported_qualified_use;
 using "./../syntax/ParserStorage.cod" { collection_membership_call, ExprPayload { QualifiedTarget } };
 using "./../graph/ModuleExportStorage.cod" { AncestorHeaders, ParentInputs, RecordMethodRows, record_relation_interface, InterfacePayload { AbstractView, QualifiedMember, RecordRelation, RecipeBodyQualified } };
 using "./QualifiedImports.cod" { record_bound, joined_bound, qualified_recipe, written_qualified_member, BoundPath, BoundPath { BoundFound, BoundAbsent, BoundJoin }, collect_defaults, prepare_family_steps, select_qualified, DefaultChoice, DefaultChoices, FamilyStep, FamilySteps, QualifiedConflict };
-using "./../graph/KnowhowViews.cod" { implements_head, operation_block, fulfilled_entry, relation_target, related_operation, reduced_operation, head_arity, predicate_constant, requires_function, compares_projections, operation_head, supplies_head, supplied_operation };
+using "./../graph/KnowhowViews.cod" { implements_head, operation_block, fulfilled_entry, required_overload, relation_target, related_operation, reduced_operation, head_arity, predicate_constant, requires_function, compares_projections, operation_head, supplies_head, supplied_operation };
 using "./../graph/ModuleExportStorage.cod" {
     knowhow_operation_interface, InterfacePayload { KnowhowHead, KnowhowSignature, KnowhowLink, BoundedArgument },
 };
@@ -450,7 +450,7 @@ export data CallableEvidence = NoCallableEvidence {} |
     RejectedInput { operand:UInt64, expected:InterfaceRow, position:UInt64, } |
     RejectedOutput { operand:UInt64, result:UInt64, } |
     RejectedOperation { operand:UInt64, diagnostic:UInt8, } |
-    RejectedKnowhow { operation:InterfaceRow, } |
+    RejectedFamily { operation:InterfaceRow, written:UInt64, external:bool, reason:UInt8, } |
     RejectedOwner { operand:UInt64, prior:UInt64, conflict:UInt64, } |
     RejectedBound { operand:UInt64, supplied:UInt64, required:UInt64, } |
     ViewOwnerPair { role:UInt64, actual:UInt64, } |
@@ -8946,7 +8946,7 @@ export func check_fixed_value_families(source:const SourceBytes in S, nodes:cons
         const owner C, owner F, owner R, const owner I] {
     for (head in 0:UInt64 .. used) {
         if (names[head].kind == callable_binding() && names[head].declaration == head &&
-            (links[head].next_method != no_node() || links[head].mirrored_formals) && links[head].arithmetic_method == 0:UInt8 &&
+            (links[head].next_method != no_node() || links[head].mirrored_formals || links[head].recipe_callee) && links[head].arithmetic_method == 0:UInt8 &&
             !transfer_name(source, nodes, definition_name(nodes, revision, used, head))) {
             if (fixed_value_family(nodes, names, links, selected, head, used, revision)) {
                 if (!collect_fixed_value_signatures(nodes, names, links, selected, views, cases, interfaces, published, facts, head,
@@ -11244,6 +11244,7 @@ export func bind_fixed_rune_pair(rows:const ModuleInterfaces in I, published:UIn
     if (select_knowhow_pair(members, rows, published, find_interface(rows, published, module, family),
         rune, rune, false, selected) != 0:UInt8) return;
     (recipe[site].payload <- make RecipeBodyFamilyCall {
+        line <- 0:UInt64; column <- 0:UInt64;
         module <- module; family <- family; arity <- 2:UInt64; suppliers <- 0:UInt64;
         negate <- false; rune_pair <- true; implementation <- selected:InterfaceRow
     }):void
@@ -13928,7 +13929,7 @@ export func rejected_operand_code(facts:const OperandFacts in F, at:UInt64) -> U
         RejectedBound -> unproved_owner();
         RejectedOwner { val conflict <-, } -> if (conflict == no_node()) { unproved_owner() } else { incompatible_owner() };
         RejectedOperation { val diagnostic <-, } -> diagnostic;
-        RejectedKnowhow -> 228:UInt8;
+        RejectedFamily { val reason <-, } -> reason;
         _ -> wrong_return_type()
     }
 }
@@ -17384,10 +17385,42 @@ func plan_foreign_start(rows:const ModuleInterfaces in I, count:UInt64, spelling
     return no_node()
 }
 
+func prepare_qualified_free(nodes:const ExprNodes in N, links:NameWork in L,
+    rows:const ModuleInterfaces in I, published:UInt64, supplied:SuppliedViews in H,
+    visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64, used:UInt64, revision:UInt64,
+    source_only:bool, family:InterfaceRow, home:UInt64, at:UInt64, arguments:UInt64,
+    report:OperandCheckResult in R) -> bool
+    ∀[const owner N, owner L, const owner I, owner H, const owner G, owner R] {
+    val multiple <- rows[family].interface_kind == ordinary_value_family_interface()
+    val first <- family:UInt64 + (if (multiple) { 1:UInt64 } else { 0:UInt64 })
+    val past <- family:UInt64 + 1:UInt64 + rows[family].entry_count
+    if (past > published || first >= past || !contains_checked_interface(visits, visit_count, home, family:UInt64, published) ||
+        !contains_checked_interface(visits, visit_count, home, past - 1:UInt64, published))
+        return operand_problem(report, at, unproved_call_target());
+    val method <- first
+    val count <- 0:UInt64
+    while (method < past) {
+        if (rows[method:InterfaceRow].interface_kind != callable_binding() || rows[method:InterfaceRow].defining_module != home ||
+            rows[method:InterfaceRow].entry_count >= past - method || rows[method:InterfaceRow].failure_identity != no_node() ||
+            (!source_only && !contains_checked_object_function(visits, visit_count, home,
+                rows[method:InterfaceRow].declaration, rows[method:InterfaceRow].native_function)))
+            return operand_problem(report, at, unproved_call_target());
+        count <- count + 1:UInt64;
+        (method <- method + 1:UInt64 + rows[method:InterfaceRow].entry_count):void
+    }
+    if (!prepare_imported_value_actuals(nodes, links, arguments, used, revision))
+        return operand_problem(report, at, invalid_operand_tree());
+    supplied[at] <- make ImportedOrdinaryValueCall {
+        family <- family:UInt64; first <- first; past <- past;
+        pack_method <- no_node(); method_count <- count; arguments <- arguments
+    }
+    return true
+}
+
 func prepare_qualified_call(source:const SourceBytes in S, spellings:const SourceBytes in G,
     nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
     links:NameWork in L, rows:const ModuleInterfaces in I, published:UInt64, supplied:SuppliedViews in H,
-    visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64, used:UInt64, source_only:bool,
+    visits:const vector[VisitSlot, VisitId] in G, visit_count:UInt64, used:UInt64, revision:UInt64, source_only:bool,
     ancestors:const AncestorHeaders in G, ancestor_count:UInt64, ref var steps:FamilySteps in W, conflict:QualifiedConflict in R,
     parents:const ParentInputs in J, parent_count:UInt64, paths:const OrderLinks in J,
     ref var choices:DefaultChoices in W, members:ConcreteMembers in H,
@@ -17409,6 +17442,11 @@ func prepare_qualified_call(source:const SourceBytes in S, spellings:const Sourc
     if (head >= published) return operand_problem(report, spelling, unsupported_imported_call());
     if (selected[site:AstRow].kind == knowhow_export()) {
         val family <- links[callee].imported_interface
+        if (family < published && (rows[family].interface_kind == ordinary_value_family_interface() ||
+            rows[family].interface_kind == callable_binding())) {
+            return prepare_qualified_free(nodes, links, rows, published, supplied, visits, visit_count,
+                used, revision, source_only, family, home, at, arguments, report)
+        }
         if (family >= published || rows[family].interface_kind != knowhow_operation_interface() ||
             !contains_checked_interface(visits, visit_count, home, family:UInt64, published))
             return operand_problem(report, spelling, unproved_call_target());
@@ -17598,7 +17636,7 @@ export func prepare_imported_calls(source:const SourceBytes in S, spellings:cons
             };
             if (invocation == OrdinaryInvocation && names[call.callee].kind == imported_qualified_use()) {
                 if (!prepare_qualified_call(source, spellings, nodes, names, selected, links, contracts, interface_count,
-                    supplied, visits, visit_count, used, source_only, ancestors, ancestor_count, steps, conflict,
+                    supplied, visits, visit_count, used, revision, source_only, ancestors, ancestor_count, steps, conflict,
                     parents, parent_count, paths, choices, members, at, call.callee, call.arguments, report)) return false;
                 if (required == no_node()) { (required <- at):void }
             };
@@ -31954,7 +31992,7 @@ func select_knowhow_requirement(rows:const ModuleInterfaces in I, first:UInt64, 
 # An additional constraint is never a fallback for an unavailable one.
 func select_helper_evidence(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64,
     signature:GenericCallSignature in S, members:const ConcreteMembers in M, begin:UInt64,
-    contracts:const ModuleInterfaces in C, published:UInt64, facts:OperandFacts in F, at:UInt64) -> UInt8
+    contracts:const ModuleInterfaces in C, published:UInt64, facts:OperandFacts in F, at:UInt64, local:bool) -> UInt8
     ∀[const owner I, owner S, const owner M, const owner C, owner F] {
     val family <- signature.family_call
     if (family >= past || signature.count != 1:UInt64) {
@@ -31966,8 +32004,14 @@ func select_helper_evidence(rows:const ModuleInterfaces in I, first:UInt64, past
             find_interface(contracts, published, module, operation);
         _ -> no_node():InterfaceRow
     }
-    if (demand >= published || contracts[demand].interface_kind != knowhow_operation_interface())
-        return unsupported_generic_type();
+    if (demand >= published) return unsupported_generic_type();
+    val free <- contracts[demand].interface_kind == ordinary_value_family_interface() ||
+        contracts[demand].interface_kind == callable_binding()
+    if (!free && contracts[demand].interface_kind != knowhow_operation_interface()) return unsupported_generic_type();
+    val arity <- case rows[family:InterfaceRow].payload of {
+        RecipeBodyFamilyCall { val count <- arity, } -> count;
+        _ -> no_node()
+    }
     val chosen <- no_node()
     val block <- no_node():InterfaceRow
     val issue <- 0:UInt8
@@ -31982,7 +32026,11 @@ func select_helper_evidence(rows:const ModuleInterfaces in I, first:UInt64, past
         signature.implementation <- no_node():InterfaceRow
         issue <- select_knowhow_requirement(rows, first, past, signature, members, begin, contracts, published)
         if (issue != 0:UInt8) return issue;
-        if (supplied_operation(contracts, published, rows, signature.requirement, signature.implementation, demand) < published) {
+        if (if (free) {
+            required_overload(contracts, published, signature.implementation, demand, arity) != no_node()
+        } else {
+            supplied_operation(contracts, published, rows, signature.requirement, signature.implementation, demand) < published
+        }) {
             if (block < published && fulfilled_entry(contracts, published, block, demand) !=
                 fulfilled_entry(contracts, published, signature.implementation, demand)) return 229:UInt8;
             chosen <- signature.requirement;
@@ -31990,7 +32038,10 @@ func select_helper_evidence(rows:const ModuleInterfaces in I, first:UInt64, past
         }
     }
     if (chosen == no_node()) {
-        facts[at].callable <- make RejectedKnowhow { operation <- demand }
+        facts[at].callable <- make RejectedFamily {
+            operation <- demand; external <- !local; reason <- 228:UInt8
+            written <- if (local) { (rows[family:InterfaceRow].declaration) } else { family }
+        }
         return 228:UInt8
     }
     signature.requirement <- chosen;
@@ -33141,7 +33192,7 @@ func try_generic_call(source:const SourceBytes in X, spellings:const SourceBytes
     } };
     if (signature.requirement != no_node()) {
         val selection <- select_helper_evidence(interfaces, first, past, signature, members, argument_first,
-            contracts, contract_count, facts, at);
+            contracts, contract_count, facts, at, local);
         if (selection != 0:UInt8) return selection
     };
     val order <- invocation_argument_order(nodes, links, used, at);
@@ -38059,6 +38110,7 @@ func check_operand(source:const SourceBytes in S,
         return check_function_value_entry(nodes, names, links, facts, at, used, revision)
     };
     val record_reuser <- no_node();
+    val reason <- 0:UInt8;
     val array_problem <- 0:UInt8;
     val constructor_problem <- 0:UInt8;
     val contextual <- no_node();
@@ -38191,9 +38243,17 @@ func check_operand(source:const SourceBytes in S,
                 return check_niladic_procedure_call(nodes, names, facts, at, shape, actuals)
             };
             ImportedOrdinaryValueCall { val family <-, val first <-, val past <-, val pack_method <-, val method_count <-, val written <- arguments, } -> {
-                return check_imported_value_call(source, spellings, nodes, names, selected, links, facts, cases, views, interfaces,
+                reason <- check_imported_value_call(source, spellings, nodes, names, selected, links, facts, cases, views, interfaces,
                     published, members, call_targets, sends, input_steps, report, generic.module, at, family, first, past, pack_method, method_count,
                     written, used, revision, source_only)
+                if ((reason == wrong_operand_type() || reason == wrong_argument_count()) &&
+                    family < published && interfaces[family:InterfaceRow].name_first < interfaces[family:InterfaceRow].name_past &&
+                    (case facts[at].callable of { NoCallableEvidence -> true; _ -> false })) {
+                    (facts[at].callable <- make RejectedFamily {
+                        operation <- family:InterfaceRow; written <- at; external <- false; reason <- reason
+                    }):void
+                }
+                return reason
             };
             ImportedTextWriterCall { val family <-, val past <-, } -> {
                 return check_imported_text_writer(nodes, names, interfaces, facts, at, family, past, used, revision)
@@ -39853,7 +39913,7 @@ func rejected_comparison_body(nodes:const ExprNodes in N, names:const NameBindin
         RejectedBound -> diagnostic == unproved_owner();
         RejectedOwner -> diagnostic == unproved_owner() || diagnostic == incompatible_owner();
         RejectedOperation { val reason <- diagnostic, } -> reason == diagnostic;
-        RejectedKnowhow -> diagnostic == 228:UInt8;
+        RejectedFamily { val reason <-, } -> reason == diagnostic;
         RejectedInput -> diagnostic == wrong_operand_type();
         RejectedOutput { val operand <-, } -> diagnostic == wrong_return_type() &&
             facts[scope].kind == string_brand_type() && facts[operand].kind == string_brand_type();

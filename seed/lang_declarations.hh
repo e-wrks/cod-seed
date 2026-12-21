@@ -1146,7 +1146,7 @@ class ModuleBinder {
           if (std::ranges::find(selected, method) == selected.end()) selected.push_back(method);
       }
     }
-    if (form.selected_members && resource.kind == Resource::Kind::knowhow) {
+    if ((form.selected_members || !members.empty()) && resource.kind == Resource::Kind::knowhow) {
       const auto family = *resource.family;
       const auto &definition = program_.families.at(program_.families.at(family).origin);
       const auto bind = [&](const Token &local, size_t family) {
@@ -1158,13 +1158,16 @@ class ModuleBinder {
         if (importing) module_names().imported_aliases.insert(local.text);
         else module_names().selected_callables.insert(local.text);
       };
-      const auto &selected = *form.selected_members;
-      if (selected.empty()) implementation_gap(form.at, "wildcard selection of a knowhow");
-      for (size_t i = 0; i < selected.size(); ++i) {
-        const auto member = definition.operation_view(program_.families, family, selected[i].text, module_);
-        if (!member) fail(selected[i].at, "unknown knowhow operation");
-        const auto alias = form.member_aliases.find(i);
-        bind(alias == form.member_aliases.end() ? selected[i] : alias->second, *member);
+      for (const auto &[spelling, member] : members) bind(spelling, member);
+      if (form.selected_members) {
+        const auto &selected = *form.selected_members;
+        if (selected.empty()) implementation_gap(form.at, "wildcard selection of a knowhow");
+        for (size_t i = 0; i < selected.size(); ++i) {
+          const auto member = definition.operation_view(program_.families, family, selected[i].text, module_);
+          if (!member) fail(selected[i].at, "unknown knowhow operation");
+          const auto alias = form.member_aliases.find(i);
+          bind(alias == form.member_aliases.end() ? selected[i] : alias->second, *member);
+        }
       }
     } else if (form.selected_members) {
       if (!form.member_aliases.empty()) implementation_gap(form.at, "renaming a non-operation member");
@@ -1339,7 +1342,15 @@ class ModuleBinder {
     if (found == publisher.exports.end() || publication_nature(found->second) != nature)
       fail(at, std::string("default selection requires a public name with the stated kind '") + (nature ? "@" : "") + name + "'");
     std::vector<ModuleNames::SelectedMember> members;
-    if (selected_members) select_resource_members(found->second, *selected_members, at,
+    if (selected_members && found->second.kind == ModuleNames::Resource::Kind::knowhow) {
+      const auto view = *found->second.family;
+      const auto &head = program_.families.at(program_.families.at(view).origin);
+      for (const auto &name : *selected_members) {
+        const auto member = head.operation_view(program_.families, view, name.text, module_);
+        if (!member) fail(name.at, "unknown default knowhow operation");
+        members.push_back({name, *member});
+      }
+    } else if (selected_members) select_resource_members(found->second, *selected_members, at,
         [&](const Token &member, size_t ordinal) { members.push_back({member, ordinal}); });
     if (std::ranges::none_of(defaults, [&](const auto &entry) {
           return entry.name == name && std::ranges::equal(entry.members, members, [](const auto &a, const auto &b) {
@@ -2626,6 +2637,24 @@ class ModuleBinder {
       if (form->kind == Form::Kind::knowhow) {
         if (form->knowhow->rule != Form::Knowhow::Rule::none) continue;
         const bool declaring = !module_names().knowhow_heads.contains(form->name);
+        if (declaring && !form->knowhow->minimums.empty()) {
+          // Keep the head's own identity and bind its references after
+          // registration of the complete ordinary families.
+          const auto &head = *form->knowhow;
+          if (head.arguments.size() != 1 || !head.operations.empty() || !head.references.empty() ||
+              !form->knowhow_constraints.empty())
+            implementation_gap(form->at, "expected a unary head referencing local free operations");
+          const auto index = register_family({}, form->at, "");
+          auto &entry = program_.families.at(index);
+          entry.uuid = defining_id(form->at, DeclarationRole::knowhow);
+          module_names().knowhow_heads.emplace(form->name, index);
+          knowhow_requirements_.emplace(index, KnowhowRequirement{nullptr, 1, {}, {}, entry.uuid});
+          for (const auto &minimum : head.minimums)
+            entry.minimums.push_back({0, minimum.get()});
+          continue;
+        }
+        if (!declaring && form->knowhow->operations.empty() &&
+            !program_.families.at(module_names().knowhow_heads.at(form->name)).minimums.empty()) continue;
         if (form->knowhow->operations.empty() || !form->owner_parameters.empty() ||
             (!declaring && !form->knowhow_constraints.empty()))
           implementation_gap(form->at, "knowhow outside free operations with type arguments");
@@ -3432,6 +3461,16 @@ class ModuleBinder {
       std::string message = "one callable identity is extended through multiple aliases:";
       for (const auto &[name, at] : aliases) message += " '" + name + "' at " + location_text(at);
       warnings_.push_back({Warning::multi_alias_extension, aliases.begin()->second, std::move(message)});
+    }
+    for (const auto &[name, view] : module_names().knowhow_heads) {
+      auto &head = program_.families.at(view);
+      if (head.module != module_) continue;
+      for (auto &entry : head.minimums) {
+        auto selected = module_names().callables.find(entry.signature->name);
+        if (selected == module_names().callables.end())
+          implementation_gap(entry.signature->at, "expected an existing free operation");
+        entry.family = selected->second;
+      }
     }
     publish_module(source);
     module_names().publication_ready = true;

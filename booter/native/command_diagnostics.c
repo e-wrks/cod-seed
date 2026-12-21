@@ -137,6 +137,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: this compiler requires the builtin conformance and public receiver view in the module defining the bound\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 236)
         fputs(": error: public integer method requires a published view of its receiver type\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 213)
+        fputs(": error: this implementation needs one compatible overload for the using signature\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 211)
         fputs(": error: a shared operation or head prerequisite needs a unique implementation for this type\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 217)
@@ -834,7 +836,7 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
     else if (diagnostic->stage == 2 && diagnostic->code == 27)
         fputs(": error: distinct knowhow operations share this short name. Qualify the calls or select distinct aliases.\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == 13)
-        fputs(": error: member selection requires a checked enum or sum type\n", stderr);
+        fputs(": error: this member is unavailable through the selected type or head\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == 14)
         fputs(": error: no such member of the selected enum type\n", stderr);
     else if (diagnostic->stage == 2 && diagnostic->code == 15)
