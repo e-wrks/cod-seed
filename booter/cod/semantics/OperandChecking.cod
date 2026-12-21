@@ -556,6 +556,9 @@ export data OperandFact {
     action_input:UInt64,
     action_throwing:UInt64,
     action_symbols:UInt64,
+    # The invocation promises a loan. Its role is independent of the
+    # receiver's placement, and can be opened once or on every read.
+    reader_owner:UInt64, reader_peer:UInt64, per_read:bool,
     action_function_only:bool,
     forwarding_method:InterfaceRow,
     pending_forwarding:bool,
@@ -1452,6 +1455,8 @@ func set_fact(facts:OperandFacts in F, at:UInt64, kind:UInt8, reception:UInt8,
     facts[at].action_input <- no_node();
     facts[at].action_throwing <- no_node();
     facts[at].action_symbols <- no_node();
+    facts[at].reader_owner <- no_node(); facts[at].reader_peer <- no_node();
+    facts[at].per_read <- false;
     facts[at].action_function_only <- false;
     facts[at].forwarding_method <- (no_node()):InterfaceRow;
     facts[at].pending_forwarding <- false;
@@ -1527,6 +1532,9 @@ func copy_fact(facts:OperandFacts in F, destination:UInt64, source:UInt64) -> vo
     facts[destination].action_input <- facts[source].action_input;
     facts[destination].action_throwing <- facts[source].action_throwing;
     facts[destination].action_symbols <- facts[source].action_symbols;
+    facts[destination].reader_owner <- facts[source].reader_owner
+    facts[destination].reader_peer <- facts[source].reader_peer
+    facts[destination].per_read <- facts[source].per_read
     facts[destination].action_function_only <- facts[source].action_function_only;
     facts[destination].range_coordinate <- facts[source].range_coordinate;
     facts[destination].selector_endpoints <- facts[source].selector_endpoints;
@@ -2723,7 +2731,8 @@ func check_formal(nodes:const ExprNodes in N, names:const NameBindings in B, lin
     if (names[binding.annotation].kind == action_signature_type()) {
         val nominal <- names[definition].kind == nominal_receiver_method_binding() &&
             links[definition].next_method == no_node();
-        if (!nominal && !fixed_regional_callable(nodes, names, links, definition, used, revision))
+        if (!nominal && !fixed_regional_callable(nodes, names, links, definition, used, revision) &&
+            !reader_method(nodes, names, links, definition, used, revision))
             return unsupported_generic_type();
         val issue <- check_action_view_type(nodes, names, selected, facts, formal, binding.annotation, used, revision);
         if (issue != 0:UInt8) return issue;
@@ -3329,6 +3338,7 @@ func check_signature_clauses(nodes:const ExprNodes in N, names:const NameBinding
     val shape <- SignatureHead;
     val failure_seen <- false;
     val stores_function <- false;
+    val result_prefix <- no_node()
     val stores_action <- false;
     val stores_view <- false;
     val self <- links[definition].receiver_parameter;
@@ -3343,11 +3353,17 @@ func check_signature_clauses(nodes:const ExprNodes in N, names:const NameBinding
         };
         stores_action <- shape == ValueResultClause && names[annotation].kind == action_signature_type();
         if (stores_action) {
-            if (self >= used && !fixed_regional_callable(nodes, names, links, definition, used, revision)) {
+            if (self >= used && !fixed_regional_callable(nodes, names, links, definition, used, revision) &&
+                !reader_method(nodes, names, links, definition, used, revision)) {
                 report.node <- annotation;
                 report.diagnostic <- unproved_result_contract();
                 return
             };
+            result_prefix <- result_owner_prefix(nodes, clause, false)
+            if (result_prefix != no_node()) {
+                report.diagnostic <- result_bound(nodes, names, facts, result_prefix, result_owner_prefix(nodes, clause, true))
+                if (report.diagnostic != 0:UInt8) { report.node <- result_prefix; return }
+            }
             report.diagnostic <- check_action_view_type(nodes, names, selected, facts,
                 definition, annotation, used, revision);
             if (report.diagnostic != 0:UInt8) {
@@ -5997,6 +6013,25 @@ func contiguous_regional_array(nodes:const ExprNodes in N, names:const NameBindi
     return false
 }
 
+# Reader contracts depend on closed action recipes. The ordinary
+# signature pass sees those recipes before checking this fixed family.
+func reader_method(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    method:UInt64, used:UInt64, revision:UInt64) -> bool
+    ∀[const owner N, const owner B, const owner L] {
+    if (names[method].kind != callable_binding() || names[method].declaration >= used ||
+        links[names[method].declaration].next_method == no_node()) return false;
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false }
+    ref result = make UInt64 { no_node() }
+    ref clause = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    }
+    return inspect_callable(nodes, revision, used, method, callable) == ModuleCallable &&
+        fixed_value_clauses(nodes, callable.signature, used, revision, false, false, false, no_node()) &&
+        find_signature_clause(nodes, revision, used, callable.signature, ValueResultClause, result) &&
+        inspect_signature(nodes, revision, used, result, clause) == ValueResultClause &&
+        clause.annotation < used && names[clause.annotation].kind == action_signature_type()
+}
+
 func fixed_regional_callable(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     definition:UInt64, used:UInt64, revision:UInt64) -> bool ∀[const owner N, const owner B, const owner L] {
     if (definition >= used || names[definition].declaration != definition || links[definition].next_method != no_node())
@@ -7316,14 +7351,31 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
     };
     if (kind == stored_action_loan() && operand < used && facts[operand].kind != never_result()) {
         if (checked_ref_argument(nodes, argument)) return wrong_operand_type();
+        val contract <- operand
         if (facts[operand].kind == action_receiver_loan()) {
-            if (!nominal_action_view(names, links, facts, operand, formal)) return unsupported_generic_type()
+            val reader_local <- names[operand].declaration
+            if (reader_local < operand && facts[reader_local].action_field != no_node() && facts[reader_local].reader_owner != no_node()) {
+                contract <- links[reader_local].nominal_action_result
+                if (contract >= reader_local || facts[contract].kind != stored_action_loan()) return unsupported_generic_type();
+                (facts[argument].action_field <- facts[reader_local].action_field):void
+            } else {
+                if (!nominal_action_view(names, links, facts, operand, formal)) return unsupported_generic_type()
+            }
         } else {
             if (facts[operand].kind != stored_action_loan()) return wrong_operand_type()
         };
-        val contract_problem <- check_action_view_contract(facts, formal, operand, arguments);
+        val contract_problem <- check_action_view_contract(facts, formal, contract, arguments);
         if (contract_problem != 0:UInt8) return contract_problem;
-        copy_fact(facts, argument, operand);
+        val role <- facts[formal].reader_owner
+        if (role != no_node()) {
+            val source_role <- facts[contract].reader_owner
+            if (source_role == no_node() || facts[contract].per_read || facts[formal].per_read ||
+                !owner_parameter(nodes, role)) return unproved_owner();
+            val selected_role <- bind_call_owner(nodes, owners, role, source_role, invocation)
+            if (selected_role != 0:UInt8) return selected_role;
+        }
+        copy_fact(facts, argument, contract);
+        if (contract != operand) { (facts[argument].selection <- operand):void }
         facts[argument].kind <- stored_action_loan();
         return record_owner_argument(nodes, facts, owners, formal, facts[operand].owner, argument, invocation)
     };
@@ -8285,8 +8337,8 @@ func declared_readonly_value_family_loan(nodes:const ExprNodes in N, names:const
         inspect_binding(nodes, revision, used, syntax.binding, binding) == TypedBinding && binding.readonly &&
         (intrinsic_array_application(names, binding.target_type) ||
             names[binding.target_type].kind == builtin_string() ||
-            (receiver && (names[binding.target_type].kind == record_type() ||
-                names[binding.target_type].kind == closed_product_binding()))) &&
+            names[binding.target_type].kind == record_type() ||
+            (receiver && names[binding.target_type].kind == closed_product_binding())) &&
         binding.owner_name < used &&
         owner_constraint_syntax(nodes, names[binding.owner_name].declaration) == ReadonlyOwnerConstraint
 }
@@ -8423,17 +8475,27 @@ func local_method_for_arity(nodes:const ExprNodes in N, links:const NameWork in 
     return no_node()
 }
 
+# Fixed reader overloads share the placement role. Compare only fixed
+# result roles, never a new existential that opens on an invocation.
+func fixed_reader(facts:const OperandFacts in F, site:UInt64) -> bool ∀[const owner F] {
+    return facts[site].kind == stored_action_loan() && facts[site].reader_owner != no_node() &&
+        !facts[site].per_read && facts[site].target_readonly != 0:UInt8 &&
+        facts[site].action_input == no_node() && facts[site].action_throwing == no_node() &&
+        (case facts[site].callable of { CappedSelection -> true; _ -> false })
+}
+
 func supported_value_method(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
                             definition:UInt64, first:UInt64, used:UInt64, revision:UInt64) -> bool
     ∀[const owner N, const owner L, const owner F] {
     val pointer <- facts[definition].reception == nullable_ptr() && placed_word_loan(facts, definition);
-    if (!pointer && facts[definition].kind != void_result() && facts[definition].kind != never_result() &&
+    if (!pointer && !fixed_reader(facts, definition) && facts[definition].kind != void_result() && facts[definition].kind != never_result() &&
         (!scalar_kind(facts[definition].kind) || facts[definition].reception != independent_value())) return false;
     ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false; };
     if (inspect_callable(nodes, revision, used, definition, callable) != ModuleCallable ||
         callable.body == no_node()) return false;
     if (!fixed_value_clauses(nodes, callable.signature, used, revision, false, pointer, false, no_node())) return false;
     val formal <- first;
+    val placement <- no_node()
     val shape <- OrdinaryFormal;
     val kind <- 0:UInt8;
     val readonly_loan <- false;
@@ -8449,15 +8511,19 @@ func supported_value_method(nodes:const ExprNodes in N, links:const NameWork in 
             (readonly_intrinsic_array_formal(nodes, facts, formal) ||
                 (facts[formal].reception == borrowed_ref() && facts[formal].target_readonly != 0:UInt8 &&
                  owner_constraint_syntax(nodes, facts[formal].owner) == ReadonlyOwnerConstraint &&
-                 (kind == string_kind() || (formal == first &&
-                     (kind == generic_member_loan() || record_loan_operand(facts, formal))))));
+                 (kind == string_kind() || record_loan_operand(facts, formal) ||
+                  (formal == first && kind == generic_member_loan()))));
         selector_loan <- sites.mode == ReferenceFormal && selector_abstraction(kind) &&
             facts[formal].target_readonly != 0:UInt8 &&
             owner_constraint_syntax(nodes, facts[formal].owner) == ReadonlyOwnerConstraint;
         by_value <- (sites.mode == ValueFormal || sites.mode == ExplicitValueFormal || selector_loan) &&
             (scalar_kind(kind) || selector_abstraction(kind) || kind == source_value_pack()) &&
             facts[formal].reception == local_place();
-        if (!readonly_loan && !by_value) return false;
+        if (fixed_reader(facts, formal)) {
+            if (facts[formal].reader_owner == facts[formal].owner ||
+                (placement != no_node() && placement != facts[formal].owner)) return false;
+            (placement <- facts[formal].owner):void
+        } else { if (!readonly_loan && !by_value) return false };
         (formal <- links[formal].next):void
     };
     return false
@@ -8465,6 +8531,14 @@ func supported_value_method(nodes:const ExprNodes in N, links:const NameWork in 
 
 func same_value_family_type(facts:const OperandFacts in F, left:UInt64, right:UInt64) -> bool
     ∀[const owner F] {
+    if (fixed_reader(facts, left) || fixed_reader(facts, right)) {
+        return fixed_reader(facts, left) && fixed_reader(facts, right) &&
+            facts[left].identity == facts[right].identity && facts[left].identity_module == facts[right].identity_module &&
+            (case facts[left].callable of {
+                CappedSelection { val module <-, val identity <-, } -> agrees_with_cap(facts, right, module, identity);
+                _ -> false
+            })
+    }
     # Signature completion and body checking can use different place facts
     # for the same borrowed record. Ranking compares their nominal type.
     if (record_loan_operand(facts, left) && record_loan_operand(facts, right)) {
@@ -8484,6 +8558,63 @@ func optional_suffix(links:const NameWork in L, first:UInt64, used:UInt64) -> bo
     return false
 }
 
+# v0.7.0 Calls, Specificity of input owner equalities. Equal binder
+# references already represent transitive closure. No owner count or
+# expected result participates. This profile compares borrowed records.
+func record_role(facts:const OperandFacts in F, site:UInt64) -> UInt64 ∀[const owner F] {
+    if (site < facts.size && fixed_reader(facts, site)) return facts[site].reader_owner;
+    if (site < facts.size && record_loan_operand(facts, site)) return facts[site].owner;
+    return no_node()
+}
+
+# Check only pairs ending at the current input. The same relation
+# distinguishes duplicate patterns and compares applicable declarations.
+func entails_record_role(links:const NameWork in L, facts:const OperandFacts in F, narrow:UInt64, broad:UInt64,
+    current:UInt64, required:UInt64) -> bool ∀[const owner L, const owner F] {
+    val role <- record_role(facts, required)
+    if (role == no_node()) return true;
+    val given <- record_role(facts, current)
+    if (given == no_node()) return false;
+    val a <- narrow
+    val b <- broad
+    while (b != required) {
+        if (record_role(facts, b) == role && record_role(facts, a) != given) return false;
+        a <- links[a].next
+        b <- links[b].next
+    }
+    return true
+}
+
+func reader_argument_contract(names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
+    actual:UInt64) -> UInt64 ∀[const owner B, const owner L, const owner F] {
+    if (facts[actual].kind == action_receiver_loan() && names[actual].declaration < actual &&
+        facts[names[actual].declaration].reader_owner != no_node())
+        return links[names[actual].declaration].nominal_action_result;
+    return actual
+}
+
+func satisfies_record_role(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    facts:const OperandFacts in F, first:UInt64, formal:UInt64, arguments:UInt64, actual:UInt64,
+    used:UInt64, revision:UInt64) -> bool ∀[const owner N, const owner B, const owner L, const owner F] {
+    val role <- record_role(facts, formal)
+    if (role == no_node()) return true;
+    val earlier <- first
+    val argument <- arguments
+    val operand <- no_node()
+    while (earlier != formal) {
+        if (record_role(facts, earlier) == role) {
+            operand <- ordinary_argument_value(nodes, used, revision, argument)
+            if (operand >= used) return false;
+            operand <- reader_argument_contract(names, links, facts, operand)
+            return operand < used && proved_owner(nodes, names, facts, actual,
+                record_role(facts, operand), record_role(facts, actual), used, revision)
+        }
+        earlier <- links[earlier].next
+        argument <- links[argument].next
+    }
+    return true
+}
+
 func overlapping_value_signature(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
                           left:UInt64, right:UInt64, used:UInt64, revision:UInt64) -> bool
     ∀[const owner N, const owner L, const owner F] {
@@ -8495,6 +8626,8 @@ func overlapping_value_signature(nodes:const ExprNodes in N, links:const NameWor
             !refines_mirrored_formal(nodes, facts, a, b, used, revision) ||
             !refines_mirrored_formal(nodes, facts, b, a, used, revision))
             return optional_suffix(links, a, used) && optional_suffix(links, b, used);
+        if (!entails_record_role(links, facts, left, right, a, b) ||
+            !entails_record_role(links, facts, right, left, b, a)) return false;
         a <- links[a].next;
         (b <- links[b].next):void
     };
@@ -8683,10 +8816,10 @@ func mirrored_applicability(nodes:const ExprNodes in N, facts:const OperandFacts
         { (ApplicableValue:ValueApplicability) } else { (InapplicableValue:ValueApplicability) }
 }
 
-func value_applicability(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
+func value_applicability(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
                          first:UInt64, arguments:UInt64, used:UInt64, revision:UInt64,
                          selector:UInt64, selector_kind:UInt8, projected:UInt64) -> ValueApplicability
-    ∀[const owner N, const owner L, const owner F] {
+    ∀[const owner N, const owner B, const owner L, const owner F] {
     val formal <- first;
     val argument <- arguments;
     val actual <- no_node();
@@ -8705,6 +8838,10 @@ func value_applicability(nodes:const ExprNodes in N, links:const NameWork in L, 
             else { ordinary_argument_value(nodes, used, revision, argument) };
         if (actual == no_node() || binds_local_storage(nodes, actual) || checked_ref_argument(nodes, argument))
             return (InapplicableValue:ValueApplicability);
+        if (fixed_reader(facts, formal)) {
+            actual <- reader_argument_contract(names, links, facts, actual)
+            if (actual >= used || !fixed_reader(facts, actual)) return (UnrepresentedValue:ValueApplicability)
+        }
         if (facts[actual].kind == unresolved_array_literal()) {
             literal <- ungrouped(nodes, revision, used, actual);
             if (literal >= used) return (UnrepresentedValue:ValueApplicability);
@@ -8742,6 +8879,8 @@ func value_applicability(nodes:const ExprNodes in N, links:const NameWork in L, 
                 (unrepresented <- true):void
             }
         } } };
+        if (!satisfies_record_role(nodes, names, links, facts, first, formal, arguments, actual, used, revision))
+            return (InapplicableValue:ValueApplicability);
         formal <- links[formal].next;
         (argument <- links[argument].next):void
     };
@@ -8762,6 +8901,8 @@ func better_value_method(nodes:const ExprNodes in N, links:const NameWork in L, 
     val actual_selector <- 0:UInt8;
     for (unused in 0:UInt64 .. used) {
         if (arg == no_node()) return strictly_better;
+        if (!entails_record_role(links, facts, left, right, a, b)) return false;
+        if (!entails_record_role(links, facts, right, left, b, a)) { (strictly_better <- true):void }
         actual <- if (arg == selector && projected != no_node()) { projected }
             else { ordinary_argument_value(nodes, used, revision, arg) };
         if (selector_abstraction(facts[a].kind) && selector_abstraction(facts[b].kind)) {
@@ -8808,10 +8949,10 @@ func next_value_candidate(links:const NameWork in L, method:UInt64, index:UInt64
     return no_node()
 }
 
-func find_value_candidate(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
+func find_value_candidate(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
                            family:UInt64, second:UInt64, third:UInt64, fourth:UInt64, arguments:UInt64, used:UInt64, revision:UInt64,
                            selector:UInt64, selector_kind:UInt8, projected:UInt64, result:ValueMethodChoice in R) -> UInt8
-    ∀[const owner N, const owner L, const owner F, owner R] {
+    ∀[const owner N, const owner B, const owner L, const owner F, owner R] {
     val method <- family;
     ref formals = make UInt64 { no_node() };
     val match <- (InapplicableValue:ValueApplicability);
@@ -8822,7 +8963,7 @@ func find_value_candidate(nodes:const ExprNodes in N, links:const NameWork in L,
             return if (unrepresented) { unsupported_value_family() } else { wrong_operand_type() }
         };
         if (!callable_formals(nodes, revision, used, method, formals)) return invalid_operand_tree();
-        match <- value_applicability(nodes, links, facts, formals, arguments, used, revision, selector, selector_kind, projected);
+        match <- value_applicability(nodes, names, links, facts, formals, arguments, used, revision, selector, selector_kind, projected);
         if (match == (UnrepresentedValue:ValueApplicability)) { (unrepresented <- true):void };
         if (match == (ApplicableValue:ValueApplicability) &&
             (result.method == no_node() || better_value_method(nodes, links, facts, formals, result.formals,
@@ -8838,12 +8979,12 @@ func find_value_candidate(nodes:const ExprNodes in N, links:const NameWork in L,
 # Keep one candidate during the first pass. A strictly better one replaces
 # it. A second pass requires the remaining candidate to dominate every other
 # applicable method, including any incomparable candidate seen earlier.
-func select_value_candidates(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
+func select_value_candidates(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
                          family:UInt64, second:UInt64, third:UInt64, fourth:UInt64, arguments:UInt64, used:UInt64, revision:UInt64,
                          selector:UInt64, selector_kind:UInt8, projected:UInt64, selected:UInt64 in R) -> UInt8
-    ∀[const owner N, const owner L, const owner F, owner R] {
+    ∀[const owner N, const owner B, const owner L, const owner F, owner R] {
     ref best = make ValueMethodChoice { method <- no_node(); formals <- no_node(); };
-    val issue <- find_value_candidate(nodes, links, facts, family, second, third, fourth, arguments, used, revision, selector, selector_kind, projected, best);
+    val issue <- find_value_candidate(nodes, names, links, facts, family, second, third, fourth, arguments, used, revision, selector, selector_kind, projected, best);
     if (issue != 0:UInt8) return issue;
     ref formals = make UInt64 { no_node() };
     val method <- family;
@@ -8859,7 +9000,7 @@ func select_value_candidates(nodes:const ExprNodes in N, links:const NameWork in
         };
         if (method != best.method) {
             if (!callable_formals(nodes, revision, used, method, formals)) return invalid_operand_tree();
-            applicability <- value_applicability(nodes, links, facts, formals, arguments, used, revision, selector, selector_kind, projected);
+            applicability <- value_applicability(nodes, names, links, facts, formals, arguments, used, revision, selector, selector_kind, projected);
             if (applicability != (InapplicableValue:ValueApplicability) &&
                 !better_value_method(nodes, links, facts, best.formals, formals, arguments, used, revision,
                     selector, selector_kind, projected)) {
@@ -8873,19 +9014,19 @@ func select_value_candidates(nodes:const ExprNodes in N, links:const NameWork in
     return invalid_operand_tree()
 }
 
-func select_value_method_with_projection(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
+func select_value_method_with_projection(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
                          family:UInt64, arguments:UInt64, used:UInt64, revision:UInt64,
                          selector:UInt64, selector_kind:UInt8, projected:UInt64, selected:UInt64 in R) -> UInt8
-    ∀[const owner N, const owner L, const owner F, owner R] {
-    return select_value_candidates(nodes, links, facts, family, no_node(), no_node(), no_node(),
+    ∀[const owner N, const owner B, const owner L, const owner F, owner R] {
+    return select_value_candidates(nodes, names, links, facts, family, no_node(), no_node(), no_node(),
         arguments, used, revision, selector, selector_kind, projected, selected)
 }
 
-func select_value_method(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
+func select_value_method(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
                          family:UInt64, arguments:UInt64, used:UInt64, revision:UInt64,
                          selector:UInt64, selector_kind:UInt8, selected:UInt64 in R) -> UInt8
-    ∀[const owner N, const owner L, const owner F, owner R] {
-    return select_value_method_with_projection(nodes, links, facts, family, arguments, used, revision,
+    ∀[const owner N, const owner B, const owner L, const owner F, owner R] {
+    return select_value_method_with_projection(nodes, names, links, facts, family, arguments, used, revision,
         selector, selector_kind, no_node(), selected)
 }
 
@@ -9202,10 +9343,10 @@ func covered_mirrored_targets(nodes:const ExprNodes in N, links:const NameWork i
 
 # The covering method supplies the ordinary preparation and result.
 # Other methods contribute runtime tests only when an actual can vary.
-func prepare_mirrored_targets(nodes:const ExprNodes in N, links:const NameWork in L,
+func prepare_mirrored_targets(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     facts:OperandFacts in F, ref var targets:CallTargets in F, report:OperandCheckResult in R,
     call:UInt64, family:UInt64, arguments:UInt64, used:UInt64, revision:UInt64, fallback:UInt64 in S)
-    -> UInt8 ∀[const owner N, const owner L, owner F, owner R, owner S] {
+    -> UInt8 ∀[const owner N, const owner B, const owner L, owner F, owner R, owner S] {
     val methods <- named_value_method_count(links, family, used);
     if (methods == no_node()) return invalid_operand_tree();
     val method <- family;
@@ -9219,7 +9360,7 @@ func prepare_mirrored_targets(nodes:const ExprNodes in N, links:const NameWork i
     });
     for (unused in 0:UInt64 .. methods) {
         if (!callable_formals(nodes, revision, used, method, formals)) return invalid_operand_tree();
-        applicability <- value_applicability(nodes, links, facts, formals, arguments, used, revision,
+        applicability <- value_applicability(nodes, names, links, facts, formals, arguments, used, revision,
             no_node(), 0:UInt8, no_node());
         if (applicability != (InapplicableValue:ValueApplicability)) {
             weight <- mirror_specificity(nodes, links, facts, formals, used, revision);
@@ -10250,7 +10391,7 @@ func select_receiver_member(source:const SourceBytes in S, nodes:const ExprNodes
                         if (match != 0:UInt8 && match != wrong_operand_type()) return match;
                         applies <- match == 0:UInt8;
                         if (applies && arguments != no_node() && !labelled) {
-                            fit <- value_applicability(nodes, links, facts, first, arguments,
+                            fit <- value_applicability(nodes, names, links, facts, first, arguments,
                                 used, revision, no_node(), 0:UInt8, no_node());
                             if (fit == (UnrepresentedValue:ValueApplicability)) return unsupported_value_family();
                             (applies <- fit == (ApplicableValue:ValueApplicability)):void
@@ -11914,16 +12055,43 @@ func select_explicit_method(source:const SourceBytes in S, nodes:const ExprNodes
         method <- links[method].next_method
     };
     if (one == no_node()) return wrong_operand_type();
-    if (two != no_node()) return select_value_candidates(nodes, links, facts, one, two, three, four,
+    if (two != no_node()) return select_value_candidates(nodes, names, links, facts, one, two, three, four,
         arguments, used, revision, no_node(), 0:UInt8, no_node(), selected);
     # A singleton does not own the original family's next link.
     ref first = make UInt64 { no_node() };
     if (!callable_formals(nodes, revision, used, one, first)) return invalid_operand_tree();
-    case value_applicability(nodes, links, facts, first, arguments, used, revision, no_node(), 0:UInt8, no_node()) of {
+    case value_applicability(nodes, names, links, facts, first, arguments, used, revision, no_node(), 0:UInt8, no_node()) of {
         InapplicableValue -> { return wrong_operand_type() };
         UnrepresentedValue -> { return unsupported_value_family() };
         ApplicableValue -> { (selected <- one):void }
     };
+    return 0:UInt8
+}
+
+func prepare_reader_result(facts:OperandFacts in F, owners:const CallOwners in O, definition:UInt64, at:UInt64)
+    -> UInt8 ∀[owner F, const owner O] {
+    val role <- facts[definition].reader_owner
+    val left <- no_node()
+    val right <- no_node()
+    case facts[role].callable of {
+        OwnerBound { val first <-, val second <-, } -> {
+            if (owners[first].call_site != at || owners[second].call_site != at) return unproved_owner();
+            left <- owners[first].actual_owner
+            right <- owners[second].actual_owner
+            # The outer binder opens at this result, even when a later
+            # read occurs through a copy. An inner binder opens at read.
+            if (facts[definition].per_read) {
+                facts[at].reader_owner <- left;
+                (facts[at].reader_peer <- right):void
+            } else {
+                (facts[at].reader_owner <- if (left == right) { left } else { at }):void
+            }
+        };
+        _ -> {
+            if (owners[role].call_site != at) return unproved_owner();
+            (facts[at].reader_owner <- owners[role].actual_owner):void
+        }
+    }
     return 0:UInt8
 }
 
@@ -12507,7 +12675,7 @@ func check_direct_call(source:const SourceBytes in S,
     if (call_name < views.size) {
         val qualified_issue <- case views[call_name] of {
             QualifiedChoices { val start <- first, val two <- second, val three <- third, val four <- fourth, } ->
-                select_value_candidates(nodes, links, facts, start, two, three, four,
+                select_value_candidates(nodes, names, links, facts, start, two, three, four,
                     argument, used, revision, no_node(), 0:UInt8, no_node(), definition);
             _ -> 0:UInt8
         };
@@ -12591,21 +12759,21 @@ func check_direct_call(source:const SourceBytes in S,
                 used, revision, definition);
             if (issue != 0:UInt8) return issue
         } else {
-            (issue <- select_value_method(nodes, links, facts, family, argument, used, revision,
+            (issue <- select_value_method(nodes, names, links, facts, family, argument, used, revision,
                 selector_argument, range_selector_type(), definition)):void
         };
         if (issue == unsupported_value_family() && selector_argument == no_node() &&
             links[at].expects_here == 0:UInt8 &&
             invocation_argument_order(nodes, links, used, at) == FormalArgumentOrder) {
             definition <- no_node();
-            (issue <- prepare_mirrored_targets(nodes, links, facts, call_targets, report, at, family,
+            (issue <- prepare_mirrored_targets(nodes, names, links, facts, call_targets, report, at, family,
                 argument, used, revision, definition)):void
         };
         if (issue == wrong_operand_type() && pack_method != no_node() && selector_argument == no_node())
             return check_value_pack_call(nodes, names, links, facts, at, pack_method, argument, used, revision);
         if (issue != 0:UInt8) return issue;
         if (selector_argument != no_node()) {
-            issue <- select_value_method(nodes, links, facts, family, argument, used, revision,
+            issue <- select_value_method(nodes, names, links, facts, family, argument, used, revision,
                 selector_argument, slice_selector_type(), slice_method);
             if (issue != 0:UInt8) return issue;
             if (slice_method == definition) {
@@ -12768,6 +12936,10 @@ func check_direct_call(source:const SourceBytes in S,
                 diagnostic <- substitute_witness(links, facts, definition, at, first_actual, order);
                 if (diagnostic != 0:UInt8) return diagnostic
             };
+            if (facts[definition].kind == stored_action_loan() && facts[definition].reader_owner < used) {
+                diagnostic <- prepare_reader_result(facts, owners, definition, at)
+                if (diagnostic != 0:UInt8) return diagnostic;
+            }
             if (facts[definition].kind == lexical_record_result() && result_owner != no_node()) {
                 if (result_owner >= used || owners[result_owner].call_site != at) return unproved_owner();
                 facts[at].owner <- owners[result_owner].actual_owner;
@@ -19910,14 +20082,14 @@ data SliceFieldTargets {
     first_type:UInt64, first_method:UInt64, second_type:UInt64, second_method:UInt64,
 }
 
-func prepare_slice_field_target(nodes:const ExprNodes in N, links:const NameWork in L,
+func prepare_slice_field_target(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     facts:const OperandFacts in F, family:UInt64, argument:UInt64, current:UInt64, used:UInt64, revision:UInt64,
     targets:SliceFieldTargets in T) -> UInt8
-    ∀[const owner N, const owner L, const owner F, owner T] {
+    ∀[const owner N, const owner B, const owner L, const owner F, owner T] {
     if ((targets.first_type < used && same_value_family_type(facts, current, targets.first_type)) ||
         (targets.second_type < used && same_value_family_type(facts, current, targets.second_type))) return 0:UInt8;
     ref method = make UInt64 { no_node() };
-    val issue <- select_value_method_with_projection(nodes, links, facts, family, argument, used, revision,
+    val issue <- select_value_method_with_projection(nodes, names, links, facts, family, argument, used, revision,
         argument, 0:UInt8, current, method);
     if (issue != 0:UInt8) return issue;
     ref formal = make UInt64 { no_node() };
@@ -19937,10 +20109,10 @@ func prepare_slice_field_target(nodes:const ExprNodes in N, links:const NameWork
 
 # A defining view can prepare an executable arm for a concrete coordinate.
 # Each eventual importer still has to prove that its own input fits this view.
-func prepare_exported_slice_field_targets(nodes:const ExprNodes in N, links:const NameWork in L,
+func prepare_exported_slice_field_targets(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     facts:const OperandFacts in F, family:UInt64, argument:UInt64, used:UInt64, revision:UInt64,
     targets:SliceFieldTargets in T) -> UInt8
-    ∀[const owner N, const owner L, const owner F, owner T] {
+    ∀[const owner N, const owner B, const owner L, const owner F, owner T] {
     val candidate <- family;
     ref formal = make UInt64 { no_node() };
     val issue <- 0:UInt8;
@@ -19949,7 +20121,7 @@ func prepare_exported_slice_field_targets(nodes:const ExprNodes in N, links:cons
         if (!callable_formals(nodes, revision, used, candidate, formal)) return unsupported_value_family();
         if (formal < used && links[formal].next == no_node() &&
             (fixed_integer_kind(facts[formal].kind) || brand_type(facts[formal].kind))) {
-            issue <- prepare_slice_field_target(nodes, links, facts, family, argument, formal, used, revision, targets);
+            issue <- prepare_slice_field_target(nodes, names, links, facts, family, argument, formal, used, revision, targets);
             if (issue != 0:UInt8) return issue
         };
         (candidate <- links[candidate].next_method):void
@@ -20016,7 +20188,7 @@ func complete_slice_field_call(nodes:const ExprNodes in N, names:const NameBindi
                         if (binding == pattern.stop) { (selector.stop) } else { (selector.step) }
                     };
                     if (current >= used) return unsupported_case_subject();
-                    issue <- prepare_slice_field_target(nodes, links, facts, family, argument, current, used, revision, targets);
+                    issue <- prepare_slice_field_target(nodes, names, links, facts, family, argument, current, used, revision, targets);
                     if (issue != 0:UInt8) return issue
                 }
             }
@@ -20025,7 +20197,7 @@ func complete_slice_field_call(nodes:const ExprNodes in N, names:const NameBindi
     if (published) {
         if (facts[input].selector_projection_call != no_node() || !selector_abstraction(facts[input].kind) ||
             links[reader].next_method != no_node()) return unsupported_value_family();
-        issue <- prepare_exported_slice_field_targets(nodes, links, facts, family, argument, used, revision, targets);
+        issue <- prepare_exported_slice_field_targets(nodes, names, links, facts, family, argument, used, revision, targets);
         if (issue != 0:UInt8) return issue;
         (facts[input].selector_projection_call <- at):void
     };
@@ -21243,7 +21415,17 @@ func validate_declared_return(nodes:const ExprNodes in N, names:const NameBindin
                 owner_conflict(nodes, facts[result_site].owner, facts[value].owner)
             }
         };
-        return compatible_action_view(nodes, facts, result_site, value, arguments)
+        val receiver <- compatible_action_view(nodes, facts, result_site, value, arguments)
+        if (receiver != 0:UInt8) return receiver;
+        val promised <- facts[result_site].reader_owner
+        if (promised == no_node()) return 0:UInt8;
+        val delivered <- facts[value].reader_owner
+        if (delivered == no_node() || facts[value].per_read) return unproved_owner();
+        return case facts[promised].callable of {
+            OwnerBound { val first <-, val second <-, } ->
+                if (first == delivered || second == delivered) { 0:UInt8 } else { unproved_owner() };
+            _ -> if (promised == delivered) { 0:UInt8 } else { unproved_owner() }
+        }
     };
     if (facts[result_site].kind == function_value_result()) {
         if (value == no_node() || facts[value].kind != function_value_result()) return wrong_return_type();
@@ -23910,6 +24092,13 @@ func action_set_covers(arguments:const TypeKeys in T, ceiling:UInt64, supplied:U
 # value. Owning placement and runtime selection stay outside these type facts.
 func read_stored_action_contract(rows:const ModuleInterfaces in I, limit:UInt64, recipe:UInt64,
     shape:ActionRecipeShape in S) -> bool ∀[const owner I, owner S] {
+    return read_local_action_contract(rows, limit, recipe, shape, false)
+}
+
+# Only a reader in a local signature can promise an independent result
+# owner. A field needs a result in the same backing as its receiver.
+func read_local_action_contract(rows:const ModuleInterfaces in I, limit:UInt64, recipe:UInt64,
+    shape:ActionRecipeShape in S, separate_role:bool) -> bool ∀[const owner I, owner S] {
     if (!read_action_recipe(rows, recipe, limit, shape) || shape.effects != shape.result + 1:UInt64)
         return false;
     if (shape.slots == 2:UInt64 &&
@@ -23919,9 +24108,10 @@ func read_stored_action_contract(rows:const ModuleInterfaces in I, limit:UInt64,
             _ -> false
         })) return false;
     return case rows[(shape.result - 1:UInt64):InterfaceRow].payload of {
-        RecipeActionSlot { val mode <-, val owner_role <-, } ->
+        RecipeActionSlot { val mode <-, val owner_role <-, val readonly <-, } ->
             (mode == ValueFormal && owner_role == no_node()) ||
-            (mode == ReferenceFormal && owner_role != no_node() && owner_role == shape.receiver);
+            (mode == ReferenceFormal && owner_role != no_node() &&
+                (owner_role == shape.receiver || (separate_role && readonly && shape.slots == 1:UInt64)));
         _ -> false
     }
 }
@@ -24022,8 +24212,8 @@ func record_closed_action_contract(rows:const ModuleInterfaces in I, limit:UInt6
     ref shape = make ActionRecipeShape {
         receiver <- no_node(); slots <- 0:UInt64; result <- no_node(); effects <- 0:UInt64; past <- 0:UInt64; function_only <- false
     };
-    return read_stored_action_contract(rows, limit, recipe, shape) &&
-        record_action_contract(rows, recipe, shape, members, facts, site)
+    if (!read_local_action_contract(rows, limit, recipe, shape, true)) return false;
+    return record_action_contract(rows, recipe, shape, members, facts, site)
 }
 
 func niladic_cap_entry(nodes:const ExprNodes in N, facts:const OperandFacts in F,
@@ -24391,13 +24581,29 @@ func check_action_view_type(nodes:const ExprNodes in N, names:const NameBindings
     val owner_site <- names[signature.owner_name].declaration;
     if (owner_site >= used || (!owner_parameter(nodes, owner_site) &&
         (owner_site >= site || region_placement_access(nodes, owner_site) == NotRegionHolder))) return unproved_owner();
-    if (reference && (signature.result_owner >= used || names[signature.result_owner].declaration != owner_site))
-        return unproved_owner();
+    val role <- no_node()
+    val inner <- result_owner_prefix(nodes, annotation, false)
+    if (reference) {
+        if (signature.result_owner >= used) return unproved_owner();
+        role <- names[signature.result_owner].declaration
+        if (inner != no_node()) {
+            if (role != inner) return unproved_owner();
+            val problem <- result_bound(nodes, names, facts, inner, result_owner_prefix(nodes, annotation, true))
+            if (problem != 0:UInt8) return problem;
+        }
+        if (role != owner_site && (!signature.readonly || signature.input_tail != no_node() ||
+            (!bounded_owner(facts, role) && owner_constraint_syntax(nodes, role) != ReadonlyOwnerConstraint)))
+            return unproved_owner();
+        if (cap_qualifier(nodes, annotation) != no_node() &&
+            !(case facts[annotation].callable of { CappedSelection -> true; _ -> false })) return unsupported_generic_type()
+    }
     val input <- facts[annotation].action_input;
     val throwing <- facts[annotation].action_throwing;
     val symbols <- facts[annotation].action_symbols;
     set_fact(facts, site, stored_action_loan(), borrowed_ref(), owner_site,
         if (reference || kind == numeric_brand_type()) { result.identity } else { 0:UInt64 }, 0:UInt8);
+    facts[site].reader_owner <- role
+    facts[site].per_read <- inner != no_node()
     facts[site].target_readonly <- if (reference && signature.readonly) { 1:UInt8 } else { 0:UInt8 };
     facts[site].scalar_backing <- kind;
     facts[site].identity_module <- result.defining_module;
@@ -24442,7 +24648,17 @@ func check_stored_action_call(nodes:const ExprNodes in N, names:const NameBindin
     };
     links[call].action_incoming <- incoming;
     if (facts[callee].scalar_backing == record_type()) {
-        set_fact(facts, call, source_product_loan(), borrowed_ref(), facts[callee].owner, facts[callee].identity, 0:UInt8);
+        val left_role <- facts[callee].reader_owner
+        val right_role <- if (facts[callee].per_read) { (facts[callee].reader_peer) } else { left_role }
+        val opening <- left_role != no_node() && (facts[callee].per_read || left_role != facts[callee].owner)
+        if (opening && right_role >= used) return unproved_owner();
+        set_fact(facts, call, source_product_loan(), borrowed_ref(),
+            if (opening) { call } else { (facts[callee].owner) }, facts[callee].identity, 0:UInt8)
+        if (opening) {
+            facts[call].callable <- make OwnerBound { first <- left_role; second <- right_role }
+            require_owner(facts, call, OwnerPlacement:OwnerRequirement);
+            (facts[call].borrowed_view_owner <- true):void
+        }
         facts[call].selection <- call;
         facts[call].target_readonly <- facts[callee].target_readonly;
         mark_storage_locator_operand(facts, call)
@@ -26899,6 +27115,8 @@ func forward_capped_action(names:const NameBindings in B, links:NameWork in L,
             copy_fact(facts, at, source);
             facts[at].action_declaration <- at;
             facts[at].callable <- make CappedSelection { module <- module; identity <- identity; construction <- no_node() };
+            facts[at].action_field <- facts[source].action_field
+            links[at].generic_action_method <- links[source].generic_action_method
             links[at].nominal_action_local <- links[source].nominal_action_local;
             links[at].nominal_action_procedure <- links[source].nominal_action_procedure;
             links[at].nominal_action_header <- links[source].nominal_action_header;
@@ -27108,6 +27326,21 @@ func check_action_binding(nodes:const ExprNodes in N, names:const NameBindings i
     set_fact(facts, at, action_receiver_loan(), borrowed_ref(), owner, member, 0:UInt8);
     facts[at].action_field <- prepared.field;
     links[at].generic_action_method <- prepared.method;
+    if (!inferred && signature.result_mode == ReferenceFormal && prepared.field != no_node() &&
+        cap_qualifier(nodes, binding.annotation) != no_node()) {
+        if (annotation >= local_count ||
+            !record_closed_action_contract(local_interfaces, local_count, annotation, members, facts, binding.annotation))
+            return unsupported_generic_type();
+        val proof <- check_action_view_type(nodes, names, selected, facts, binding.annotation, binding.annotation,
+            used, revision)
+        if (proof != 0:UInt8) return proof;
+        links[at].nominal_action_result <- binding.annotation
+        facts[at].reader_owner <- owner
+        facts[at].action_symbols <- facts[binding.annotation].action_symbols
+        facts[at].action_throwing <- facts[binding.annotation].action_throwing
+        copy_action_cap(facts, at, binding.annotation);
+        (report.invocation_symbol_needs <- true):void
+    }
     facts[at].target_readonly <- if (signature.readonly) { 1:UInt8 } else { 0:UInt8 };
     return 0:UInt8
 }
@@ -27568,6 +27801,7 @@ func check_action_call(nodes:const ExprNodes in N, names:const NameBindings in B
     };
     facts[at].identity_module <- if (defining_module == module) { 0:UInt64 } else { defining_module };
     facts[at].action_declaration <- declaration;
+    links[at].action_incoming <- facts[declaration].action_symbols
     return 0:UInt8
 }
 
@@ -32476,10 +32710,10 @@ func try_generic_call(source:const SourceBytes in X, spellings:const SourceBytes
 
 # The additive profile admits a unique matching receiver family. An overlap
 # or an unrepresented match needs composed specificity evidence before use.
-func select_extension_call(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
+func select_extension_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
     interfaces:const ModuleInterfaces in I, published:UInt64, members:const ConcreteMembers in M, module:UInt64,
     at:UInt64, used:UInt64, revision:UInt64, head:UInt64, local:UInt64, tail:UInt64, imported_method:UInt64 in R)
-    -> UInt8 ∀[const owner N, const owner L, const owner F, const owner I, const owner M, owner R] {
+    -> UInt8 ∀[const owner N, const owner B, const owner L, const owner F, const owner I, const owner M, owner R] {
     ref argument = make UInt64 { no_node() };
     if (!first_sequence_entry(nodes, revision, used, tail, ArgumentSequence, argument)) return invalid_operand_tree();
     if (argument >= at) return wrong_argument_count();
@@ -32497,7 +32731,7 @@ func select_extension_call(nodes:const ExprNodes in N, links:const NameWork in L
         no_node(), facts[receiver].target_readonly != 0:UInt8, chosen_arguments);
     if (imported == unrepresented_promise_term()) return unsupported_generic_type();
     ref local_method = make UInt64 { no_node() };
-    val local_issue <- select_value_method(nodes, links, facts, local, argument, used, revision,
+    val local_issue <- select_value_method(nodes, names, links, facts, local, argument, used, revision,
         no_node(), range_selector_type(), local_method);
     if (local_issue == 0:UInt8) {
         if (imported != no_node()) return unsupported_generic_type()
@@ -37047,7 +37281,7 @@ func check_composed_generic_call(source:const SourceBytes in S,
     ∀[const owner S, const owner N, const owner B, owner L, const owner E, owner F, owner O,
         const owner H, const owner C, const owner I, owner M, const owner A, owner W, owner R] {
     ref imported_method = make UInt64 { no_node() };
-    val issue <- select_extension_call(nodes, links, facts, interfaces, published, members, generic.module,
+    val issue <- select_extension_call(nodes, names, links, facts, interfaces, published, members, generic.module,
         at, used, revision, header, local_definition, tail, imported_method);
     if (issue != 0:UInt8) return issue;
     if (imported_method == no_node()) {
@@ -40925,6 +41159,8 @@ export proc check_module_operands(source:const SourceBytes in S,
         facts[at].action_input <- no_node();
         facts[at].action_throwing <- no_node();
         facts[at].action_symbols <- no_node();
+        facts[at].reader_owner <- no_node(); facts[at].reader_peer <- no_node();
+        facts[at].per_read <- false;
         facts[at].action_function_only <- false;
         facts[at].forwarding_method <- (no_node()):InterfaceRow;
         facts[at].pending_forwarding <- false;
@@ -41161,7 +41397,7 @@ export proc check_module_operands(source:const SourceBytes in S,
                 # candidates. Specialized families have separate proofs.
                 length_family <- case views[at] of { PreparedArrayLengthMethod -> true; _ -> false };
                 if (names[at].declaration == at && !arity_selected_family(facts, at) &&
-                    (text_writer || length_family || !source_only)) {
+                    (text_writer || length_family || !source_only || fixed_reader(facts, at))) {
                     if (!check_value_family(nodes, links, facts, at, tree.used, tree.revision, text_writer, length_family,
                         views, report)) return false;
                     mark_fixed_value_signature(facts, at)

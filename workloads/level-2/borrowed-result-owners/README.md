@@ -37,3 +37,35 @@ record result, one explicit binder and up to two distinct owner roles.
 The checked implementation transports the locator and the actual controller
 through the ordinary result area. Opening the owner confers no allocator.
 The C++ seed translates the booter. The two CoD compilers check these sources.
+
+## Saving a reader
+
+Run the second suite with each regular booter.
+
+```sh
+python3 -B workloads/level-2/borrowed-result-owners/readers.py build/bin/cod-booter
+python3 -B workloads/level-2/borrowed-result-owners/readers.py build/checked/bin/cod-booter
+```
+
+[Reader.cod](Reader.cod) uses the [returned reader](https://github.com/e-wrks/cod-lang/blob/v0.7.0/spec/ResultsAndCleanup.md#opening-an-owner-on-a-returned-reader)
+from the design. The caller of `pick` inside `compare` has no proof that A
+and B agree. Two loans from the saved selection share the owner opened by
+`pick`. Moving the binder inside the invocation result makes the second
+loan independent. Test the two owner names or supply the same input twice
+to establish sharing. The implementation of `pick` stays identical.
+
+The executable uses two projected trees in the same region as their
+readers. Its copy of the saved selection still reads 47 or 53 after a
+forced move. The projection entry returns a locator in that backing.
+The test covers independent roles during checking and two live targets
+at run time. It does not demonstrate a remote tree owner, a changing
+target on repeated calls or an arbitrary stored reader ABI.
+
+The [owner equality](https://github.com/e-wrks/cod-lang/blob/v0.7.0/spec/Calls.md#specificity-of-input-owner-equalities)
+controls reverse the shared overload's return order. In `demo`, sharing
+is provable. In `compare`, only the independent overload applies.
+For borrowed records the suite also permutes crossed, identical, strictly
+stronger and incomparable patterns. An ambiguity currently locates the
+call without listing the competing positions. This suite exercises the
+CoD booters. The trusted seed builds them and does not translate this
+action client directly.
