@@ -39,10 +39,10 @@ build/bin/clang:
 	@mkdir -p $(@D)
 	ln -s ../../.deps/llvm/bin/clang $@
 
-$(seed): seed/main.cc Makefile .deps/installed.explicit | build/lib/cod
+$(seed): seed/main.cc build/native/cod_sha256.o Makefile .deps/installed.explicit | build/lib/cod
 	@mkdir -p $(@D)
 	"$(CXX)" -std=c++20 -O1 -MMD -MP -Iseed/shared -Iseed/shared/include -I"$(prefix)/include" $< \
-		$(link_flags) -lclang-cpp $(llvm_libs) -o $@
+		build/native/cod_sha256.o $(link_flags) -lclang-cpp $(llvm_libs) -o $@
 
 $(runtime): build/native/cod_lang_runtime.o
 	@mkdir -p $(@D)
@@ -52,7 +52,11 @@ build/native/cod_lang_runtime.o: $(shared)/runtime/cod_lang_runtime.c Makefile .
 	@mkdir -p $(@D)
 	"$(clang)" $(includes) $(cflags) -c $< -o $@
 
-$(bridge): build/native/cod_llvm_commands.o build/native/cod_llvm_object.o
+build/native/cod_sha256.o: $(shared)/native/llvm/cod_sha256.cc Makefile .deps/installed.explicit
+	@mkdir -p $(@D)
+	"$(CXX)" -std=c++20 -O1 -fno-exceptions -MMD -MP $(includes) -c $< -o $@
+
+$(bridge): build/native/cod_sha256.o build/native/cod_llvm_commands.o build/native/cod_llvm_object.o
 	@mkdir -p $(@D)
 	"$(ar)" rcs $@ $^
 

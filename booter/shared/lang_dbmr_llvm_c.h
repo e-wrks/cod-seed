@@ -2,6 +2,7 @@
 #ifndef COD_LANG_DBMR_LLVM_C_H
 #define COD_LANG_DBMR_LLVM_C_H
 
+#include "cod_sha256.h"
 #include "lang_llvm_c.h"
 #include "runtime/cod_lang_runtime.h"
 
@@ -143,9 +144,17 @@ static inline bool cod_llvm_dbmr_valid_shapes(const cod_llvm_dbmr_shape *shapes,
 
 static inline void cod_llvm_dbmr_encode(cod_llvm_dbmr_encoding *out, LLVMModuleRef module, uint64_t width,
                                        const cod_llvm_dbmr_shape *shapes, size_t count, bool action_profile) {
-  const char *format = action_profile ? "CoD DBMR schema 2" : "CoD DBMR schema 1";
+  /* v0.7.1 Regions, Layout checksums. One field is the complete
+     descriptor, including the target layout, width and ordered, reachable
+     shape table. Ordinals are local back references, including for cycles.
+     Keep the descriptor too: a digest never overrides a known difference. */
+  const char *format = action_profile ? "CoD DBMR schema 4" : "CoD DBMR schema 3";
   const char *triple = LLVMGetTarget(module), *layout = LLVMGetDataLayoutStr(module);
   const cod_llvm_dbmr_text target[] = {{triple, strlen(triple)}, {layout, strlen(layout)}};
+  static const char framing[] = "\0\0\0\013data-layout" "\0\0\0\021cod-dbmr-graph-v1";
+  cod_llvm_dbmr_append(out, framing, sizeof(framing) - 1);
+  const size_t length_at = out->size;
+  cod_llvm_dbmr_append(out, "\0\0\0\0", 4);
   cod_llvm_dbmr_append(out, format, strlen(format));
   cod_llvm_dbmr_string(out, target[0]);
   cod_llvm_dbmr_string(out, target[1]);
@@ -198,6 +207,15 @@ static inline void cod_llvm_dbmr_encode(cod_llvm_dbmr_encoding *out, LLVMModuleR
       cod_llvm_dbmr_string(out, shape->name);
     }
   }
+  if (out->failed || out->size - length_at - 4 > UINT32_MAX) {
+    out->failed = true;
+    return;
+  }
+  const uint32_t size = (uint32_t)(out->size - length_at - 4);
+  for (unsigned i = 0; i < 4; ++i) out->bytes[length_at + i] = (char)(size >> (24 - 8 * i));
+  uint8_t digest[32];
+  cod_sha256(out->bytes, out->size, digest);
+  cod_llvm_dbmr_append(out, digest, sizeof(digest));
 }
 
 static inline LLVMValueRef cod_llvm_dbmr_function(LLVMModuleRef module, const char *name, LLVMTypeRef type) {

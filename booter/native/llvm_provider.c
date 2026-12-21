@@ -1,6 +1,7 @@
 #include "cod_providers.h"
 #include "path_owner.h"
 
+#include "cod_sha256.h"
 #include "compile_diagnostic.h"
 #include "lang_llvm_commands_c.h"
 #include "lang_llvm_object_c.h"
@@ -39,6 +40,15 @@ static uint64_t binary64_word(double value) {
   uint64_t bits;
   memcpy(&bits, &value, sizeof(bits));
   return bits;
+}
+
+cod_native_status cod_native_llvm_sha256_impl(cod_native_llvm_sha256_view0 source, uint64_t used,
+    cod_native_llvm_sha256_view2 digest, COD_BOOL *result) {
+  const uint8_t *bytes = cod_native_llvm_sha256_view0_data(source);
+  uint8_t *out = cod_native_llvm_sha256_view2_data(digest);
+  *result = bytes && used <= source.count && used <= SIZE_MAX && out && digest.count == 32;
+  if (*result) cod_sha256(bytes, (size_t)used, out);
+  return COD_NATIVE_OK;
 }
 
 cod_native_status cod_native_llvm_decimal_bits_impl(cod_native_llvm_decimal_bits_view0 source,
