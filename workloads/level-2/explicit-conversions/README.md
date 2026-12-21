@@ -64,3 +64,16 @@ python3 -B workloads/level-2/explicit-conversions/context/check.py
 [The caller](context/__main__.cod) sets a Float32 default and passes 16777217.0 to a Float64 parameter. The first twelve observations all give 16777217, including a labelled argument, the declared return, an annotated local, plain and augmented transfers, arithmetic with a typed peer and a field initializer. The final three give 16777216. The earlier inferred local and explicitly typed Float32 already rounded, so widening preserves their stored value.
 
 The runner also changes declaration order and the default, including a renamed import. With both floating parameters the decimal 16777217.0 admits rounding at either width and leaves a tie. The integer 16777217 is exact only at Float64. The floating range control uses 1e50, beyond the compiler's finite Float32 range. The seed observations cover translation and linked results. The booters additionally check rejection, including failed provider, object and bitcode publication.
+
+### Declared results and function tails
+
+Under CoD v0.7.1 [Establishing a callable result](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#establishing-a-callable-result) and [Numeric inference and text literals](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Source.md#numeric-inference-and-text-literals), the declared result supplies the context for a bare numeral in a function's final expression.
+
+```cod
+using symbol "std:io" @print;
+default Float32;
+func price() -> Float64 { 16777217.0 }
+behave @print(price():UInt64);
+```
+
+The same runner expects 16777217 with or without an explicit return, through parentheses and through a renamed import. An inferred local, a Float32 annotation and a separate double-braced scope each round first and give 16777216. The integer controls compare bare and explicit returns of 42 and -0 at UInt8 and the largest UInt64. The checked cases also exercise range errors, prior types, branding and void completion.

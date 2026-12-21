@@ -87,10 +87,47 @@ def compare():
                 test(header + mixed + use('9007199254740993'), [1])
 
 
+def tails():
+    header = 'using symbol "std:io" @print;\n'
+    context = 'default Float32;\n'
+    call = 'behave @print(price():UInt64);\n'
+
+    def price(kind, body):
+        return f'func price() -> {kind} {{ {body} }}\n'
+
+    exact = 16777217
+    for body in ['16777217.0', '((16777217.0))', 'val k <- 3:UInt8; 16777217.0',
+                 'return 16777217.0', '16777217.0:Float64', '16777217']:
+        test(header + context + price('Float64', body) + call, [exact])
+    test(header + price('Float64', '16777217.0') + call, [exact])
+    (tmp/'Prices.cod').write_text(context + 'export ' + price('Float64', '16777217.0'))
+    test(header + 'using "./Prices.cod" price as cost;\n' + call.replace('price', 'cost'), [exact])
+    for body in ['16777217.0:Float32', 'val p <- 16777217.0; p', '{{ 16777217.0 }}']:
+        test(header + context + price('Float64', body) + call, [exact-1])
+
+    for prefix in ['', 'return ']:
+        for kind, literal in [('UInt8', '42'), ('UInt8', '-0'), ('UInt64', '18446744073709551615')]:
+            test(header + price(kind, prefix + literal) + call, [int(literal)])
+        if not tool.endswith('cod-seed'):
+            for literal in ['256', '-1']:
+                test(header + price('UInt8', prefix + literal) + call, failure='integer literal is outside')
+            test(header + price('UInt8', prefix + '1.0') + call, failure='code 2)')
+            test(header + price('UInt8', prefix + '42:UInt64') + call, failure='code 10)')
+
+    test(header + price('UInt8', 'defer { }; 42') + call, [42])
+    test(header + 'proc pass() -> void { 42 }\npass(); behave @print(7:UInt64);\n', [7])
+    brand = header + 'type Cost =: UInt64\n'
+    test(brand + price('Cost', '42:Cost') + call, [42])
+    if not tool.endswith('cod-seed'):
+        test(brand + price('Cost', '42') + call, failure='code 10)')
+        test(header + price('void', '42') + 'price();\n', failure='code 17)')
+
+
 for tool in sys.argv[1:] or ['build/bin/cod-seed', 'build/bin/cod-booter', 'build/checked/bin/cod-booter']:
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         source = tmp/'__main__.cod'
         count = 0
         compare()
+        tails()
         print(Path(tool).name, count, 'numeric contexts matched')
