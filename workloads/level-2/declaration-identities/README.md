@@ -52,12 +52,9 @@ prerequisite already fails in the declaring module, even with no client
 call. The tests also cover circular requirements, both constraint orders,
 two successive prerequisite edges and an independent later error.
 
-Declaration UUIDs identify definitions inside the resolved source graph.
-The compiler keeps selection permissions and interpretation separately.
-The tests exercise the observable bindings. They assume no equality of
-private compiler IDs between independent builds or edited source graphs.
-Durable region tags have their own compatibility checks. The compiler
-does not use the public random generator to assign declaration IDs.
+Selection permissions, method eligibility and interpretation are separate
+from declaration identity. Loose sources retain local graph references.
+The compiler never calls the public random generator to identify a declaration.
 
 ## Checkout with an optional service tier
 
@@ -92,3 +89,71 @@ puts the failed demand at the bill and identifies the helper's use at
 compares the family UUIDs of three failed demands in a single graph.
 Selecting ByWeight instead yields 12. Adding the ByVolume prerequisite
 to the helper yields 3.
+
+## Rebuild the same parcel module
+
+[CoD v0.7.1 Modules](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#stable-uuid-derivation)
+specifies the package, module, declaring scope and method keys.
+[The parcel example](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/ModuleWorlds.md#rebuilding-the-parcel-module)
+gives ten reference UUIDs. The caller supplies both
+`--project-git-url https://example.org/store` and
+`--project-stable-branch stable`. The resolved file is `shipping.cod`.
+The driver does not contact the repository.
+
+Run after the selfcheck above, in the same writable build tree on Linux.
+The observer relinks the regular objects with a linker wrapper and builds
+a separate translation observer from the trusted source. It records the
+actual input frames and the unmodified digest. The regular commands
+perform the user-visible checks, translations, links and runs.
+
+```sh
+cases=workloads/level-2/declaration-identities
+make -f "$cases/observe.mk" build/identity/bin/first build/identity/bin/second build/identity/bin/trusted
+for driver in build/bin/cod-seed build/bin/cod-booter build/checked/bin/cod-booter
+do
+    python3 -B "$cases/stable.py" "$driver"
+done
+python3 -B "$cases/layout.py" build/bin/cod-seed build/bin/cod-booter build/checked/bin/cod-booter
+```
+
+[stable.py](stable.py) checks every observed digest and compares the
+published examples plus the tier overload and two concrete comparison
+methods. It moves the checkout, changes the branch, moves and renames the
+declaration, and restores the old key. It also reverses declaration order,
+changes a body and owner spelling, removes the tier and selects through
+a renamed façade. Separate ordinary calls give 41, 17/23/23 and 12.
+Loose compilation must not claim the project keys.
+
+The checked cases additionally cover constructors, two cap members named
+`@fee`, conflicting bare names, and failed generic demands from a different
+module. The latter identify the spelling in the helper, the defining
+family and its complete UUID. Each rejection runs in all three modes
+with no provider output. These tests exercise free nominal value and
+required readonly reference parameters, and unary nominal head
+implementations. They do not establish interchange for arbitrary
+structural patterns, receiver methods or independently built interfaces.
+
+## Open a saved Desk
+
+[ParcelLayout.cod](ParcelLayout.cod) publishes one reference to a
+16-byte Parcel. Loading it and reading mass gives 12. A mismatched
+image reaches the type assertion handler and gives 92.
+[Regions § Layout checksums](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Regions.md#layout-checksums)
+requires layout evidence independently of both the type UUID and the
+file checksum. [layout.py](layout.py) checks the two published
+`example-u64-le-v1` vectors as a reference. The regular DBMR profile
+`cod-dbmr-graph-v1` frames the target-specific descriptor as a single
+field. It includes the pointer width, root and ordered reachable shape
+table with local back references. The compiler appends the full 32-byte
+digest. Opening compares the entire expected metadata before typed use.
+The older unchecked schemas are incompatible.
+
+At both regional widths the test compares complete files across drivers,
+moves the file to another checkout and inserts an unrelated declaration.
+Swapping mass and volume leaves the Parcel UUID and size intact but
+changes the dependent layout. Reopening fails in either direction.
+The test also changes the branch or nominal identity, removes or changes
+the digest, supplies an unknown profile with its own digest, and alters
+a field while keeping the expected digest. It recomputes the outer
+checksum for each metadata change. A separate edit damages only the
+payload. Restoring the original file restores the result.
