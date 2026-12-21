@@ -143,6 +143,16 @@ use teams 3, 3, 9 and 3 with results 0, 1, 1 and 0. Even a skipped
 supervisor needs its duty supply. [Fault](../../level-3/boolean-retry/Fault.cod)
 prepares both sides in order, throws on the left and leaves 41 unpublished by the call.
 
+[ReceiverExits](../../level-3/boolean-retry/ReceiverExits.cod) calls the same
+`either` receiver three times. Construction prints `1 2 9` before either
+child enters. The first visit throws `Stop`. The second reaches `Next` and
+throws `Again`. Cleanup markers 31 and 32 precede the respective handler
+results 61 and 82. Both failures leave 41 intact. The last visit succeeds
+on the left and publishes 1. The [infix runner](infix.py) also checks
+reversed catches, repeated identity, propagation and missing handlers or
+supplies, independently of the stored action in [Exits](Exits.cod).
+See [CoD v0.7.1, Incoming bindings and checked departures](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#incoming-bindings-and-checked-departures).
+
 WidthBind and PickBind run unedited. The choice controls add a provider
 that returns its first or second argument. In `full <|> single >>= large`
 the choice must match both producers before the bind. Their widths

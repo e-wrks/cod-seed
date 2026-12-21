@@ -28,13 +28,15 @@ def check(source, trace="", error="", *, status=None, later=False, note=(), emit
     dest.mkdir()
     modes = ["--check-declarations", "--emit-c-provider", "--run"]
     if emit_object:
-        modes.append("object")
+        modes.extend(["object", "--emit-bc"])
     for mode in modes:
         args = [tool, mode, client]
         if mode == "--emit-c-provider":
             args.append(dest)
         if mode == "object":
             args = [tool, client, dest / "client.o"]
+        if mode == "--emit-bc":
+            args.append(dest / "client.bc")
         result = subprocess.run(args, cwd=work, text=True, capture_output=True)
         checks += 1
         case = (checks, result, source)
@@ -43,7 +45,7 @@ def check(source, trace="", error="", *, status=None, later=False, note=(), emit
                 assert text in result.stderr, case
             if error == unhandled:
                 assert result.stderr.count(unhandled) == 1, case
-                status = 1 if mode in ("--run", "object") else 8
+                status = 1 if mode in ("--run", "object", "--emit-bc") else 8
             assert result.returncode in ((status,) if status else (1, 2)) and error in result.stderr, case
             if later:
                 assert "return expects UInt64, got bool" in result.stderr and result.stderr.count(": error:") == 2, case
@@ -56,6 +58,8 @@ def check(source, trace="", error="", *, status=None, later=False, note=(), emit
                 assert all((dest / ("cod_providers." + ext)).stat().st_size for ext in ("c", "h")), case
             if mode == "object":
                 assert (dest / "client.o").stat().st_size, case
+            if mode == "--emit-bc":
+                assert (dest / "client.bc").stat().st_size, case
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -68,6 +72,39 @@ with tempfile.TemporaryDirectory() as directory:
     check(boolean, "0 1 1")
     check(boolean.replace("either(no, yes)", "either(yes, no)").replace("either(yes, no);\n    assert", "either(no, yes);\n    assert"), "1 0 1")
     check((examples / "boolean-retry/Fault.cod").read_text(), "1 2 9 11 21 41")
+    # One direct receiver, three visits. The first and second throws leave
+    # pending alone. A successful first child skips the second entirely.
+    receiver = (examples / "boolean-retry/ReceiverExits.cod").read_text()
+    trace = "1 2 9 11 31 61 41 11 31 12 32 82 41 11 31 1"
+    stop, again = [line.rstrip(";") for line in receiver.splitlines() if "catch (" in line]
+    catches = stop + "\n" + again
+    assert receiver.count(catches) == 1
+    check(receiver, trace, emit_object=True)
+    check(receiver.replace(catches, again + "\n" + stop), trace, emit_object=True)
+    check(receiver.split("    for (i in")[0] + "}\nexercise();\n", "1 2 9", emit_object=True)
+    prefix = receiver[:receiver.index("tested()")]
+    location = f":{len(prefix.splitlines())}:{len(prefix.splitlines()[-1]) + 1}: error:"
+    for remaining in (stop, again):
+        check(receiver.replace(catches, remaining), error=unhandled, emit_object=True, note=(location,))
+    repeated = receiver.replace("throwing Again", "throwing Stop").replace("throw Again", "throw Stop")
+    check(repeated.replace(catches, stop), trace.replace("82", "72"), emit_object=True)
+    check(repeated.replace(catches, again), error=unhandled, emit_object=True)
+    # Even on the first visit where Check throws, Next needs its supply.
+    skipped = receiver.replace(".. 4:UInt64", ".. 2:UInt64")
+    check(skipped.replace("effect @limit", "val unused"), error="supply is unproved", emit_object=True)
+    check(skipped.replace(catches, stop), error=unhandled, emit_object=True)
+    propagated = receiver.replace(catches, stop).replace("exercise() -> void", "exercise() -> void throws Again")
+    propagated = propagated.removesuffix("exercise();\n") + """proc outer() -> void {
+    try { exercise() }
+    catch (second:const Again) { behave @print(second.marker + 60) }
+}
+outer();
+"""
+    check(propagated, "1 2 9 11 31 61 41 11 31 12 32 82", emit_object=True)
+    # Cover the changed outward declaration too, isolating the missing
+    # Again permission at tested() from the call to exercise().
+    wrong = propagated.replace("throws Again", "throws Stop").replace("second:const Again", "second:const Stop")
+    check(wrong, error=unhandled, emit_object=True, note=(location,))
     eligibility = (here / "Eligibility.cod").read_text()
     desk = eligibility + (examples / "boolean-retry/Desk.inc").read_text()
     check(desk, "51 52 53 0 51 52 53 1 51 52 59 1 51 52 53 0")
