@@ -31,6 +31,7 @@ static const char *llvm_error(uint32_t code) {
     case llvm_verification_failed: return "verification failed";
     case llvm_emission_failed: return "emission failed";
     case llvm_publication_failed: return "could not publish object";
+    case llvm_ir_publication_failed: return "could not publish LLVM IR";
     default: return "operation failed";
     }
 }

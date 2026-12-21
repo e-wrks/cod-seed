@@ -114,7 +114,7 @@ cod_llvm_object_result cod_llvm_emit_object(LLVMModuleRef module) {
   return result;
 }
 
-bool cod_llvm_publish_object(LLVMMemoryBufferRef object, const char *path) {
+bool cod_llvm_publish_bytes(const char *bytes, size_t size, const char *path) {
   static const char suffix[] = ".tmp.XXXXXX";
   const size_t length = strlen(path);
   if (length > SIZE_MAX - sizeof(suffix)) return false;
@@ -127,8 +127,7 @@ bool cod_llvm_publish_object(LLVMMemoryBufferRef object, const char *path) {
   if (fd >= 0) {
     FILE *stream = fdopen(fd, "wb");
     if (stream) {
-      const size_t size = LLVMGetBufferSize(object);
-      const bool written = fwrite(LLVMGetBufferStart(object), 1, size, stream) == size;
+      const bool written = fwrite(bytes, 1, size, stream) == size;
       const bool closed = fclose(stream) == 0;
       published = written && closed && rename(temporary, path) == 0;
     } else close(fd);

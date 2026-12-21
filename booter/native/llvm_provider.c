@@ -232,6 +232,21 @@ cod_native_status cod_native_llvm_verify_impl(cod_native_LLVMSession_borrow reso
   return COD_NATIVE_OK;
 }
 
+cod_native_status cod_native_llvm_emit_ir_impl(cod_native_LLVMSession_borrow resource,
+                                              cod_native_Path_borrow output, uint8_t *status) {
+  cod_llvm_session *session = llvm_session(resource);
+  const cod_booter_path_owner *path = cod_booter_path_selected(output);
+  if (!session || !path) return COD_NATIVE_BOUNDARY_ERROR;
+  *status = llvm_emission_failed;
+  if (!cod_llvm_configure_object_target(session->module)) return COD_NATIVE_OK;
+  char *text = LLVMPrintModuleToString(session->module);
+  if (text) {
+    *status = cod_llvm_publish_bytes(text, strlen(text), path->bytes) ? llvm_ok : llvm_ir_publication_failed;
+    LLVMDisposeMessage(text);
+  }
+  return COD_NATIVE_OK;
+}
+
 cod_native_status cod_native_llvm_emit_object_impl(cod_native_LLVMSession_borrow resource,
                                                   cod_native_Path_borrow output, uint8_t *status) {
   cod_llvm_session *session = llvm_session(resource);
@@ -240,7 +255,8 @@ cod_native_status cod_native_llvm_emit_object_impl(cod_native_LLVMSession_borrow
   cod_llvm_object_result result = cod_llvm_emit_object(session->module);
   *status = llvm_emission_failed;
   if (result.status == COD_LLVM_OBJECT_OK)
-    *status = cod_llvm_publish_object(result.object, path->bytes) ? llvm_ok : llvm_publication_failed;
+    *status = cod_llvm_publish_bytes(LLVMGetBufferStart(result.object), LLVMGetBufferSize(result.object),
+                                     path->bytes) ? llvm_ok : llvm_publication_failed;
   cod_llvm_object_release(&result);
   return COD_NATIVE_OK;
 }

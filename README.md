@@ -11,9 +11,25 @@ From a clone with Git symlinks enabled, run the following commands at the reposi
 ./build.sh selfcheck
 ```
 
-The first command produces `build/bin/cod-seed` and `build/bin/cod-booter`. The second checks the complete booter source, emits its native object and C providers, compares the provider source and header across stages, and links `build/checked/bin/cod-booter`.
+The first command builds `build/bin/cod-seed`. The seed translates the booter to one LLVM module in `build/first/driver.bc`. Clang compiles the bitcode and the build links `build/bin/cod-booter`. The second command checks the complete booter source and emits one object directly to `build/second/driver.o`. It compares the generated C provider source and header across stages and links `build/checked/bin/cod-booter`. The provider and runtime objects stay separate from the drivers.
 
 The first build downloads a pinned micromamba executable and installs an explicit list of conda-forge binary artifacts under `.deps/`. Each package is identified by URL and SHA-256. Subsequent builds reuse that prefix. The installer only unpacks and links the listed packages. Build products and dependencies are ignored by Git. [Binary package list](booter/toolchain/linux-64.explicit)
+
+### Inspect the generated LLVM IR
+
+Run `./build.sh bootstrap-ir` to request both text files, or request just one target.
+
+| Target | Source of the LLVM IR |
+| --- | --- |
+| `./build.sh build/first/driver.ll` | The pinned LLVM disassembler reads the retained seed bitcode. |
+| `./build.sh build/second/driver.ll` | The first booter checks and lowers its source again, then prints the verified module before native emission. |
+
+The ordinary builds skip both dumps. The second dump takes a separate compiler run and holds the printed module in memory. Neither dump is a link input. For a smaller example, export one program or run the [output check](workloads/level-1/bootstrap-output.sh) after selfcheck.
+
+```sh
+build/bin/cod-booter --emit-llvm workloads/level-1/counted-range.cod build/range.ll
+bash workloads/level-1/bootstrap-output.sh
+```
 
 ## Run a workload
 
@@ -23,7 +39,7 @@ After the selfcheck, run the [two CoD grammar examples](workloads/README.md#writ
 bash workloads/pcl.sh
 ```
 
-The command builds a temporary private compiler from this repository’s history. It uses Python 3 and GNU patch alongside the build tools. The first reader shows how changing rules affects a manifest. The second learns operators, recovers from errors and prints the resulting trees. The [stored expression rule](workloads/level-3/stored-expression-rule/README.md) remains a separate persistence check.
+The command uses the regular first booter, Python 3 and GNU patch. To use the successor, run `bash workloads/pcl.sh build build/checked/bin/cod-booter`. The first reader shows how changing rules affects a manifest. The second learns operators, recovers from errors and prints the resulting trees. The [stored expression rule](workloads/level-3/stored-expression-rule/README.md) remains a separate persistence check.
 
 ## Sources
 

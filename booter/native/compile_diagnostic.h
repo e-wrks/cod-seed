@@ -7,7 +7,7 @@
 
 enum {
     llvm_ok, llvm_invalid_command_range, llvm_construction_failed, llvm_verification_failed,
-    llvm_emission_failed, llvm_publication_failed
+    llvm_emission_failed, llvm_publication_failed, llvm_ir_publication_failed
 };
 
 /* Private diagnostic codes for the CoD module-selection stage. */

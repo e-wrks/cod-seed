@@ -3,6 +3,7 @@
 #define COD_LANG_LLVM_OBJECT_C_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include <llvm-c/Analysis.h>
@@ -50,7 +51,7 @@ bool cod_llvm_measure_native_abi(cod_llvm_abi_layout *result);
 /* Install the same target triple and layout used by object emission. */
 bool cod_llvm_configure_object_target(LLVMModuleRef module);
 /* Publish the complete buffer by replacing the destination on the same filesystem. */
-bool cod_llvm_publish_object(LLVMMemoryBufferRef object, const char *path);
+bool cod_llvm_publish_bytes(const char *bytes, size_t size, const char *path);
 
 #ifdef __cplusplus
 }
