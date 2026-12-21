@@ -215,6 +215,34 @@ done
   translates and links the marked, bare and invalid-width runs separately.
   The booters cover the generic constructors, reader and diagnostics.
 
+### Fixed unary arguments
+
+The same two scripts cover the [v0.7.1 follow-up](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7902116557).
+An explicit member fixes the constructor parameter before the call.
+[Argument binding](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#argument-binding-and-defaults)
+uses the public parameter name. The field has its own name.
+
+```cod
+const ref saved = make Item[UInt64](41 -> x) in g
+val byte <- 255:UInt8
+action cached:[-> UInt64] with Parsing in g = make pure[val UInt64](41 -> item) in g
+action fresh:[-> UInt64] with Parsing in g = make pure[val UInt64](byte -> item) in g
+```
+
+* The local field `saved.n` gives 41. Calling `cached <|> fresh` and
+  `fresh <|> cached` gives 41 then 255 at each width. A marked argument
+  prints 7 once before the construction marker 19 and the two calls.
+  Both typed literals and locals use [lossless conversion](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Storage.md#numeric-conversions).
+  Narrowing, brand changes and the field labels `n` and `value` fail.
+* Replacing 41 by -1 in LiteralItem reports 7:23 and still reaches an
+  appended bad return at 11:33. The dependent read stays unchecked,
+  with status 8. A diagnostic budget of one stops after the first error.
+* This covers a supplied unary argument in a fixed regional product
+  with one field initialized from that argument. Omitted defaults and
+  multi-argument labels remain outside this path. The trusted seed
+  translates the booter. Direct generic caller testing uses the two
+  checked drivers.
+
 ## One saved choice with two tree stores
 
 [Delivery.cod](Delivery.cod) builds `cached <|> fresh` once with the

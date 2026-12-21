@@ -98,6 +98,15 @@ proc compare(""")
 
 ''' + src[src.index('proc test'):]
     check(home, 'Scalar', scalar, [19, 41, 43] * 2)
+    labelled = edit(scalar, '(41:UInt64)', '(41 -> item)')
+    labelled = edit(labelled, '    action cached', '    val byte <- 255:UInt8\n    action cached')
+    check(home, 'Labelled', edit(labelled, '(43:UInt64)', '(byte -> item)'), [19, 41, 255] * 2)
+    marked = edit(labelled, 'proc enter', 'proc once() -> UInt8 { behave @print(7); return 41:UInt8 }\nproc enter')
+    check(home, 'PrepareOnce', edit(marked, '41 -> item', 'once() -> item'), [7, 19, 41, 43] * 2)
+    check(home, 'WrongLabel', edit(labelled, '41 -> item', '41 -> value'),
+          errors=('no parameter with this label',))
+    widened = edit(scalar, '(41:UInt64)', '(41:UInt8)')
+    check(home, 'Widened', edit(widened, '(43:UInt64)', '(43:UInt8 -> item)'), [19, 41, 43] * 2)
     for n in (41, 0, 2**64 - 1):
         bare = edit(scalar, '(41:UInt64) in g', f'({n}) in g')
         check(home, f'Bare{n}', bare, [19, n, 43] * 2)
