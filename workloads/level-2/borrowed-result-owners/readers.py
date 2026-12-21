@@ -30,9 +30,55 @@ def readers(home):
     check(home, 'Where', outer.replace('pick(flag, cached, fresh)', 'pick(flag, cached, fresh) where [A,B,G]', 1),
           expected)
 
-    # Reverse the shared method's two returns so the selection is observable.
-    # Inside compare, A and B are independent even when demo supplies g twice.
     pick = outer[outer.index('proc pick'):outer.index('proc compare')]
+    collected = """∃[owner set S] proc pick(first:bool,
+    action a:[-> [const owner N within S] ref const Tree in N] with Parsing in G,
+    action b:[-> [const owner N within S] ref const Tree in N] with Parsing in G)
+    -> action[-> [const owner H within S] ref const Tree in H] with Parsing in G
+    ∀[const owner G] {
+    if (first) { return a }
+    return b
+}
+
+"""
+    wide = edit(guarded, guarded[guarded.index('proc pick'):guarded.index('proc compare')], collected)
+    moved(home, check(home, 'Collect', wide, expected), expected)
+    check(home, 'Short', edit(wide, '∃', ''), expected)
+    check(home, 'Renamed', wide.replace('owner set S', 'owner set Both').replace('within S', 'within Both'), expected)
+    apply = 'pick(flag, cached, fresh)'
+    check(home, 'ArgumentOrder', wide.replace(apply, 'pick(flag, fresh -> b, cached -> a)'), expected)
+    check(home, 'OrdinarySlot', wide.replace(apply, apply + ' where [G]', 1), expected)
+    check(home, 'SetLabel', wide.replace(apply, apply + ' where [G -> S]', 1), errors=('S is determined by input readers',))
+    check(home, 'UnboundSet', wide.replace('within S', 'within T', 1), errors=('name binding failed',))
+    check(home, 'SetAsOwner', wide.replace('in G,', 'in S,', 1), errors=('name binding failed',))
+    check(home, 'NoProducer', wide.replace('[const owner N within S] ref const Tree in N',
+                                          'ref const Tree in G'), errors=('S needs a direct contribution',))
+    fixed = edit(wide, 'action[-> [const owner H within S]', '[const owner H within S] action[->')
+    check(home, 'Premature', fixed, errors=('code 5',))
+    unchecked = edit(wide, 'if (R is T) { return sameAtom(x, y) }\n    return false', 'return sameAtom(x, y)')
+    check(home, 'Whole', unchecked, errors=('code 5',))
+    check(home, 'Single', unchecked.replace(apply, 'pick(flag, fresh, fresh)', 1), expected)
+    for i, again in enumerate(('pick(true, old, cached)', 'pick(false, fresh, old)')):
+        relay = f'action old = {apply}\n    action saved = {again}'
+        check(home, f'Relay{i}', wide.replace('action saved = ' + apply, relay), expected)
+        check(home, f'WholeRelay{i}', unchecked.replace('action saved = ' + apply, relay), errors=('code 5',))
+
+    loan = """∃[owner set S] proc take(action a:[-> [const owner H within S] ref const Tree in H] with Parsing in G)
+    -> [const owner R within S] ref const Tree in R ∀[const owner G] {
+    return a()
+}
+
+"""
+    direct = edit(wide, 'proc compare', loan + 'proc compare').replace('= saved()', '= take(saved)')
+    moved(home, check(home, 'Receive', direct, expected), expected)
+    check(home, 'Retain', edit(direct, 'return a()', 'const ref selected = a()\n    return selected'), expected)
+    check(home, 'ReceiveWhole', edit(direct, 'if (R is T) { return sameAtom(x, y) }\n    return false',
+                                     'return sameAtom(x, y)'), errors=('code 5',))
+    check(home, 'NoWidening', wide.replace('action a:[-> [const owner N within S] ref const Tree in N]',
+                                           'action a:[-> ref const Tree in G]'), errors=('code 5',))
+
+    # Reverse the shared method's returns. Inside compare, A and B are
+    # independent even when demo supplies g twice.
     shared = pick.replace('[const owner H within (A,B)] ', '').replace('in H]', 'in O]')
     shared = shared.replace('in A]', 'in O]').replace('in B]', 'in O]')
     shared = shared.replace('const owner A, const owner B, ', 'const owner O, ')
@@ -62,15 +108,19 @@ def patterns(home):
     const ref blue = make Tree in h { next = null; atom <- 41:UInt64 }
 '''
         for call in calls:
-            args = ', '.join('red' if c == 'r' else 'blue' for c in call)
+            args = call if '->' in call else ', '.join('red' if c == 'r' else 'blue' for c in call)
             program += f'    behave @print(score({args}))\n'
         program += '}\ndemo();\n'
         orders = permutations(methods) if len(methods) < 4 else (methods, reversed(methods))
         for i, order in enumerate(orders):
             check(home, name + str(i), prelude + ''.join(order) + program, expected, (error,) if error else ())
 
-    ambiguous = 'ambiguous ordinary method selection'
+    ambiguous = 'one method requires equal owners at inputs'
     compare('Shared', ['OO', 'XY'], ['rr', 'rb'], [1, 2])
+    compare('Named', ['OO', 'XY'], ['red -> a, red -> b', 'blue -> b, red -> a',
+                                   'red -> b, red -> a', 'red -> a, blue -> b'], [1, 2, 1, 2])
+    compare('NamedCross', ['XXY', 'XYY', 'XYZ'],
+            ['blue -> c, red -> b, red -> a', 'blue -> b, red -> a, blue -> c'], [1, 2])
     compare('Duplicate', ['OO', 'XX'], [], error='duplicate signature')
     compare('Crossed', ['XXY', 'XYY', 'XYZ'], ['rrb', 'rbb', 'rbr'], [1, 2, 3])
     compare('NoWinner', ['XXY', 'XYY', 'XYZ'], ['rrr'], error=ambiguous)
