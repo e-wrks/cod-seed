@@ -154,6 +154,14 @@ with tempfile.TemporaryDirectory() as directory:
     probe('legacy', module, client, branch='legacy')
     probe('moved definition', module, client.replace('shipping.cod', 'cargo.cod'), path='cargo.cod')
     probe('rename', module.replace('Parcel', 'Item'), client.replace('Parcel', 'Item'), parcel='Item')
+    (home / 'relay.cod').write_text('''using "./shipping.cod" { Item as Parcel, ByWeight, ByVolume }
+export Parcel;
+export ByWeight;
+export ByVolume;
+''')
+    old_name = client.replace('shipping.cod', 'relay.cod')
+    probe('rename behind original alias', module.replace('Parcel', 'Item'), old_name, parcel='Item')
+    command(old_name, '41\n')
     probe('reuse', module.replace('mass:UInt64, volume:UInt64', 'volume:UInt64, mass:UInt64'), client)
     (home / 'shipping.cod').write_text(module)
     assert set(normal).isdisjoint(trace(client, '')), 'loose input claimed a package ID'
