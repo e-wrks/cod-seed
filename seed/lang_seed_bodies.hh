@@ -1249,8 +1249,14 @@ class BodyExtraction {
       for (const auto &[label, view] : declarations_.modules_.at(caller).knowhow_heads) {
         const auto &family = families.at(view);
         if (family.uuid != operation) continue;
-        require(view);
-        for (const auto &reference : families.at(family.origin).shared) require(reference.family);
+        // Binding records prerequisites only to earlier local declarations.
+        for (std::optional<size_t> current = view; current;) {
+          const auto &head = families.at(families.at(*current).origin);
+          require(*current);
+          for (const auto member : head.additional_operations) require(member);
+          for (const auto &reference : head.shared) require(reference.family);
+          current = head.prerequisite_head;
+        }
       }
       if (!operations.contains(operation)) implementation_gap(at, "specialization requires the selected head");
     }

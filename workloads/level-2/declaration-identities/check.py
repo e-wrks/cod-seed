@@ -186,6 +186,86 @@ export Item;
     check('hidden-reference', shared, reject='__main__.cod:1:')
     check('hidden-qualified', qualified, reject='__main__.cod:7:')
 
+    # #84. A reference to cmp alone supplies precisely that operation.
+    # The whole ByWeight prerequisite supplies weigh without renaming it.
+    charge = source('Charge')
+    weight_head = source('shipping').replace('ByWeight[T] {', '''ByWeight[T] {
+    export proc weigh(x:const T in O) -> UInt64 ∀[const owner O]''')
+    weight_methods = methods.replace('ByWeight[Parcel] {', '''ByWeight[Parcel] {
+    export func weigh(x:const Parcel in O) -> UInt64 ∀[const owner O] { return x.mass }''')
+    shipping_fee = freight.replace('x.mass', 'x.volume')
+    shared_only = weight_head + weight_methods + shipping_fee
+    whole = shared_only.replace('FreightOrder[T] {', 'FreightOrder[T] ∀[ByWeight[T]] {')
+    fee = charge.replace('ByWeight::weigh', 'FreightOrder::surcharge')
+    missing = 'shipping.cod::ByWeight::weigh'
+    shipping.write_text(shared_only)
+    check('weight-direct', charge.replace('FreightOrder[T]', 'ByWeight[T]'), '12\n3\n', translate=True)
+    check('fee-direct', fee, '3\n3\n', translate=True)
+    check('shared-idle', charge.split('proc bill')[0])
+    check('only-cmp', charge, reject='__main__.cod:11:19:', notes=(missing,))
+    check('wrong-second-head', charge.replace('ByWeight,', 'ByVolume, ByWeight,').replace(
+          'FreightOrder[T]', 'FreightOrder[T], ByVolume[T]'), reject='__main__.cod:11:19:', notes=(missing,))
+    check('earlier-error', charge.replace('proc bill', 'proc broken() -> UInt64 { return false }\nproc bill'),
+          reject='__main__.cod:12:19:', notes=('return expects UInt64, got bool', missing))
+    check('later-error', charge + 'proc late() -> UInt64 { return false }\n',
+          reject='__main__.cod:11:19:', notes=(missing, 'return expects UInt64, got bool'))
+    for order in ['FreightOrder[T], ByWeight[T]', 'ByWeight[T], FreightOrder[T]']:
+        for name, template, result in [('weigh', charge, 12), ('surcharge', fee, 3)]:
+            check(name + '-' + order, template.replace('FreightOrder[T]', order),
+                  f'{result}\n3\n', translate=True)
+
+    # Even the constraint not used by the returned call is mandatory.
+    shipping.write_text(shared_only.split('export knowhow FreightOrder[Parcel]')[0])
+    demand = charge.replace('FreightOrder[T]', 'ByWeight[T], FreightOrder[T]')
+    check('missing-second-proof', demand.split('    assert')[0] + '    behave @print(charge(a))\n}\nbill();\n',
+          reject='__main__.cod:10:19:', notes=('no selected knowhow implementation',))
+    shipping.write_text(whole)
+    check('mandatory', charge, '12\n3\n', translate=True)
+    check('mandatory-own', fee, '3\n3\n', translate=True)
+    check('mandatory-and-explicit', demand, '12\n3\n', translate=True)
+    check('one-way', fee.replace('FreightOrder[T]', 'ByWeight[T]'), reject='__main__.cod:11:19:',
+          notes=('shipping.cod::FreightOrder::surcharge',))
+    check('mandatory-renamed', charge.replace('ByWeight, FreightOrder', 'ByWeight as Mass, FreightOrder as Fee')
+          .replace('ByWeight::', 'Mass::').replace('FreightOrder::', 'Fee::').replace('FreightOrder[T]', 'Fee[T]'),
+          '12\n3\n', translate=True)
+    check('mandatory-distinct', charge.replace('Parcel, ByWeight,', 'Parcel, ByVolume, ByWeight,')
+          .replace('    assert Freight', '''    assert ByWeight::cmp(b, a) == LT
+    assert ByVolume::cmp(b, a) == GT
+    assert Freight'''), '12\n3\n', translate=True)
+    check('no-added-selector', charge.replace('ByWeight::weigh', 'FreightOrder::weigh'), reject='__main__.cod:5:')
+    shipping.write_text(whole.replace('∀[ByWeight[T]]', '∀[ByVolume[T]]'))
+    check('unrelated-prerequisite', charge, reject='__main__.cod:11:19:', notes=(missing,))
+    shipping.write_text(whole.replace('∀[ByWeight[T]]', '∀[ByWeight[Parcel]]'))
+    check('wrong-binder', charge, reject='shipping.cod:34:36:')
+    head, blocks = whole.split('export knowhow ByWeight[Parcel]')
+    methods_before, child = blocks.split('export knowhow FreightOrder[T]')
+    freight_head = 'export knowhow FreightOrder[T]' + child
+    shipping.write_text(head + freight_head + 'export knowhow ByWeight[Parcel]' + methods_before)
+    check('child-block-first', charge, '12\n3\n', translate=True)
+    shipping.write_text(whole + freight_head.replace('FreightOrder', 'Invoice').replace(
+        'surcharge', 'postage').replace('∀[ByWeight[T]]', '∀[FreightOrder[T]]'))
+    check('two-edges', charge.replace('FreightOrder }', 'FreightOrder, Invoice }').replace(
+        'FreightOrder[T]', 'Invoice[T]'), '12\n3\n', translate=True)
+
+    only = whole.replace('    using ByWeight[T]::cmp\n', '').replace('export FreightOrder { cmp }\n', '')
+    shipping.write_text(only)
+    check('prerequisite-without-sharing', charge.replace('FreightOrder::cmp', 'ByWeight::cmp'),
+          '12\n3\n', translate=True)
+    check('no-added-comparison', charge, reject='__main__.cod:10:')
+    before, rest = only.split('export knowhow ByWeight[Parcel]')
+    provider, after = rest.split('export knowhow ByVolume[Parcel]')
+    absent = before + 'export knowhow ByVolume[Parcel]' + after
+    other = absent.replace('export data Parcel', 'data Cargo { mass:UInt64, volume:UInt64 }\nexport data Parcel')
+    other += 'export knowhow ByWeight[Cargo]' + provider.replace('Parcel', 'Cargo')
+    for label, text in [('missing', absent), ('different-argument', other)]:
+        shipping.write_text(text)
+        check(label + '-prerequisite', charge.split('proc bill')[0], reject='shipping.cod:',
+              notes=('needs a unique implementation for this type',))
+    for label, text in [('self', whole.replace('∀[ByWeight[T]]', '∀[FreightOrder[T]]')),
+                        ('mutual', whole.replace('ByWeight[T] {', 'ByWeight[T] ∀[FreightOrder[T]] {'))]:
+        shipping.write_text(text)
+        check(label + '-cycle', charge.split('proc bill')[0], reject='circular knowhow head prerequisite')
+
     # Identical declarations in another module create a different
     # family. Reaching the first family through a facade does not.
     for filename in ['prices', 'other']:

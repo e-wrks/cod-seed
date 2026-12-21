@@ -866,11 +866,25 @@ struct CheckedFamily {
   // head. The compact family index retains its declaring interpretation.
   struct SharedOperation { size_t family; bool visible = false; };
   std::vector<SharedOperation> shared;
+  // The head's first family carries its other declared operations.
+  // Prerequisites contribute evidence only, never a lookup spelling.
+  std::vector<size_t> additional_operations;
+  std::optional<size_t> prerequisite_head;
+
+  std::optional<size_t> declared_operation(const std::deque<CheckedFamily> &families, size_t view,
+                                           std::string_view spelling) const {
+    if (requirement && requirement->name == spelling) return view;
+    for (const auto member : additional_operations)
+      if (families.at(member).requirement->name == spelling) return member;
+    return {};
+  }
 
   std::optional<size_t> operation_view(const std::deque<CheckedFamily> &families, size_t view,
                                        std::string_view spelling, size_t caller) const {
-    if (requirement && requirement->name == spelling &&
-        (module == caller || requirement->publishes_definition())) return view;
+    if (const auto member = declared_operation(families, view, spelling)) {
+      const auto &operation = families.at(families.at(*member).origin);
+      if (module == caller || operation.requirement->publishes_definition()) return member;
+    }
     for (const auto &edge : shared) {
       const auto &original = families.at(families.at(edge.family).origin);
       if ((module == caller || edge.visible) && original.requirement->name == spelling)

@@ -2403,13 +2403,13 @@ class ModuleBinder {
 #undef COD_LANG_TEXT_KIND
     return {};
   }
-  // The seed translates the two-loan ordering contracts. The booter owns
+  struct Fulfillment { const Form *block; size_t family; };
+
+  // The seed translates the fixed loan operations. The booter owns
   // general constraint solving and conditional implementation selection.
-  void register_knowhow(const Form &block, std::map<const Form *, const Form *> &implementations) {
+  void register_knowhow_operation(const Form &block, const Form &op, bool declaring,
+                                  std::map<const Form *, Fulfillment> &implementations) {
     const auto &head = *block.knowhow;
-    if (head.operations.size() != 1 || !block.owner_parameters.empty())
-      implementation_gap(block.at, "knowhow outside a single free operation with type arguments");
-    const auto &op = *head.operations.front();
     if (op.symbolic || (op.operation && op.name != "==") || op.named_receiver || op.c_linkage || op.conversion ||
         !op.grouped_methods.empty() || !op.throws_types.empty() || !op.captures.empty() ||
         op.type_parameters.size() != block.type_parameters.size() || !op.result_type ||
@@ -2429,8 +2429,9 @@ class ModuleBinder {
     }
     auto &names = module_names();
     const auto selected = names.knowhow_heads.find(block.name);
-    if (selected == names.knowhow_heads.end()) {
-      if (names.binds_other_than_enum_member(block.name) || names.enum_members.contains(block.name))
+    if (declaring) {
+      if (selected == names.knowhow_heads.end() &&
+          (names.binds_other_than_enum_member(block.name) || names.enum_members.contains(block.name)))
         fail(block.at, "expected a knowhow head for '" + block.name + "'");
       if (op.body || !block.type_parameters.empty())
         fail(block.at, "a knowhow implementation needs an imported head");
@@ -2453,18 +2454,30 @@ class ModuleBinder {
       const auto family = register_family({}, op.at, op.operation ? op.name : "");
       auto &original = program_.families[family];
       original.requirement = &op;
-      for (const auto &[application, name] : head.references) {
-        const auto prior = names.knowhow_heads.find(application.name);
-        if (prior == names.knowhow_heads.end() || binders.size() != 1 || application.parameters.size() != 1 ||
-            application.parameters.front().kind != Type::named || !binders.contains(application.parameters.front().name))
-          implementation_gap(name.at, "shared operation outside unary binder correspondence");
-        const auto &target = program_.families.at(prior->second);
-        if (target.module != module_ || !target.requirement || target.requirement->name != name.text ||
-            knowhow_requirements_.at(target.origin).arity != 1)
-          implementation_gap(name.at, "expected a locally defined knowhow operation");
-        original.shared.push_back({prior->second});
-      }
-      names.knowhow_heads.emplace(block.name, family);
+      const auto [primary, first] = names.knowhow_heads.emplace(block.name, family);
+      if (first) {
+        const auto local_head = [&](const Type &application, const Location &at) {
+          const auto prior = names.knowhow_heads.find(application.name);
+          if (prior == names.knowhow_heads.end() || prior == primary || binders.size() != 1 ||
+              application.parameters.size() != 1 || application.parameters.front().kind != Type::named ||
+              !binders.contains(application.parameters.front().name))
+            implementation_gap(at, "expected a prior local head on the same unary binder");
+          const auto &target = program_.families.at(prior->second);
+          if (target.module != module_ || knowhow_requirements_.at(target.origin).arity != 1)
+            implementation_gap(at, "expected a locally defined unary head");
+          return prior->second;
+        };
+        for (const auto &[application, name] : head.references) {
+          const auto view = local_head(application, name.at);
+          const auto operation = program_.families.at(view).declared_operation(program_.families, view, name.text);
+          if (!operation) implementation_gap(name.at, "expected a locally defined knowhow operation");
+          original.shared.push_back({*operation});
+        }
+        for (const auto &[at, application] : block.knowhow_constraints) {
+          if (original.prerequisite_head) implementation_gap(at, "multiple head prerequisites");
+          original.prerequisite_head = local_head(application, at);
+        }
+      } else program_.families.at(primary->second).additional_operations.push_back(family);
       names.declared_operations.emplace(&op, family);
       const auto [previous, fresh] = names.callables.emplace(op.name, family);
       if (!fresh) {
@@ -2477,7 +2490,12 @@ class ModuleBinder {
       return;
     }
 
-    const auto origin = program_.families.at(selected->second).origin;
+    const auto &primary = program_.families.at(program_.families.at(selected->second).origin);
+    if (primary.module != module_ && !primary.additional_operations.empty())
+      implementation_gap(op.at, "extending a foreign multi-operation knowhow");
+    const auto member = primary.declared_operation(program_.families, selected->second, op.name);
+    if (!member) fail(op.at, "unknown knowhow operation");
+    const auto origin = program_.families.at(*member).origin;
     if (program_.families.at(origin).module != module_ && !names.imported_heads.contains(block.name))
       fail(block.at, "knowhow fulfillment requires import");
     const auto &requirement = knowhow_requirements_.at(origin);
@@ -2486,9 +2504,9 @@ class ModuleBinder {
       fail(op.at, "implementation does not fulfill the selected knowhow operation");
     // All the local blocks extend one view. Retain the imported methods
     // and their original family when adding another concrete input type.
-    const auto prior = selected->second;
+    const auto prior = *member;
     const auto family = program_.families[prior].module == module_ ? prior : import_family(prior, op.at);
-    selected->second = family;
+    if (selected->second == prior) selected->second = family;
     if (program_.families[origin].module == module_) {
       names.declared_operations.emplace(&op, family);
     } else {
@@ -2497,7 +2515,7 @@ class ModuleBinder {
         implementation_gap(op.at, "knowhow operation conflicts with an existing selection");
       binding->second = family;
     }
-    implementations.emplace(&op, &block);
+    implementations.emplace(&op, Fulfillment{&block, family});
   }
 
   void check_knowhow_signature(const Form &block, const CheckedMethod &method) const {
@@ -2600,16 +2618,21 @@ class ModuleBinder {
     const auto first_local_schema = program_.schemas.size();
     if (!register_nominal_types(source, diagnostics)) return false;
     std::vector<const Form *> definitions;
-    std::map<const Form *, const Form *> implementations;
+    std::map<const Form *, Fulfillment> implementations;
     std::vector<std::pair<size_t, const Token *>> region_references;
     for (const auto &form : forms) {
       if (source.dependencies.contains(form.get())) continue;
       if (form->kind == Form::Kind::compiler_default) continue;
       if (form->kind == Form::Kind::knowhow) {
         if (form->knowhow->rule != Form::Knowhow::Rule::none) continue;
-        register_knowhow(*form, implementations);
-        const auto *operation = form->knowhow->operations.front().get();
-        if (operation->body) definitions.push_back(operation);
+        const bool declaring = !module_names().knowhow_heads.contains(form->name);
+        if (form->knowhow->operations.empty() || !form->owner_parameters.empty() ||
+            (!declaring && !form->knowhow_constraints.empty()))
+          implementation_gap(form->at, "knowhow outside free operations with type arguments");
+        for (const auto &operation : form->knowhow->operations) {
+          register_knowhow_operation(*form, *operation, declaring, implementations);
+          if (operation->body) definitions.push_back(operation.get());
+        }
         continue;
       }
       if (form->kind == Form::Kind::conformance && !form->result_type &&
@@ -3324,8 +3347,8 @@ class ModuleBinder {
           module_names().extensions[*prepared.family].emplace(form->name, form->at);
       } else {
         if (const auto block = implementations.find(form); block != implementations.end()) {
-          prepared.family = module_names().knowhow_heads.at(block->second->name);
-          check_knowhow_signature(*block->second, prepared);
+          prepared.family = block->second.family;
+          check_knowhow_signature(*block->second.block, prepared);
         } else {
           if (!module_names().callables.contains(form->name))
             module_names().callables.emplace(form->name, register_family({}, form->at, operation));

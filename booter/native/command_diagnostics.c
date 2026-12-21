@@ -137,6 +137,10 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: this compiler requires the builtin conformance and public receiver view in the module defining the bound\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 236)
         fputs(": error: public integer method requires a published view of its receiver type\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 211)
+        fputs(": error: a shared operation or head prerequisite needs a unique implementation for this type\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 217)
+        fputs(": error: circular knowhow head prerequisite\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 228)
         fputs(": error: expected a selected knowhow head in this constraint\n", stderr);
     else if (diagnostic->stage == 4 && diagnostic->code == 228)
