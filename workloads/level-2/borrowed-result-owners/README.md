@@ -65,7 +65,33 @@ The [owner equality](https://github.com/e-wrks/cod-lang/blob/v0.7.0/spec/Calls.m
 controls reverse the shared overload's return order. In `demo`, sharing
 is provable. In `compare`, only the independent overload applies.
 For borrowed records the suite also permutes crossed, identical, strictly
-stronger and incomparable patterns. An ambiguity currently locates the
-call without listing the competing positions. This suite exercises the
-CoD booters. The trusted seed builds them and does not translate this
-action client directly.
+stronger and incomparable patterns. Both positional and labelled calls check
+the requirements after mapping the arguments. If two patterns compete,
+the diagnostic identifies the conflicting input pairs.
+
+## Collecting reader guarantees
+
+[readers.py](readers.py) changes the two input readers of `pick` to
+contribute their complete published guarantees to
+[an owner set](https://github.com/e-wrks/cod-lang/blob/v0.7.0/spec/Calls.md#collecting-producer-bounds).
+A helper can call the returned reader and forward its loan. Reusing a
+singleton permits the same-owner consumer. Passing the same reader twice
+when it can return from A or B still requires a test on two results.
+
+The three-reader case builds two successive selections. In the body,
+A, B and C are independent. The result can promise `within (A,B,C)`.
+Changing only that bound to `within (A,B)` fails for C, including when
+the inputs have bounds A,B and B,C. Selecting the third target instead
+shows 59 before growth and 61 afterwards. A separate declaration
+collects S and U independently and either promises `within (S | U)` or
+forwards just the second reader under U.
+
+These checks use local fixed signatures and binary calls. The reader
+application keeps checked links to prior results. The explicit result
+list can describe more owners than this profile can instantiate in a
+single call. An application requiring more than two independent new
+terms at once stops during checking. The executable tests use the
+existing one-backing projection. They do not exercise a multi-owner
+Parsed view or the library Alternative operation. The trusted seed
+translates the compiler. Both regular CoD booters check and run the
+reader clients.
