@@ -91,7 +91,47 @@ application keeps checked links to prior results. The explicit result
 list can describe more owners than this profile can instantiate in a
 single call. An application requiring more than two independent new
 terms at once stops during checking. The executable tests use the
-existing one-backing projection. They do not exercise a multi-owner
-Parsed view or the library Alternative operation. The trusted seed
+existing one-backing projection. These local selectors do not exercise a
+multi-owner Parsed view or the library Alternative operation. The trusted seed
 translates the compiler. Both regular CoD booters check and run the
 reader clients.
+
+## Readonly choice in the bundled parser
+
+[CoD v0.7.0, Monad § Invocation contracts under composition](https://github.com/e-wrks/cod-lang/blob/v0.7.0/spec/libraries/Monad.md#invocation-contracts-under-composition)
+combines the published result owners of two readonly readers. Run the
+following from the repository root after `./build.sh selfcheck`.
+
+```sh
+for driver in build/bin/cod-booter build/checked/bin/cod-booter; do
+    python3 -B workloads/level-2/borrowed-result-owners/choice.py "$driver"
+done
+```
+
+* [Cold.cod](Cold.cod) is the [unchanged caller](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7898771891).
+  Constructing the choice prints 19 without opening a session.
+  [Projected.cod](Projected.cod) calls both orders inside `during`. The
+  results read 41 and 43, then 47 and 53 after growth and mutation.
+  Its two scalar controls use `pure[val UInt64](41:UInt64)` and a local
+  receiver. Both give 41 and 43. An untyped numeral in that generic
+  constructor still stops before selection. Under the existing
+  `cap-operations/observe.py` reservation observer, adding the choice
+  takes four requests to five. Total bytes go from 40 to 72 at 32 bits
+  and 48 to 80 at 64 bits.
+* In [Choice.cod](Choice.cod), the first method reads `a`. When it also
+  needs `x`, ordinary rejection lets the second method read the same
+  `a`. The successful method changes its selected tree to 49 and redirects
+  its field. The delivered loan still names the selected tree after a
+  forced move. Exhaustion and cut both report byte 1. The caller sees
+  cursor 0 and 1 respectively. Failed cleanup keeps the edit and the
+  pending 88, skips the sibling and enters the handler. A separate
+  checked throw exercises the same cancellation independently.
+* [choice.py](choice.py) also checks distinct formal owners A, B and C,
+  a repeated wide reader, missing supplies and negative cases with
+  withheld providers. A and B require an equality test for two
+  independent results. Two contributions of A alone permit direct use
+  and forwarding to a formal with one fixed owner.
+  Each result comes from the same physical backing as its receiver in
+  these runs. Independent backings and Parsed views remain outside this
+  test. The trusted seed translates the compiler. The two CoD booters
+  check and run these callers.
