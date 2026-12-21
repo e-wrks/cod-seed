@@ -4316,17 +4316,75 @@ func inherits_constructor(views:const SuppliedViews in V, scope:UInt64, construc
 
 func owner_operand() -> UInt8 { return 102:UInt8 }
 
-# The syntax sentinel means unknown. The end of the syntax range stands
-# for equality. Otherwise return the test establishing a distinct owner.
-func tested_owners(nodes:const ExprNodes in N, facts:const OperandFacts in F,
-    expression:UInt64, positive:bool, left:UInt64, right:UInt64, used:UInt64, revision:UInt64) -> UInt64
-    ∀[const owner N, const owner F] {
+# A path contains only reached tests. An equality redirects one current
+# representative to the other. Following these steps in order applies
+# every later equality to earlier facts, including the ends of a conflict.
+data OwnerStep { first:UInt64, second:UInt64, conflict:UInt64 }
+array OwnerSteps[UInt64]:OwnerStep;
+
+func owner_representative(steps:const OwnerSteps in S, count:UInt64, input:UInt64) -> UInt64 ∀[const owner S] {
+    val role <- input
+    for (i in 0:UInt64 .. count) {
+        if (steps[i].conflict == no_node() && steps[i].first == role) { (role <- steps[i].second):void }
+    }
+    return role
+}
+
+# The end of the syntax range means equal, the sentinel unknown.
+# For a proved difference retain its test for the diagnostic.
+func owner_relation(steps:const OwnerSteps in S, count:UInt64, left:UInt64, right:UInt64, used:UInt64)
+    -> UInt64 ∀[const owner S] {
+    val a <- owner_representative(steps, count, left)
+    val b <- owner_representative(steps, count, right)
+    if (a == b) return used;
+    val x <- no_node()
+    val y <- no_node()
+    for (i in 0:UInt64 .. count) {
+        if (steps[i].conflict < used) {
+            x <- owner_representative(steps, count, steps[i].first)
+            y <- owner_representative(steps, count, steps[i].second)
+            if ((a == x && b == y) || (a == y && b == x)) return steps[i].conflict;
+        }
+    }
+    return no_node()
+}
+
+func record_owner_step(ref var steps:OwnerSteps in S, count:UInt64 in S,
+    left:UInt64, right:UInt64, conflict:UInt64) -> void ∀[owner S] {
+    val a <- owner_representative(steps, count, left)
+    val b <- owner_representative(steps, count, right)
+    if (a == b) return;
+    if (count == steps.size) {
+        ref larger = make OwnerSteps(if (count == 0:UInt64) { 4:UInt64 } else { count * 2:UInt64 },
+            make OwnerStep { first <- no_node(); second <- no_node(); conflict <- no_node() }) in S
+        for (i in 0:UInt64 .. count) { (larger[i] <- steps[i]):void };
+        (steps = larger):void
+    }
+    steps[count] <- make OwnerStep { first <- a; second <- b; conflict <- conflict };
+    (count <- count + 1:UInt64):void
+}
+
+# All tests required by one completed guard hold together. Keep alternatives
+# until the direct facts are known, even when the disjunction was written
+# first. A call inside a guard sees only its reached predecessor links.
+data OwnerAlternative { left:UInt64, right:UInt64, positive:bool }
+array OwnerAlternatives[UInt64]:OwnerAlternative;
+
+func collect_owner_tests(nodes:const ExprNodes in N, facts:const OperandFacts in F, expression:UInt64,
+    positive:bool, used:UInt64, revision:UInt64, ref var steps:OwnerSteps in S, count:UInt64 in S,
+    ref var joins:OwnerAlternatives in J, pending:UInt64 in J)
+    -> bool ∀[const owner N, const owner F, owner S, owner J] {
     val test <- ungrouped(nodes, revision, used, expression)
-    if (test >= used) return no_node();
+    if (test >= used || facts[test].kind == never_result()) return false;
+    val literal <- boolean_literal(nodes, used, test)
+    if (literal != OtherBooleanSyntax) return positive == (literal == LiteralTrue);
+    val known <- no_node()
     case facts[test].callable of {
         OwnerTest { val a <- left, val b <- right, val different <-, } -> {
-            if ((a == left && b == right) || (a == right && b == left))
-                return if (positive == different) { test } else { used }
+            known <- owner_relation(steps, count, a, b, used)
+            if (known != no_node()) return (positive == different) == (known < used);
+            record_owner_step(steps, count, a, b, if (positive == different) { test } else { no_node() })
+            return true
         }
         _ -> {}
     }
@@ -4334,16 +4392,102 @@ func tested_owners(nodes:const ExprNodes in N, facts:const OperandFacts in F,
         left_operand <- no_node(); right_operand <- no_node(); right_evaluation <- ConditionalRhs
     }
     val mode <- inspect_logical(nodes, revision, used, test, logical)
-    if (mode == LogicalNot)
-        return tested_owners(nodes, facts, logical.left_operand, !positive, left, right, used, revision);
-    # Both operands are known only on a successful conjunction or a
-    # failed disjunction. Reaching the right operand is a separate edge.
-    if ((positive && mode == LogicalAnd) || (!positive && mode == LogicalOr)) {
-        val proof <- tested_owners(nodes, facts, logical.left_operand, positive, left, right, used, revision)
-        if (proof != no_node()) return proof;
-        return tested_owners(nodes, facts, logical.right_operand, positive, left, right, used, revision)
+    if (mode == LogicalNot) {
+        return collect_owner_tests(nodes, facts, logical.left_operand, !positive, used, revision, steps, count, joins, pending)
     }
-    return no_node()
+    if (mode != LogicalAnd && mode != LogicalOr) return true;
+    if (positive == (mode == LogicalAnd)) {
+        if (!collect_owner_tests(nodes, facts, logical.left_operand, positive, used, revision, steps, count, joins, pending)) return false;
+        return collect_owner_tests(nodes, facts, logical.right_operand, positive, used, revision, steps, count, joins, pending)
+    }
+
+    if (pending == joins.size) {
+        ref larger = make OwnerAlternatives(if (pending == 0:UInt64) { 1:UInt64 } else { pending * 2:UInt64 },
+            make OwnerAlternative { left <- no_node(); right <- no_node(); positive <- false }) in J
+        for (i in 0:UInt64 .. pending) { (larger[i] <- joins[i]):void };
+        (joins = larger):void
+    }
+    joins[pending] <- make OwnerAlternative {
+        left <- logical.left_operand; right <- logical.right_operand; positive <- positive
+    }
+    pending <- pending + 1:UInt64
+    return true
+}
+
+func common_owner_tests(nodes:const ExprNodes in N, facts:const OperandFacts in F, left:UInt64, right:UInt64,
+    positive:bool, used:UInt64, revision:UInt64, ref var steps:OwnerSteps in S, count:UInt64 in S)
+    -> bool ∀[const owner N, const owner F, owner S] {
+    # Either side can establish this outcome. Intersect the consequences
+    # of the reachable alternatives, including their incoming facts.
+    val lhs <- count
+    ref first = make OwnerSteps(count, make OwnerStep { first <- no_node(); second <- no_node(); conflict <- no_node() })
+    for (i in 0:UInt64 .. count) { (first[i] <- steps[i]):void }
+    if (!tested_owners(nodes, facts, left, positive, used, revision, first, lhs))
+        return tested_owners(nodes, facts, right, positive, used, revision, steps, count);
+    if (lhs == count) return true;
+    val rhs <- count
+    ref second = make OwnerSteps(count, make OwnerStep { first <- no_node(); second <- no_node(); conflict <- no_node() })
+    for (i in 0:UInt64 .. count) { (second[i] <- steps[i]):void }
+    if (!tested_owners(nodes, facts, right, positive, used, revision, second, rhs)) {
+        for (i in count .. lhs) {
+            record_owner_step(steps, count, first[i].first, first[i].second, first[i].conflict)
+        }
+        return true
+    }
+    if (rhs == count) return true;
+    # Include earlier endpoints. A new equality can also transfer a prior inequality.
+    val a <- no_node()
+    val b <- no_node()
+    val link <- no_node()
+    val other <- no_node()
+    for (i in 0:UInt64 .. lhs * 2:UInt64) {
+        a <- if (i % 2:UInt64 == 0:UInt64) { first[i / 2:UInt64].first } else { first[i / 2:UInt64].second }
+        for (j in 0:UInt64 .. i) {
+            b <- if (j % 2:UInt64 == 0:UInt64) { first[j / 2:UInt64].first } else { first[j / 2:UInt64].second }
+            if (owner_relation(steps, count, a, b, used) == no_node()) {
+                link <- owner_relation(first, lhs, a, b, used)
+                other <- owner_relation(second, rhs, a, b, used)
+                if (link == used && other == used) { record_owner_step(steps, count, a, b, no_node()) }
+                if (link < used && other < used) { record_owner_step(steps, count, a, b, link) }
+            }
+        }
+    }
+    return true
+}
+
+func tested_owners(nodes:const ExprNodes in N, facts:const OperandFacts in F, expression:UInt64,
+    positive:bool, used:UInt64, revision:UInt64, ref var steps:OwnerSteps in S, count:UInt64 in S)
+    -> bool ∀[const owner N, const owner F, owner S] {
+    val pending <- 0:UInt64
+    ref joins = make OwnerAlternatives(0:UInt64, make OwnerAlternative {
+        left <- no_node(); right <- no_node(); positive <- false
+    })
+    if (!collect_owner_tests(nodes, facts, expression, positive, used, revision, steps, count, joins, pending))
+        return false;
+    for (i in 0:UInt64 .. pending) {
+        if (!common_owner_tests(nodes, facts, joins[i].left, joins[i].right, joins[i].positive,
+            used, revision, steps, count)) return false;
+    }
+    return true
+}
+
+func reached_owners(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+    path:UInt64, used:UInt64, revision:UInt64, ref var steps:OwnerSteps in S, count:UInt64 in S)
+    -> void ∀[const owner N, const owner B, const owner F, owner S] {
+    if (path == no_node()) return;
+    val site <- path / 3:UInt64
+    reached_owners(nodes, names, facts, names[site].owner_path, used, revision, steps, count)
+    val test <- site
+    val positive <- path % 3:UInt64 == 0:UInt64
+    # A conditional can add a test after the join only on a sole surviving edge.
+    if (path % 3:UInt64 == 2:UInt64) {
+        ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() }
+        if (!inspect_conditional(nodes, revision, used, site, branch) ||
+            (facts[branch.consequent].kind == never_result()) == (facts[branch.alternative].kind == never_result())) return;
+        test <- branch.test;
+        (positive <- facts[branch.alternative].kind == never_result()):void
+    }
+    tested_owners(nodes, facts, test, positive, used, revision, steps, count):void
 }
 
 func owner_evidence(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
@@ -4351,32 +4495,11 @@ func owner_evidence(nodes:const ExprNodes in N, names:const NameBindings in B, f
     ∀[const owner N, const owner B, const owner F] {
     if (left >= used || right >= used) return no_node();
     if (left == right) return used;
-    val path <- names[context].owner_path
-    val site <- no_node()
-    val test <- no_node()
-    val positive <- false
-    val proof <- no_node()
-    ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() }
-    while (path != no_node()) {
-        site <- path / 3:UInt64
-        test <- site
-        positive <- path % 3:UInt64 == 0:UInt64
-        # A join has no new proof unless only one predecessor can finish.
-        if (path % 3:UInt64 == 2:UInt64) {
-            test <- no_node()
-            if (inspect_conditional(nodes, revision, used, site, branch) &&
-                (facts[branch.consequent].kind == never_result()) != (facts[branch.alternative].kind == never_result())) {
-                test <- branch.test;
-                (positive <- facts[branch.alternative].kind == never_result()):void
-            }
-        }
-        path <- names[site].owner_path
-        if (test < used) {
-            proof <- tested_owners(nodes, facts, test, positive, left, right, used, revision)
-            if (proof != no_node()) return proof
-        }
-    }
-    return no_node()
+    if (names[context].owner_path == no_node()) return no_node();
+    ref steps = make OwnerSteps(0:UInt64, make OwnerStep { first <- no_node(); second <- no_node(); conflict <- no_node() })
+    val count <- 0:UInt64
+    reached_owners(nodes, names, facts, names[context].owner_path, used, revision, steps, count)
+    return owner_relation(steps, count, left, right, used)
 }
 
 func compound_bound(names:const NameBindings in B, facts:const OperandFacts in F, term:UInt64)
@@ -42167,7 +42290,8 @@ export proc check_module_operands(source:const SourceBytes in S,
         facts[at].owner_chain <- no_node();
         facts[at].owner_requirement <- (NoOwnerRequirement:OwnerRequirement);
         facts[at].owner_use_next <- no_node();
-        facts[at].passes_owner <- 0:UInt8;
+        # A fixed signature already chose which input carries each owner.
+        if (!fixed_signature) { (facts[at].passes_owner <- 0:UInt8):void };
         facts[at].borrowed_view_owner <- false;
         set_text_assertion_check(facts, at, false);
         facts[at].operation_checks <- (if (fixed_signature) { 8388608:UInt64 } else { 0:UInt64 }) +
@@ -42342,6 +42466,13 @@ export proc check_module_operands(source:const SourceBytes in S,
                     return operand_problem(report, piece, wrong_operand_type())
             }
         };
+        # Fixed formals skip check_signature below. A record locator still
+        # requires its placement view, even when the body only reads bits.
+        if (has_fixed_value_signature(facts, at) && facts[at].kind == source_product_loan() &&
+            storage_locator_operand(facts, at) && owner_parameter(nodes, facts[at].owner)) {
+            facts[facts[at].owner].passes_owner <- 1:UInt8
+            require_owner(facts, facts[at].owner, OwnerPlacement:OwnerRequirement)
+        }
         if (!names[at].object_body_deferred && !has_fixed_value_signature(facts, at) && needs_signature_check(demand, at) &&
             (form == ModuleCallable || form == LexicalCallable || form == CEntry)) {
             array_placement <- form == ModuleCallable &&

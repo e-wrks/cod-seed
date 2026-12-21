@@ -69,6 +69,27 @@ stronger and incomparable patterns. Both positional and labelled calls check
 the requirements after mapping the arguments. If two patterns compete,
 the diagnostic identifies the conflicting input pairs.
 
+## Choosing a method after owner tests
+
+[Chain.cod](Chain.cod) calls `score(a,b)` when `X is Z && Z is Y`.
+That path proves the inputs share an owner. The shared-owner method
+applies and wins in either declaration order, giving **1 3 1**. Adding
+`&& X is Y` leaves the result unchanged. With only `X is Y || X is Z`,
+one branch lacks the proof, so the two-owner method gives **2 2 2**.
+See v0.7.1 [owner tests](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#receiving-and-testing-an-owner)
+and [input owner specificity](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#specificity-of-input-owner-equalities).
+
+```sh
+python3 -B workloads/level-2/borrowed-result-owners/chain.py build/bin/cod-booter
+python3 -B workloads/level-2/borrowed-result-owners/chain.py build/checked/bin/cod-booter
+```
+
+The variants check which facts hold inside a guard, after early exits
+and at joins. Reading `b.atom` in the shared method gives **41 3 43**.
+Testing `a is b` gives **1 3 0**. The third call has two distinct trees
+in the same region. Both inputs remain readonly. The trusted seed builds
+the first booter but stops at the owner test in this caller (7:9).
+
 ## Collecting reader guarantees
 
 [readers.py](readers.py) changes the two input readers of `pick` to
