@@ -135,3 +135,49 @@ done
   these runs. Independent backings and Parsed views remain outside this
   test. The trusted seed translates the compiler. The two CoD booters
   check and run these callers.
+
+## Keeping the source and selected tree
+
+[CoD v0.7.0, Collecting bounds from readers](https://github.com/e-wrks/cod-lang/blob/v0.7.0/spec/ResultsAndCleanup.md#collecting-bounds-from-readers)
+fixes B from the input bytes and opens R on each successful delivery.
+[Reduced.cod](Reduced.cod) preserves the [declaration reproducer](https://github.com/e-wrks/cod-lang/issues/77#issuecomment-7900086223).
+[Parsed.cod](Parsed.cod) uses the [same parse body](https://github.com/e-wrks/cod-lang/blob/v0.7.0/design/ParameterUnification.md#carrying-an-owner-set-through-a-reader)
+with the bundled parser and choice. After the regular bootstrap and selfcheck,
+run the following in the repository root.
+
+```sh
+ulimit -s 65536
+for driver in build/bin/cod-booter build/checked/bin/cod-booter; do
+    python3 -B workloads/level-2/borrowed-result-owners/parsed.py "$driver"
+done
+```
+
+The first arm reads `a`. When it then requires `x`, the second gets to
+read the original `a`. Reader cleanup changes the selected past offset
+to 11 and redirects the receiver field. The published body keeps the
+selected target and saves 11. Wrapper cleanup edits both trees again.
+The single-brace callback returns the fresh result through `during`.
+The caller first inspects it after the run owner has closed.
+
+| Selected arm | Source byte | Saved first and past | Live past | After growth and edits, byte / live past / saved past |
+| --- | --- | --- | --- | --- |
+| First | 97 | 1 / 11 | 17 | 98 / 45 / 11 |
+| Retry | 97 | 2 / 11 | 21 | 98 / 49 / 11 |
+
+The executable asserts target identity after growth. Two separate links
+force both owners to move at both regional widths. Exhaustion and cut
+each reach 99. A cleanup error reaches 73 and leaves the sentinel 88.
+The suite also cancels at the parser and after preparation of the outer
+result, checks the direct reader, reorders the labelled components and
+rejects escaping or writable loans. Rejected inputs leave no provider.
+
+The checked implementation handles local nominal views with one opened
+readonly record reference and one fixed source role. A fresh call can
+forward the six result words, including the two locator and controller
+pairs, under the [lexical record delivery rules](https://github.com/e-wrks/cod-lang/blob/v0.7.0/spec/ResultsAndCleanup.md#lexical-record-results).
+Two independent openings for the same result role and the ordinary alias
+of a record formal remain outside this profile. Independent X, Y and Z
+bounds are checked statically, including loss of each alternative. Both
+executions keep the tree and receiver in one backing, separate from the
+source. The trusted seed translates the booter. The two CoD booters check
+and run the reader.

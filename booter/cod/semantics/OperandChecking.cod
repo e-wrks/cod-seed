@@ -2535,6 +2535,17 @@ func bind_view_formal_owners(nodes:const ExprNodes in N, names:const NameBinding
         };
         actual <- argument.previous
     };
+    return bind_view_fields(nodes, names, links, facts, formal, annotation, no_node(), used, revision)
+}
+
+# A bounded result opens a single owner from the delivered record loan.
+# Read its controller at the declared field offset, independently of the
+# written order of the result expressions. Fixed roles come from inputs.
+func bind_view_fields(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    facts:OperandFacts in F, formal:UInt64, annotation:UInt64, opened:UInt64, used:UInt64, revision:UInt64)
+    -> UInt8 ∀[const owner N, const owner B, const owner L, owner F] {
+    val definition <- names[annotation].declaration
+    val found <- false
     ref type = make DeclarationSites {
         name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
         index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
@@ -2549,7 +2560,10 @@ func bind_view_formal_owners(nodes:const ExprNodes in N, names:const NameBinding
     val role <- no_node();
     val owner_site <- no_node();
     for (unused in 0:UInt64 .. used) {
-        if (field == no_node()) return 0:UInt8;
+        if (field == no_node()) {
+            if (opened != no_node() && !found) return unproved_owner();
+            return 0:UInt8
+        }
         if (inspect_formal(nodes, revision, used, field, component) != OrdinaryFormal ||
             inspect_binding(nodes, revision, used, component.binding, binding) != TypedBinding) return invalid_operand_tree();
         if (binding.owner_name < used) {
@@ -2557,10 +2571,19 @@ func bind_view_formal_owners(nodes:const ExprNodes in N, names:const NameBinding
             if (role >= used) return invalid_operand_tree();
             if (names[role].kind == owner_binding()) {
                 owner_site <- names[role].declaration;
-                if (storage_locator_operand(facts, field)) { require_regional_owner(facts, owner_site) };
-                if (facts[owner_site].selection == no_node()) {
-                    facts[owner_site].selection <- formal;
-                    (facts[owner_site].word_offset <- facts[field].word_offset + 1:UInt64):void
+                if (opened != no_node()) {
+                    if (owner_site == opened) {
+                        if (found || !binding.readonly || component.mode == PointerFormal ||
+                            !storage_locator_operand(facts, field)) return unsupported_lexical_record_layout();
+                        found <- true;
+                        (facts[formal].word_offset <- facts[field].word_offset + 1:UInt64):void
+                    }
+                } else {
+                    if (storage_locator_operand(facts, field)) { require_regional_owner(facts, owner_site) };
+                    if (facts[owner_site].selection == no_node()) {
+                        facts[owner_site].selection <- formal;
+                        (facts[owner_site].word_offset <- facts[field].word_offset + 1:UInt64):void
+                    }
                 }
             }
         };
@@ -3412,6 +3435,11 @@ func check_signature_clauses(nodes:const ExprNodes in N, names:const NameBinding
         };
         stores_view <- shape == ValueResultClause && names[annotation].kind == lexical_record_type();
         if (stores_view) {
+            result_prefix <- result_owner_prefix(nodes, clause, false)
+            if (result_prefix != no_node()) {
+                report.diagnostic <- result_bound(nodes, names, facts, result_prefix, result_owner_prefix(nodes, clause, true))
+                if (report.diagnostic != 0:UInt8) { report.node <- result_prefix; return }
+            }
             if (!source_only && facts[names[annotation].declaration].product_words == 0:UInt64) {
                 report.node <- annotation;
                 report.diagnostic <- unsupported_lexical_record_layout();
@@ -3419,7 +3447,8 @@ func check_signature_clauses(nodes:const ExprNodes in N, names:const NameBinding
             };
             set_fact(facts, definition, lexical_record_result(), 0:UInt8, no_node(),
                 names[annotation].declaration, 0:UInt8);
-            (facts[definition].selection <- annotation):void
+            facts[definition].selection <- annotation;
+            (facts[definition].owner <- result_prefix):void
         };
         if (shape == ValueResultClause && names[annotation].kind == type_witness()) {
             (report.diagnostic <- declare_witness(nodes, names, links, facts, definition, annotation, used, revision)):void
@@ -3655,6 +3684,14 @@ func view_factory_owners(nodes:const ExprNodes in N, names:const NameBindings in
         };
         current <- entry.previous
     };
+    # For a bounded view the fresh role comes first internally.
+    # Keep the other role fixed by the ordinary input correspondence.
+    val opened <- facts[definition].owner
+    if (bounded_owner(facts, opened) && first != opened) {
+        if (second != opened) return false;
+        second <- first;
+        (first <- opened):void
+    }
     if (second != no_node()) {
         (facts[definition].callable <- make ViewOwnerPair { role <- second; actual <- no_node() }):void
     };
@@ -3810,6 +3847,11 @@ func check_signature(nodes:const ExprNodes in N, names:const NameBindings in B, 
             report.node <- annotation;
             report.diagnostic <- unsupported_lexical_record_layout();
             return
+        };
+        if (bounded_owner(facts, facts[definition].owner)) {
+            report.diagnostic <- bind_view_fields(nodes, names, links, facts, definition, annotation,
+                facts[definition].owner, used, revision)
+            if (report.diagnostic != 0:UInt8) { report.node <- annotation; return }
         };
         (report.regional_roles <- true):void
     };
@@ -13264,12 +13306,29 @@ func check_direct_call(source:const SourceBytes in S,
                 if (diagnostic != 0:UInt8) return diagnostic;
             }
             if (facts[definition].kind == lexical_record_result() && result_owner != no_node()) {
-                if (result_owner >= used || owners[result_owner].call_site != at) return unproved_owner();
-                facts[at].owner <- owners[result_owner].actual_owner;
+                if (result_owner >= used) return unproved_owner();
+                case facts[result_owner].callable of {
+                    OwnerBound { val first <-, val second <-, } -> {
+                        diagnostic <- substitute_receipt(facts, owners, at, first, second)
+                        if (diagnostic != 0:UInt8) return diagnostic;
+                        require_owner(facts, at, OwnerPlacement:OwnerRequirement)
+                        require_regional_owner(facts, at)
+                        facts[at].word_offset <- facts[definition].word_offset;
+                        (facts[at].borrowed_view_owner <- true):void
+                    }
+                    _ -> {
+                        if (owners[result_owner].call_site != at) return unproved_owner();
+                        (facts[at].owner <- owners[result_owner].actual_owner):void
+                    }
+                }
                 case facts[definition].callable of {
                     ViewOwnerPair { val role <-, } -> {
                         if (role >= used || owners[role].call_site != at) return unproved_owner();
-                        (facts[at].callable <- make ViewOwnerPair { role <- role; actual <- owners[role].actual_owner }):void
+                        if (bounded_owner(facts, at)) {
+                            (facts[at].owner <- owners[role].actual_owner):void
+                        } else {
+                            (facts[at].callable <- make ViewOwnerPair { role <- role; actual <- owners[role].actual_owner }):void
+                        }
                     };
                     _ -> {}
                 }
@@ -21225,9 +21284,46 @@ export func has_value_tail(facts:const OperandFacts in F, definition:UInt64, bod
         (facts[definition].reception == nullable_ptr() && facts[body].kind == null_literal()))
 }
 
-func check_selected_return(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+func check_delivery_owner(nodes:const ExprNodes in N, names:const NameBindings in B, facts:OperandFacts in F,
+    at:UInt64, value:UInt64, owner_site:UInt64, expected_owner:UInt64, used:UInt64, revision:UInt64)
+    -> UInt8 ∀[const owner N, const owner B, owner F] {
+    val missing <- owner_site
+    if (owner_site != expected_owner) {
+        if (expected_owner >= used || owner_site >= used) return owner_conflict(nodes, owner_site, expected_owner);
+        case facts[expected_owner].callable of {
+            OwnerBound { val first <-, val second <-, } -> {
+                if (!admits_member(facts, owner_site, first) &&
+                    !proved_owner(nodes, names, facts, value, owner_site, first, used, revision) &&
+                    !proved_owner(nodes, names, facts, value, owner_site, second, used, revision)) {
+                    case facts[owner_site].callable of {
+                        OwnerBound { val a <- first, val b <- second, } -> {
+                            missing <- outside_bound(facts, a, first, second)
+                            if (missing == no_node()) { (missing <- outside_bound(facts, b, first, second)):void }
+                        }
+                        _ -> {}
+                    }
+                    if (missing != no_node()) {
+                        if (at < used) {
+                            facts[at].callable <- make RejectedBound {
+                                operand <- value; supplied <- missing; required <- expected_owner
+                            }
+                        }
+                        return unproved_owner()
+                    }
+                }
+            }
+            _ -> {
+                if (!proved_owner(nodes, names, facts, value, owner_site, expected_owner, used, revision))
+                    return owner_conflict(nodes, owner_site, expected_owner)
+            }
+        }
+    }
+    return 0:UInt8
+}
+
+func check_selected_return(nodes:const ExprNodes in N, names:const NameBindings in B, facts:OperandFacts in F,
     result:UInt64, value:UInt64, used:UInt64, revision:UInt64)
-    -> UInt8 ∀[const owner N, const owner B, const owner F] {
+    -> UInt8 ∀[const owner N, const owner B, owner F] {
     if (case_place_requires_read(facts, value)) return unproved_case_place_lifetime();
     val pointer <- facts[result].reception == nullable_ptr();
     val owner_site <- facts[value].owner;
@@ -21249,27 +21345,8 @@ func check_selected_return(nodes:const ExprNodes in N, names:const NameBindings 
     if (scalar_kind(facts[result].kind) &&
         (has_byte_place(facts, value) || facts[value].reservation != no_node() ||
          (!pointer && facts[value].target_presence != present_target()))) return unproved_nonnull_borrow();
-    if (owner_site != expected_owner) {
-        if (expected_owner >= used || owner_site >= used) return owner_conflict(nodes, owner_site, expected_owner);
-        case facts[expected_owner].callable of {
-            OwnerBound { val first <-, val second <-, } -> {
-                if (!admits_member(facts, owner_site, first) &&
-                    !proved_owner(nodes, names, facts, value, owner_site, first, used, revision) &&
-                    !proved_owner(nodes, names, facts, value, owner_site, second, used, revision)) {
-                    case facts[owner_site].callable of {
-                        OwnerBound { val a <- first, val b <- second, } |
-                            outside_bound(facts, a, first, second) == no_node() &&
-                            outside_bound(facts, b, first, second) == no_node() -> {}
-                        _ -> { return unproved_owner() }
-                    }
-                }
-            }
-            _ -> {
-                if (!proved_owner(nodes, names, facts, value, owner_site, expected_owner, used, revision))
-                    return owner_conflict(nodes, owner_site, expected_owner)
-            }
-        }
-    }
+    val proof <- check_delivery_owner(nodes, names, facts, no_node(), value, owner_site, expected_owner, used, revision)
+    if (proof != 0:UInt8) return proof;
     if (facts[value].target_readonly != 0:UInt8 && facts[result].target_readonly == 0:UInt8)
         return expected_writable_place();
     return 0:UInt8
@@ -21279,6 +21356,7 @@ func text_call_view_owner(names:const NameBindings in B, facts:const OperandFact
     result:UInt64, argument:UInt64) -> UInt64 ∀[const owner B, const owner F] {
     return if (result != no_node() && names[argument].kind == owner_binding()) {
         case facts[result].callable of {
+            OwnerBound -> if (bounded_owner(facts, names[argument].declaration)) { result } else { (facts[result].owner) };
             ViewOwnerPair { val role <-, val actual <-, } | role == names[argument].declaration -> actual;
             _ -> (facts[result].owner)
         }
@@ -21352,6 +21430,8 @@ func match_lexical_record_type(nodes:const ExprNodes in N, names:const NameBindi
                 actual_owner <- text_call_view_owner(names, facts, result, supplied.item);
                 expected_owner <- names[required.item].declaration;
                 if (invocation != no_node() && owner_parameter(nodes, expected_owner)) {
+                    if (bounded_owner(facts, actual_owner) && owner_constraint_syntax(nodes, expected_owner) != ReadonlyOwnerConstraint)
+                        return readonly_owner_argument();
                     diagnostic <- check_owner_access(nodes, actual_owner, owner_constraint_syntax(nodes, expected_owner) == WritableOwnerConstraint);
                     if (diagnostic == 0:UInt8) {
                         (diagnostic <- bind_call_owner(nodes, owners, expected_owner, actual_owner, invocation)):void
@@ -21595,7 +21675,7 @@ func check_view_result_argument(nodes:const ExprNodes in N, names:const NameBind
     val role <- lexical_record_type_argument(nodes, annotation, names[field.owner_name].declaration, used, revision);
     if (role >= used) return invalid_operand_tree();
     val owner_site <- names[role].declaration;
-    if (owner_site != static_text_owner() && !owner_parameter(nodes, owner_site)) return unproved_owner();
+    if (owner_site != static_text_owner() && !owner_parameter(nodes, owner_site) && !bounded_owner(facts, owner_site)) return unproved_owner();
     val pointer <- formal.mode == PointerFormal;
     val actual_owner <- facts[input].owner;
     if (pointer && facts[input].kind == null_literal()) {
@@ -21620,18 +21700,24 @@ func check_view_result_argument(nodes:const ExprNodes in N, names:const NameBind
     };
     if (!matches || (facts[input].reception != borrowed_ref() && !(pointer && facts[input].reception == nullable_ptr())))
         return wrong_operand_type();
-    if (actual_owner != owner_site) return owner_conflict(nodes, actual_owner, owner_site);
+    if (actual_owner != owner_site) {
+        if (type.kind != record_type() || !field.readonly || pointer) return owner_conflict(nodes, actual_owner, owner_site);
+        val proof <- check_delivery_owner(nodes, names, facts, at, input, actual_owner, owner_site, used, revision)
+        if (proof != 0:UInt8) return proof;
+    }
     if (facts[input].reservation != no_node() || case_place_requires_read(facts, input) ||
         (!pointer && facts[input].target_presence != present_target())) return unproved_nonnull_borrow();
     if (!field.readonly && facts[input].target_readonly != 0:UInt8) return expected_writable_place();
     if (type.kind == record_type()) {
         val formal_loan <- names[input].kind == formal_binding() && names[input].declaration < used &&
             storage_locator_operand(facts, names[input].declaration)
-        if (!formal_loan && !received_record_field(names, facts, cases, input)) return unsupported_lexical_record_layout();
-        require_regional_owner(facts, owner_site)
+        val received <- checked_record_return(facts, scope, input)
+        if (!formal_loan && !received && !received_record_field(names, facts, cases, input))
+            return unsupported_lexical_record_layout();
+        require_regional_owner(facts, actual_owner)
     };
     if (!source_only && owner_site != static_text_owner()) {
-        require_owner(facts, owner_site, OwnerPlacement:OwnerRequirement)
+        require_owner(facts, actual_owner, OwnerPlacement:OwnerRequirement)
     };
     return 0:UInt8
 }
@@ -21649,9 +21735,9 @@ func check_view_result(nodes:const ExprNodes in N, names:const NameBindings in B
     return 0:UInt8
 }
 
-func check_callable_tail(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+func check_callable_tail(nodes:const ExprNodes in N, names:const NameBindings in B, facts:OperandFacts in F,
     definition:UInt64, callable:const CallableSites in C, used:UInt64, revision:UInt64) -> UInt8
-    ∀[const owner N, const owner B, const owner F, const owner C] {
+    ∀[const owner N, const owner B, owner F, const owner C] {
     if (!callable.function_form || operand_has_omitted_result(facts, definition) ||
         facts[definition].kind == never_result()) return 0:UInt8;
     val kind <- facts[callable.body].kind;
@@ -21700,7 +21786,7 @@ func validate_return(nodes:const ExprNodes in N, names:const NameBindings in B, 
         widens_number(facts[value].kind, facts[result_site].kind)) {
         (facts[at].arithmetic_argument_kind <- facts[result_site].kind):void
     };
-    if (value < at && diagnostic == unproved_owner() &&
+    if (value < at && diagnostic == unproved_owner() && facts[result_site].kind != lexical_record_result() &&
         (bounded_owner(facts, facts[result_site].owner) || bounded_owner(facts, facts[value].owner))) {
         (facts[at].callable <- make RejectedBound {
             operand <- value; supplied <- facts[value].owner; required <- facts[result_site].owner
@@ -21710,6 +21796,45 @@ func validate_return(nodes:const ExprNodes in N, names:const NameBindings in B, 
         (facts[at].callable <- make RejectedOutput { operand <- value; result <- result_site }):void
     };
     return diagnostic
+}
+
+# A fresh call can supply a nominal view result. Its checked owner
+# substitutions describe the retained components, including any one
+# owner just opened on this delivery. A named record is not a call.
+func forward_view_result(nodes:const ExprNodes in N, names:const NameBindings in B,
+    facts:OperandFacts in F, at:UInt64, result:UInt64, value:UInt64, used:UInt64, revision:UInt64)
+    -> UInt8 ∀[const owner N, const owner B, owner F] {
+    if (facts[value].kind != lexical_record_result() || facts[value].identity != facts[result].identity ||
+        facts[result].identity_module != 0:UInt64 || facts[value].identity_module != 0:UInt64)
+        return wrong_return_type();
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() }
+    if (inspect_invocation(nodes, revision, used, value, call) != OrdinaryInvocation) {
+        return if (facts[value].selection == facts[result].selection) { 0:UInt8 } else { wrong_return_type() }
+    }
+    ref destination = make TypeApplicationSites { name <- no_node(); arguments <- no_node() }
+    ref source = make TypeApplicationSites { name <- no_node(); arguments <- no_node() }
+    if (!inspect_type_application(nodes, revision, used, facts[result].selection, destination) ||
+        !inspect_type_application(nodes, revision, used, facts[value].selection, source))
+        return unsupported_lexical_record_layout();
+    ref promised = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    ref delivered = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    val left <- destination.arguments
+    val right <- source.arguments
+    val owner_site <- no_node()
+    val diagnostic <- 0:UInt8
+    for (unused in 0:UInt64 .. type_list_count(nodes, left)) {
+        if (inspect_sequence_entry(nodes, revision, used, left, promised) != TypeSequence ||
+            inspect_sequence_entry(nodes, revision, used, right, delivered) != TypeSequence ||
+            names[promised.item].kind != owner_binding() || names[delivered.item].kind != owner_binding())
+            return unsupported_lexical_record_layout();
+        owner_site <- text_call_view_owner(names, facts, value, delivered.item)
+        diagnostic <- check_delivery_owner(nodes, names, facts, at, value, owner_site,
+            names[promised.item].declaration, used, revision)
+        if (diagnostic != 0:UInt8) return diagnostic;
+        left <- promised.previous
+        right <- delivered.previous
+    }
+    return 0:UInt8
 }
 
 func validate_declared_return(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -21787,8 +21912,7 @@ func validate_declared_return(nodes:const ExprNodes in N, names:const NameBindin
     } else {};
     if (value == no_node()) return wrong_return_type();
     if (facts[result_site].kind == lexical_record_result()) {
-        return if (facts[value].kind == lexical_record_result() &&
-            facts[value].selection == facts[result_site].selection) { 0:UInt8 } else { wrong_return_type() }
+        return forward_view_result(nodes, names, facts, return_site, result_site, value, used, revision)
     };
     if (facts[result_site].kind == owned_region_value()) {
         return if (facts[value].kind == owned_region_value() && facts[value].identity == facts[result_site].identity &&
