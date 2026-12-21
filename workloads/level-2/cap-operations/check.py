@@ -92,7 +92,6 @@ with tempfile.TemporaryDirectory() as directory:
     check(pair, trace="41 61")
 
     # A group must forward the complete selection after normal completion.
-    # Keep the earlier unsupported raw receiver case separate.
     def groups(program, call, trace):
         assert program.count(call) == 1
         for expression in (f"({call})", f"(({call}))"):
@@ -103,8 +102,9 @@ with tempfile.TemporaryDirectory() as directory:
     for method, answer in ((select, "41 61"), (select.replace("return x", "return y"), "43 63")):
         provider.write_text(method)
         groups(pair, "(<|>)(first, second)", answer)
+        check(pair.replace("first, second", "first, (second)"), trace=answer)
+        check(pair.replace("first, second", "((second)) -> y, (first) -> x"), trace=answer)
     provider.write_text(select)
-    check(pair.replace("first, second", "first, (second)"), "required type")
     (work / "Facade.cod").write_text('export import "./Select.cod" { Policy, (<|>) }\n')
     check(pair.replace("Select.cod", "Facade.cod"), trace="41 61")
     check(pair.replace('using symbol', 'using "./Facade.cod" (<|>)\nusing symbol'), trace="41 61")
@@ -287,7 +287,7 @@ cap Demand extends Left, Right {}""")
         if grouped == "(prior)":
             text = text.replace("    action wider", "    action prior = (>>=)(single, large);\n    action wider")
         check(text, trace="42 141 400")
-    check(width.replace("single, large", "(single), large"), "required type")
+    check(width.replace("single, large", "(single), large"), trace="42 141 400")
     high = width.replace("41:UInt8", "255:UInt8").replace("300:UInt64", "4294967297:UInt64")
     check(high, trace="256 355 4294967397")
     check(width.replace("single, small", "small -> k, single -> x").replace(

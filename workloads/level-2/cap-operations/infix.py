@@ -21,15 +21,20 @@ checks = 0
 unhandled = "this checked exception must be caught"
 
 
-def check(source, trace="", error="", *, status=None, later=False, note=()):
+def check(source, trace="", error="", *, status=None, later=False, note=(), emit_object=False):
     global checks
     client.write_text(source)
     dest = work / str(checks)
     dest.mkdir()
-    for mode in ("--check-declarations", "--emit-c-provider", "--run"):
+    modes = ["--check-declarations", "--emit-c-provider", "--run"]
+    if emit_object:
+        modes.append("object")
+    for mode in modes:
         args = [tool, mode, client]
         if mode == "--emit-c-provider":
             args.append(dest)
+        if mode == "object":
+            args = [tool, client, dest / "client.o"]
         result = subprocess.run(args, cwd=work, text=True, capture_output=True)
         checks += 1
         case = (checks, result, source)
@@ -38,7 +43,7 @@ def check(source, trace="", error="", *, status=None, later=False, note=()):
                 assert text in result.stderr, case
             if error == unhandled:
                 assert result.stderr.count(unhandled) == 1, case
-                status = 1 if mode == "--run" else 8
+                status = 1 if mode in ("--run", "object") else 8
             assert result.returncode in ((status,) if status else (1, 2)) and error in result.stderr, case
             if later:
                 assert "return expects UInt64, got bool" in result.stderr and result.stderr.count(": error:") == 2, case
@@ -49,6 +54,8 @@ def check(source, trace="", error="", *, status=None, later=False, note=()):
             assert result.stdout.split() == (trace.split() if mode == "--run" else []), case
             if mode == "--emit-c-provider":
                 assert all((dest / ("cod_providers." + ext)).stat().st_size for ext in ("c", "h")), case
+            if mode == "object":
+                assert (dest / "client.o").stat().st_size, case
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -130,6 +137,11 @@ with tempfile.TemporaryDirectory() as directory:
             moved = moved.replace("    mark(2:UInt64):void;", """    mark(2:UInt64):void;
     const ref pad = make Growth(1048576:UInt64, 7:UInt8) in g;""")
             observe(build, tool, client, moved, "1150 750", visits(1, 2, "move", 10, 11, 20, 30, 10, 11, 20, 30), 1)
+            if program == twice:
+                grouped = moved.replace("twice(x,k,h)", "twice((x), ((k)), (h))")
+                assert grouped != moved
+                observe(build, tool, client, grouped, "1150 750",
+                        visits(1, 2, "move", 10, 11, 20, 30, 10, 11, 20, 30), 1)
         fail = marked.split("    behave @print(report())")[0].replace("region Arena", interrupt + "region Arena")
         fail = fail.replace("(self.saved <- 7:UInt64):void", "(self.saved <- 7:UInt64):void; interrupt()")
         fail += """    val pending <- 41:UInt64;
@@ -157,6 +169,8 @@ view Hit[owner N]""")
         sample = rooted.replace(expression, spelling + " >>= message")
         if spelling == "producer":
             sample = sample.replace("action note", "action producer in g = readNote; action note")
+            check(sample.replace("producer >>= message", "((producer)) >>= (message)"),
+                  "103 107 103", emit_object=True)
         check(sample, "103 107 103")
         check(sample.replace("Fee::action message", "action message:[UInt64 -> UInt64] with Fee in g"), "103 107 103")
     check(rooted.replace(expression, "(>>=)(message -> k, readNote -> x)"), "103 107 103")
@@ -257,6 +271,26 @@ view Hit[owner N]""").replace("item:const Hit[G]", "item:const Twin[G]").replace
     generic = exits.replace("(x >>= k) >>= h", "twice(x, k, h)").replace("proc demo()", helper + "proc demo()")
     handlers = [line for line in exits.splitlines() if "catch (bad:" in line]
     invocation = "try { behave @print(report()) }"
+    # Group the operands independently of both operator grouping and
+    # grouping the stored result. A direct call bypasses infix parsing.
+    chain = "(x >>= k) >>= h"
+    assert exits.count(chain) == 1
+    for expression in ("((x) >>= k) >>= h", "(x >>= (k)) >>= h", "(x >>= k) >>= (h)",
+                       "(>>=)((>>=)((x), k), h)"):
+        check(exits.replace(chain, expression), "81 82 83 140", emit_object=True)
+    grouped = exits.replace(chain, "(((x)) >>= (k)) >>= ((h))")
+    check(grouped, "81 82 83 140", emit_object=True)
+    for handler in handlers:
+        check(grouped.replace(handler, ""), error=unhandled, emit_object=True)
+    for program in (exits, grouped):
+        foreign = program.replace("    action h:", "    own region other:Arena <- make region {}\n    action h:")
+        check(foreign.replace("in g = make Finish in g", "in other = make Finish in other"),
+              error="actual owner disagrees", emit_object=True)
+    loans = pick.replace("read >>= plus", "(read) >>= (plus)").replace("read >>= change", "(read) >>= (change)")
+    check(loans, "50 49 49 50 50 49", emit_object=True)
+    check(loans.replace("-> ref UInt64", "-> ref const UInt64"), error="writable", status=8, emit_object=True)
+    check(exits.replace("return n *", "return (n + 1:UInt64) *"), "81 82 83 150", emit_object=True)
+    check(exits.replace("source.n <- i", "(source.n) <- i"), error="writable", emit_object=True)
     for program in (exits, generic):
         check(program, "81 82 83 140")
         check(program.split("    for (i in")[0] + "}\ndemo();\n")
@@ -290,10 +324,11 @@ outer();
             "throw AddFailed", "throw ReadFailed").replace(handlers[1], "")
         check(repeated, "81 81 83 140")
         check(repeated.replace(handlers[0], ""), error=unhandled)
+    for program in (exits, generic, grouped):
         charged = program.replace("region Arena", "cap Fee extends Ordinary { val @fee:UInt64 }\nregion Arena")
         charged = charged.replace("with Ordinary", "with Fee").replace("n * 10:UInt64", "n * 10:UInt64 + Fee::@fee")
-        check(charged, error="supply is unproved")
-        check(charged.replace("    for (i in", outer + "    for (i in"), "81 82 83 143")
+        check(charged, error="supply is unproved", emit_object=True)
+        check(charged.replace("    for (i in", outer + "    for (i in"), "81 82 83 143", emit_object=True)
 
     # This call needs no Monad. Its two witnesses describe the same
     # reception, with different modes in either order.

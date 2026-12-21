@@ -24,6 +24,8 @@ def successes(home, src):
     both = ([1, 2, 17, 21, 98, 98, 61, 67, 1, 2, 45, 49] + tail) * 2
     path = check(home, 'Delivery', src, both)
     moved(home, path, both, owners=4)
+    grouped = edit(src, 'cached <|> fresh', '((cached)) <|> (fresh)')
+    moved(home, check(home, 'GroupedReaders', grouped, both), both, owners=4)
 
     # Move all four backings before invoking the same graph again.
     begin = src.index('        const ref x = make Growth')

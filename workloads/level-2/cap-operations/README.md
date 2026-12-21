@@ -152,9 +152,13 @@ tests grouping and the selected method. Parser retry needs its own
 implementation. Neither operation falls back to Boolean
 disjunction.
 
-The direct and infix routes both check explicit parentheses around a
-stored result. Grouping a raw receiver in the direct calls still fails
-at operand checking. No installation or public module changes are needed.
+The direct and infix routes check parentheses around a selected operand
+and around a stored result. In [Exits.cod](Exits.cod), `((x) >>= k) >>= h`
+and `(>>=)((>>=)((x), k), h)` keep all three handlers and the same live
+receiver. A grouped operand still needs the right owner, access and cap.
+The grouped `twice` control checks entry order across a backing move.
+See [v0.7.1 grouping](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Source.md#user-defined-infix-fixity)
+and [action arguments](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#passability-at-an-action-parameter).
 
 ### Calling the helper
 
