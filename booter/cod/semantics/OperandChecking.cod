@@ -323,7 +323,7 @@ using "./../graph/ModuleExportStorage.cod" {
 using "./../graph/ModuleExports.cod" { arithmetic_family_shape, named_value_family_shape };
 using "./../graph/ModuleExportStorage.cod" { named_value_family_interface, InterfacePayload { NamedValueMethod } };
 using "./NativeDeclarations.cod" SuppliedView {
-    BoundNamedValueCall, ImportedOrdinaryValueCall, IncomingProcedureCall, NamedProcedureActivation, NamedProcedureCall
+    BoundNamedValueCall, RejectedImportedArity, ImportedOrdinaryValueCall, IncomingProcedureCall, NamedProcedureActivation, NamedProcedureCall
 };
 using "./../syntax/ParserStorage.cod" { procedure_activation_name, invocation_replays_capture };
 using "./NameResolution.cod" unsupported_scoped_procedure;
@@ -1158,6 +1158,8 @@ export data OperandCheckResult {
     array_placement:bool,
     diagnostic:UInt8,
     node:UInt64,
+    # The primary can point inside the call that supplied its identity.
+    diagnostic_call:UInt64,
     first_slice_field_call:UInt64,
     call_targets_used:UInt64, sends_used:UInt64, steps_used:UInt64,
     selector_products:bool,
@@ -16513,6 +16515,25 @@ data ImportedValueFamilyFact {
 }
 array ImportedValueFamilyFacts[UInt64]:ImportedValueFamilyFact;
 
+# An unlabelled fixed call with a proved arity mismatch has no target.
+# Keep the selected family for reporting in ordinary operand order, as
+# for the qualified spelling. No argument or result is delivered.
+func reject_imported_arity(nodes:const ExprNodes in N, links:const NameWork in L, rows:const ModuleInterfaces in I,
+    supplied:SuppliedViews in H, required:UInt64 in D, report:OperandCheckResult in R,
+    at:UInt64, family:InterfaceRow, arguments:UInt64, used:UInt64, revision:UInt64)
+    -> bool ∀[const owner N, const owner L, const owner I, owner H, owner D, owner R] {
+    val count <- linked_argument_count(links, first_argument_site(nodes, arguments, used, revision), used)
+    if (at < supplied.size && rows[family].membership == FixedMethods &&
+        !rows[family].optional_inputs && !labelled_send(links, at) && links[at].expects_here == 0:UInt8 &&
+        rows[family].name_first < rows[family].name_past &&
+        count != no_node() && count != rows[family].entry_count) {
+        supplied[at] <- make RejectedImportedArity { family <- family }
+        if (required == no_node()) { (required <- at):void }
+        return true
+    }
+    return operand_problem(report, at, wrong_argument_count())
+}
+
 func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings in B,
                             selected:const SelectedExports in E, links:NameWork in L,
                             contracts:const ModuleInterfaces in I, interface_count:UInt64,
@@ -16710,7 +16731,8 @@ func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings 
         };
         if (!bind_imported_call(nodes, links, contracts, interface_count, products, arrays, type_keys,
             at, header_index, call.arguments, used, revision, false, false))
-            return operand_problem(report, at, wrong_argument_count());
+            return reject_imported_arity(nodes, links, contracts, supplied, required, report,
+                at, header, call.arguments, used, revision);
         remember_imported_call(links, contracts, at, header, false);
         remember_independent_exit(links, contracts, at, header);
         if (required == no_node()) { (required <- at):void };
@@ -16756,7 +16778,8 @@ func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings 
             return operand_problem(report, at, unsupported_imported_call());
         if (!bind_imported_call(nodes, links, contracts, interface_count, products, arrays, type_keys,
             at, header_index, call.arguments, used, revision, false, false))
-            return operand_problem(report, at, wrong_argument_count());
+            return reject_imported_arity(nodes, links, contracts, supplied, required, report,
+                at, header, call.arguments, used, revision);
         if (!prepare_imported_aggregate_loans(nodes, names, selected, links, contracts, interface_count,
             aggregate, cases, at, call.arguments, header_index + 1:UInt64, header_index + 1:UInt64 + loan_count,
             used, revision, false)) return operand_problem(report, at, invalid_operand_tree());
@@ -17487,7 +17510,8 @@ func prepare_imported_call(nodes:const ExprNodes in N, names:const NameBindings 
         if (!bind_imported_call(nodes, links, contracts, interface_count, products, arrays, type_keys,
             at, header_index, call.arguments, used,
             revision, handles, array_read))
-            return operand_problem(report, at, wrong_argument_count())
+            return reject_imported_arity(nodes, links, contracts, supplied, required, report,
+                at, header, call.arguments, used, revision)
     };
     if (!source_only && cases.size != 0:UInt64 &&
         !prepare_imported_aggregate_loans(nodes, names, selected, links, contracts, interface_count,
@@ -38669,6 +38693,12 @@ func check_operand(source:const SourceBytes in S,
             IncomingProcedureCall { val shape <-, val actuals <- arguments, } -> {
                 return check_niladic_procedure_call(nodes, names, facts, at, shape, actuals)
             };
+            RejectedImportedArity { val family <-, } -> {
+                facts[at].callable <- make RejectedFamily {
+                    operation <- family; written <- at; external <- false; reason <- wrong_argument_count()
+                }
+                return wrong_argument_count()
+            };
             ImportedOrdinaryValueCall { val family <-, val first <-, val past <-, val pack_method <-, val method_count <-, val written <- arguments, } -> {
                 reason <- check_imported_value_call(source, spellings, nodes, names, selected, links, facts, cases, views, interfaces,
                     published, members, call_targets, sends, input_steps, report, generic.module, at, family, first, past, pack_method, method_count,
@@ -41158,8 +41188,13 @@ proc check_operand_range(source:const SourceBytes in S,
                             (failed_body <- rejected_comparison_body(nodes, names, facts, at, past, used, revision,
                                 diagnostic, failed_site, callable)):void
                         };
-                        if (failed_body == no_node() || (statement != no_node() && failed_body != statement_owner))
-                            return operand_problem(report, failed_site, diagnostic);
+                        if (failed_body == no_node() || (statement != no_node() && failed_body != statement_owner)) {
+                            if (failed_site < at && (case nodes[at:AstRow] of {
+                                Occupied { val syntax <- node, } -> case syntax.payload of { Call -> true; _ -> false };
+                                _ -> false
+                            })) { (report.diagnostic_call <- at):void }
+                            return operand_problem(report, failed_site, diagnostic)
+                        }
                         facts[at].kind <- rejected_operand_result();
                         recovery.rejected <- recovery.rejected + 1:UInt64;
                         report.node <- no_node();
@@ -42209,6 +42244,7 @@ export proc check_module_operands(source:const SourceBytes in S,
     const ref arguments = members.arguments;
     const ref member_fields = members.fields;
     report.node <- no_node();
+    report.diagnostic_call <- no_node();
     report.call_targets_used <- 0:UInt64;
     report.sends_used <- 0:UInt64;
     report.steps_used <- 0:UInt64;

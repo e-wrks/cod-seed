@@ -12,6 +12,8 @@ cmp build/first/cod_providers.c build/second/cod_providers.c
 cmp build/first/cod_providers.h build/second/cod_providers.h
 python3 -B workloads/level-2/declaration-identities/check.py build/bin/cod-booter seed
 python3 -B workloads/level-2/declaration-identities/check.py build/checked/bin/cod-booter
+python3 -B workloads/level-2/declaration-identities/origins.py build/bin/cod-booter
+python3 -B workloads/level-2/declaration-identities/origins.py build/checked/bin/cod-booter
 ```
 
 * [Weight.cod](Weight.cod) orders the same parcels as its definition even
@@ -42,6 +44,19 @@ Each booter checks declarations, emits providers and hosts the commands.
 Rejections must leave the provider directory empty. The optional `seed`
 argument also translates and links supported valid inputs with the trusted
 translator. Only the booters check invalid programs.
+
+[Method identities in error reports](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#method-identities-in-error-reports)
+govern [origins.py](origins.py). The error stays on the offending argument
+or label. The note names the call as written, the original family and its
+UUID. These calls have failed argument matching, so the identified entity
+is the family. Unknown names have no UUID.
+
+Removing the second overload from [Offer.cod](Offer.cod) leaves both tier
+calls in [Checkout.cod](Checkout.cod) invalid. The qualified name and
+the alias must each report the same family in either order. With a budget
+of one the first error retains its note. Outstanding checks give status
+8. The runner also checks object and bitcode commands and verifies that
+all rejected commands leave the output directory empty.
 
 The freight control uses one local prerequisite on the same type
 parameter per head, and one operation call in the generic helper with

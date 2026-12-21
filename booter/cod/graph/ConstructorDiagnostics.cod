@@ -15,7 +15,7 @@ using "std:text-storage" { utf8_size, utf8_byte };
 using "./../SourceStorage.cod" { SourceBytes, SourceLines, SourcePosition };
 using "./../SourceAccess.cod" locate_source_position;
 using "./../NativeDiagnostics.cod" { DiagnosticDestination, report_text_note };
-using "./../syntax/ParserStorage.cod" { AstRow, AstSlot { Occupied, Vacant }, ExprPayload { QualifiedTarget, Call }, ExprNodes, no_node, syntax_first, syntax_past, function_kind_mask, procedure_kind_mask };
+using "./../syntax/ParserStorage.cod" { AstRow, AstSlot { Occupied, Vacant }, ExprPayload { QualifiedTarget, Call, EmptyCall }, ExprNodes, no_node, syntax_first, syntax_past, function_kind_mask, procedure_kind_mask };
 using "./ModuleIndex.cod" { VisitSlot, VisitId, CanonicalKeyRange, published_module_key };
 using "./ModuleExportStorage.cod" { ModuleInterfaces, InterfaceRow, find_interface,
     InterfacePayload { RecipeUpperBound, NamedMember, QualifiedMember, RecipeApplication, RecipeCallableKind, RecipeTypeParameter, RecipeNominal, RecipeBuiltin } };
@@ -616,6 +616,19 @@ proc report_pattern(source:const SourceBytes in S, lines:const SourceLines in S,
         report_text_note(diagnostic, finding, keys, first, past, note, location.line, location.column)
 }
 
+# The written name can be a qualified target. Keep its complete range
+# without including the arguments or the empty pair of parentheses.
+func written_callee(nodes:const ExprNodes in N, site:UInt64) -> UInt64 ∀[const owner N] {
+    return case nodes[site:AstRow] of {
+        Occupied { val syntax <- node, } -> case syntax.payload of {
+            Call { val target <- callee, } -> target.index;
+            EmptyCall { val target <- callee, } -> target.index;
+            _ -> site
+        };
+        Vacant -> no_node()
+    }
+}
+
 export proc report_operand_comparison(book:const DefinitionBook in X, source:const SourceBytes in S, lines:const SourceLines in S,
     nodes:const ExprNodes in N, names:const NameBindings in B, used:UInt64, revision:UInt64, selected:const SelectedExports in E,
     facts:const OperandFacts in F, at:UInt64, handle diagnostic:DiagnosticDestination in D, finding:UInt64,
@@ -633,36 +646,32 @@ export proc report_operand_comparison(book:const DefinitionBook in X, source:con
     }
     # The call can fail before argument matching retained a comparison.
     # Use the resolved callee, not the import path or a name search.
-    val callee <- case nodes[at:AstRow] of {
-        Occupied { val syntax <- node, } -> case syntax.payload of {
-            Call { val target <- callee, } -> target.index;
-            _ -> at
-        };
-        Vacant -> no_node()
-    }
+    val callee <- written_callee(nodes, at)
     if (callee <= at && names[callee].kind == ordinary_selection() && names[callee].declaration < used) {
         const ref chosen = selected[names[callee].declaration:AstRow]
         val row <- find_interface(rows, count, chosen.origin_module, chosen.identity)
         if (row < count && rows[row].name_first < rows[row].name_past && rows[row].name_past <= spellings.size) {
-            val start <- syntax_first(nodes, used, callee)
-            val written_size <- syntax_past(nodes, used, callee) - start
-            val alias <- written_size != rows[row].name_past - rows[row].name_first
-            if (!alias) {
-                for (index in 0:UInt64 .. written_size) {
-                    if (source[start + index] != spellings[rows[row].name_first + index]) { (alias <- true):void }
-                }
-            }
-            if (alias && (chosen.kind == callable_export() || chosen.kind == generic_callable_export())) {
+            if (chosen.kind == callable_export() || chosen.kind == generic_callable_export()) {
                 if (!report_demand(book, source, lines, nodes, used, callee, false, row,
                     diagnostic, finding, first, past, visits, visit_count, keys, key_used, spellings, rows, count))
                     return false
-            } else { if (alias) {
-                ref path = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 }
-                if (published_module_key(visits, visit_count, key_used, rows[row].defining_module, path) &&
-                    !qualifier_note(source, lines, nodes, used, callee, false, true, spellings,
-                        rows[row].name_first, rows[row].name_past, diagnostic, finding, keys, first, past, path.first, path.past))
-                    return false
-            } }
+            } else {
+                val start <- syntax_first(nodes, used, callee)
+                val written_size <- syntax_past(nodes, used, callee) - start
+                val alias <- written_size != rows[row].name_past - rows[row].name_first
+                if (!alias) {
+                    for (index in 0:UInt64 .. written_size) {
+                        if (source[start + index] != spellings[rows[row].name_first + index]) { (alias <- true):void }
+                    }
+                }
+                if (alias) {
+                    ref path = make CanonicalKeyRange { first <- 0:UInt64; past <- 0:UInt64 }
+                    if (published_module_key(visits, visit_count, key_used, rows[row].defining_module, path) &&
+                        !qualifier_note(source, lines, nodes, used, callee, false, true, spellings,
+                            rows[row].name_first, rows[row].name_past, diagnostic, finding, keys, first, past, path.first, path.past))
+                        return false
+                }
+            }
         }
     }
     case facts[at].callable of {
@@ -903,13 +912,7 @@ proc report_demand(book:const DefinitionBook in X, source:const SourceBytes in S
         }
     }
     if (written >= used) return false;
-    val callee <- case nodes[written:AstRow] of {
-        Occupied { val syntax <- node, } -> case syntax.payload of {
-            Call { val target <- callee, } -> target.index;
-            _ -> written
-        };
-        _ -> written
-    }
+    val callee <- written_callee(nodes, written)
     ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 }
     locate_source_position(source, lines, syntax_first(nodes, used, callee), position)
     return family_note(book, home, diagnostic, finding, keys, first, past, position.line, position.column,
@@ -926,13 +929,7 @@ proc report_operation(source:const SourceBytes in S, lines:const SourceLines in 
     # A missing common cap can stop selection before any candidate exists.
     # Use the resolved operation for its origin and the call for the written name.
     ref position = make SourcePosition { line <- 0:UInt64; column <- 0:UInt64 }
-    val callee <- case nodes[site:AstRow] of {
-        Occupied { val syntax <- node, } -> case syntax.payload of {
-            Call { val target <- callee, } -> target.index;
-            _ -> site
-        };
-        _ -> site
-    }
+    val callee <- written_callee(nodes, site)
     val start <- syntax_first(nodes, used, callee)
     val end <- syntax_past(nodes, used, callee)
     val home <- rows[operation].defining_module
