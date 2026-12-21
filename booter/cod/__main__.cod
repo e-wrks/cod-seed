@@ -5,7 +5,9 @@ using "./NativeDiagnostics.cod" { LauncherDiagnostics, DiagnosticDestination, fi
 using "./NativeCommand.cod" { RunDirectory, ChildArguments, CommandPreparationException,
     run_paths, link_run_image,
     append_child_argument, launch_run_image, clean_run_directory };
-using "./ObjectCompiler.cod" { compile_module, check_declarations, compile_providers, compile_hosted };
+using "./ObjectCompiler.cod" {
+    ModuleOutput { NativeObject, LLVMBitcode, LLVMText }, compile_module, check_declarations, compile_providers, compile_hosted
+};
 using "./SourceStorage.cod" SourceBytes;
 using "./graph/ModuleExports.cod" ModuleExports;
 using "./CompilerStatus.cod" CompilerStatus;
@@ -20,7 +22,7 @@ proc "C" command_message(message:const CString in S) -> void ∀[const owner S];
 proc "C" prepare_native_target(assembly:bool) -> bool;
 
 enum CommandLineResult:UInt8 {
-    ObjectCommand, CheckCommand, ProviderCommand, RunCommand, IRCommand,
+    ObjectCommand, CheckCommand, ProviderCommand, RunCommand, IRCommand, BitcodeCommand,
     CommandUsage, DiagnosticLimitArgument, GraphCapacityArgument,
     StringCapacityArgument, PointerWidthArgument, PointerWidthEqualsArgument, ProjectIdentityArgument,
 }
@@ -43,7 +45,7 @@ enum LimitOption:UInt8 {
 }
 
 enum ArgumentKind:UInt8 {
-    Operand, CheckFlag, ProviderFlag, RunFlag, IRFlag, TailSeparator, DisableBoundsFlag,
+    Operand, CheckFlag, ProviderFlag, RunFlag, IRFlag, BitcodeFlag, TailSeparator, DisableBoundsFlag,
     DiagnosticsFlag, GraphCapacityFlag, StringCapacityFlag, PointerWidthFlag, PointerWidthEqualsFlag,
     ProjectGitUrlFlag, ProjectStableBranchFlag, ProjectIdentityEqualsFlag,
 }
@@ -72,6 +74,7 @@ func argument_kind(text:const CString in T) -> ArgumentKind ∀[const owner T] {
     if (matches_argument(text, Rune["--no-bounds-checks"], false)) return DisableBoundsFlag:ArgumentKind;
     if (matches_argument(text, Rune["--check-declarations"], false)) return CheckFlag:ArgumentKind;
     if (matches_argument(text, Rune["--emit-c-provider"], false)) return ProviderFlag:ArgumentKind;
+    if (matches_argument(text, Rune["--emit-bc"], false)) return BitcodeFlag:ArgumentKind;
     if (matches_argument(text, Rune["--emit-llvm"], false)) return IRFlag:ArgumentKind;
     if (matches_argument(text, Rune["--run"], false)) return RunFlag:ArgumentKind;
     if (matches_argument(text, Rune["--"], false)) return TailSeparator:ArgumentKind;
@@ -181,9 +184,14 @@ func command_kind(argument:ArgumentKind) -> CommandLineResult {
         CheckFlag -> CheckCommand:CommandLineResult;
         ProviderFlag -> ProviderCommand:CommandLineResult;
         IRFlag -> IRCommand:CommandLineResult;
+        BitcodeFlag -> BitcodeCommand:CommandLineResult;
         RunFlag -> RunCommand:CommandLineResult;
         _ -> ObjectCommand:CommandLineResult
     }
+}
+
+func module_dump(kind:CommandLineResult) -> bool {
+    return kind == (IRCommand:CommandLineResult) || kind == (BitcodeCommand:CommandLineResult)
 }
 
 func complete_command(output:CommandLine in O, kind:CommandLineResult, count:UInt64,
@@ -191,7 +199,7 @@ func complete_command(output:CommandLine in O, kind:CommandLineResult, count:UIn
     -> CommandLineResult ∀[const owner O] {
     if ((output.project_git_url == 0:UInt64) != (output.project_stable_branch == 0:UInt64))
         return ProjectIdentityArgument:CommandLineResult;
-    if (kind == (ProviderCommand:CommandLineResult) || kind == (IRCommand:CommandLineResult)) {
+    if (kind == (ProviderCommand:CommandLineResult) || module_dump(kind)) {
         if (count != 3:UInt64) return CommandUsage:CommandLineResult
     } else {
         if (count != 2:UInt64 && !(kind == (RunCommand:CommandLineResult) && count == 3:UInt64))
@@ -255,8 +263,8 @@ proc parse_command_line(output:CommandLine in O) -> CommandLineResult ∀[const 
                     return ProjectIdentityArgument:CommandLineResult;
                 (identity_flag <- argument):void
             } else {
-                if (count != 0:UInt64 && (argument == (IRFlag:ArgumentKind) ||
-                    (kind == (IRCommand:CommandLineResult) && argument != (Operand:ArgumentKind))))
+                if (count != 0:UInt64 && (argument == (IRFlag:ArgumentKind) || argument == (BitcodeFlag:ArgumentKind) ||
+                    (module_dump(kind) && argument != (Operand:ArgumentKind))))
                     return CommandUsage:CommandLineResult;
                 case count of {
                     0:UInt64 -> { first <- index; (kind <- command_kind(argument)):void };
@@ -295,6 +303,7 @@ proc usage(problem:CommandLineResult) -> Int32 {
         };
         _ -> {
             command_message("usage: cod-booter [OPTIONS] SOURCE OUTPUT\n");
+            command_message("       cod-booter [OPTIONS] --emit-bc SOURCE OUTPUT\n");
             command_message("       cod-booter [OPTIONS] --emit-llvm SOURCE OUTPUT\n");
             command_message("       cod-booter [OPTIONS] --check-declarations SOURCE\n");
             command_message("       cod-booter [OPTIONS] --emit-c-provider SOURCE DIRECTORY\n");
@@ -321,7 +330,7 @@ proc copy_project_identity(text:SourceBytes in S, git_url:UInt64, stable_branch:
     }
 }
 
-proc command_module(handle input:Path in A, handle output:Path in Z, emit_ir:bool,
+proc command_module(handle input:Path in A, handle output:Path in Z, format:ModuleOutput,
     handle diagnostic:DiagnosticDestination in D, graph_capacity:UInt64, string_limit:UInt64, no_bounds_checks:bool, lexical_ptr_bits:UInt64,
     project_git_url:UInt64, project_stable_branch:UInt64,
     spellings:const SourceBytes in B, exports:const ModuleExports in B)
@@ -329,17 +338,17 @@ proc command_module(handle input:Path in A, handle output:Path in Z, emit_ir:boo
     val repository_past <- project_argument_size(project_git_url);
     ref identity_text = make SourceBytes(repository_past + project_argument_size(project_stable_branch), 0:UInt8);
     copy_project_identity(identity_text, project_git_url, project_stable_branch, repository_past);
-    return compile_module(input, output, emit_ir, diagnostic, graph_capacity, string_limit,
+    return compile_module(input, output, format, diagnostic, graph_capacity, string_limit,
         no_bounds_checks, lexical_ptr_bits, identity_text, repository_past, spellings, exports)
 }
 
-proc compile_cli(handle input:Path in A, handle output:Path in Z, emit_ir:bool,
+proc compile_cli(handle input:Path in A, handle output:Path in Z, format:ModuleOutput,
     handle diagnostic:DiagnosticDestination in D, graph_capacity:UInt64, string_limit:UInt64, no_bounds_checks:bool, lexical_ptr_bits:UInt64,
     project_git_url:UInt64, project_stable_branch:UInt64)
     -> CompilerStatus ∀[const owner A, const owner Z, owner D] {
     own handle catalog:IntrinsicCatalog <- make own handle IntrinsicCatalog();
     return catalog_use(catalog) (spellings, exports) => {
-        continue command_module(input, output, emit_ir, diagnostic, graph_capacity, string_limit,
+        continue command_module(input, output, format, diagnostic, graph_capacity, string_limit,
             no_bounds_checks, lexical_ptr_bits, project_git_url, project_stable_branch, spellings, exports)
     }
 }
@@ -436,10 +445,10 @@ proc run_staged(handle stage:RunDirectory in R, handle input:Path in A,
     -> Int32 ∀[const owner R, const owner A, owner D, const owner O] {
     try {
         own handle directory_path:PathOwner <- make own handle PathOwner();
-        own handle object_path:PathOwner <- make own handle PathOwner();
-        if (!run_paths(stage, directory_path, object_path)) return 70:Int32;
+        own handle bitcode_path:PathOwner <- make own handle PathOwner();
+        if (!run_paths(stage, directory_path, bitcode_path)) return 70:Int32;
         handle directory:Path = make handle Path() in directory_path;
-        handle output:Path = make handle Path() in object_path;
+        handle output:Path = make handle Path() in bitcode_path;
         own handle capture:HostLaunchCapture <- make own handle HostLaunchCapture();
         val compiled <- hosted_cli(input, output, directory, capture, diagnostic,
             options.graph_capacity, options.string_table_cap, options.no_bounds_checks, options.lexical_ptr_bits,
@@ -501,7 +510,12 @@ proc dispatch_command(mode:CommandLineResult, options:const CommandLine in O)
                 options.graph_capacity, options.string_table_cap, options.no_bounds_checks, options.lexical_ptr_bits,
                 options.project_git_url, options.project_stable_branch)
         } else {
-            compile_cli(input, output, mode == (IRCommand:CommandLineResult), diagnostic,
+            val format <- case mode of {
+                IRCommand -> LLVMText:ModuleOutput;
+                BitcodeCommand -> LLVMBitcode:ModuleOutput;
+                _ -> NativeObject:ModuleOutput
+            }
+            compile_cli(input, output, format, diagnostic,
                 options.graph_capacity, options.string_table_cap, options.no_bounds_checks, options.lexical_ptr_bits,
                 options.project_git_url, options.project_stable_branch)
         };
@@ -525,7 +539,7 @@ proc command_status() -> Int32 {
         lexical_ptr_bits <- 0:UInt64; no_bounds_checks <- false
     };
     val mode <- parse_command_line(options);
-    if (mode == (ObjectCommand:CommandLineResult) || mode == (IRCommand:CommandLineResult) ||
+    if (mode == (ObjectCommand:CommandLineResult) || module_dump(mode) ||
         mode == (CheckCommand:CommandLineResult) ||
         mode == (ProviderCommand:CommandLineResult) || mode == (RunCommand:CommandLineResult))
         return dispatch_command(mode, options);

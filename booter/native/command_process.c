@@ -257,7 +257,7 @@ static int start_image(const char *image, const char **arguments, const hosted_s
 #endif
 }
 
-static int link_image(const char *dir, const char *object, const char *providers,
+static int link_image(const char *dir, const char *bitcode, const char *providers,
                       const char *image, const char *native_input) {
     const char *selected_runtime = getenv("COD_RUNTIME_ARCHIVE");
     char *runtime = selected_runtime && *selected_runtime ?
@@ -278,7 +278,7 @@ static int link_image(const char *dir, const char *object, const char *providers
         bundled_clang = cod_booter_toolchain_path("clang", false);
         cc = bundled_clang && access(bundled_clang, X_OK) == 0 ? bundled_clang : "clang";
     }
-    const char *link[] = {cc, "-I", dir, object, providers, "-o", image,
+    const char *link[] = {cc, "-O1", "-I", dir, bitcode, providers, "-o", image,
                           native ? native : runtime, native ? runtime : NULL, NULL};
     const int linked = child_status(cc, link, true);
     free(bundled_clang);
@@ -289,7 +289,7 @@ static int link_image(const char *dir, const char *object, const char *providers
 
 typedef struct {
     char *directory;
-    char *object;
+    char *bitcode;
     char *header;
     char *providers;
     char *image;
@@ -302,7 +302,7 @@ typedef struct {
 } child_arguments;
 
 static int discard_run_directory(run_directory *stage) {
-    char *paths[] = {stage->image, stage->providers, stage->header, stage->object};
+    char *paths[] = {stage->image, stage->providers, stage->header, stage->bitcode};
     for (size_t index = 0; index < sizeof(paths) / sizeof(paths[0]); ++index) {
         if (paths[index]) {
             unlink(paths[index]);
@@ -339,11 +339,11 @@ cod_native_status cod_native_RunDirectory_construct_impl(uint64_t *resource, cod
         free(stage);
         return COD_NATIVE_FAILURE;
     }
-    stage->object = staged_path(stage->directory, "command.o");
+    stage->bitcode = staged_path(stage->directory, "command.bc");
     stage->header = staged_path(stage->directory, COD_PROVIDER_HEADER_NAME);
     stage->providers = staged_path(stage->directory, COD_PROVIDER_STUBS_NAME);
     stage->image = staged_path(stage->directory, "command");
-    if (!stage->object || !stage->header || !stage->providers || !stage->image) {
+    if (!stage->bitcode || !stage->header || !stage->providers || !stage->image) {
         failure->os_error = (uint64_t)errno;
         fputs("cod-booter: could not allocate staging paths\n", stderr);
         discard_run_directory(stage);
@@ -416,11 +416,11 @@ cod_native_status cod_native_prepare_native_target_impl(uint8_t assembly, COD_BO
 }
 
 cod_native_status cod_native_run_paths_impl(cod_native_RunDirectory_borrow stage_loan,
-    cod_native_PathOwner_borrow directory, cod_native_PathOwner_borrow object, COD_BOOL *result) {
+    cod_native_PathOwner_borrow directory, cod_native_PathOwner_borrow bitcode, COD_BOOL *result) {
     run_directory *stage = selected_stage(stage_loan);
     if (!stage || !stage->directory) return COD_NATIVE_BOUNDARY_ERROR;
     *result = cod_booter_copy_written_path(cod_booter_path_destination(directory), stage->directory) &&
-        cod_booter_copy_written_path(cod_booter_path_destination(object), stage->object);
+        cod_booter_copy_written_path(cod_booter_path_destination(bitcode), stage->bitcode);
     if (!*result) fputs("cod-booter: could not allocate staging paths\n", stderr);
     return COD_NATIVE_OK;
 }
@@ -429,7 +429,7 @@ cod_native_status cod_native_link_run_image_impl(cod_native_RunDirectory_borrow 
     const char *native_input, uint8_t has_native_input, int32_t *result) {
     run_directory *stage = selected_stage(loan);
     if (!stage || !stage->directory) return COD_NATIVE_BOUNDARY_ERROR;
-    *result = link_image(stage->directory, stage->object, stage->providers, stage->image,
+    *result = link_image(stage->directory, stage->bitcode, stage->providers, stage->image,
         has_native_input ? native_input : NULL);
     return COD_NATIVE_OK;
 }

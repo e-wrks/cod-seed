@@ -6,6 +6,8 @@
 #include "lang_llvm_commands_c.h"
 #include "lang_llvm_object_c.h"
 
+#include <llvm-c/BitWriter.h>
+
 #include <float.h>
 #include <limits.h>
 #include <math.h>
@@ -226,9 +228,27 @@ done:
 cod_native_status cod_native_llvm_verify_impl(cod_native_LLVMSession_borrow resource, uint8_t *status) {
   const cod_llvm_session *session = llvm_session(resource);
   if (!session) return COD_NATIVE_BOUNDARY_ERROR;
+  /* Verify the target layout that will be serialized in both IR formats. */
+  *status = llvm_emission_failed;
+  if (!cod_llvm_configure_object_target(session->module)) return COD_NATIVE_OK;
   char *message = NULL;
   *status = LLVMVerifyModule(session->module, LLVMReturnStatusAction, &message) ? llvm_verification_failed : llvm_ok;
   if (message) LLVMDisposeMessage(message);
+  return COD_NATIVE_OK;
+}
+
+cod_native_status cod_native_llvm_emit_bitcode_impl(cod_native_LLVMSession_borrow resource,
+                                                   cod_native_Path_borrow output, uint8_t *status) {
+  cod_llvm_session *session = llvm_session(resource);
+  const cod_booter_path_owner *path = cod_booter_path_selected(output);
+  if (!session || !path) return COD_NATIVE_BOUNDARY_ERROR;
+  *status = llvm_emission_failed;
+  LLVMMemoryBufferRef buffer = LLVMWriteBitcodeToMemoryBuffer(session->module);
+  if (buffer) {
+    *status = cod_llvm_publish_bytes(LLVMGetBufferStart(buffer), LLVMGetBufferSize(buffer),
+                                     path->bytes) ? llvm_ok : llvm_bitcode_publication_failed;
+    LLVMDisposeMemoryBuffer(buffer);
+  }
   return COD_NATIVE_OK;
 }
 
@@ -238,7 +258,6 @@ cod_native_status cod_native_llvm_emit_ir_impl(cod_native_LLVMSession_borrow res
   const cod_booter_path_owner *path = cod_booter_path_selected(output);
   if (!session || !path) return COD_NATIVE_BOUNDARY_ERROR;
   *status = llvm_emission_failed;
-  if (!cod_llvm_configure_object_target(session->module)) return COD_NATIVE_OK;
   char *text = LLVMPrintModuleToString(session->module);
   if (text) {
     *status = cod_llvm_publish_bytes(text, strlen(text), path->bytes) ? llvm_ok : llvm_ir_publication_failed;

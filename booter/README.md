@@ -1,6 +1,6 @@
 # CoD booter
 
-The [command entry](cod/__main__.cod) loads the selected source, checks it, emits a native object or generates a C provider interface. Hosted mode links and runs the program. The C++ seed can build this compiler from its CoD sources.
+The [command entry](cod/__main__.cod) loads the selected source, checks it, and emits a native object, verified bitcode, diagnostic LLVM text or a C provider interface. Hosted mode compiles bitcode and the provider with Clang at `-O1`, links the runtime and runs the program. The C++ seed can build this compiler from its CoD sources.
 
 | Directory | Responsibility |
 | --- | --- |
