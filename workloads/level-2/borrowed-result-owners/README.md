@@ -85,7 +85,21 @@ python3 -B workloads/level-2/borrowed-result-owners/chain.py build/checked/bin/c
 ```
 
 The variants check which facts hold inside a guard, after early exits
-and at joins. Reading `b.atom` in the shared method gives **41 3 43**.
+and at joins. In the following guard, the second test establishes that Z
+and Y are the same owner. Either successful arm of the first test then
+establishes X is Y.
+
+```cod
+if ((X is Z || X is Y) && (Z is Y || false)) return score(a,b);
+```
+
+Both orders of these tests give **1 3 1**. Replacing `false` with
+`Y is Z` preserves the proof. A call between the tests can use only the
+two-owner method. Replacing `false` with `X is Z` leaves the complete
+guard insufficient too. The shared method alone rejects these last two
+calls in all five commands.
+
+Reading `b.atom` in the shared method gives **41 3 43**.
 Testing `a is b` gives **1 3 0**. The third call has two distinct trees
 in the same region. Both inputs remain readonly. The trusted seed builds
 the first booter but stops at the owner test in this caller (7:9).
