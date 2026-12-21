@@ -927,6 +927,8 @@ struct CheckedEnum {
 
 struct CheckedProgram {
   // Aliases reuse the compact type reference of the original declaration.
+  // These maps recover identity only. A UUID hit cannot import a name or
+  // make another module world's private methods available to this caller.
   using NominalRef = std::pair<Type::Kind, size_t>;
   std::map<NominalRef, DeclarationUuid> nominal_ids;
   std::map<DeclarationUuid, NominalRef> member_ids;
