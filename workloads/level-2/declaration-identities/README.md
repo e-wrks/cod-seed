@@ -18,15 +18,17 @@ python3 -B workloads/level-2/declaration-identities/check.py build/checked/bin/c
   when the caller selects volume. The test repeats the call with the
   qualified name and with only the head selected. Reversing the definitions
   cannot turn weight into volume. Selecting both as one short name is an error.
-* [Freight.cod](Freight.cod) shares the comparison and adds a surcharge.
-  The shared and original selections agree even when both arrive renamed
-  through a relay. The test covers one earlier unary head with its parameter
+* [Freight.cod](Freight.cod) declares a surcharge. Its explicit
+  `using ByWeight[T]::cmp` makes `FreightOrder::cmp` another path to
+  `ByWeight::cmp`. Both paths retain the same family UUID through a
+  relay and renaming. The independent declaration `ByVolume::cmp` has
+  its own UUID. The test covers one earlier unary head with its parameter
   passed unchanged. A different argument, missing evidence or a new body for
   the shared requirement must fail.
 * [Charge.cod](Charge.cod) asks for the parcel's mass. Following
   [Calls, head prerequisites and implementation environments](https://github.com/e-wrks/cod-lang/blob/v0.7.0/spec/Calls.md#head-prerequisites-and-implementation-environments),
   the test adds `weigh` to ByWeight and uses volume for the surcharge.
-  Sharing just `cmp` leaves the call to `charge(a)` without proof for
+  With only that reference, `charge(a)` lacks proof for
   `ByWeight::weigh`. Adding `∀[ByWeight[T]]` to FreightOrder's head
   or requiring both heads on the helper gives 12 then 3. Only the
   explicit operation reference introduces `FreightOrder::cmp`.
