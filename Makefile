@@ -23,7 +23,7 @@ bridge := build/lib/libcod-llvm.a
 archives := $(runtime) $(bridge)
 providers := $(patsubst booter/native/%.c,build/native/%.o,$(wildcard booter/native/*.c))
 seed_outputs := $(addprefix build/first/,driver.bc cod_providers.h cod_providers.c)
-checked_outputs := $(addprefix build/second/,driver.o cod_providers.h cod_providers.c)
+checked_outputs := $(addprefix build/second/,driver.bc cod_providers.h cod_providers.c)
 
 .PHONY: bootstrap selfcheck bootstrap-ir
 bootstrap: $(booter)
@@ -69,17 +69,12 @@ $(seed_outputs) &: $(seed) $(cod_sources) Makefile
 	@mkdir -p build/first
 	$(seed) --translate $(entry) --emit-c-provider build/first --emit-bc build/first/driver.bc
 
-build/first/driver.o: build/first/driver.bc Makefile
+build/first/driver.o build/second/driver.o: build/%/driver.o: build/%/driver.bc Makefile
 	"$(clang)" -O1 -c $< -o $@
 
-# Only the seed retains bitcode. Ask the booter to stop at the verified
-# module when a textual dump of the checked driver is requested.
-build/first/driver.ll: build/first/driver.bc
+# Inspect the same module that Clang consumes in each stage.
+build/first/driver.ll build/second/driver.ll: build/%/driver.ll: build/%/driver.bc Makefile
 	"$(prefix)/bin/llvm-dis" $< -o $@
-
-build/second/driver.ll: $(booter) $(cod_sources) Makefile
-	@mkdir -p $(@D)
-	$(booter) --emit-llvm $(entry) $@
 
 build/native/%.o: booter/native/%.c build/first/cod_providers.h Makefile
 	@mkdir -p $(@D)
@@ -94,7 +89,7 @@ $(booter): build/first/driver.o build/first/cod_providers.o $(providers) $(archi
 $(checked_outputs) &: $(booter) $(cod_sources) Makefile
 	@mkdir -p build/second
 	$(booter) --check-declarations $(entry)
-	$(booter) $(entry) build/second/driver.o
+	$(booter) --emit-bc $(entry) build/second/driver.bc
 	$(booter) --emit-c-provider $(entry) build/second
 	cmp build/first/cod_providers.h build/second/cod_providers.h
 

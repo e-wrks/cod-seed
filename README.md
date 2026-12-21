@@ -11,7 +11,7 @@ From a clone with Git symlinks enabled, run the following commands at the reposi
 ./build.sh selfcheck
 ```
 
-The first command builds `build/bin/cod-seed`. The seed translates the booter to one LLVM module in `build/first/driver.bc`. Clang compiles the bitcode and the build links `build/bin/cod-booter`. The second command checks the complete booter source and emits one object directly to `build/second/driver.o`. It compares the generated C provider source and header across stages and links `build/checked/bin/cod-booter`. The provider and runtime objects stay separate from the drivers.
+The first command builds `build/bin/cod-seed`. The seed translates the booter to one LLVM module in `build/first/driver.bc`. The first booter checks the complete booter source and emits `build/second/driver.bc` during selfcheck. Both stages compile their module with the pinned Clang at `-O1` and link separate provider and runtime objects. Selfcheck compares the generated C provider source and header across stages. The resulting drivers are `build/bin/cod-booter` and `build/checked/bin/cod-booter`.
 
 The first build downloads a pinned micromamba executable and installs an explicit list of conda-forge binary artifacts under `.deps/`. Each package is identified by URL and SHA-256. Subsequent builds reuse that prefix. The installer only unpacks and links the listed packages. Build products and dependencies are ignored by Git. [Binary package list](booter/toolchain/linux-64.explicit)
 
@@ -22,16 +22,19 @@ Run `./build.sh bootstrap-ir` to request both text files, or request just one ta
 | Target | Source of the LLVM IR |
 | --- | --- |
 | `./build.sh build/first/driver.ll` | The pinned LLVM disassembler reads the retained seed bitcode. |
-| `./build.sh build/second/driver.ll` | The first booter checks and lowers its source again, then prints the verified module before native emission. |
+| `./build.sh build/second/driver.ll` | The pinned LLVM disassembler reads the retained checked bitcode. |
 
-The ordinary builds skip both dumps. The second dump takes a separate compiler run and holds the printed module in memory. Neither dump is a link input. For a smaller example, export one program or run the [output check](workloads/level-1/bootstrap-output.sh) after selfcheck.
+Ordinary builds skip both dumps. Each dump reads the same module used for native compilation. For a smaller example, export one program or run the [output check](workloads/level-1/bootstrap-output.sh) after selfcheck.
 
 ```sh
+build/bin/cod-booter --emit-bc workloads/level-1/counted-range.cod build/range.bc
 build/bin/cod-booter --emit-llvm workloads/level-1/counted-range.cod build/range.ll
 bash workloads/level-1/bootstrap-output.sh
 ```
 
 ## Run a workload
+
+`cod-booter --run SOURCE [NATIVE_INPUT] [-- ARGUMENTS...]` stages verified bitcode and a C provider in a temporary directory. One Clang command uses `-O1` for the program and any C sources and links the runtime archive. The booter removes the staged files after execution or failure. Regular builds use the bundled Clang. A `CC` override must accept that LLVM bitcode and the Clang options. The standalone `cod-booter SOURCE OUTPUT` command still emits an object directly. See [#8](https://github.com/e-wrks/cod-seed/issues/8) for the comparison.
 
 After the selfcheck, run the [two CoD grammar examples](workloads/README.md#writing-a-grammar-with-pcl) from the repository root.
 
