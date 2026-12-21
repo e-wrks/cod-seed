@@ -1,7 +1,7 @@
 using "./CaseSchemas.cod" ConstructorCaseFact { SessionPart, SessionRequest, JointPublication }
 using "./CapOperations.cod" { cap_binder, applicable_cap, keep_origin, visible_cap }
 using "./ActionRequirements.cod" { ActionOperation, read_action_operation, returned_action_input }
-using "./GenericTypes.cod" TypeCategory { NominalActionCap, ReceiverWordLoan, ReceiverView, ReceiverRecordLoan }
+using "./GenericTypes.cod" TypeCategory { NominalActionCap, ReceiverWordLoan, ReceiverView, ReceiverRecordLoan, RegionalReaderLoan }
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeCap, RecordReferenceField, FixedValueField }
 using "./../syntax/ParserStorage.cod" { result_owner_prefix, producer_set, producer_past, set_bound }
 using "./../syntax/ParserStorage.cod" cap_qualifier
@@ -10,7 +10,7 @@ using "./../graph/ModuleExportStorage.cod" CapHeads
 using "./../syntax/ParserStorage.cod" singleton_request;
 using "./CaseSchemas.cod" supplied_region_root;
 using "./NameResolution.cod" unsupported_structural_owner;
-using "./../syntax/ParserStorage.cod" { StructuralOwnerSites, inspect_structural_owner };
+using "./../syntax/ParserStorage.cod" { StructuralOwnerSites, inspect_structural_owner, action_regions, region_role };
 using "./CaseSchemas.cod" ConstructorCaseFact { NoConstructorCase };
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { KnowhowImplementationHead, FulfilledFamily };
 using "./NameResolution.cod" symbol_binding;
@@ -563,7 +563,7 @@ export data OperandFact {
     action_symbols:UInt64,
     # The invocation promises a loan. Its role is independent of the
     # receiver's placement, and can be opened once or on every read.
-    reader_owner:UInt64, reader_peer:UInt64, per_read:bool,
+    reader_owner:UInt64, reader_peer:UInt64, reader_regions:UInt64, per_read:bool,
     action_function_only:bool,
     forwarding_method:InterfaceRow,
     pending_forwarding:bool,
@@ -1461,7 +1461,7 @@ func set_fact(facts:OperandFacts in F, at:UInt64, kind:UInt8, reception:UInt8,
     facts[at].action_input <- no_node();
     facts[at].action_throwing <- no_node();
     facts[at].action_symbols <- no_node();
-    facts[at].reader_owner <- no_node(); facts[at].reader_peer <- no_node();
+    facts[at].reader_owner <- no_node(); facts[at].reader_peer <- no_node(); facts[at].reader_regions <- no_node();
     facts[at].per_read <- false;
     facts[at].action_function_only <- false;
     facts[at].forwarding_method <- (no_node()):InterfaceRow;
@@ -1540,6 +1540,7 @@ func copy_fact(facts:OperandFacts in F, destination:UInt64, source:UInt64) -> vo
     facts[destination].action_symbols <- facts[source].action_symbols;
     facts[destination].reader_owner <- facts[source].reader_owner
     facts[destination].reader_peer <- facts[source].reader_peer
+    facts[destination].reader_regions <- facts[source].reader_regions
     facts[destination].per_read <- facts[source].per_read
     facts[destination].action_function_only <- facts[source].action_function_only;
     facts[destination].range_coordinate <- facts[source].range_coordinate;
@@ -3120,7 +3121,24 @@ func check_formals(nodes:const ExprNodes in N, names:const NameBindings in B, li
         }
         owner_site <- facts[formal].owner;
         if (owner_site < used && facts[formal].kind != generic_member_loan() && owner_parameter(nodes, owner_site)) {
-            if (inspect_structural_owner(nodes, revision, used, owner_site, role)) {
+            if (region_role(nodes, owner_site)) {
+                if (facts[formal].kind != source_product_loan() || facts[formal].target_readonly != 0:UInt8 ||
+                    !storage_locator_operand(facts, formal)) {
+                    report.node <- formal
+                    report.diagnostic <- unsupported_structural_owner()
+                    return
+                }
+                if (!inspect_structural_owner(nodes, revision, used, owner_site, role) ||
+                    names[role.schema].kind != named_region_schema()) {
+                    report.node <- formal
+                    report.diagnostic <- unsupported_structural_owner()
+                    return
+                }
+                facts[owner_site].identity <- names[role.schema].declaration
+                require_owner(facts, owner_site, OwnerPlacement:OwnerRequirement)
+                require_regional_owner(facts, owner_site);
+                (report.regional_roles <- true):void
+            } else { if (inspect_structural_owner(nodes, revision, used, owner_site, role)) {
                 if (facts[formal].kind != string_kind() || formal != first_parameter || links[formal].next != no_node() ||
                     facts[formal].target_readonly == 0:UInt8 || !role.readonly || !is_function(nodes, definition) ||
                     (case links[formal].receiving of { OptionalInput -> true; _ -> false })) {
@@ -3132,7 +3150,7 @@ func check_formals(nodes:const ExprNodes in N, names:const NameBindings in B, li
                     origin <- type_module(names, selected, role.schema, module);
                     schema <- type_identity(names, selected, role.schema); actual <- no_node()
                 }):void
-            }
+            } }
         };
         if (facts[formal].kind == source_product_loan() && storage_locator_operand(facts, formal) &&
             owner_parameter(nodes, owner_site)) {
@@ -3400,6 +3418,23 @@ func check_signature_clauses(nodes:const ExprNodes in N, names:const NameBinding
     for (unused in 0:UInt64 .. used) {
         if (clause == no_node()) return;
         shape <- inspect_signature(nodes, revision, used, clause, signature);
+        # An ordinary region role needs an input carrying that region.
+        # The reader method instead receives both at invocation.
+        if (region_role(nodes, clause)) {
+            if (names[definition].kind == nominal_receiver_method_binding()) {
+                if (links[clause].next != no_node() && !region_role(nodes, links[clause].next)) {
+                    report.node <- clause
+                    report.diagnostic <- unsupported_structural_owner()
+                    return
+                }
+            } else {
+                if (!requires_regional_owner(facts, clause)) {
+                    report.node <- clause
+                    report.diagnostic <- unsupported_structural_owner()
+                    return
+                }
+            }
+        }
         annotation <- signature.annotation;
         stores_function <- shape == ValueResultClause && names[annotation].kind == function_value_annotation();
         if (stores_function) {
@@ -3408,6 +3443,11 @@ func check_signature_clauses(nodes:const ExprNodes in N, names:const NameBinding
         };
         stores_action <- shape == ValueResultClause && names[annotation].kind == action_signature_type();
         if (stores_action) {
+            if (action_regions(nodes, annotation) != no_node()) {
+                report.node <- annotation
+                report.diagnostic <- unsupported_structural_owner()
+                return
+            }
             if (self >= used && !fixed_regional_callable(nodes, names, links, definition, used, revision) &&
                 !reader_method(nodes, names, links, definition, used, revision)) {
                 report.node <- annotation;
@@ -3798,6 +3838,22 @@ func check_signature(nodes:const ExprNodes in N, names:const NameBindings in B, 
             }
         }
     };
+    if (report.diagnostic == 0:UInt8 && names[definition].kind == nominal_receiver_method_binding() &&
+        region_role(nodes, callable.signature)) {
+        val last <- callable.signature
+        val prior <- previous_region(nodes, revision, last)
+        if (!region_role(nodes, prior) || previous_region(nodes, revision, prior) != facts[links[definition].receiver_parameter].owner ||
+            (facts[definition].owner != last && facts[definition].owner != prior) ||
+            facts[definition].kind != source_product_loan() || facts[definition].reception != borrowed_ref() ||
+            facts[definition].target_readonly == 0:UInt8 || sites.parameter_tail != no_node()) {
+            report.node <- last
+            report.diagnostic <- unsupported_structural_owner()
+            return
+        }
+        facts[definition].reader_regions <- last
+        facts[definition].reader_owner <- prior
+        mark_storage_locator_operand(facts, definition)
+    }
     if (report.diagnostic == 0:UInt8 && names[definition].kind == nominal_receiver_method_binding() &&
         facts[definition].kind == scalar_u64() && facts[definition].reception == borrowed_ref()) {
         val result_receiver <- links[definition].receiver_parameter
@@ -5680,6 +5736,11 @@ func record_owner_argument(nodes:const ExprNodes in N, facts:OperandFacts in F, 
                            formal:UInt64, actual_owner:UInt64, argument:UInt64, invocation:UInt64) -> UInt8
     ∀[const owner N, owner F, owner O] {
     val formal_owner <- facts[formal].owner;
+    if (region_role(nodes, formal_owner) &&
+        (actual_owner >= facts.size || facts[actual_owner].identity_module != 0:UInt64 ||
+         facts[actual_owner].identity != facts[formal_owner].identity ||
+         (!region_role(nodes, actual_owner) && region_placement_access(nodes, actual_owner) != WritableRegionHolder)))
+        return unsupported_structural_owner();
     val diagnostic <- check_owner_access(nodes, actual_owner, owner_constraint_syntax(nodes, formal_owner) != ReadonlyOwnerConstraint);
     if (diagnostic != 0:UInt8) return diagnostic;
     diagnostic <- bind_call_owner(nodes, owners, formal_owner, actual_owner, invocation);
@@ -7489,9 +7550,70 @@ func reader_contribution(facts:const OperandFacts in F, reader:UInt64) -> UInt64
     return if (left == right) { left } else { reader }
 }
 
+# A regional invocation has two ordered roles. An exact producer
+# designates one of those roles. A choice retains the union, even
+# when two regions at some later use happen to be the same.
+func previous_region(nodes:const ExprNodes in N, revision:UInt64, at:UInt64)
+    -> UInt64 ∀[const owner N] {
+    ref role = make StructuralOwnerSites {
+        parameters <- no_node(); name <- no_node(); schema <- no_node(); readonly <- false
+    }
+    if (!inspect_structural_owner(nodes, revision, nodes.size, at, role)) return no_node();
+    return role.parameters
+}
+
+func matching_regions(nodes:const ExprNodes in N, names:const NameBindings in B,
+    left:UInt64, right:UInt64, revision:UInt64) -> bool ∀[const owner N, const owner B] {
+    val a <- left
+    val b <- right
+    ref role = make StructuralOwnerSites {
+        parameters <- no_node(); name <- no_node(); schema <- no_node(); readonly <- false
+    }
+    val schema <- no_node()
+    for (position in 0:UInt64 .. 2:UInt64) {
+        if (!region_role(nodes, a) || !region_role(nodes, b) ||
+            !inspect_structural_owner(nodes, revision, nodes.size, a, role)) return false;
+        schema <- names[role.schema].declaration
+        a <- role.parameters
+        if (!inspect_structural_owner(nodes, revision, nodes.size, b, role) ||
+            names[role.schema].declaration != schema) return false;
+        (b <- role.parameters):void
+    }
+    return !region_role(nodes, a) && !region_role(nodes, b)
+}
+
+func regional_bound(nodes:const ExprNodes in N, facts:const OperandFacts in F, reader:UInt64, revision:UInt64)
+    -> UInt8 ∀[const owner N, const owner F] {
+    val right <- facts[reader].reader_regions
+    val left <- previous_region(nodes, revision, right)
+    val a <- facts[reader].reader_owner
+    val b <- a
+    if (facts[reader].per_read) {
+        b <- facts[reader].reader_peer
+        if (b == no_node()) {
+            case facts[a].callable of {
+                OwnerBound { val first <-, val second <-, } -> { a <- first; (b <- second):void };
+                _ -> { return 0:UInt8 }
+            }
+        }
+    }
+    if ((a != left && a != right) || (b != left && b != right)) return 0:UInt8;
+    if (a != b) return 3:UInt8;
+    return if (a == left) { 1:UInt8 } else { 2:UInt8 }
+}
+
 func check_reader_roles(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
     owners:CallOwners in O, formal:UInt64, actual:UInt64, invocation:UInt64, used:UInt64, revision:UInt64)
     -> UInt8 ∀[const owner N, const owner B, const owner F, owner O] {
+    val required <- facts[formal].reader_regions
+    val supplied <- facts[actual].reader_regions
+    if (required != no_node() || supplied != no_node()) {
+        if (!matching_regions(nodes, names, required, supplied, revision)) return unsupported_structural_owner();
+        val bound <- regional_bound(nodes, facts, formal, revision)
+        val offered <- regional_bound(nodes, facts, actual, revision)
+        if (offered == 0:UInt8 || (bound != 3:UInt8 && bound != offered)) return unproved_owner();
+        return 0:UInt8
+    }
     val role <- facts[formal].reader_owner
     val term <- reader_contribution(facts, actual)
     if (term >= used) return unproved_owner();
@@ -11438,7 +11560,7 @@ func close_composed_selection(nodes:const ExprNodes in N, facts:OperandFacts in 
         }
         return issue
     }
-    val loan <- result.result_type.category == ReceiverRecordLoan
+    val loan <- result.result_type.category == ReceiverRecordLoan || result.result_type.category == RegionalReaderLoan
     if ((!loan && result.result_type.category != ScalarType) || result.result_type.mode != 0:UInt8 ||
         result.input_type.category != UnknownType || result.throwing >= members.argument_count ||
         result.incoming >= members.argument_count) return unsupported_generic_type();
@@ -11588,6 +11710,22 @@ func bind_cap_pair(source:const SourceBytes in S, spellings:const SourceBytes in
             val lhs <- reader_argument_contract(names, links, facts, x)
             val rhs <- reader_argument_contract(names, links, facts, y)
             if (lhs >= at || rhs >= at) return unproved_owner();
+            val regions <- facts[lhs].reader_regions
+            val other <- facts[rhs].reader_regions
+            if (regions != no_node() || other != no_node()) {
+                if (!matching_regions(nodes, names, regions, other, revision)) return unsupported_structural_owner();
+                val first_bound <- regional_bound(nodes, facts, lhs, revision)
+                val second_bound <- regional_bound(nodes, facts, rhs, revision)
+                if (first_bound == 0:UInt8 || second_bound == 0:UInt8) return unproved_owner();
+                val mask <- if (first_bound == second_bound) { first_bound } else { 3:UInt8 }
+                val prior <- previous_region(nodes, revision, regions)
+                facts[at].reader_regions <- regions
+                facts[at].reader_owner <- if (mask == 2:UInt8) { regions } else { prior }
+                facts[at].reader_peer <- if (mask == 1:UInt8) { prior } else { regions }
+                facts[at].per_read <- true
+                links[at].imported_interface <- entry
+                return 0:UInt8
+            }
             val one <- reader_contribution(facts, lhs)
             val two <- reader_contribution(facts, rhs)
             if (one >= at || two >= at) return unproved_owner();
@@ -24043,7 +24181,7 @@ func check_region_root_field(nodes:const ExprNodes in N, facts:OperandFacts in F
     type:const DeclaredType in T, readonly:bool, scalar_bytes:UInt64) -> UInt8
     ∀[const owner N, owner F, const owner L, const owner C, const owner T] {
     if (owner_site >= at) return unproved_owner();
-    val access <- region_placement_access(nodes, owner_site);
+    val access <- if (region_role(nodes, owner_site)) { WritableRegionHolder } else { region_placement_access(nodes, owner_site) };
     if (access == NotRegionHolder) return unproved_owner();
     if (case cases[owner_site] of {
         ConstructionRegionOwner { val acquisition <-, } -> !preceding_region_root(links, cases, acquisition, field, at);
@@ -24743,6 +24881,7 @@ func check_stored_action_input(nodes:const ExprNodes in N, names:const NameBindi
     interfaces:const ModuleInterfaces in I, published:UInt64, local:const ModuleInterfaces in J, local_count:UInt64,
     module:UInt64, product:UInt64, initializer:UInt64, input:UInt64, owner_site:UInt64, signature:UInt64, used:UInt64, revision:UInt64) -> UInt8
     ∀[const owner N, const owner B, owner F, owner W, owner M, const owner I, const owner J] {
+    if (facts[input].reader_regions != no_node()) return unsupported_structural_owner();
     val selected_view <- facts[input].kind == stored_action_loan();
     val stateless <- facts[input].kind == stateless_receiver()
     if (!selected_view && !stateless && facts[input].kind != generic_member_loan() && facts[input].kind != action_receiver_loan())
@@ -24941,6 +25080,8 @@ func check_action_view_contract(facts:const OperandFacts in F, expected:UInt64, 
         _ -> agrees_with_cap(facts, actual, 0:UInt64, no_node())
     }
     if (!agrees) return wrong_operand_type();
+    if ((facts[expected].reader_regions == no_node()) != (facts[actual].reader_regions == no_node()))
+        return unsupported_structural_owner();
     if (facts[actual].reception != borrowed_ref() ||
         (facts[expected].action_function_only && !facts[actual].action_function_only) ||
         facts[expected].scalar_backing != facts[actual].scalar_backing ||
@@ -25019,6 +25160,7 @@ func check_imported_action_argument(rows:const ModuleInterfaces in I, published:
 func check_action_recipe_actual(rows:const ModuleInterfaces in I, recipe:UInt64, shape:const ActionRecipeShape in S,
     types:const TypeKeys in T, facts:const OperandFacts in F, module:UInt64, actual:UInt64)
     -> UInt8 ∀[const owner I, const owner S, const owner T, const owner F] {
+    if (facts[actual].reader_regions != no_node()) return unsupported_structural_owner();
     if (!recipe_cap_matches(rows, recipe, facts, actual)) return wrong_operand_type();
     if (shape.function_only && !facts[actual].action_function_only) return wrong_operand_type();
     val input <- facts[actual].action_input;
@@ -25044,6 +25186,9 @@ func check_action_recipe_actual(rows:const ModuleInterfaces in I, recipe:UInt64,
 func compatible_action_view(nodes:const ExprNodes in N, facts:const OperandFacts in F,
     expected:UInt64, actual:UInt64, arguments:const TypeKeys in T) -> UInt8 ∀[const owner N, const owner F, const owner T] {
     if (facts[actual].kind != stored_action_loan()) return wrong_operand_type();
+    # This closed storage path has no substitution for invocation binders.
+    if (facts[expected].reader_regions != no_node() || facts[actual].reader_regions != no_node())
+        return unsupported_structural_owner();
     val issue <- check_action_view_contract(facts, expected, actual, arguments);
     if (issue != 0:UInt8) return issue;
     if (facts[expected].owner != facts[actual].owner)
@@ -25099,7 +25244,7 @@ func check_action_view_type(nodes:const ExprNodes in N, names:const NameBindings
             if (problem != 0:UInt8) return problem;
         }
         if (role != owner_site && (!signature.readonly || signature.input_tail != no_node() ||
-            (!bounded_owner(facts, role) && owner_constraint_syntax(nodes, role) != ReadonlyOwnerConstraint)))
+            (!bounded_owner(facts, role) && !region_role(nodes, role) && owner_constraint_syntax(nodes, role) != ReadonlyOwnerConstraint)))
             return unproved_owner();
         if (cap_qualifier(nodes, annotation) != no_node() &&
             !(case facts[annotation].callable of { CappedSelection -> true; _ -> false })) return unsupported_generic_type()
@@ -25110,6 +25255,7 @@ func check_action_view_type(nodes:const ExprNodes in N, names:const NameBindings
     set_fact(facts, site, stored_action_loan(), borrowed_ref(), owner_site,
         if (reference || kind == numeric_brand_type()) { result.identity } else { 0:UInt64 }, 0:UInt8);
     facts[site].reader_owner <- role
+    facts[site].reader_regions <- action_regions(nodes, annotation)
     facts[site].per_read <- inner != no_node()
     facts[site].target_readonly <- if (reference && signature.readonly) { 1:UInt8 } else { 0:UInt8 };
     facts[site].scalar_backing <- kind;
@@ -25122,10 +25268,64 @@ func check_action_view_type(nodes:const ExprNodes in N, names:const NameBindings
     return 0:UInt8
 }
 
-func check_stored_action_call(nodes:const ExprNodes in N, names:const NameBindings in B,
+# Map the public invocation labels before opening a fresh result.
+# The checked owner pair feeds the call ABI, never the stored fields.
+func bind_reader_regions(source:const SourceBytes in S, nodes:const ExprNodes in N,
+    names:const NameBindings in B, links:const NameWork in W, facts:OperandFacts in F,
+    call:UInt64, callee:UInt64, used:UInt64, revision:UInt64)
+    -> UInt8 ∀[const owner S, const owner N, const owner B, const owner W, owner F] {
+    val tail <- call_clause(nodes, call)
+    if (tail >= call) return wrong_argument_count();
+    val last <- facts[callee].reader_regions
+    val left <- previous_region(nodes, revision, last)
+    val at <- no_node()
+    val site <- no_node()
+    val actual <- no_node()
+    ref slots = make BinderSlots(2:UInt64, make BinderSlot {
+        first <- 0:UInt64; past <- 0:UInt64; declaration <- no_node()
+        type_position <- no_node(); actual <- no_node(); mode <- 0:UInt8
+    })
+    ref role = make StructuralOwnerSites {
+        parameters <- no_node(); name <- no_node(); schema <- no_node(); readonly <- false
+    }
+    for (i in 0:UInt64 .. slots.size) {
+        at <- if (i == 0:UInt64) { left } else { last }
+        if (!inspect_structural_owner(nodes, revision, used, at, role)) return unsupported_structural_owner();
+        slots[i].first <- syntax_first(nodes, used, role.name)
+        slots[i].past <- syntax_past(nodes, used, role.name);
+        (slots[i].declaration <- names[role.schema].declaration):void
+    }
+    val issue <- match_call_clause(source, source, nodes, names, links, tail, used, slots, slots.size)
+    if (issue != 0:UInt8) return issue;
+    for (i in 0:UInt64 .. slots.size) {
+        site <- slots[i].actual
+        if (site >= used || slots[i].mode != 0:UInt8) return wrong_argument_count();
+        actual <- names[site].declaration
+        if (!region_role(nodes, actual)) return unproved_owner();
+        if (facts[actual].passes_owner == 0:UInt8) return unproved_call_target();
+        if (!inspect_structural_owner(nodes, revision, used, actual, role) ||
+            names[role.schema].declaration != slots[i].declaration) return unsupported_structural_owner();
+        (slots[i].actual <- actual):void
+    }
+    val bound <- regional_bound(nodes, facts, callee, revision)
+    if (bound == 0:UInt8) return unproved_owner();
+    val x <- slots[0:UInt64].actual
+    val y <- slots[1:UInt64].actual
+    facts[call].reader_regions <- last
+    facts[call].reader_owner <- x
+    facts[call].reader_peer <- y
+    facts[call].callable <- make OwnerBound {
+        first <- if (bound == 2:UInt8) { y } else { x }
+        second <- if (bound == 1:UInt8) { x } else { y }
+    }
+    facts[tail].selection <- call
+    return 0:UInt8
+}
+
+func check_stored_action_call(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
     facts:OperandFacts in F, links:NameWork in W, arguments:const TypeKeys in T,
     call:UInt64, callee:UInt64, tail:UInt64, used:UInt64, revision:UInt64, module:UInt64)
-    -> UInt8 ∀[const owner N, const owner B, owner F, owner W, const owner T] {
+    -> UInt8 ∀[const owner S, const owner N, const owner B, owner F, owner W, const owner T] {
     val input <- facts[callee].action_input;
     if ((tail == no_node()) != (input == no_node())) return wrong_argument_count();
     if (tail != no_node()) {
@@ -25170,7 +25370,12 @@ func check_stored_action_call(nodes:const ExprNodes in N, names:const NameBindin
         set_fact(facts, call, source_product_loan(), borrowed_ref(),
             if (opening) { call } else { (facts[callee].owner) }, facts[callee].identity, 0:UInt8)
         if (opening) {
-            facts[call].callable <- make OwnerBound { first <- left_role; second <- right_role }
+            if (facts[callee].reader_regions != no_node()) {
+                val issue <- bind_reader_regions(source, nodes, names, links, facts, call, callee, used, revision)
+                if (issue != 0:UInt8) return issue;
+            } else {
+                (facts[call].callable <- make OwnerBound { first <- left_role; second <- right_role }):void
+            }
             require_owner(facts, call, OwnerPlacement:OwnerRequirement);
             (facts[call].borrowed_view_owner <- true):void
         }
@@ -26998,7 +27203,7 @@ data NominalActionContract {
 }
 
 func read_nominal_action(rows:const ModuleInterfaces in I, published:UInt64, header:UInt64, receiver:UInt64,
-    placed:bool, contract:NominalActionContract in C) -> bool ∀[const owner I, owner C] {
+    placed:bool, regional:bool, contract:NominalActionContract in C) -> bool ∀[const owner I, owner C] {
     if (header >= published || rows[header:InterfaceRow].interface_kind != receiver_call_interface() ||
         rows[header:InterfaceRow].entry_count >= published - header) return false;
     val effects <- no_node();
@@ -27040,6 +27245,7 @@ func read_nominal_action(rows:const ModuleInterfaces in I, published:UInt64, hea
                 input_term <- row + 1:UInt64;
                 (contract.inputs <- contract.inputs + 1:UInt64):void
             };
+            RecipeOwner { val schema <-, } | regional && schema != no_node() -> {};
             RecipeOwner { val readonly <-, } -> {
                 if (!readonly || owner_clause != no_node()) return false;
                 (owner_clause <- rows[row:InterfaceRow].declaration):void
@@ -27364,7 +27570,17 @@ func bind_nominal_action(nodes:const ExprNodes in N, names:const NameBindings in
         receiver_owner <- no_node(); argument <- no_node(); input_owner <- no_node(); result <- no_node();
         effects_first <- no_node(); past <- no_node(); inputs <- 0:UInt64; niladic <- false
     };
-    if (!read_nominal_action(rows, published, header:UInt64, receiver, local, method) ||
+    val regions <- facts[at].reader_regions
+    val expected_owner <- owner
+    if (regions != no_node() || (local && definition < used && facts[definition].reader_regions != no_node())) {
+        if (!placed || !local || !loan || !signature.readonly || definition >= used ||
+            !matching_regions(nodes, names, regions, facts[definition].reader_regions, revision)) return unsupported_structural_owner();
+        val public_role <- names[signature.result_owner].declaration
+        if (public_role != regions && public_role != previous_region(nodes, revision, regions)) return unproved_owner();
+        (expected_owner <- if (public_role == regions) { (facts[definition].reader_regions) }
+            else { previous_region(nodes, revision, facts[definition].reader_regions) }):void
+    }
+    if (!read_nominal_action(rows, published, header:UInt64, receiver, local, regions != no_node(), method) ||
         (!source_only && !local && rows[header].native_function == no_node())) return 186:UInt8;
     if (!local && method.input_owner != no_node()) return 186:UInt8;
     if (case rows[header].payload of {
@@ -27375,7 +27591,7 @@ func bind_nominal_action(nodes:const ExprNodes in N, names:const NameBindings in
     }
     if (!(case rows[(method.result - 1:UInt64):InterfaceRow].payload of {
         RecipeResult { val mode <-, val owner_role <-, val readonly <-, } ->
-            if (loan) { mode == ReferenceRecipe && owner_role == method.receiver_owner &&
+            if (loan) { mode == ReferenceRecipe && owner_role == (if (regions != no_node()) { expected_owner } else { (method.receiver_owner) }) &&
                 owner_role != no_node() && (!readonly || signature.readonly) }
             else { mode == ValueRecipe };
         _ -> false
@@ -27597,7 +27813,7 @@ func present_nominal_action(names:const NameBindings in B, links:NameWork in L,
         receiver_owner <- no_node(); argument <- no_node(); input_owner <- no_node(); result <- no_node();
         effects_first <- no_node(); past <- no_node(); inputs <- 0:UInt64; niladic <- false
     };
-    if (!read_nominal_action(rows, published, header:UInt64, receiver, false, method) ||
+    if (!read_nominal_action(rows, published, header:UInt64, receiver, false, false, method) ||
         method.receiver_owner != no_node() || method.input_owner != no_node() ||
         method.inputs > 1:UInt64 || method.effects_first != method.past) return 186:UInt8;
     val result <- case rows[method.result:InterfaceRow].payload of {
@@ -27698,6 +27914,7 @@ func record_reader_signature(nodes:const ExprNodes in N, names:const NameBinding
     if (proof != 0:UInt8) return proof;
     links[at].nominal_action_result <- signature
     facts[at].reader_owner <- facts[signature].reader_owner
+    facts[at].reader_regions <- facts[signature].reader_regions
     facts[at].scalar_backing <- facts[signature].scalar_backing
     facts[at].action_symbols <- facts[signature].action_symbols
     facts[at].action_throwing <- facts[signature].action_throwing
@@ -27824,7 +28041,8 @@ func check_action_binding(nodes:const ExprNodes in N, names:const NameBindings i
     facts[at].action_declaration <- at;
     if (owner >= used || owner != facts[input].owner ||
         (!owner_parameter(nodes, owner) && region_placement_access(nodes, owner) == NotRegionHolder) ||
-        (!inferred && signature.result_mode == ReferenceFormal && names[signature.result_owner].declaration != owner))
+        (!inferred && signature.result_mode == ReferenceFormal && names[signature.result_owner].declaration != owner &&
+         action_regions(nodes, binding.annotation) == no_node()))
         return unproved_owner();
     if (owner_parameter(nodes, owner)) {
         require_owner(facts, owner, OwnerPlacement:OwnerRequirement);
@@ -27840,6 +28058,7 @@ func check_action_binding(nodes:const ExprNodes in N, names:const NameBindings i
         };
         if (inferred) return unsupported_generic_type();
         val local <- closed_receiver || facts[input].identity_module == 0:UInt64 || facts[input].identity_module == module;
+        facts[at].reader_regions <- action_regions(nodes, binding.annotation)
         val nominal_problem <- if (local) {
             bind_nominal_action(nodes, names, selected, links, facts, local_interfaces, local_count, members, module,
                 at, input, owner, signature, used, revision, source_only, true)
@@ -28350,6 +28569,7 @@ func check_action_call(nodes:const ExprNodes in N, names:const NameBindings in B
     val declaration <- names[callee].declaration;
     if (declaration >= callee || declaration >= at || facts[declaration].kind != action_receiver_loan())
         return unproved_operand();
+    if (facts[declaration].reader_regions != no_node()) return unsupported_structural_owner();
     if (links[declaration].nominal_action_header != (no_node()):InterfaceRow) {
         if (links[declaration].nominal_action_local)
             return check_nominal_action_call(nodes, names, links, selected, facts, owners, local, members.arguments, local_count,
@@ -29897,7 +30117,7 @@ func prepare_composed_action_contract(rows:const ModuleInterfaces in I, publishe
     if (!scalar_generic_term(rows, method.first, method.body, method.result, members.arguments,
             product.arguments, product.arity, output) ||
         (output.category != ClosedActionType && output.category != ScalarType &&
-            output.category != ReceiverRecordLoan && output.category != BitsNominal && output.category != NonBitsNominal) ||
+            output.category != ReceiverRecordLoan && output.category != RegionalReaderLoan && output.category != BitsNominal && output.category != NonBitsNominal) ||
         output.mode != 0:UInt8) return unsupported_generic_type();
     if (method.input != no_node() &&
         (!scalar_generic_term(rows, method.first, method.body, method.input + 1:UInt64, members.arguments,
@@ -30014,7 +30234,7 @@ func prepare_nominal_action_actual(rows:const ModuleInterfaces in I, published:U
         receiver_owner <- no_node(); argument <- no_node(); input_owner <- no_node(); result <- no_node();
         effects_first <- no_node(); past <- no_node(); inputs <- 0:UInt64; niladic <- false
     };
-    if (!read_nominal_action(rows, published, header:UInt64, receiver, false, signature) ||
+    if (!read_nominal_action(rows, published, header:UInt64, receiver, false, false, signature) ||
         signature.inputs > 1:UInt64 || signature.input_owner != no_node() ||
         !valid_written_action_effects(rows, signature.effects_first, signature.past))
         return unsupported_generic_type();
@@ -30089,7 +30309,8 @@ func prepare_stored_action_actual(facts:const OperandFacts in F, operand:UInt64,
     if (kind == record_type()) {
         if (supplied.reader_owner == no_node() || supplied.target_readonly == 0:UInt8 ||
             supplied.action_input != no_node()) return wrong_operand_type();
-        store_type_key(actual.result_type, ReceiverRecordLoan, kind, 0:UInt8,
+        val category <- if (supplied.reader_regions == no_node()) { ReceiverRecordLoan } else { RegionalReaderLoan }
+        store_type_key(actual.result_type, category, kind, 0:UInt8,
             if (supplied.identity_module == 0:UInt64) { module } else { (supplied.identity_module) }, supplied.identity)
     } else { if (kind == numeric_brand_type()) {
         val origin <- if (supplied.identity_module == 0:UInt64) { module } else { (supplied.identity_module) };
@@ -39111,7 +39332,7 @@ func check_operand(source:const SourceBytes in S,
                         return check_action_call(nodes, names, links, selected, facts, owners, members, interfaces, local_interfaces,
                             published, local_count, generic, arguments.index, used, revision, generic.module, at, callee.index);
                     if (facts[callee.index].kind == stored_action_loan())
-                        return check_stored_action_call(nodes, names, facts, links, members.arguments,
+                        return check_stored_action_call(source, nodes, names, facts, links, members.arguments,
                             at, callee.index, arguments.index, used, revision, generic.module);
                     if (facts[callee.index].kind == raw_array_layout_head())
                         return check_raw_layout_call(nodes, facts, at, callee.index, arguments.index, revision);
@@ -39134,7 +39355,7 @@ func check_operand(source:const SourceBytes in S,
                         return check_action_call(nodes, names, links, selected, facts, owners, members, interfaces, local_interfaces,
                             published, local_count, generic, no_node(), used, revision, generic.module, at, callee.index);
                     if (facts[callee.index].kind == stored_action_loan())
-                        return check_stored_action_call(nodes, names, facts, links, members.arguments,
+                        return check_stored_action_call(source, nodes, names, facts, links, members.arguments,
                             at, callee.index, no_node(), used, revision, generic.module);
                     if (bound_arithmetic(source, nodes, names, links, selected, callee.index, used)) return wrong_argument_count();
                     mark_receiving_dependency(nodes, names, links, facts, at, used);
@@ -39286,7 +39507,7 @@ func check_operand(source:const SourceBytes in S,
                         set_result(facts, at, never_result());
                         return 0:UInt8
                     };
-                    if (region_placement_access(nodes, owner_site) != WritableRegionHolder || fixed)
+                    if ((!region_role(nodes, owner_site) && region_placement_access(nodes, owner_site) != WritableRegionHolder) || fixed)
                         return expected_writable_place();
                     if (target.kind == abstract_type_binding()) {
                         concrete.defining_module <- facts[assignment.input].identity_module;
@@ -41840,7 +42061,7 @@ export proc check_module_operands(source:const SourceBytes in S,
         facts[at].action_input <- no_node();
         facts[at].action_throwing <- no_node();
         facts[at].action_symbols <- no_node();
-        facts[at].reader_owner <- no_node(); facts[at].reader_peer <- no_node();
+        facts[at].reader_owner <- no_node(); facts[at].reader_peer <- no_node(); facts[at].reader_regions <- no_node();
         facts[at].per_read <- false;
         facts[at].action_function_only <- false;
         facts[at].forwarding_method <- (no_node()):InterfaceRow;

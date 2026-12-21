@@ -55,7 +55,7 @@ def check(home, name, source, expected=None, errors=()):
     return path
 
 
-def moved(home, source, expected):
+def moved(home, source, expected, owners=2):
     obj = home / 'caller.o'
     exe = home / 'caller'
     result = invoke([DRIVER, source, obj])
@@ -65,9 +65,10 @@ def moved(home, source, expected):
                      BUILD / 'lib/libcod-runtime.a', '-o', exe])
     assert result.returncode == 0, result.stderr
     result = invoke([exe])
-    assert result.returncode == 0 and result.stderr.splitlines() == ['large move'] * 4, result
+    assert result.returncode == 0 and result.stderr.splitlines() == ['large move'] * (2 * owners), result
     assert result.stdout == ''.join(f'{value}\n' for value in expected), result
-    print('Four observed backing moves, two owners at each width')
+    print('Four observed backing moves, two owners at each width' if owners == 2 else
+          f'{2 * owners} observed backing moves, {owners} owners at each width')
 
 
 def choices(home, prelude):

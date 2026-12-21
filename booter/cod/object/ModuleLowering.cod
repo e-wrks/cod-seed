@@ -45,6 +45,7 @@ using "./../graph/ModuleExports.cod" { transfer_session_identity, invalid_slice_
 using "./../semantics/OperandChecking.cod" { builtin_prefix_operation, negation_float_width };
 using "./InitializationChecking.cod" publish_initialization_commands;
 using "./../semantics/GenericLayouts.cod" { stored_action_tag_offset, stored_action_size };
+using "./../syntax/ParserStorage.cod" region_role
 using "./DbmrObjectPlan.cod" {
     DbmrRecipes, DbmrOperationPlan, DbmrOperationPlans, first_dbmr_operation, prepare_dbmr_operations,
     prepare_dbmr_projection, prepare_dbmr_forwarder
@@ -1185,7 +1186,11 @@ func prepare_storage_owner_view(nodes:const ExprNodes in N, facts:const OperandF
     code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R,
     owner_site:UInt64, destination:UInt64) -> void
     ∀[const owner N, const owner F, owner C, owner P, const owner R] {
-    val view <- incoming_storage_view(facts, owner_site);
+    # A structural region can be forwarded by a synchronous
+    # supplier which borrows just its controller from the caller.
+    val view <- if (owner_site < nodes.size && region_role(nodes, owner_site)) {
+        no_node()
+    } else { incoming_storage_view(facts, owner_site) };
     if (view != no_node()) {
         emit(code, plan, copy_word(), destination, view);
         return
@@ -9051,7 +9056,7 @@ func lower_region_acquisition(nodes:const ExprNodes in N, names:const NameBindin
     if (complete != no_node()) { position(code, plan, state, complete) }
 }
 
-data BoundHereEntries { block:UInt64, scope:UInt64, receipt:UInt64, arms:UInt64, count:UInt64, }
+data BoundHereEntries { block:UInt64, scope:UInt64, receipt:UInt64, arms:UInt64, count:UInt64, has_input:bool, }
 array GenericBoundHereEntries[UInt64]:BoundHereEntries;
 
 data GenericFrame {
@@ -10075,11 +10080,11 @@ func lower_receipt_branch(nodes:const ExprNodes in N, names:const NameBindings i
 # borrow the same lexical marker and retain the original receiver
 # locator and controller. A continuation also borrows the saved input.
 func return_supplier(code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R,
-    frame:const GenericFrame in F, outline:UInt64, call:UInt64, marker:UInt64, unary:bool)
+    frame:const GenericFrame in F, outline:UInt64, call:UInt64, marker:UInt64, input:UInt64)
     -> UInt64 ∀[owner C, owner P, const owner R, const owner F] {
     val descriptor <- new_slot(plan)
     val address <- new_slot(plan)
-    emit(code, plan, allocate_words(), descriptor, if (unary) { 7:UInt64 } else { 6:UInt64 })
+    emit(code, plan, allocate_words(), descriptor, if (input != no_node()) { 7:UInt64 } else { 6:UInt64 })
     emit(code, plan, here_entry(), address, outline)
     emit(code, plan, store_target(), descriptor, address)
     emit(code, plan, store_target(), descriptor_word(code, plan, descriptor, 1:UInt64), state.return_identity)
@@ -10087,14 +10092,14 @@ func return_supplier(code:NativeCommands in C, plan:NativePlan in P, state:const
     emit(code, plan, store_target(), descriptor_word(code, plan, descriptor, 3:UInt64), marker)
     emit(code, plan, store_target(), descriptor_word(code, plan, descriptor, 4:UInt64), frame.base)
     emit(code, plan, store_target(), descriptor_word(code, plan, descriptor, 5:UInt64), frame.base + 1:UInt64)
-    if (unary) {
-        emit(code, plan, store_target(), descriptor_word(code, plan, descriptor, 6:UInt64), frame.base + 3:UInt64)
+    if (input != no_node()) {
+        emit(code, plan, store_target(), descriptor_word(code, plan, descriptor, 6:UInt64), input)
     }
     return descriptor
 }
 
 func invoke_returning_suppliers(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    frame:const GenericFrame in F, callee:UInt64, alternatives:bool, owner_view:bool)
+    frame:const GenericFrame in F, callee:UInt64, alternatives:bool, regions:bool, owner_view:bool)
     -> void ∀[owner C, owner P, owner R, const owner F] {
     val entry <- frame.bound_here.receipt
     if (entry == no_node() || !plan.here_outcomes || state.return_identity == no_node()) {
@@ -10112,10 +10117,13 @@ func invoke_returning_suppliers(code:NativeCommands in C, plan:NativePlan in P, 
     emit(code, plan, store_target(), descriptor_word(code, plan, marker, 1:UInt64), one)
     val owner <- if (owner_view) { new_slot(plan) } else { no_node() }
     if (owner_view) { write_storage_owner_view(code, plan, owner, zero, zero, no_node()) }
+    val input <- if (regions) { frame.base + 2:UInt64 } else {
+        if (alternatives) { no_node() } else { frame.base + 3:UInt64 }
+    }
     val second <- if (alternatives) {
-        return_supplier(code, plan, state, frame, entry + 1:UInt64, call, marker, false)
+        return_supplier(code, plan, state, frame, entry + 1:UInt64, call, marker, input)
     } else { no_node() }
-    val first <- return_supplier(code, plan, state, frame, entry, call, marker, !alternatives)
+    val first <- return_supplier(code, plan, state, frame, entry, call, marker, input)
     emit(code, plan, pass_argument(), first, 0:UInt64)
     # The entry word stays live through the producer, then dies at the
     # synchronous call. The call can reuse its slot for the result.
@@ -10306,8 +10314,8 @@ func lower_generic_operations(operations:const GenericBodyOperations in O,
             CaptureGenericReceiverAction { val output <-, val offset32 <-, val offset64 <-,
                 val extent32 <-, val extent64 <-, } ->
                 capture_generic_receiver_action(code, plan, state, frame.base, output, offset32, offset64, extent32, extent64);
-            InvokeReturningSuppliers { val callee <-, val alternatives <-, val owner_view <-, } ->
-                invoke_returning_suppliers(code, plan, state, frame, callee, alternatives, owner_view);
+            InvokeReturningSuppliers { val callee <-, val alternatives <-, val regions <-, val owner_view <-, } ->
+                invoke_returning_suppliers(code, plan, state, frame, callee, alternatives, regions, owner_view);
             InvokeGenericReceiverAction { val action_slot <-, val argument <-, val output <-, val forwarded_words <-,
                 val borrowed_argument <-, val read_word <-, val area_words <-, } ->
                 {
@@ -10818,14 +10826,28 @@ func invoke_action_view(nodes:const ExprNodes in N, names:const NameBindings in 
         lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, operand);
         if (!state.live || plan.diagnostic != 0:UInt8) return
     };
+    # The call owns this scratch through both attempts. The first two
+    # words never change. Read the last only on a normal child return.
+    val regions <- no_node()
+    if (facts[at].reader_regions != no_node()) {
+        val x <- incoming_storage_view(facts, facts[at].reader_owner)
+        val y <- incoming_storage_view(facts, facts[at].reader_peer)
+        if (x == no_node() || y == no_node()) { plan.diagnostic <- invalid_native_module(); return }
+        regions <- new_slot(plan)
+        emit(code, plan, allocate_words(), regions, 3:UInt64)
+        emit(code, plan, store_target(), regions, descriptor_load(code, plan, x, 0:UInt64))
+        emit(code, plan, store_target(), descriptor_word(code, plan, regions, 1:UInt64), descriptor_load(code, plan, y, 0:UInt64))
+    }
     emit(code, plan, pass_argument(), selected, 0:UInt64);
     emit(code, plan, pass_argument(), controller, 0:UInt64);
+    if (regions != no_node()) { emit(code, plan, pass_argument(), regions, 0:UInt64) }
     if (operand != no_node()) { emit(code, plan, pass_argument(), slot(operand), 0:UInt64) };
     command(code, plan, invoke_stored_action(), tag, slot(at), call_category(), call_site());
     propagate_invocation_failure(code, plan, state, slot(at), no_node());
     if (bounded_owner(facts, at)) {
-        # A projection entry returns a locator into this very receiver's
-        # backing. Expose only the nonallocating view for the fresh loan.
+        # A plain projection uses the receiver controller. A regional
+        # method supplies the controller of its checked result role.
+        if (regions != no_node()) { (controller <- descriptor_load(code, plan, regions, 2:UInt64)):void }
         if (facts[at].owner_chain == no_node()) { plan.diagnostic <- invalid_native_module(); return }
         val no_allocator <- new_slot(plan)
         emit(code, plan, word_constant(), no_allocator, 0:UInt64)
@@ -14408,6 +14430,7 @@ func formal_owner_word(facts:const OperandFacts in F, formal:UInt64) -> UInt64 �
 func receiver_parameter_count(facts:const OperandFacts in F, receiver:UInt64, definition:UInt64)
     -> UInt64 ∀[const owner F] {
     if (receiver >= definition) return 0:UInt64;
+    if (facts[definition].reader_regions != no_node()) return 3:UInt64;
     return if (integer_receiver(facts[receiver].kind) || facts[receiver].kind == exception_type() ||
         facts[receiver].kind == source_builder_loan() ||
         facts[receiver].kind == lexical_view_place() ||
@@ -14507,6 +14530,9 @@ func receive_formals(nodes:const ExprNodes in N, links:const NameWork in L, fact
         chain <- formal_owner_word(facts, formal);
         if (chain != no_node()) {
             emit(code, plan, receive_parameter(), slot(chain), index);
+            if (region_role(nodes, facts[formal].owner)) {
+                emit(code, plan, copy_word(), slot(facts[formal].owner), descriptor_load(code, plan, slot(chain), 0:UInt64))
+            };
             (index <-:+ 1:UInt64):void;
         };
         formal <- links[formal].next;
@@ -16301,6 +16327,15 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
         if (receiver < scope) {
             emit(code, plan, receive_parameter(), slot(receiver), 0:UInt64);
             first_argument <- receiver_parameter_count(facts, receiver, scope);
+            if (first_argument == 3:UInt64) {
+                val roles <- new_slot(plan)
+                val last_role <- facts[scope].reader_regions
+                val first_role <- facts[scope].reader_owner
+                emit(code, plan, receive_parameter(), roles, 2:UInt64)
+                emit(code, plan, copy_word(), slot(first_role), descriptor_load(code, plan, roles, 0:UInt64))
+                emit(code, plan, copy_word(), slot(last_role), descriptor_load(code, plan, roles, 1:UInt64))
+                emit(code, plan, store_target(), descriptor_word(code, plan, roles, 2:UInt64), slot(facts[scope].owner))
+            }
             if (text_target_storage(facts[receiver].kind) || facts[receiver].kind == source_array_loan() ||
                 facts[receiver].kind == source_product_loan()) {
                 if (first_argument == 2:UInt64) {
@@ -16531,7 +16566,7 @@ func lower_outline(nodes:const ExprNodes in N, names:const NameBindings in B, li
 
 func lower_return_supplier(operations:const GenericBodyOperations in O, at:UInt64,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, ordinal:UInt64,
-    unary:bool) -> void ∀[const owner O, owner C, owner P, owner R] {
+    has_input:bool) -> void ∀[const owner O, owner C, owner P, owner R] {
     command(code, plan, declare_function(), ordinal, 1:UInt64, 0:UInt64, 1:UInt64)
     val entry <- new_block(plan)
     val cleanup <- new_block(plan)
@@ -16546,7 +16581,7 @@ func lower_return_supplier(operations:const GenericBodyOperations in O, at:UInt6
     plan.slots <- base + 3:UInt64
     emit(code, plan, copy_word(), base, descriptor_load(code, plan, descriptor, 4:UInt64))
     emit(code, plan, copy_word(), base + 1:UInt64, descriptor_load(code, plan, descriptor, 5:UInt64))
-    val input <- if (unary) { descriptor_load(code, plan, descriptor, 6:UInt64) } else { no_node() }
+    val input <- if (has_input) { descriptor_load(code, plan, descriptor, 6:UInt64) } else { no_node() }
     case operations[at] of {
         CaptureGenericReceiverAction { val output <-, val offset32 <-, val offset64 <-, val extent32 <-, val extent64 <-, } ->
             capture_generic_receiver_action(code, plan, state, base, output, offset32, offset64, extent32, extent64);
@@ -16953,7 +16988,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
     val startup_base <- base + tree.used + generic_count;
     val procedure_defaults_base <- startup_base + plan.startup_functions;
     val first_bound_here <- procedure_defaults_base + procedure_defaults_used;
-    ref bound_here = make GenericBoundHereEntries(generic_count, make BoundHereEntries { block <- no_node(); scope <- no_node(); receipt <- no_node(); arms <- no_node(); count <- 0:UInt64 });
+    ref bound_here = make GenericBoundHereEntries(generic_count, make BoundHereEntries { block <- no_node(); scope <- no_node(); receipt <- no_node(); arms <- no_node(); count <- 0:UInt64; has_input <- false });
     val bound_here_past <- plan_generic_bound_here(bodies, operations, bound_here, first_bound_here);
     if (bound_here_past == no_node()) return false;
     val bound_here_count <- bound_here_past - first_bound_here;
@@ -17374,10 +17409,11 @@ func plan_generic_bound_here(bodies:const GenericObjectBodies in G, operations:c
     for (at in 0:UInt64 .. entries.size) {
         for (operation in bodies[at].body.first_operation .. bodies[at].body.past_operation) {
             case operations[operation] of {
-                InvokeReturningSuppliers { val alternatives <-, } -> {
+                InvokeReturningSuppliers { val alternatives <-, val regions <-, } -> {
                     if (entries[at].receipt != no_node() || next >= no_node() - 2:UInt64) return no_node();
                     entries[at].receipt <- next
                     entries[at].arms <- operation + 1:UInt64
+                    entries[at].has_input <- regions || !alternatives
                     entries[at].count <- if (alternatives) { 2:UInt64 } else { 1:UInt64 }
                     if (entries[at].count > bodies[at].body.past_operation - entries[at].arms) return no_node();
                     (next <- next + entries[at].count):void
@@ -17465,7 +17501,7 @@ func lower_generic_units(bodies:const GenericObjectBodies in G, operations:const
         for (arm in 0:UInt64 .. bound_here[at].count) {
             if (plan.diagnostic == 0:UInt8) {
                 lower_return_supplier(operations, bound_here[at].arms + arm, code, plan, state,
-                    bound_here[at].receipt + arm, bound_here[at].count == 1:UInt64)
+                    bound_here[at].receipt + arm, bound_here[at].has_input)
             }
         }
         if (plan.diagnostic == 0:UInt8 && bound_here[at].block != no_node())

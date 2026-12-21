@@ -214,3 +214,62 @@ done
   skips the last option and root initialization. The trusted seed
   translates and links the marked, bare and invalid-width runs separately.
   The booters cover the generic constructors, reader and diagnostics.
+
+## One saved choice with two tree stores
+
+[Delivery.cod](Delivery.cod) builds `cached <|> fresh` once with the
+bundled `Alternative[Parsing]`. The two receivers and the choice live in
+`g`. The two trees live in independent `Store` regions. Each call to
+`relay` borrows a tree in each store, opens a fresh parser session and
+forwards the saved choice to `parse`. Its `read() where [X,Y]` supplies
+the stores to the selected entry. Either arm can be reached with those
+same arguments. Only a successful return selects a result owner.
+
+This exercises CoD v0.7.1 [root access and owner roles](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Regions.md#root-access-and-owner-roles),
+[owners bound at action invocation](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#owners-bound-at-action-invocation),
+[invocation contracts under composition](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/libraries/Monad.md#invocation-contracts-under-composition)
+and [collecting bounds from readers](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#collecting-bounds-from-readers).
+
+Run after the regular bootstrap and selfcheck.
+
+```sh
+ulimit -s 65536
+for driver in build/bin/cod-booter build/checked/bin/cod-booter; do
+    python3 -B workloads/level-2/borrowed-result-owners/delivery.py "$driver"
+done
+```
+
+On each success the reader writes 11 and redirects its store's root in
+cleanup. The parser saves the selected tree's offsets before the relay
+changes both live trees. The caller inspects both receipts after the two
+sessions have closed.
+
+| Call | Selected target | Saved offsets | Live past on return | Live offsets after edits |
+| --- | --- | --- | --- | --- |
+| First | Original left | 1, 11 | 17 | 61, 45 |
+| Second, after a consumed miss | Original right | 2, 11 | 21 | 67, 49 |
+
+Both source loans see byte 98. The script forces all four backings to
+move at both widths, first with both results live and separately between
+invocations. Reversing the named arguments reverses the targets.
+Switching the stores on just the second call returns the left spare
+(first offset 3). Explicitly using X twice permits a singleton bound.
+With independent X and Y the relay must retain both possibilities.
+Two openings cannot supply a single owner to `sameOwner` without proof.
+
+Exhaustion and a cut each reach 99. Failed cleanup reaches 73, preserves
+the first saved past of 11 and leaves 88 in the second destination.
+For checked exceptions an explicit catch in `parse` prints 71 or 73
+before requesting rejection. The first departure bypasses a viable
+sibling. Removing the catch blocks delivery. Each negative runs in
+declaration, provider and hosted modes with no emitted provider.
+
+The implemented case uses two invocation roles with local schema
+declarations, an explicit call clause, a readonly record loan and a
+local relay with writable input markers. It requires matching schema
+identities. General structural adaptation across declarations, imported
+regional reader contracts and arbitrary action fields remain outside
+this check. A fixed root slot still allows writes to a writable target.
+Neither a cross-region receiver field nor two separate receiver owners
+are needed or admitted. The trusted seed translates the compiler.
+The two CoD booters check and execute this workload.
