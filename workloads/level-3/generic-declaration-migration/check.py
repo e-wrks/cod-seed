@@ -75,16 +75,67 @@ def parse(text):
     observe([seed, '--parse', source])
 
 
+def value_calls(tool, text):
+    mismatch = 'operand checking failed (code 2)'
+    outside = 'integer literal is outside the selected scalar type'
+    profile = 'generic call instantiation is outside the supported compiler profile'
+
+    def reject(body, message):
+        source.write_text(body)
+        for mode in [check, provider, run]:
+            checked(tool, mode, source, status=1, diagnostics=[':3:15: error: ' + message])
+
+    for supplied in ['UInt64', 'UInt64 -> T']:
+        call = text.replace('where [UInt64]', f'where [{supplied}]')
+        for value, result in [('-0', '0'), ('18446744073709551615', '18446744073709551615')]:
+            source.write_text(call.replace('(42)', f'({value})'))
+            passes(tool, source, result)
+        source.write_text(call.replace('val answer', 'val n <- 42:UInt64; val answer').replace('(42)', '(n)'))
+        passes(tool, source, '42')
+        source.write_text(call.replace('(42)', '(42:UInt8)'))
+        passes(tool, source, '42')
+        for value, reason in [('-1', outside), ('true', mismatch), ('42:Int64', mismatch)]:
+            reject(call.replace('(42)', f'({value})'), reason)
+
+    for clause in ['UInt64 -> U', 'UInt64, UInt64']:
+        reject(text.replace('where [UInt64]', f'where [{clause}]'), 'operand checking failed (code 9)')
+    reject(text.replace(' where [UInt64]', ''), profile)
+    byte = text.replace('where [UInt64]', 'where [UInt8]')
+    reject(byte.replace('(42)', '(255)'), profile)
+    reject(byte.replace('(42)', '(256)'), outside)
+    reject(text.replace('return x', 'return true'), "could not prove the generic method's field operations")
+
+    # Observe the selected body and the two argument positions independently.
+    source.write_text(text.replace('return x', 'return x + x'))
+    passes(tool, source, '84')
+    for name, result in [('x', '43'), ('y', '47')]:
+        source.write_text(text.replace('x:T', 'x:T, y:T').replace('return x', 'return ' + name)
+                          .replace('(42)', '(43, 47)'))
+        passes(tool, source, result)
+
+    # The call clause takes precedence even when the numeral exceeds the local default.
+    source.write_text('default UInt8;\n' + text.replace('(42)', '(1024)'))
+    passes(tool, source, '1024')
+    source.write_text('default UInt64;\n' + text.replace(' where [UInt64]', ''))
+    passes(tool, source, '42')
+
+
 def callers(tool):
     for prefix in (['where '] if args.previous else ['forall ', '∀']):
-        # The exact #77 application and an explicitly typed operand reach different gates.
+        # The trusted translator still stops at an explicit call clause.
         text = (here / 'Identity.cod').read_text().replace('∀', prefix)
-        for send in ['(42) where [UInt64]', '(42:UInt64) where [UInt64 -> T]', '(42:UInt64)']:
+        sends = ['(42) where [UInt64]', '(42:UInt64) where [UInt64 -> T]', '(42:UInt64)']
+        if not args.previous:
+            sends += ['(42) where [UInt64 -> T]', '(42:UInt64) where [UInt64]']
+        for send in sends:
             parse(text.replace('(42) where [UInt64]', send))
             if 'where' in send:
                 emit_and_run(error='explicit generic call arguments')
             else:
                 emit_and_run('42')
+            if not args.previous:
+                passes(tool, source, '42')
+                continue
             if send.startswith('(42)'):
                 for mode in [check, provider]:
                     checked(tool, mode, source, status=1,
@@ -93,6 +144,9 @@ def callers(tool):
                 passes(tool, source)
             checked(tool, run, source, status=1,
                     diagnostics=[':3:15: error: generic call instantiation is outside'])
+
+        if not args.previous:
+            value_calls(tool, text)
 
         loan = (here / 'Loan.cod').read_text().replace('forall [', prefix + '[')
         for name in ['identity', 'forall']:
@@ -149,7 +203,8 @@ def callers(tool):
 
 def dictionary(tool):
     parse((here / 'Dictionary.cod').read_text())
-    emit_and_run(error='specialization requiring a selected knowhow operation')
+    emit_and_run(error=('specialization requiring a selected knowhow operation' if args.previous
+                        else "checking String against Hashable for 'K'"))
     passes(tool, source, '2')
     if args.previous:
         return

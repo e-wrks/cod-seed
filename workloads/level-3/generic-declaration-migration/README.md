@@ -12,7 +12,22 @@ python3 -B workloads/level-3/generic-declaration-migration/check.py "$PWD"
 bash workloads/level-2/call-clauses/check.sh build/checked/bin/cod-booter
 ```
 
-The regular bootstrap reads its own sources. The matrix checks parsing, translation, provider output, diagnostics and execution separately. [Identity.cod](Identity.cod) still exposes the generic call limit. [Loan.cod](Loan.cod) exercises inferred and explicit owner arguments on an executable identity function. [Indexed.cod](Indexed.cod) uses an array named `forall`. The tests also check public labels, nested declarations, requirement-only clauses, later errors and the absence of rejected provider files.
+The regular bootstrap reads its own sources. The matrix checks parsing, translation, provider output, diagnostics and execution separately. [Identity.cod](Identity.cod) exercises the explicit value substitution below. [Loan.cod](Loan.cod) exercises inferred and explicit owner arguments on an executable identity function. [Indexed.cod](Indexed.cod) uses an array named `forall`. The tests also check public labels, nested declarations, requirement-only clauses, later errors and the absence of rejected provider files.
+
+### Explicit value calls
+
+Under CoD v0.7.1 [Calls § Declaration and call clauses](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#declaration-and-call-clauses) and [Source § Numeric inference and text literals](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Source.md#numeric-inference-and-text-literals), the call fixes T before the bare operand needs a numeric default.
+
+```cod
+func identity(x:T) -> T ∀[T] { return x }
+val answer <- identity(42) where [UInt64]
+```
+
+Both booters print 42. The same call works with `forall [T]`, with the binder named in `where [UInt64 -> T]`, and with a typed local. A typed UInt8 widens to the supplied UInt64. Changing the body to `return x + x` gives 84. With two inputs the selected return gives 43 or 47. The tests keep the unchanged source alongside those edits.
+
+An adjacent `-0` gives 0. A negative nonzero integer fails at the call. For `where [UInt8]`, 256 fails the range check while 255 reaches a separate unsupported specialization at the call. Without a clause or other evidence a bare 42 defaults to Int64 and reaches that profile limit too. With a typed UInt64 the inferred call executes on both booters and in a seed-linked program. The trusted translator still reports its explicit call argument limit for the written clauses.
+
+### Applied declarations
 
 [Dictionary.cod](Dictionary.cod) inserts A and B, then updates A and reads the dictionary length. Either declaration of the bundled method produces 2.
 
@@ -52,13 +67,13 @@ For just the new caller matrix use `python3 "$here/check.py" "$work/src"`. To co
 
 ## Staging boundary
 
-Both installed compilers resolve their library links into the primary source tree. [stage.sh](stage.sh) extracts [4cda96e](https://github.com/e-wrks/cod-seed/tree/4cda96e0a89bdddc385badd6aa0a0f591efba3e4) in a fresh directory and checks the SDK pin. Each stage then builds against its own tree. No installation step is needed.
+At the time of this comparison both installed compilers resolved their library links into the primary source tree. [stage.sh](stage.sh) extracts [4cda96e](https://github.com/e-wrks/cod-seed/tree/4cda96e0a89bdddc385badd6aa0a0f591efba3e4) in a fresh directory and checks the SDK pin. Each stage then builds against its own tree. No installation step is needed.
 
 - [readers.patch](readers.patch) changes the actual readers before translation. The seed handles U+2200 as punctuation. The CoD lexer recognizes its three UTF-8 bytes as one token. Both retain the identifier token for the word. In a clause position the reader consumes the introducer after the signature or applied head has consumed its own arguments. The existing binder and requirement nodes feed checking and lowering. The invocation reader retains `where`. The diagnostic changes are confined to the compiler.
 - [bootstrap.py](bootstrap.py) migrates the pinned compiler and library sources, including the new reader declarations. These trees contain 4,974 and 403 declaration sites respectively and no explicit call suffixes. The selfcheck reads the resulting Unicode declarations directly.
 - [inputs.py](inputs.py) migrates the active workloads, driver edits and documentation examples in the archive. It uses `forall[` in column-sensitive inputs to keep the original byte offsets. It preserves explicit calls including the indexed and returned-callable cases, changes the driver edits that generate declarations, and retains intentional negatives. Its level-3 list excludes the independent private compiler comparisons. These scripts are specific to the pinned input trees. Neither compiler runs a source conversion on user input.
 
-## Evidence and limits
+## Historical evidence and limits
 
 [check.py](check.py) checks parsing, declaration checking, provider generation and execution separately. Each failed provider attempt gets an empty output directory and must leave it empty. Malformed cases include a second invalid declaration, with both sites checked in order. The one-error cap reports incomplete coverage. The two-error cap preserves both diagnostics. Syntax recovery is tested against a later syntax error. The existing diagnostics suite independently exercises semantic recovery. A syntax stop still prevents later semantic checks. A separate limit applies to type resolution. An invalid UInt64 application on len stops before a later function’s return-type mismatch. Resuming at a nested head can also repeat the misplaced-word diagnostic in the vendor requirement. The negative control requires its exact location in both readers.
 
