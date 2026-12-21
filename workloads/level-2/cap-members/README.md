@@ -91,3 +91,34 @@ A different cap with the same ceiling fails even on an unread write.
 The parser still needs independent evidence to compose actions.
 These checks concern local plans and live owners. They establish no
 persistent image compatibility or general support for checked methods.
+
+## Prepared calls through selected actions
+
+Run [deferred.py](deferred.py) from the same checkout as the two drivers.
+
+```sh
+for driver in build/bin/cod-booter build/checked/bin/cod-booter; do
+    python3 -B workloads/level-2/cap-members/deferred.py "$driver"
+done
+```
+
+Under CoD v0.7.1 [Deferred registration and execution](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#deferred-registration-and-execution),
+[Deferred.cod](Deferred.cod) selects the receiver once. Changing its amount
+before cleanup gives `9 47`. Passing the original amount by value to a
+method that adds the live amount gives `9 88`. The two-input case uses an
+explicit action signature. It prints `1 2` during preparation and `9 59`
+afterwards. If the second argument fails, that registration never runs.
+
+The field control uses [Replace.cod](Replace.cod) with output in each
+method. Replacing the field after `defer grammar.plan.read();` gives
+`9 41`. The block `defer { grammar.plan.read() }` selects the replacement
+and gives `9 79`. Registering both in turn, restoring the original field
+and moving the backing gives `9 79 41` at both regional widths.
+
+Each case checks declarations, C providers, bitcode, object output and
+hosted execution. The two forced moves use the linked object and the
+existing movement observer. The failure controls distinguish a deferred
+catch from an outer catch of the residual
+[UnhandledDeferError](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#deferred-failures-and-return-state).
+The checks cover the supported local calls and niladic stored selections.
+They make no claim about deferred readers with independent region inputs.

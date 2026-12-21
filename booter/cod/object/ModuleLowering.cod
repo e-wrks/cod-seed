@@ -1312,10 +1312,23 @@ func deferred_argument_words(state:const LoweringState in R, argument:UInt64) ->
     }
 }
 
-func deferred_argument_end(links:const NameWork in L, state:const LoweringState in R, first:UInt64) -> UInt64
+# A nominal method is fixed by the checked plan. A stored action
+# additionally needs the selected entry tag. Neither saves a native
+# address into a movable backing.
+func deferred_selection_words(state:const LoweringState in R, invocation:UInt64) -> UInt64 ∀[const owner R] {
+    if (invocation >= state.aggregates.size) return 0:UInt64;
+    return case state.aggregates[invocation] of {
+        InvokeActionReceiver -> 2:UInt64;
+        InvokeNominalAction -> 2:UInt64;
+        InvokeStoredAction -> 3:UInt64;
+        _ -> 0:UInt64
+    }
+}
+
+func deferred_argument_end(links:const NameWork in L, state:const LoweringState in R, first:UInt64, prefix:UInt64) -> UInt64
     ∀[const owner L, const owner R] {
     val argument <- first;
-    val past <- defer_header_words();
+    val past <- defer_header_words() + prefix;
     val words <- 0:UInt64;
     for (unused in 0:UInt64 .. state.syntax_used) {
         if (argument == no_node()) return past;
@@ -1328,17 +1341,22 @@ func deferred_argument_end(links:const NameWork in L, state:const LoweringState 
 }
 
 func register_repeated_action(links:const NameWork in L, code:NativeCommands in C, plan:NativePlan in P,
-    state:LoweringState in R, action:UInt64, first:UInt64, source_at:UInt64) -> void
+    state:LoweringState in R, action:UInt64, invocation:UInt64, first:UInt64, source_at:UInt64) -> void
     ∀[const owner L, owner C, owner P, owner R] {
     if (state.defer_head == no_node()) { plan.diagnostic <- invalid_native_module(); return };
-    val words <- deferred_argument_end(links, state, first);
+    val prefix <- deferred_selection_words(state, invocation)
+    val words <- deferred_argument_end(links, state, first, prefix);
     if (words == no_node()) { plan.diagnostic <- invalid_native_module(); return };
     val record <- new_slot(plan);
     val status <- new_slot(plan);
     command(code, plan, acquire_defer_record(), record, words, status, 0:UInt64);
     guard_word(code, plan, state, record, true, out_of_memory_identity(), source_at);
     val argument <- first;
-    val offset <- defer_header_words();
+    for (i in 0:UInt64 .. prefix) {
+        emit(code, plan, store_target(), descriptor_word(code, plan, record, defer_header_words() + i),
+            descriptor_load(code, plan, slot(invocation), i))
+    }
+    val offset <- defer_header_words() + prefix
     val destination <- no_node();
     val layout <- no_node();
     for (unused in 0:UInt64 .. state.syntax_used) {
@@ -10715,10 +10733,9 @@ func capture_action_receiver(nodes:const ExprNodes in N, names:const NameBinding
 }
 
 func invoke_action_receiver(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    at:UInt64, locator:UInt64, owner_site:UInt64, receiver32:UInt64, receiver64:UInt64,
+    at:UInt64, locator:UInt64, controller:UInt64, receiver32:UInt64, receiver64:UInt64,
     offset32:UInt64, offset64:UInt64, bytes:UInt64, result32:UInt64, result64:UInt64) -> void
     ∀[owner C, owner P, owner R] {
-    val controller <- region_controller(state, owner_site);
     if (controller == no_node()) { plan.diagnostic <- invalid_native_module(); return };
     val width <- new_slot(plan);
     val extent <- new_slot(plan);
@@ -10812,10 +10829,32 @@ func resolve_action_result(code:NativeCommands in C, plan:NativePlan in P, state
     }
 }
 
+# The invocation slot holds this selection until entry. Register only
+# after successful argument preparation. The result may then reuse it.
+func save_deferred_selection(code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R,
+    at:UInt64, locator:UInt64, controller:UInt64, tag:UInt64) -> void ∀[owner C, owner P, const owner R] {
+    if (controller == no_node()) { plan.node <- at; plan.diagnostic <- native_unsupported(); return }
+    emit(code, plan, allocate_words(), slot(at), deferred_selection_words(state, at))
+    emit(code, plan, store_target(), slot(at), locator)
+    emit(code, plan, store_target(), descriptor_word(code, plan, slot(at), 1:UInt64), controller)
+    if (tag != no_node()) {
+        emit(code, plan, store_target(), descriptor_word(code, plan, slot(at), 2:UInt64), tag)
+    }
+}
+
+func enter_action_view(code:NativeCommands in C, plan:NativePlan in P, at:UInt64, selected:UInt64,
+    controller:UInt64, tag:UInt64, regions:UInt64, operand:UInt64) -> void ∀[owner C, owner P] {
+    emit(code, plan, pass_argument(), selected, 0:UInt64)
+    emit(code, plan, pass_argument(), controller, 0:UInt64)
+    if (regions != no_node()) { emit(code, plan, pass_argument(), regions, 0:UInt64) }
+    if (operand != no_node()) { emit(code, plan, pass_argument(), slot(operand), 0:UInt64) }
+    command(code, plan, invoke_stored_action(), tag, slot(at), call_category(), call_site())
+}
+
 func invoke_action_view(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64, input:UInt64, argument:UInt64,
-    result32:UInt64, result64:UInt64) -> void
+    result32:UInt64, result64:UInt64, deferred:bool) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R] {
     lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
@@ -10824,12 +10863,24 @@ func invoke_action_view(nodes:const ExprNodes in N, names:const NameBindings in 
     if (plan.diagnostic != 0:UInt8) return;
     val selected <- descriptor_load(code, plan, slot(input), 0:UInt64);
     val tag <- descriptor_load(code, plan, slot(input), 1:UInt64);
+    if (deferred) {
+        if (facts[at].reader_regions != no_node()) {
+            plan.node <- at
+            plan.diagnostic <- native_unsupported()
+            return
+        }
+        save_deferred_selection(code, plan, state, at, selected, controller, tag)
+    }
     val operand <- no_node();
     if (argument != no_node()) {
         operand <- ordinary_argument_value(nodes, state.syntax_used, state.syntax_revision, argument);
         lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, operand);
         if (!state.live || plan.diagnostic != 0:UInt8) return
     };
+    if (deferred) {
+        if (operand != no_node()) { emit(code, plan, copy_word(), slot(argument), slot(operand)) }
+        return
+    }
     # The call owns this scratch through both attempts. The first two
     # words never change. Read the last only on a normal child return.
     val regions <- no_node()
@@ -10842,11 +10893,7 @@ func invoke_action_view(nodes:const ExprNodes in N, names:const NameBindings in 
         emit(code, plan, store_target(), regions, descriptor_load(code, plan, x, 0:UInt64))
         emit(code, plan, store_target(), descriptor_word(code, plan, regions, 1:UInt64), descriptor_load(code, plan, y, 0:UInt64))
     }
-    emit(code, plan, pass_argument(), selected, 0:UInt64);
-    emit(code, plan, pass_argument(), controller, 0:UInt64);
-    if (regions != no_node()) { emit(code, plan, pass_argument(), regions, 0:UInt64) }
-    if (operand != no_node()) { emit(code, plan, pass_argument(), slot(operand), 0:UInt64) };
-    command(code, plan, invoke_stored_action(), tag, slot(at), call_category(), call_site());
+    enter_action_view(code, plan, at, selected, controller, tag, regions, operand)
     propagate_invocation_failure(code, plan, state, slot(at), no_node());
     if (bounded_owner(facts, at)) {
         # A plain projection uses the receiver controller. A regional
@@ -10875,21 +10922,9 @@ func pass_nominal_action_arguments(links:const NameWork in L, facts:const Operan
     (plan.diagnostic <- invalid_native_module()):void
 }
 
-func invoke_nominal_action(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
-    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
-    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    at:UInt64, receiver:UInt64, arguments:UInt64, method:UInt64, result32:UInt64, result64:UInt64) -> void
-    ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
-        owner C, owner P, owner R] {
-    val locator <- here_formal_word(code, plan, state, receiver, names[receiver].declaration);
-    if (!prepare_member_call_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, at, arguments)) return;
-    ref first = make UInt64 { no_node() };
-    if (!first_sequence_entry(nodes, state.syntax_revision, state.syntax_used, arguments, ArgumentSequence, first)) {
-        plan.diagnostic <- invalid_native_module();
-        return
-    };
-    val controller <- extent_region_controller(facts, code, plan, state, facts[receiver].owner);
-    if (plan.diagnostic != 0:UInt8) return;
+func enter_nominal_action(links:const NameWork in L, facts:const OperandFacts in F, code:NativeCommands in C,
+    plan:NativePlan in P, at:UInt64, locator:UInt64, controller:UInt64, first:UInt64, method:UInt64) -> UInt64
+    ∀[const owner L, const owner F, owner C, owner P] {
     val words <- if (facts[at].kind == lexical_record_result()) {
         (facts[facts[at].identity].product_words)
     } else { if (facts[at].kind == stored_action_loan()) { 2:UInt64 } else { 0:UInt64 } }
@@ -10898,9 +10933,31 @@ func invoke_nominal_action(nodes:const ExprNodes in N, names:const NameBindings 
     emit(code, plan, pass_argument(), locator, 0:UInt64);
     emit(code, plan, pass_argument(), controller, 0:UInt64);
     pass_nominal_action_arguments(links, facts, code, plan, first, at);
-    if (plan.diagnostic != 0:UInt8) return;
+    if (plan.diagnostic != 0:UInt8) return no_node();
     if (result_area != no_node()) { emit(code, plan, pass_argument(), result_area, 0:UInt64) };
     command(code, plan, invoke_function(), method, slot(at), call_category(), call_site());
+    return result_area
+}
+
+func invoke_nominal_action(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    at:UInt64, receiver:UInt64, arguments:UInt64, method:UInt64, result32:UInt64, result64:UInt64, deferred:bool) -> void
+    ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
+        owner C, owner P, owner R] {
+    val locator <- here_formal_word(code, plan, state, receiver, names[receiver].declaration);
+    val controller <- extent_region_controller(facts, code, plan, state, facts[receiver].owner)
+    if (plan.diagnostic != 0:UInt8) return;
+    if (deferred) { save_deferred_selection(code, plan, state, at, locator, controller, no_node()) }
+    if (!prepare_member_call_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, at, arguments)) return;
+    if (deferred) return;
+    ref first = make UInt64 { no_node() };
+    if (!first_sequence_entry(nodes, state.syntax_revision, state.syntax_used, arguments, ArgumentSequence, first)) {
+        plan.diagnostic <- invalid_native_module();
+        return
+    };
+    val result_area <- enter_nominal_action(links, facts, code, plan, at, locator, controller, first, method)
+    if (plan.diagnostic != 0:UInt8) return;
     propagate_invocation_failure(code, plan, state, slot(at), no_node());
     if (result_area != no_node()) { emit(code, plan, copy_word(), slot(at), result_area) };
     val loan_bytes <- placed_scalar_loan_bytes(facts, at)
@@ -13676,7 +13733,8 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
             InvokeActionReceiver { val receiver <-, val owner_site <-, val receiver32 <-, val receiver64 <-,
                 val offset32 <-, val offset64 <-, val bytes <-, val result32 <-, val result64 <-, } -> {
                 invoke_action_receiver(code, plan, state, at,
-                    here_formal_word(code, plan, state, receiver, names[receiver].declaration), owner_site, receiver32, receiver64,
+                    here_formal_word(code, plan, state, receiver, names[receiver].declaration),
+                    region_controller(state, owner_site), receiver32, receiver64,
                     offset32, offset64, bytes, result32, result64);
                 return
             };
@@ -13702,12 +13760,12 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                 return
             };
             InvokeStoredAction { val input <-, val argument <-, val result32 <-, val result64 <-, } -> {
-                invoke_action_view(nodes, names, links, interfaces, facts, sites, code, plan, state, at, input, argument, result32, result64);
+                invoke_action_view(nodes, names, links, interfaces, facts, sites, code, plan, state, at, input, argument, result32, result64, false);
                 return
             };
             InvokeNominalAction { val receiver <-, val arguments <-, val method <-, val local <-, val result32 <-, val result64 <-, } -> {
                 invoke_nominal_action(nodes, names, links, interfaces, facts, sites, code, plan, state,
-                    at, receiver, arguments, if (local) { plan.function_base + method } else { method }, result32, result64);
+                    at, receiver, arguments, if (local) { plan.function_base + method } else { method }, result32, result64, false);
                 return
             };
             ConstructMemberFromArgument { val operand <-, val offset <-, val offset32 <-, val offset64 <-,
@@ -14289,32 +14347,51 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
             plan.diagnostic <- invalid_native_module();
             return;
         };
-        if (call_form == OrdinaryInvocation &&
-            named_call_receiver(nodes, names, links, facts, call.callee, state.syntax_revision, state.syntax_used) != no_node()) {
-            plan.node <- action.invocation;
-            plan.diagnostic <- native_unsupported();
-            return
-        };
-        if (call_form == OrdinaryInvocation && facts[call.callee].kind == function_value_result()) {
-            lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, call.callee);
-            if (state.live && plan.diagnostic == 0:UInt8) { register_fixed_action(code, plan, state, at) };
-            return
-        };
-        if (action.invocation < state.adapters.size) {
-            case state.adapters[action.invocation] of {
-                NativeAdapterCall { val first <-, val arity <-, } -> {
-                    lower_native_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, first, arity);
-                    if (state.live && plan.diagnostic == 0:UInt8) { register_fixed_action(code, plan, state, at) };
-                    return
+        if (deferred_selection_words(state, action.invocation) != 0:UInt64) {
+            case state.aggregates[action.invocation] of {
+                InvokeActionReceiver { val receiver <-, val owner_site <-, } -> {
+                    save_deferred_selection(code, plan, state, action.invocation,
+                        here_formal_word(code, plan, state, receiver, names[receiver].declaration),
+                        region_controller(state, owner_site), no_node())
                 };
-                _ -> {}
+                InvokeStoredAction { val input <-, val operand <- argument, val result32 <-, val result64 <-, } -> {
+                    invoke_action_view(nodes, names, links, interfaces, facts, sites, code, plan, state,
+                        action.invocation, input, operand, result32, result64, true)
+                };
+                InvokeNominalAction { val receiver <-, val arguments <-, val method <-, val result32 <-, val result64 <-, } -> {
+                    invoke_nominal_action(nodes, names, links, interfaces, facts, sites, code, plan, state,
+                        action.invocation, receiver, arguments, method, result32, result64, true)
+                };
+                _ -> { (plan.diagnostic <- invalid_native_module()):void }
             }
-        };
-        prepare_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, argument, FormalArgumentOrder:ArgumentOrder);
-        prepare_defaults(facts, links, code, plan, state, action.invocation);
+        } else {
+            if (call_form == OrdinaryInvocation &&
+                named_call_receiver(nodes, names, links, facts, call.callee, state.syntax_revision, state.syntax_used) != no_node()) {
+                plan.node <- action.invocation;
+                plan.diagnostic <- native_unsupported();
+                return
+            };
+            if (call_form == OrdinaryInvocation && facts[call.callee].kind == function_value_result()) {
+                lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, call.callee);
+                if (state.live && plan.diagnostic == 0:UInt8) { register_fixed_action(code, plan, state, at) };
+                return
+            };
+            if (action.invocation < state.adapters.size) {
+                case state.adapters[action.invocation] of {
+                    NativeAdapterCall { val first <-, val arity <-, } -> {
+                        lower_native_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, first, arity);
+                        if (state.live && plan.diagnostic == 0:UInt8) { register_fixed_action(code, plan, state, at) };
+                        return
+                    };
+                    _ -> {}
+                }
+            };
+            prepare_arguments(nodes, names, links, interfaces, facts, sites, code, plan, state, argument, FormalArgumentOrder:ArgumentOrder);
+            prepare_defaults(facts, links, code, plan, state, action.invocation);
+        }
         if (state.live && plan.diagnostic == 0:UInt8) {
             if (names[at].repeated_defer) {
-                register_repeated_action(links, code, plan, state, at, argument,
+                register_repeated_action(links, code, plan, state, at, action.invocation, argument,
                     syntax_first(nodes, state.syntax_used, at))
             } else { register_fixed_action(code, plan, state, at) }
         };
@@ -14322,7 +14399,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
     };
     if (defer_shape == DeferBody || defer_shape == DeferFallback) {
         if (names[at].repeated_defer) {
-            register_repeated_action(links, code, plan, state, at, no_node(),
+            register_repeated_action(links, code, plan, state, at, no_node(), no_node(),
                 syntax_first(nodes, state.syntax_used, at))
         } else { register_fixed_action(code, plan, state, at) };
         return;
@@ -15106,10 +15183,14 @@ func drain_native_handle(code:NativeCommands in C, plan:NativePlan in P, state:L
 }
 
 func restore_deferred_arguments(links:const NameWork in L, code:NativeCommands in C, plan:NativePlan in P,
-    state:const LoweringState in R, record:UInt64, first:UInt64) -> void
+    state:const LoweringState in R, record:UInt64, invocation:UInt64, first:UInt64) -> void
     ∀[const owner L, owner C, owner P, const owner R] {
     val argument <- first;
-    val offset <- defer_header_words();
+    val prefix <- deferred_selection_words(state, invocation)
+    if (prefix != 0:UInt64) {
+        command(code, plan, offset_address(), slot(invocation), record, defer_header_words(), 0:UInt64)
+    }
+    val offset <- defer_header_words() + prefix
     val width <- 0:UInt64;
     for (unused in 0:UInt64 .. state.syntax_used) {
         if (argument == no_node()) return;
@@ -15143,6 +15224,32 @@ func enter_deferred_native(links:const NameWork in L, code:NativeCommands in C, 
     emit(code, plan, word_constant(), call_category(), invalid_native_category());
     finish_block(code, plan, state, finished);
     position(code, plan, state, finished)
+}
+
+func enter_deferred_selection(links:const NameWork in L, facts:const OperandFacts in F,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64, first:UInt64)
+    -> void ∀[const owner L, const owner F, owner C, owner P, owner R] {
+    val locator <- descriptor_load(code, plan, slot(at), 0:UInt64)
+    val controller <- descriptor_load(code, plan, slot(at), 1:UInt64)
+    case state.aggregates[at] of {
+        InvokeActionReceiver { val receiver32 <-, val receiver64 <-, val offset32 <-, val offset64 <-,
+            val bytes <-, val result32 <-, val result64 <-, } -> {
+            # The checked projection enters no function. It has no
+            # departure to contribute to the pending cleanup queue.
+            invoke_action_receiver(code, plan, state, at, locator, controller, receiver32, receiver64,
+                offset32, offset64, bytes, result32, result64)
+            emit(code, plan, word_constant(), call_category(), 0:UInt64)
+        };
+        InvokeStoredAction -> {
+            enter_action_view(code, plan, at, locator, controller,
+                descriptor_load(code, plan, slot(at), 2:UInt64), no_node(), first)
+        };
+        InvokeNominalAction { val method <-, val local <-, } -> {
+            enter_nominal_action(links, facts, code, plan, at, locator, controller, first,
+                if (local) { plan.function_base + method } else { method }):void
+        };
+        _ -> { (plan.diagnostic <- invalid_native_module()):void }
+    }
 }
 
 func lower_deferred_action(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -15188,22 +15295,26 @@ func lower_deferred_action(nodes:const ExprNodes in N, names:const NameBindings 
                     return
                 };
                 if (names[action].repeated_defer) {
-                    restore_deferred_arguments(links, code, plan, state, record, argument)
+                    restore_deferred_arguments(links, code, plan, state, record, deferred.invocation, argument)
                 };
                 protected_view <- observe_protected_return(code, plan, state, pending_category(), pending_target(), returned_word());
-                if (form == OrdinaryInvocation && facts[call.callee].kind == function_value_result()) {
-                    command(code, plan, invoke_function_value(), slot(call.callee), slot(deferred.invocation), call_category(), call_site())
+                if (deferred_selection_words(state, deferred.invocation) != 0:UInt64) {
+                    enter_deferred_selection(links, facts, code, plan, state, deferred.invocation, argument)
                 } else {
-                    if (deferred.invocation < state.adapters.size &&
-                        (case state.adapters[deferred.invocation] of { NativeAdapterCall -> true; _ -> false })) {
-                        enter_deferred_native(links, code, plan, state, deferred.invocation,
-                            syntax_first(nodes, state.syntax_used, deferred.invocation))
+                    if (form == OrdinaryInvocation && facts[call.callee].kind == function_value_result()) {
+                        command(code, plan, invoke_function_value(), slot(call.callee), slot(deferred.invocation), call_category(), call_site())
                     } else {
-                        invoke(nodes, links, facts, code, plan, state, deferred.invocation, call.callee, argument,
-                            form == EffectfulInvocation, no_node(), bits_call_words(state, deferred.invocation), no_node()):void
-                    }
-                };
-                restore_return_view(code, plan, protected_view);
+                        if (deferred.invocation < state.adapters.size &&
+                            (case state.adapters[deferred.invocation] of { NativeAdapterCall -> true; _ -> false })) {
+                            enter_deferred_native(links, code, plan, state, deferred.invocation,
+                                syntax_first(nodes, state.syntax_used, deferred.invocation))
+                        } else {
+                            invoke(nodes, links, facts, code, plan, state, deferred.invocation, call.callee, argument,
+                                form == EffectfulInvocation, no_node(), bits_call_words(state, deferred.invocation), no_node()):void
+                        }
+                    };
+                }
+                restore_return_view(code, plan, protected_view)
                 if (form == OrdinaryInvocation) {
                     finish_deferred_invocation(code, plan, state, arrivals, no_node(), record, next)
                 } else { finish_block(code, plan, state, next) }
