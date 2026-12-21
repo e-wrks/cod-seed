@@ -151,8 +151,9 @@ public:
     std::vector<cod_llvm_dbmr_shape> completed;
     completed.reserve(shapes_.size());
     for (auto &shape : shapes_) completed.push_back(describe(shape));
-    auto *schema = cod_llvm_emit_dbmr_schema(llvm::wrap(&module_), narrow_ ? 32 : 64,
-                                            completed.data(), completed.size());
+    const bool tagged = !shapes_.front().defining_key.empty();
+    auto *schema = cod_llvm_emit_dbmr_schema_profile(llvm::wrap(&module_), narrow_ ? 32 : 64,
+        completed.data(), completed.size(), completed.size(), tagged);
     if (!schema) throw std::bad_alloc{};
     return llvm::cast<llvm::GlobalVariable>(llvm::unwrap(schema));
   }
