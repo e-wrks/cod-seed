@@ -6094,13 +6094,18 @@ class LLVMEmission {
     auto *address = view_address(prepared);
     auto *lexical = written.kind == Expression::Kind::field && destination.product_field
         ? lexical_graph_owner(*written.children.front()) : nullptr;
-    // Inline bits fields can live in a region without using its stored-reference encoding.
-    if (expr.kind == Expression::Kind::transfer && written.kind == Expression::Kind::field &&
-        destination.product_field && program_->bits_payload(destination.type) && destination.owners.size() == 1 &&
-        (lexical || (region_controllers_ && region_controllers_->contains(*destination.owners.begin())))) {
-      auto *owner = lexical ? lexical : selected_owner(written);
-      const auto bytes = module_.getDataLayout().getTypeAllocSize(inline_layout(destination.type)).getFixedValue();
-      return {nullptr, owner, false, regional_locator(owner, address), integer(bytes)};
+    // The source can move the backing after selecting a loan or its inline
+    // field. An incoming regional role carries the caller's actual controller.
+    const bool field = written.kind == Expression::Kind::field && destination.product_field;
+    if (expr.kind == Expression::Kind::transfer && (field || written.kind == Expression::Kind::name) &&
+        destination.owners.size() == 1 && program_->bits_payload(destination.type)) {
+      const auto role = *destination.owners.begin();
+      if (lexical || (region_controllers_ && region_controllers_->contains(role)) ||
+          (frame_ && std::ranges::find(frame_->inputs, std::optional{role}, &CheckedInput::regional_loan_owner) != frame_->inputs.end())) {
+        auto *owner = lexical ? lexical : selected_owner(written);
+        const auto bytes = module_.getDataLayout().getTypeAllocSize(inline_layout(destination.type)).getFixedValue();
+        return {nullptr, owner, false, regional_locator(owner, address), integer(bytes)};
+      }
     }
     auto *owner = expr.kind != Expression::Kind::rebind ? nullptr
         : lexical ? lexical : fact.regional_storage ? selected_owner(expr) : nullptr;

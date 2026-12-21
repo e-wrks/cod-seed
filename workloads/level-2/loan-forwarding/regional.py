@@ -1,0 +1,98 @@
+"""Link each stage's bitcode and observe moves at the actual loan intervals."""
+from pathlib import Path
+from subprocess import run
+from tempfile import TemporaryDirectory
+import sys
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+CLANG = ROOT / '.deps/llvm/bin/clang'
+RUNTIME = ROOT / 'build/lib/libcod-runtime.a'
+
+
+def cases(seed):
+    move = (HERE/'Move.cod').read_text()
+    yield 'Move', move, [41, 41, 17, 17], 2
+    relay = ('proc relay(ref a:UInt64 in X, ref b:UInt64 in Y) -> void forall[const owner X, owner Y] {\n'
+             '    update(a, b)\n}\n')
+    yield 'Relay', move.replace('proc trial', relay+'proc trial').replace(
+        'update(row.rank,', 'relay(row.rank,'), [41, 41, 17, 17], 2
+    show = (HERE/'Prepared.cod').read_text()
+    growth = show[show.index('    const ref g'):show.index('    row.rank <-')]
+    grow = ('proc grow(ref m:UInt64 in G) -> UInt64 forall[owner G] {\n'
+            + growth.replace(' in r;', ' in G;') + '    return 12:UInt64\n}\n')
+    # The source can move the loan after the receiving procedure has
+    # selected the destination. Keep Move's failed-growth observations.
+    update = move[:move.index('    const ref growth')] + '    (output <- grow(last)):void\n}\n'
+    update = update.replace('proc update', grow.replace('12:UInt64', '41:UInt64') + 'proc update')
+    update += move[move.index('proc trial'):]
+    if seed:
+        yield 'WordDestination', update, [41, 41, 17, 17], 2
+    field = update.replace('output:UInt64', 'output:Row').replace(
+        '(output <-', '(output.rank <-').replace('update(row.rank,', 'update(row,')
+    yield 'FieldDestination', field, [41, 41, 17, 17], 2
+    call = 'defer show(row.rank,row.rank);'
+    write = 'row.rank <- 47:UInt64;'
+    replace = 'row = make Row in r { rank <- 79:UInt64 };'
+    for width in (32, 64):
+        base = show.replace('demo(64:', f'demo({width}:')
+        yield f'Prepared{width}', base, [9, 17, 47], 1
+        yield f'Stable{width}', base.replace(growth, ''), [9, 17, 47], 0
+        yield f'Block{width}', base.replace(call, 'defer { show(row.rank,row.rank) };'), [9, 47, 47], 1
+        lexical = 'val n <- 59:UInt64; show(n, n);'
+        yield f'Mixed{width}', base.replace(call, lexical+'\n    '+call), [59, 59, 9, 17, 47], 1
+        rebound = base.replace(write, write+'\n    '+replace)
+        yield f'Rebind{width}', rebound, [9, 17, 47], 1
+        record = rebound.replace('live:const UInt64', 'live:const Row').replace(
+            '@print(live)', '@print(live.rank)').replace('row.rank,row.rank', 'row.rank,row')
+        yield f'Record{width}', record, [9, 17, 47], 1
+
+        later = base.replace(growth, '').replace('proc demo', grow+'proc demo')
+        later = later.replace('rank:UInt64 }', 'rank:UInt64, mark:UInt64 }').replace(
+            'rank <- 17:UInt64 }', 'rank <- 17:UInt64; mark <- 11:UInt64 }')
+        later = later.replace('in A)', 'in A, c:UInt64)').replace('@print(live)', '@print(live)\n    behave @print(c)')
+        direct = 'show(row.rank, row.rank, grow(row.mark));'
+        early = 'show(grow(row.mark) -> c, row.rank -> saved, row.rank -> live);'
+        yield f'Later{width}', later.replace(call, direct), [17, 17, 12, 9], 1
+        yield f'Early{width}', later.replace(call, early), [17, 17, 12, 9], 1
+        yield f'DeferredLater{width}', later.replace(call, 'defer '+direct), [9, 17, 47, 12], 1
+        # Write the live field in grow itself to make preparation order visible.
+        changed = later.replace('return 12:UInt64', 'm <- 23:UInt64; return 12:UInt64')
+        yield f'SavedFirst{width}', changed.replace(call, direct.replace('row.mark', 'row.rank')), [17, 23, 12, 9], 1
+        yield f'GrowFirst{width}', changed.replace(call, early.replace('row.mark', 'row.rank')), [23, 23, 12, 9], 1
+
+        limited = 'using "std:exceptions" RegionCapacityExceededError\n' + later.replace(
+            'width -> ptr_bits', 'width -> ptr_bits, 128:UInt64 -> max_backing_size')
+        failed = ('try { defer ' + direct + ' } catch (err:const RegionCapacityExceededError) { '
+                  'behave @print(row.rank) };')
+        yield f'FailedRegistration{width}', limited.replace(call, failed), [17, 9], 0
+
+
+def verify(tool):
+    driver = Path(tool).resolve()
+    seed = driver.name == 'cod-seed'
+    with TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        (home/'.cod/packages').mkdir(parents=True)
+        source = home/'__main__.cod'
+        observer = ROOT/'workloads/level-3/fixity-expressions/observe_move.c'
+        run([CLANG, '-DTRACE_MOVES', '-c', observer, '-o', 'move.o'], cwd=tmp, check=True)
+        for name, client, expected, moves in cases(seed):
+            source.write_text(client)
+            if seed or not name.startswith('Record'):
+                run([driver, '--check-declarations', source], cwd=tmp, check=True)
+            command = ['--translate', source, '--emit-bc'] if seed else ['--emit-bc', source]
+            run([driver, *command, 'client.bc'], cwd=tmp, check=True)
+            run([CLANG, '-O1', 'client.bc', RUNTIME, '-Wl,--wrap=mremap', 'move.o',
+                 '-o', 'client'], cwd=tmp, check=True)
+            result = run([home/'client'], cwd=tmp, capture_output=True, text=True, timeout=20)
+            assert result.returncode == 0, (name, result)
+            assert result.stdout.split() == list(map(str, expected)), (name, result)
+            assert result.stderr.splitlines() == ['large move'] * moves, (name, result)
+            print(name, *expected, 'moves', moves)
+
+
+if __name__ == '__main__':
+    for tool in sys.argv[1:] or ['build/bin/cod-seed', 'build/bin/cod-booter', 'build/checked/bin/cod-booter']:
+        print(tool)
+        verify(tool)

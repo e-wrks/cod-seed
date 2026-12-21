@@ -2893,6 +2893,7 @@ class BodyExtraction {
       const bool managed_native_offer = body_.native_here_body() && type.kind == Type::array &&
           body_.instance.frame.inputs.size() <= body_.outline->here->reception.selected.size();
       if ((text_place || initializer_record || nullable_record_loan ||
+           (ordinary_loan_transport && !slot && scalar_type(type)) ||
            ((ordinary_loan_transport || fitted_result_transport) && type.kind == Type::product) ||
            managed_native_offer ||
            (ordinary_borrow && !slot && type.kind == Type::array && ordinary_loan_callable(*method_))) &&
@@ -2907,8 +2908,9 @@ class BodyExtraction {
           adaptive_here_loan(type, mode);
       const bool ordinary_text_loan = ordinary_borrow && !slot && text_type(type) &&
           ordinary_loan_callable(*method_) && !body_.instance.frame.inputs.back().regional_loan_owner;
-      if (here_loan || ordinary_text_loan ||
-          (ordinary_loan_transport && (ordinary_bits_sum || (scalar_type(type) && !body_.input_placements.empty()))))
+      const bool adaptive_scalar = scalar_type(type) && !body_.input_placements.empty() &&
+          !body_.instance.frame.inputs.back().regional_loan_owner;
+      if (here_loan || ordinary_text_loan || (ordinary_loan_transport && (ordinary_bits_sum || adaptive_scalar)))
         body_.instance.frame.inputs.back().adaptive_address_owner = owner;
       const bool lexical_array = owner_placement(owner) == OwnerPlacement::lexical &&
           intrinsic_scalar_array(declarations(), type);
@@ -5197,16 +5199,21 @@ class BodyExtraction {
             loans.placements.emplace(input_owner(loan.role), *placement);
         }
       }
+      const bool bits_product = argument.type.kind == Type::product && program.bits_payload(argument.type);
+      const bool bits_loan = argument.binding_slot ? bits_product && !deferred
+                                                  : bits_product || scalar_type(argument.type);
       if (loan.aggregate || exception_loan) {
         const auto placement = exception_loan ? std::optional{OwnerPlacement::region} : facts.owner_placement(owner);
         expect(placement.has_value(), at, "seed needs an admitted actual placement for an aggregate loan");
         if (!role.read_only && !facts.product_allocation_permitted(owner))
           fail(at, "const owner cannot supply a writable aggregate owner");
         loans.placements.emplace(input_owner(loan.role), *placement);
-      } else if (!deferred && argument.type.kind == Type::product && program.bits_payload(argument.type) &&
+      } else if (bits_loan &&
                  (argument.mode == ArgumentMode::borrowed_read || argument.mode == ArgumentMode::borrowed_ref) &&
-                 transports_ordinary_loan(program, target) && facts.owner_placement(owner) == OwnerPlacement::region) {
-        loans.placements.emplace(input_owner(loan.role), OwnerPlacement::region);
+                 transports_ordinary_loan(program, target) && placement == OwnerPlacement::region) {
+        // Save a controller and locator at selection, even for a bits field.
+        // Later arguments, deferred execution and the callee can all move it.
+        loans.placements.emplace(input_owner(loan.role), *placement);
       } else if (target.result.type && text_type(*target.result.type) &&
                  target.result.owner == role.name && !role.read_only) {
         if (const auto placement = facts.owner_placement(owner))

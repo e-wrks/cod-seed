@@ -33,3 +33,40 @@ at the fresh String allocation, separate from refusal to grow an array.
 
 See CoD v0.4.0 [direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#direct-lexical-access)
 and [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Regions.md#graph-edges-and-backing-movement).
+
+## Prepared loans across growth
+
+[Prepared.cod](Prepared.cod) passes one field twice. The deferred call
+saves 17 by value and retains the selected target for its second argument.
+After growth and a write, the caller prints 9 and the call prints 17 and 47.
+A later rebind to a different row containing 79 leaves the selection intact.
+A deferred block reads both arguments at exit and gives **9 47 47**.
+
+Run [regional.py](regional.py) after selfcheck. It links the seed and both
+booters' bitcode with the existing movement observer, checks the full output
+and counts the successful large moves. The clients change the region's
+pointer width, keeping the compiler's lexical width fixed.
+
+```sh
+ulimit -c 0
+ulimit -s 65536
+python3 -B workloads/level-2/loan-forwarding/regional.py
+```
+
+* Growth in the third argument gives **17 17 12 9** for an immediate call
+  and **9 17 47 12** for a deferred call. When growth also changes the
+  field to 23, preparing the value first gives **17 23 12 9**. Writing
+  the labelled growth argument first gives **23 23 12 9**. Failed
+  argument preparation leaves the field at 17 and registers no call.
+* The original Move and a forwarding helper give **41 41 17 17**.
+  Growing on the right of a write through a borrowed record field also
+  preserves the destination. The additional scalar `output <- grow(last)`
+  test runs on the trusted seed alone. Checked code generation for this
+  particular destination has a separate movement defect.
+* The whole-row deferred call runs through both booters' bitcode commands.
+  Their declaration and provider checks still report incomplete completion
+  coverage for this form. The scalar case also runs declaration checking.
+
+The governing CoD v0.7.1 rules are [argument binding and defaults](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#argument-binding-and-defaults),
+[deferred registration and execution](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#deferred-registration-and-execution)
+and [graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Regions.md#graph-edges-and-backing-movement).
