@@ -3265,12 +3265,6 @@ class BodyExtraction {
       return name == "==" || name == "!=" || name == "<" || name == ">" || name == "<=" || name == ">=";
     }
 
-    static std::optional<IntegerNumeral> bare_integer(const Expression &input) {
-      const auto &literal = ungrouped_expression(input);
-      if (literal.kind == Kind::integer) return integer_numeral(literal.text);
-      return {};
-    }
-
     static std::optional<std::array<CallNumeral, 2>> arithmetic_numeral_pair(
         const Expression &expr, std::string_view operation) {
       if (expr.children.size() != 2 || !arithmetic_operation_name(operation))
@@ -3295,21 +3289,21 @@ class BodyExtraction {
     }
 
     template<typename Bind>
-    std::optional<ScalarOperands> bind_builtin_integer_peer(const Expression &expr, Bind bind) {
+    std::optional<ScalarOperands> bind_builtin_numeric_peer(const Expression &expr, Bind bind) {
       if (expr.children.size() != 2 || !(builtin_comparison(expr.text) || arithmetic_operation_name(expr.text)))
         return {};
-      const auto left = bare_integer(*expr.children[0]);
-      const auto right = bare_integer(*expr.children[1]);
+      const auto left = bare_numeral(*expr.children[0]);
+      const auto right = bare_numeral(*expr.children[1]);
       if (left.has_value() == right.has_value()) return {};
       const size_t literal = left ? 0 : 1;
       const size_t typed = 1 - literal;
       ScalarOperands operands{{}, 2};
-      // A bare integer has no evaluation effects. Bind its peer to learn
+      // A bare numeral has no evaluation effects. Bind its peer to learn
       // the operand type while retaining the written runtime order.
       operands.inputs[typed] = bind(*expr.children[typed]);
       const auto &source = *expr.children[literal];
       if (const auto *ready = std::get_if<const CheckedOperation *>(&operands.inputs[typed]);
-          ready && contextual_integer_match(left ? *left : *right, (*ready)->type))
+          ready && (floating((*ready)->type) || fits_numeric_formal(left ? *left : *right, (*ready)->type)))
         operands.inputs[literal] = contextual_numeric_operand(source, (*ready)->type);
       else operands.inputs[literal] = bind(source);
       return operands;
@@ -3331,7 +3325,7 @@ class BodyExtraction {
       require_scalar_builtin(expr);
       if (const auto pair = arithmetic_numeral_pair(expr, expr.text))
         return builtin_arithmetic_pair(expr, expr.text, *pair);
-      if (const auto inputs = bind_builtin_integer_peer(expr, [&](const Expression &input) -> BoundOperand {
+      if (const auto inputs = bind_builtin_numeric_peer(expr, [&](const Expression &input) -> BoundOperand {
             return &extract(input);
           }))
         return scalar_node(expr, *inputs, [](const BoundOperand &operand) -> const CheckedOperation & {
@@ -3981,7 +3975,7 @@ class BodyExtraction {
     static bool fits_numeric_formal(const CallNumeral &numeral, const Type &formal) {
       if (const auto *integer = std::get_if<IntegerNumeral>(&numeral))
         return contextual_integer_match(*integer, formal).has_value();
-      return floating(formal);
+      return floating(formal) && floating_literal_bits(*std::get<const Expression *>(numeral), formal).has_value();
     }
 
     static CheckedOperation prepared_numeral(const Expression &source, const CallNumeral &numeral, const Type &formal) {
@@ -4051,8 +4045,6 @@ class BodyExtraction {
           if (literal_at(i)) {
             const auto &literal = numerals->at(i);
             if (!fits_numeric_formal(literal, width)) return;
-            if (const auto *decimal = std::get_if<const Expression *>(&literal);
-                decimal && !floating_literal_bits(**decimal, width)) return;
           } else {
             if (!widens(actuals[i], width)) return;
             exact &= actuals[i] == width;
@@ -6850,6 +6842,8 @@ class BodyExtraction {
         source = bind_inline_product(input, type, binding, reference ? std::optional{reference->placement} : std::nullopt);
       else if (reference && (!reference->placement.regional || !scalar_type(type)))
         source = &extract(input, false, false, reference->raw_target ? OperandUse::array_view : OperandUse::expression);
+      else if (const auto *literal = reference ? nullptr : contextual_numeric_operand(input, type))
+        source = literal;
       else if (binding && scalar_type(type) && scalar_recipe_site(input))
         source = bind_scalar_value(input, binding->recipes);
       else if (scalar_type(type) && implicit_scope_call(input)) {
@@ -7230,12 +7224,6 @@ class BodyExtraction {
       return input.kind == Kind::integer || input.kind == Kind::real || input.kind == Kind::string_literal;
     }
 
-    static bool fits_array_numeral(const CallNumeral &numeral, const Type &element) {
-      if (const auto *integer = std::get_if<IntegerNumeral>(&numeral))
-        return contextual_integer_match(*integer, element).has_value();
-      return floating(element) && floating_literal_bits(*std::get<const Expression *>(numeral), element).has_value();
-    }
-
     template<typename Admits>
     std::optional<Type> common_numeric_default(const Expression &expr, std::span<const CallNumeral> numerals,
                                                Admits admits) const {
@@ -7244,7 +7232,7 @@ class BodyExtraction {
       });
       const auto fits = [&](const Type &type) {
         return admits(type) &&
-            std::ranges::all_of(numerals, [&](const auto &numeral) { return fits_array_numeral(numeral, type); });
+            std::ranges::all_of(numerals, [&](const auto &numeral) { return fits_numeric_formal(numeral, type); });
       };
       const auto &policies = names().numeric_defaults;
       const auto next = std::ranges::upper_bound(policies, expr.at.span.first, {},
@@ -7272,7 +7260,7 @@ class BodyExtraction {
       if (array.source != &intrinsic_array_family() || (input.head && *input.head != array.element)) return false;
       return std::ranges::all_of(input.elements, [&](const auto &item) {
         if (const auto *type = std::get_if<Type>(&item)) return accepts_array_element(*type, array.element);
-        return fits_array_numeral(std::get<CallNumeral>(item), array.element);
+        return fits_numeric_formal(std::get<CallNumeral>(item), array.element);
       });
     }
 
@@ -7346,7 +7334,7 @@ class BodyExtraction {
         const auto &item = input.elements[i];
         if (const auto *numeral = std::get_if<CallNumeral>(&item)) {
           expect(element->kind != Type::numeric_brand, source->at, "numeric brand requires an explicit literal type");
-          expect(fits_array_numeral(*numeral, *element), source->at, "numeral does not fit the array element type");
+          expect(fits_numeric_formal(*numeral, *element), source->at, "numeral does not fit the array element type");
           remember(*source, prepared_numeral(*source, *numeral, *element));
         } else if (!accepts_array_element(std::get<Type>(item), *element))
           fail(source->at, "array literal element does not match '" + type_name(*element) + "'");
@@ -8480,8 +8468,10 @@ class BodyExtraction {
         const auto &selected = extract(input, false, false, OperandUse::reference_binding);
         return bind_write_source(declarations(), expr, std::move(slot), selected);
       }
-      if (!scope_value)
-        source = expr.kind == Kind::rebind ? &operand(expr, 1) : &bits_copy_operand(input);
+      if (!scope_value) {
+        if (!rebind) source = contextual_numeric_operand(input, target.type);
+        if (!source) source = rebind ? &operand(expr, 1) : &bits_copy_operand(input);
+      }
       CheckedOperation op;
       if (expr.kind == Kind::rebind) {
         op.type = op.operand_type = target.type;
@@ -11698,6 +11688,7 @@ class BodyExtraction {
         if (rebind) source = construction_site(input)
             ? bind_construction(input, AggregateTarget::object, recipes, {}, nullptr, OperandUse::reference_binding)
             : bind_scalar_value(input, recipes, OperandUse::reference_binding);
+        else if (const auto *literal = contextual_numeric_operand(input, destination.type)) source = literal;
         else if (scalar_type(destination.type) && scalar_recipe_site(input)) source = bind_scalar_value(input, recipes);
         else source = bind_payload_operand(input, recipes);
         if (const auto *ready = std::get_if<const CheckedOperation *>(&source))
@@ -12352,7 +12343,7 @@ class BodyExtraction {
           require_scalar_builtin(expr);
           if (const auto pair = arithmetic_numeral_pair(expr, expr.text))
             return &remember(expr, builtin_arithmetic_pair(expr, expr.text, *pair), false, use);
-          if (const auto inputs = bind_builtin_integer_peer(expr, [&](const Expression &input) {
+          if (const auto inputs = bind_builtin_numeric_peer(expr, [&](const Expression &input) {
                 return bind_scalar_value(input, recipes);
               }))
             return finish_scalar_node(expr, recipes, *inputs);

@@ -37,9 +37,9 @@ reject_program() {
         for mode in --check-declarations --run; do
             status=0
             output=$("$compiler" "$mode" "$file" 2>&1) || status=$?
-            # A rejected return can also leave the checker with incomplete coverage.
+            # Both commands report incomplete coverage when a rejection leaves checks outstanding.
             if [[ $status == 1 || $status == 2 ||
-                ($mode == --check-declarations && $status == 8 && $diagnostic == 'required return type') ]] &&
+                ($status == 8 && $output == *'diagnostic coverage incomplete'*) ]] &&
                 [[ $output == *"$file:"*"error:"*"$diagnostic"* ]]; then
                 continue
             else

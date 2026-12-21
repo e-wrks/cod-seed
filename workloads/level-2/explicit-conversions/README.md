@@ -50,3 +50,17 @@ The script also checks overload specificity, an incomparable pair and a
 mutable target that cannot widen. The [literal typing rule](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Source.md#numeric-inference-and-text-literals)
 rejects `16777217:Float32`. Converting the typed UInt64 value instead gives
 16777216. The booter checks this invalid literal. The seed assumes valid input.
+
+## Numerals at calls and transfers
+
+CoD v0.7.1 [Source § Numeric inference and text literals](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Source.md#numeric-inference-and-text-literals) keeps a bare numeral open while matching candidates. [Storage § Numeric conversions](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Storage.md#numeric-conversions) governs the later widening of a typed value.
+
+Run the [focused comparison](context/check.py) after selfcheck.
+
+```sh
+python3 -B workloads/level-2/explicit-conversions/context/check.py
+```
+
+[The caller](context/__main__.cod) sets a Float32 default and passes 16777217.0 to a Float64 parameter. The first twelve observations all give 16777217, including a labelled argument, the declared return, an annotated local, plain and augmented transfers, arithmetic with a typed peer and a field initializer. The final three give 16777216. The earlier inferred local and explicitly typed Float32 already rounded, so widening preserves their stored value.
+
+The runner also changes declaration order and the default, including a renamed import. With both floating parameters the decimal 16777217.0 admits rounding at either width and leaves a tie. The integer 16777217 is exact only at Float64. The floating range control uses 1e50, beyond the compiler's finite Float32 range. The seed observations cover translation and linked results. The booters additionally check rejection, including failed provider, object and bitcode publication.
