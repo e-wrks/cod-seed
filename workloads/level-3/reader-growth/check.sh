@@ -46,32 +46,62 @@ sed -e 's/" invoke;/" twice;/' \
     -e '/    invoke() {{/d' \
     -e 's/    live = b;/    const ref next = new_row(b);\n    twice() {{ behave @print(original.n); behave @print(live.n); (live = next):void; }};/' \
     Loan.cod > Shared.cod
+
+# Keep the signature and the client. Only the allocation gives the
+# returned target an identity distinct from a, observable after writing 47.
+sed -e 's/, ptr link:Row//;s/; link = null//g' \
+    -e '/^    behave @print(live.n);/a\    behave @print(a.n); behave @print(b.n);' Loan.cod > Fresh.cod
+sed '/const ref result/d;s/return result/return row/' Fresh.cod > Forward.cod
+for f in Fresh Forward; do
+    sed '/^proc test/,$d' "$f.cod" > "${f}Idle.cod"
+    echo 'behave @print(42);' >> "${f}Idle.cod"
+done
+sed '/^    live = b;/d' Fresh.cod > Hold.cod
+sed 's/-> ref Row in N/-> ref const Row in N/;s/original.n <-/a.n <-/' Forward.cod > Read.cod
+# Rebind to the formal itself inside the same supplier, without another allocation.
+sed -e 's/" invoke;/" twice;/' -e '/    invoke() {{/d' \
+    -e 's/    live = b;/    twice() {{ behave @print(original.n); behave @print(live.n); (live = b):void; }};/' \
+    Fresh.cod > Reenter.cod
+# Read the formal itself inside both callbacks, including after backing growth.
+sed -e 's/behave @print(live.n); }}/behave @print(live.n); behave @print(b.n); }}/' \
+    -e '/original.n <- 47/a\    b.n <- 79:UInt64;' Forward.cod > Capture.cod
 cat > link <<LINK
 #!/bin/bash
 exec "$clang" -Wl,--wrap=mremap "\$@" "$tmp/move.o"
 LINK
 chmod +x link
 export CC=$tmp/link
-for f in Loan Direct Shared Packed End; do
+for f in Loan Direct Shared Packed End FreshIdle ForwardIdle Fresh Forward Hold Read Reenter Capture; do
+    moves=2
     case $f in
-        Loan) expected='41 41 47 73 47 73 41 41 47 73 47 73' ;;
-        Shared) expected='41 41 41 73 47 73 41 41 41 73 47 73' ;;
-        Direct) expected='47 73 47 73' ;;
-        Packed) expected='42 45 44 11 42 45 44 11 42 45 44 11' ;;
-        End) expected='47 71' ;;
+        Loan) expected='41 41 47 73 47 73' ;;
+        Shared) expected='41 41 41 73 47 73' ;;
+        Direct) expected='47 73' ;;
+        Packed) expected='42 45 44 11 42 45 44 11 42 45 44 11'; moves=0 ;;
+        End) expected='47 71'; moves=0 ;;
+        FreshIdle|ForwardIdle) expected='42'; moves=0 ;;
+        Fresh) expected='41 41 47 73 47 73 41 73' ;;
+        Forward|Read) expected='41 41 47 73 47 73 47 73' ;;
+        Hold) expected='41 41 47 47 47 47 41 73' ;;
+        Reenter) expected='41 41 41 73 47 73 41 73' ;;
+        Capture) expected='41 41 73 47 79 79 47 79 47 79' ;;
     esac
+    if ((moves)); then expected="$expected $expected"; fi
     printf '%s\n' $expected > want
     "$booter" --check-declarations "$f.cod"
-    "$booter" --emit-c-provider "$f.cod" provider
+    mkdir "provider/$f"
+    "$booter" --emit-c-provider "$f.cod" "provider/$f"
+    "$booter" "$f.cod" "$f.o"
+    [[ -s provider/$f/cod_providers.c && -s provider/$f/cod_providers.h && -s $f.o ]]
     "$booter" --run "$f.cod" > actual 2> trace || { cat trace; exit 1; }
     diff -u want actual
-    if [[ $f == Loan || $f == Direct || $f == Shared ]]; then [[ $(grep -cx 'large move' trace) == 2 ]]; fi
+    if ((moves)); then [[ $(grep -cx 'large move' trace) == "$moves" ]]; fi
     cp "$f.cod" __main__.cod
     "$build/bin/cod-seed" --translate __main__.cod --emit-llvm main.ll
     "$CC" -O1 -Wl,--gc-sections main.ll "$build/lib/libcod-runtime.a" -o trusted
     ./trusted > actual 2> trace
     diff -u want actual
-    if [[ $f == Loan || $f == Direct || $f == Shared ]]; then [[ $(grep -cx 'large move' trace) == 2 ]]; fi
+    if ((moves)); then [[ $(grep -cx 'large move' trace) == "$moves" ]]; fi
     echo "$f $expected"
 done
 sed 's/ref live = new/const ref live = new/' Loan.cod > Fixed.cod
@@ -82,9 +112,10 @@ sed 's/f.active <- 42:UInt8/f.active <- 256:UInt64/' Packed.cod > Wide.cod
 sed 's/make Row in N/make Row/' Loan.cod > Local.cod
 mkdir rejected
 reject() {
-    for mode in --check-declarations --emit-c-provider --run; do
+    for mode in --check-declarations --emit-c-provider object --run; do
         args=("$mode" "$1.cod")
         if [[ $mode == --emit-c-provider ]]; then args+=(rejected); fi
+        if [[ $mode == object ]]; then args=("$1.cod" rejected/bad.o); fi
         status=0
         "$booter" "${args[@]}" >out 2>err || status=$?
         if ((status == 0 || status >= 126)) || ! grep -Fq "$1.cod:$2: error: $3" err ||
@@ -94,6 +125,7 @@ reject() {
             exit 1
         fi
     done
+    echo "$1 rejected at $2 in all four commands"
 }
 reject Local 8:5 'operand checking failed (code 5)'
 reject Fixed 14:5 'a fixed reference cannot be rebound'
@@ -101,3 +133,26 @@ reject WrongOwner 14:5 'operand checking failed (code 5)'
 reject ReadOnly 14:5 'operand checking failed (code 7)'
 reject Result 8:44 'operand checking failed (code 7)'
 reject Wide 6:19 'operand checking failed (code 2)'
+
+sed 's/make Row in N/make Row/' FreshIdle.cod > Escape.cod
+sed 's/ref live = new/const ref live = new/' Fresh.cod > FixedBits.cod
+sed 's/ref b:Row in N/ref b:Row in B/; /proc test/s/owner N]/owner N, owner B]/' Fresh.cod > Foreign.cod
+sed 's/ref b:Row in N/ref b:const Row in N/' Fresh.cod > Denied.cod
+sed 's/-> ref Row in N/-> ref const Row in N/' Fresh.cod > Write.cod
+sed 's/ref row:Row/ref row:const Row/' ForwardIdle.cod > Upgrade.cod
+sed 's/ref row:Row in N/ref row:Row in N, ref alt:Row in B/;s/owner N]/owner N, owner B]/;s/return row/return alt/' \
+    ForwardIdle.cod > OtherOwner.cod
+sed '/^data Row/a data Other { n:UInt64 }
+     s/make Row in N/make Other in N/' FreshIdle.cod > OtherReturn.cod
+sed '/^data Row/a data Other { n:UInt64 }
+     s/ref b:Row/ref b:Other/; /^proc run/,$d' Fresh.cod > OtherSlot.cod
+echo 'behave @print(42);' >> OtherSlot.cod
+reject Escape 8:5 'operand checking failed (code 5)'
+reject FixedBits 14:5 'a fixed reference cannot be rebound'
+reject Foreign 14:5 'operand checking failed (code 5)'
+reject Denied 14:5 'operand checking failed (code 7)'
+reject Write 17:5 'operand checking failed (code 7)'
+reject Upgrade 7:5 'operand checking failed (code 7)'
+reject OtherOwner 7:5 'operand checking failed (code 5)'
+reject OtherReturn 9:12 'operand checking failed (code 10)'
+reject OtherSlot 15:5 'operand checking failed (code 2)'

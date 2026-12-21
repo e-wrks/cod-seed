@@ -1810,8 +1810,15 @@ class BodyExtraction {
     // The owner's backing can move between the capture and either read.
     const bool ordinary_here = outlined.here && outlined.here->handoff == HereHandoff::ordinary &&
         !outlined.delayed_defer;
+    // A regional ref input already holds an offset. Exposing that word as
+    // a native reference slot would lose the supplying controller.
+    const bool regional_input = ordinary_here && original.place && source.type.kind == Type::product &&
+        std::ranges::any_of(supplier.frame.inputs, [&](const auto &input) {
+          return input.place == *original.place && !input.binding_slot && input.mode == ArgumentMode::borrowed_ref &&
+                 input.regional_loan_owner == original.owner;
+        });
     const bool regional_record_slot = (direct || ordinary_here) && source.type.kind == Type::product &&
-        source.retained_regional_target && !source.value_binding &&
+        (source.retained_regional_target || regional_input) && !source.value_binding &&
         (supplier.frame.region_controllers.contains(original.owner) ||
          (placement != supplier_body.input_placements.end() && placement->second == OwnerPlacement::region));
     const bool live_view = (ordinary_here && regional_record_slot) || source.type.kind == Type::array ||

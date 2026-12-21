@@ -8526,6 +8526,7 @@ class LLVMEmission {
       }
       if (input.regional_loan_owner) {
         auto loan = make_regional_loan(declaration);
+        if (declaration.regional_record_slot) loan.shared_slot = loan.offset;
         b_.CreateStore(owner_identities_.at(*input.regional_loan_owner), loan.controller);
         b_.CreateStore(b_.CreateExtractValue(arguments_[i], 0), loan.offset);
         binding.regional_loan = loan;
