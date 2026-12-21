@@ -1,0 +1,183 @@
+# v0.7.1 Modules § Method definition keys. A resolved nominal input
+# uses its original declaration, even when the source uses an alias.
+using "uuid" UUID
+using "./../SourceStorage.cod" SourceBytes
+using "./../syntax/ParserStorage.cod" {
+    ExprNodes, no_node, inspect_source_callable, CallableSites, CallableSyntax { ModuleCallable, KnowhowImplementation },
+    KnowhowSites, inspect_knowhow, TypeApplicationSites, inspect_type_application,
+    SequenceEntry, inspect_sequence_entry, SequenceSyntax { TypeSequence },
+    SignatureSites, inspect_signature, find_signature_clause, SignatureSyntax { SignatureHead },
+    SequenceSyntax { FormalSequence }, first_sequence_entry,
+    FormalSites, inspect_formal, FormalSyntax { OrdinaryFormal }, FormalMode { ValueFormal, ReferenceFormal },
+    BindingSites, inspect_binding, BindingSyntax { TypedBinding }, formal_variadic_at,
+    named_receiver_header, method_qualifier, formal_raw_target, owned_callable_definition,
+}
+using "./../semantics/NameResolution.cod" {
+    NameBindings, NameWork, builtin_u64, builtin_u32, builtin_bool, builtin_u8, builtin_i64,
+}
+using "./../semantics/DeclarationTypes.cod" { type_module, type_identity }
+using "./ModuleExports.cod" SelectedExports
+using "./DefinitionStorage.cod" DefinitionBook
+using "./DefinitionIds.cod" { definition_index, nominal_role, method_role, family_role, head_role }
+using "./StableKeys.cod" { cod_namespace, literal_uuid, key_text, write_network, put_uuid, finish_uuid }
+
+array OwnerRoles[UInt64]:UInt64
+
+proc nominal(book:const DefinitionBook in G, names:const NameBindings in B, selected:const SelectedExports in E,
+    site:UInt64, module:UInt64, id:UUID in I) -> bool ∀[const owner G, const owner B, const owner E, owner I] {
+    val kind <- names[site].kind
+    if (kind == builtin_u64() || kind == builtin_u32() || kind == builtin_bool() ||
+        kind == builtin_u8() || kind == builtin_i64()) {
+        const ref parent = make UUID(0, 0)
+        cod_namespace(id)
+        if (!literal_uuid(id, "catalog", "builtin", parent) || !literal_uuid(parent, "module", "cod/lang", id)) return false;
+        parent.high <- id.high
+        parent.low <- id.low
+        if (kind == builtin_u64()) return literal_uuid(parent, "type", "UInt64", id);
+        if (kind == builtin_u32()) return literal_uuid(parent, "type", "UInt32", id);
+        if (kind == builtin_bool()) return literal_uuid(parent, "type", "bool", id);
+        if (kind == builtin_u8()) return literal_uuid(parent, "type", "UInt8", id);
+        return literal_uuid(parent, "type", "Int64", id)
+    }
+    val origin <- type_module(names, selected, site, module)
+    val row <- definition_index(book, origin, type_identity(names, selected, site))
+    if (row >= book.used || book.rows[row].role != nominal_role()) return false;
+    id.high <- book.rows[row].id.high
+    id.low <- book.rows[row].id.low
+    return true
+}
+
+func append_role(bytes:SourceBytes in B, first:UInt64, role:UInt64) -> UInt64 ∀[owner B] {
+    val n <- role
+    val count <- 1:UInt64
+    while (n >= 10:UInt64) { n <- n / 10:UInt64; count <- count + 1:UInt64 }
+    write_network(bytes, first, 4:UInt64, count)
+    n <- role
+    for (i in 0:UInt64 .. count) {
+        bytes[first + 3:UInt64 + count - i] <- 48:UInt8 + (n % 10:UInt64):UInt8
+        n <- n / 10:UInt64
+    }
+    return first + 4:UInt64 + count
+}
+
+# Unsupported structural patterns retain graph-local references. Nothing
+# in a later compilation may consume those references as stable keys.
+proc method_key(book:DefinitionBook in G, module:UInt64, nodes:const ExprNodes in N,
+    names:const NameBindings in B, work:const NameWork in L, selected:const SelectedExports in E,
+    used:UInt64, revision:UInt64, row:UInt64, first:UInt64, implementation:bool) -> bool
+    ∀[owner G, const owner N, const owner B, const owner L, const owner E] {
+    val arg <- first
+    val size <- 0:UInt64
+    while (arg < used) {
+        if (size >= used) return false;
+        size <- size + 1:UInt64
+        arg <- work[arg].next
+    }
+    const ref owners = make OwnerRoles(size, no_node())
+    const ref key = make SourceBytes(112:UInt64 + size * 64:UInt64, 0:UInt8)
+    const ref runs = book.runs
+    const ref rows = book.rows
+    put_uuid(key, 0:UInt64, runs[module].module)
+    val at <- key_text(key, 16:UInt64, "method")
+    write_network(key, at, 4:UInt64, 16:UInt64)
+    const ref type_id = make UUID(0, 0)
+    val context <- at + 20:UInt64
+    if (implementation) {
+        val site <- rows[row].site
+        val block_site <- names[site].scope
+        ref block = make KnowhowSites { application <- no_node(); constraints <- no_node(); operations <- no_node() }
+        ref head = make TypeApplicationSites { name <- no_node(); arguments <- no_node() }
+        ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() }
+        if (!inspect_knowhow(nodes, revision, used, block_site, block) ||
+            !inspect_type_application(nodes, revision, block_site, block.application, head)) return true;
+        val origin <- type_module(names, selected, head.name, module)
+        val owner_row <- definition_index(book, origin, type_identity(names, selected, head.name))
+        val family <- definition_index(book, origin, work[site].imported_type_identity)
+        if (owner_row >= book.used || rows[owner_row].role != head_role() ||
+            family >= book.used || rows[family].role != family_role()) return true;
+        rows[row].id <- rows[family].id
+        rows[row].role <- family_role()
+        if (inspect_sequence_entry(nodes, revision, block_site, head.arguments, entry) != TypeSequence ||
+            entry.previous != no_node() || !nominal(book, names, selected, entry.item, module, type_id)) return true;
+        at <- key_text(key, context + 4:UInt64, "implementation")
+        write_network(key, at, 4:UInt64, 16:UInt64)
+        put_uuid(key, at + 4:UInt64, rows[owner_row].id)
+        write_network(key, at + 20:UInt64, 4:UInt64, 16:UInt64)
+        put_uuid(key, at + 24:UInt64, type_id)
+        at <- at + 40:UInt64
+    } else {
+        at <- key_text(key, context + 4:UInt64, "free")
+    }
+    put_uuid(key, context - 16:UInt64, rows[row].id)
+    write_network(key, context, 4:UInt64, at - context - 4:UInt64)
+    val inputs <- at
+    at <- at + 4:UInt64
+    ref syntax = make FormalSites { binding <- no_node(); signature <- no_node(); mode <- ValueFormal }
+    ref binding = make BindingSites {
+        name <- no_node(); annotation <- no_node(); target_type <- no_node(); owner_name <- no_node(); readonly <- false
+    }
+    arg <- first
+    val roles <- 0:UInt64
+    val start <- 0:UInt64
+    val number <- 0:UInt64
+    val owner_site <- no_node()
+    while (arg < used) {
+        if (inspect_formal(nodes, revision, used, arg, syntax) != OrdinaryFormal ||
+            inspect_binding(nodes, revision, used, syntax.binding, binding) != TypedBinding ||
+            formal_variadic_at(nodes, revision, used, arg) != no_node() || formal_raw_target(nodes, revision, used, arg) ||
+            binding.target_type >= used || !nominal(book, names, selected, binding.target_type, module, type_id)) return true;
+        start <- at
+        if (binding.owner_name < used) {
+            if (!binding.readonly || (syntax.mode != ValueFormal && syntax.mode != ReferenceFormal)) return true;
+            at <- key_text(key, at + 4:UInt64, "const-ref")
+        } else {
+            if (syntax.mode != ValueFormal) return true;
+            at <- key_text(key, at + 4:UInt64, "val")
+        }
+        write_network(key, at, 4:UInt64, 16:UInt64)
+        put_uuid(key, at + 4:UInt64, type_id)
+        at <- at + 20:UInt64
+        if (binding.owner_name < used) {
+            owner_site <- names[binding.owner_name].declaration
+            if (owner_site >= used) return true;
+            number <- 0:UInt64
+            while (number < roles && owners[number] != owner_site) { number <- number + 1:UInt64 }
+            if (number == roles) { owners[roles] <- owner_site; roles <- roles + 1:UInt64 }
+            at <- append_role(key, at, number)
+        }
+        write_network(key, start, 4:UInt64, at - start - 4:UInt64)
+        arg <- work[arg].next
+    }
+    if (at - inputs - 4:UInt64 > 4294967295:UInt64) return false;
+    write_network(key, inputs, 4:UInt64, at - inputs - 4:UInt64)
+    return finish_uuid(key, at, rows[row].method)
+}
+
+export proc register_methods(book:DefinitionBook in G, module:UInt64, nodes:const ExprNodes in N,
+    names:const NameBindings in B, work:const NameWork in L, selected:const SelectedExports in E,
+    used:UInt64, revision:UInt64) -> bool
+    ∀[owner G, const owner N, const owner B, const owner L, const owner E] {
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false }
+    ref header = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    }
+    val head <- no_node()
+    val first <- no_node()
+    val site <- no_node()
+    val mode <- ModuleCallable:CallableSyntax
+    for (row in book.runs[module].first .. book.runs[module].past) {
+        site <- book.rows[row].site
+        mode <- inspect_source_callable(nodes, revision, used, site, callable)
+        if (names[site].definition % 256:UInt64 == method_role():UInt64 &&
+            (mode == ModuleCallable || mode == KnowhowImplementation) &&
+            !owned_callable_definition(nodes, site) &&
+            find_signature_clause(nodes, revision, used, callable.signature, SignatureHead, head) &&
+            inspect_signature(nodes, revision, used, head, header) == SignatureHead &&
+            header.annotation == no_node() && method_qualifier(nodes, used, head) == no_node() &&
+            !named_receiver_header(nodes, used, head)) {
+            if (!first_sequence_entry(nodes, revision, used, header.parameter_tail, FormalSequence, first) ||
+                !method_key(book, module, nodes, names, work, selected, used, revision, row, first, mode == KnowhowImplementation)) return false;
+        }
+    }
+    return true
+}
