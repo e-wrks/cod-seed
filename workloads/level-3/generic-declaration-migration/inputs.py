@@ -37,8 +37,10 @@ def update(path, text):
                 text[:match.start()].rstrip().endswith(')')):
             counts['calls'] += 1
             return match.group()
+        if path.suffix == '.md':
+            return '∀' + match[1]
         counts[path.suffix] += 1
-        return ('∀' if path.suffix == '.md' else 'forall') + match[1]
+        return 'forall' + match[1]
 
     # forall[ occupies the same bytes as the old spelling in column-sensitive
     # fixtures. This includes CoD fragments consumed by syntax workloads.
@@ -69,6 +71,6 @@ path = Path('workloads/level-3/pinned-clauses.py')
 text = path.read_text().replace('the #65 spelling edit', 'the #82 spelling edit')
 text = text.replace(r'rb"where\1[\2]"', r'rb"forall[\2]"')
 path.write_text(text)
-if counts != {'.cod': 1244, '.sh': 97, '.diff': 117, '.md': 17, 'calls': 19}:
+if counts != {'.cod': 1244, '.sh': 97, '.diff': 117, 'calls': 19}:
     raise SystemExit(f'unexpected fixture inventory {counts}')
 print('Active input edits and preserved calls', dict(counts))

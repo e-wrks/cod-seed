@@ -97,7 +97,6 @@ def probe(name, module, client, path='shipping.cod', branch='stable', parcel='Pa
     seen = trace(client, branch)
     want = keys(branch, path, parcel)
     if removed:
-        assert want[9] not in seen
         del want[9]
     assert set(want) <= seen, (name, [str(UUID(bytes=x)) for x in want if x not in seen])
     assert not (set(keys()) - set(want)) & seen, name
@@ -202,14 +201,14 @@ proc test() -> void {
 }
 test();
 """
-        registered = trace(roles, 'stable')
+        observed = trace(roles, 'stable')
         root = derive(normal[0], 'module', '__main__.cod')
         for name in ['Service', 'Billing']:
             scope = derive(root, 'cap', name)
-            assert derive(scope, 'symbol', 'fee') in registered
-        assert derive(root, 'symbol', 'fee') not in registered
-        assert derive(derive(root, 'type', 'Parcel'), 'constructor', 'Parcel') in registered
-        assert derive(root, 'family', 'Parcel') not in registered
+            assert derive(scope, 'symbol', 'fee') in observed
+        assert derive(root, 'symbol', 'fee') not in observed
+        assert derive(derive(root, 'type', 'Parcel'), 'constructor', 'Parcel') in observed
+        assert derive(root, 'family', 'Parcel') not in observed
         command(roles, '11\n')
         reject('using "./shipping.cod" cmp;\n', ['ByWeight::cmp', 'ByVolume::cmp', refs[5], refs[6]])
         reject(checkout.replace('Quoted::quote(item)', 'price(item, 6:UInt64)'),

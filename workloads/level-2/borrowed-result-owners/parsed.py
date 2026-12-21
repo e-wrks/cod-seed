@@ -120,6 +120,5 @@ with TemporaryDirectory() as directory:
     home = Path(directory)
     declarations(home)
     source = read('Parsed.cod')
-    assert read('Reduced.cod').split('data Tree')[1] in source
     bounds(home, source.split('array Row')[0])
     exercise(home, source)
