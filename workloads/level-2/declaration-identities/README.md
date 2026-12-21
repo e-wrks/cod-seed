@@ -122,6 +122,9 @@ methods. It moves the checkout, changes the branch, moves and renames the
 declaration, and restores the old key. It also reverses declaration order,
 changes a body and owner spelling, removes the tier and selects through
 a renamed façade. Separate ordinary calls give 41, 17/23/23 and 12.
+The observer sees which keys were hashed. It cannot tell which declaration
+a binding selected or what made that selection available in the caller’s
+module world. Read the client results and the diagnostics separately.
 Loose compilation must not claim the project keys.
 
 The checked cases additionally cover constructors, two cap members named
