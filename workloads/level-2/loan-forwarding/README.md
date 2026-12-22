@@ -151,7 +151,10 @@ a separate region at each width with both inputs still lexical.
 [HereRecord](HereRecord.cod) saves a product input before a large allocation.
 The [imported call](Invoke.cod) reads the tag and writes the first slot.
 Expect **17 42** through one observed move with each regional pointer width
-in regional.py.
+in regional.py. [HereSpan](HereSpan.cod) constructs the Box in the
+supplying scope. Lending x makes this a moving lexical span on the
+booter. The callee grows it before reading the tag. The seed still
+uses fixed storage for this caller.
 
 [CommitNotice](CommitNotice.cod) takes ownership of the batch from the
 [paper example](https://github.com/e-wrks/cod-effects/blob/f5b52f3d1dfe5fa41ce143bcb632f3275b143aae/papers/examples/CommitNotice.cod).

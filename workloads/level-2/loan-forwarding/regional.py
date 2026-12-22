@@ -11,6 +11,7 @@ RUNTIME = ROOT / 'build/lib/libcod-runtime.a'
 
 
 def lexical_loans(seed):
+    yield 'HereSpan', (HERE/'HereSpan.cod').read_text(), [17, 42], 0 if seed else 1
     record = (HERE/'HereRecord.cod').read_text()
     for width in (32, 64):
         yield f'HereRecord{width}', record.replace('make region {}',

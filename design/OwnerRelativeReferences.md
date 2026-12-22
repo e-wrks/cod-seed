@@ -320,9 +320,10 @@ A local copy of a product input can outlive a move before an imported
 supplier runs. In [HereRecord](../workloads/level-2/loan-forwarding/HereRecord.cod)
 the caller owns the Box. The borrowed input and its copy use separate
 offset slots under G. The seed propagates the established regional input
-to the local copy. For a checked word record under an incoming role, the
-booter includes that role in the capture layout. The outline reads the
-saved offset using the same backing as the enclosing call. Passing the
+to the local copy. For a checked word record the booter includes the target owner
+in the capture layout. The outline reads the offset through the same
+backing as the enclosing call. Use the supplied span anchor for a
+locally placed product and the established owner view for an input. Passing the
 result on to read needs the usual argument conversion exactly once.
 
 At c4029fe the checked successor failed even on a declaration check
@@ -332,6 +333,15 @@ in the path_key body subtracted the base again. The resulting store
 in retain_bundled_module failed. HereRecord also checks the independent
 seed error where a copied address survived until growth. Its tag must
 read 17 and the original array must receive 42 after the move.
+
+The incoming case alone misses `ModuleGraph`'s binding_workspace.
+The supplier makes this record beside its arrays and lends it in
+with_source. [HereSpan](../workloads/level-2/loan-forwarding/HereSpan.cod)
+puts a Box beside an independently lent word. Without the word the
+reduced caller could pass on fixed storage. With it, the booter must
+forward the Box to a callee which grows the same backing before
+accessing the array field. The seed still has fixed lexical storage
+in this case.
 
 In LexicalReturn, the growth array has a known scalar layout and a local
 fill. Place it in the same span as the words even when the caller never
