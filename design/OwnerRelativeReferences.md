@@ -17,7 +17,7 @@ assert output == 29:UInt64
 
 **The write must reach `rank` and the next read must reach `first`.**
 CoD v0.7.1 [selects the destination before the source](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Transfer.md#selecting-the-operation).
-The source changes the binding of `output` and can move the row before it
+The source changes the binding of `output` and can move the backing before it
 delivers 41. One owner context serves two different selections.
 
 | Point in the call | Current target of `output` | Pending destination | What to observe |
@@ -118,6 +118,22 @@ Revisit it in the longer term if a production workload shows a material cost
 and the alternative preserves selection, relocation and lifetime through
 every use.
 
+### Lexical slots and caller storage
+
+When a callee binds a local reference to a caller’s lexical target, the
+callee owns the slot and the caller still owns the target. Suppose a callee saves
+the first selection before rebinding its formal to another variable in
+the same caller. Locate the formal slot in the callee’s storage. Resolve
+both target offsets against the caller’s current backing.
+
+Use the activation’s [growable span](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/RegionalAndLexicalStorageRefactor.md#physical-allocation-and-optimization)
+for addressable lexical targets. A fixed group can have a known layout
+within that span. Placing it in a separate allocation with a different base
+would leave the owner and offset insufficient to locate a target.
+Keep the anchor outside the movable span. When forwarding a loan, preserve
+the owner association along every incoming call path. A match between
+native addresses cannot establish a shared owner.
+
 ## From selection to use
 
 1. **Establish the operation.** The booter checks the binding, target owner,
@@ -138,7 +154,7 @@ every use.
    live through cleanup and publish only on successful delivery.
 4. **Resolve at access.** Obtain the current base through the owner and
    resolve the saved locator with the required layout and extent. Keep the
-   owner's anchor outside movable storage. Growth changes the base while
+   owner's anchor outside movable storage. Growth can change the base while
    preserving offsets. Consuming replacement requires a separate ownership
    check and cannot redirect a loan into the replacement.
 
@@ -156,17 +172,28 @@ handles this case and where the broader change remains open.
 | Booter operand checking | [Builtin array indexing](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/semantics/OperandChecking.cod#L24177-L24209) | The direct UInt64 case carries the array owner, selection and readonly facts. Its width check leaves UInt8 and UInt32 elements outside this path. |
 | Booter lowering | [Formal owner lookup](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L9094-L9119) and [scalar access](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L12453-L12468) | A formal can supply shared resolution state. Trace the saved word through the controller lookup at its next use. |
 
+For this change the seed passed the three rebinding cases below, including
+forced moves. In the unoptimized output for RebindSaved, the seed uses one
+incoming A for `output`, `spare` and the saved binding, with independent
+offsets. These results cover the seed’s regional scalar path. The checked
+examples on the baseline booters provide separate controls.
+
 The seed still has a [direct address alternative](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L8549-L8568)
 for some inputs. The booter's generic path still admits direct lexical
 addresses. Sharing A in this example settles only the regional formal case.
-Check which lexical targets each path can retain as it migrates.
+The [seed’s lexical span planner](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_lexical_spans.hh#L390-L447)
+restricts the call shapes it handles. The [booter’s span planning](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L17290-L17303)
+depends on host support and the presence of here outcomes or a C entry.
+A passing native callback alone cannot establish coverage for an ordinary
+CoD caller.
 
 ## Reviewing a change
 
-Use the [array](../workloads/level-2/array-element-loan/README.md) and
+Start with the existing results from the [array](../workloads/level-2/array-element-loan/README.md) and
 [forwarding](../workloads/level-2/loan-forwarding/README.md#prepared-loans-across-growth)
-drivers with the compiler stage being reviewed. Their movement observer
-distinguishes actual relocation from growth that leaves the base unchanged.
+drivers for the revision and compiler stage being reviewed. Their movement
+observer distinguishes relocation from growth that leaves the base unchanged.
+If a specific question remains, run the smallest case that can settle it.
 
 | Caller | Distinguishing observation |
 | --- | --- |
