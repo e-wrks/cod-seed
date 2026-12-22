@@ -225,6 +225,23 @@ Resolve that association through the group without evaluating the
 operand again. Otherwise the relay can receive an offset correctly
 and still send a raw address to the next call.
 
+In [NameResolution](../booter/cod/semantics/NameResolution.cod),
+`bind_synonym_target` borrows `edges[declaration]`. The same activation
+lends the whole array, a second product array, a path and a failure word
+to `complete_synonym`. When the word needs a span, give the initialized
+local product arrays their own positions in it. Check the index once,
+using the current count, and locate the row past the header at the
+lexical word stride. Use the same placement proof when lending the row.
+Keep the full row for a value copy. Preserve the existing narrower
+callback eligibility and keep C layouts and managed reuse separate.
+
+[IndexedRow](../workloads/level-2/loan-forwarding/IndexedRow.cod)
+moves the backing in the callee before writing the second row. A
+whole-array relay sees the write. A separate one-element fill keeps
+the earlier row, including its boolean field. The seed still uses
+direct storage for this mixed caller. A standalone `val saved <- edges[i]`
+stops in checked transfer analysis before this path.
+
 The guard in `ParserStorage.caller_default_return` borrows a pattern
 variable named `body`. It is a copy of a NodeId in the arm's lexical
 storage. The surrounding `body` receives an independent UInt64. See

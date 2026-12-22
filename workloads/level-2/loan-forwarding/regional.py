@@ -148,6 +148,21 @@ def lexical_loans():
 def cases(seed):
     if seed:
         yield "SavedRoot", (HERE/"SavedRoot.cod").read_text(), [73, 41, 41, 53], 0
+    # NameResolution passes an indexed row and later the whole array.
+    # The seed still uses a fixed array in this mixed scope.
+    rows = (HERE/'IndexedRow.cod').read_text()
+    yield 'IndexedRow', rows, [41, 83, 3, 11, 31], 0 if seed else 1
+    bounds = 'using "std:exceptions" IndexOutOfBoundsError;\n' + rows[:rows.index('    val calls')] + """    val calls <- 2:UInt64
+    try {
+        bind(41:UInt64, edges[select(calls)])
+    } catch (err:const IndexOutOfBoundsError) {
+        behave @print(calls)
+        behave @print(edges[1:UInt64].target)
+    }
+}
+main();
+"""
+    yield 'IndexedBounds', bounds, [3, 11], 0
     yield from lexical_loans()
     move = (HERE/'Move.cod').read_text()
     yield 'Move', move, [41, 41, 17, 17], 2
