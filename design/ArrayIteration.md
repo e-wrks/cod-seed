@@ -129,3 +129,20 @@ Three boundaries determine the remaining implementation cost.
 These changes span both compilers and ordinary method delivery as well
 as loop checking and lowering. The current replay cannot establish
 general [Iterable traversal](https://github.com/e-wrks/cod-lang/issues/134#issuecomment-7960093696).
+
+### Delivering the explicit cursor
+
+A separate conformance declaration identifies the applied parent. It
+does not add a field to Notes. The trusted seed resolves the unary
+application in the defining module and uses ordinary niladic method
+entry for the factory and procedure cursor. A whole readonly product
+input can supply a view component under its declared owner. The seed
+currently admits one UInt64 field, with the same eight-byte extent
+under both regional widths and lexical storage. The component uses
+the existing two-word loan, also used by text. Read through that loan
+when projecting the component. The component slot itself is not Notes.
+
+The trusted manual control reads 0 and 1 after receiving the cursor,
+changing count from 1 to 2 through the original target, and rebinding
+the source to a different product with count 0. TagManual separately
+borrows a named UInt64 array. These establish explicit calls only.

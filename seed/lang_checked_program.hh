@@ -1023,6 +1023,13 @@ struct CheckedProgram {
     return array.source == &intrinsic_array_family() && array.storage == PlaceKind::value &&
         array.element == Type::rune && array.index == Type::uint32;
   }
+  // A single word has the same checked extent in every supported backing.
+  bool view_word_product(const Type &type) const {
+    if (type.kind != Type::product) return false;
+    const auto &record = schemas.at(type.identity);
+    return record.bits && record.fields.size() == 1 && !record.fields.front().stores_target() &&
+           record.fields.front().type == Type::uint64;
+  }
   bool supported_view_layout(const Type &view) const {
     const auto &components = views.at(view.identity).components;
     for (size_t i = 0; i < components.size(); ++i) {
@@ -1030,7 +1037,9 @@ struct CheckedProgram {
       const auto &type = view_component_type(view, i);
       if (!field.owner) {
         if (!scalar_type(type)) return false;
-      } else if ((!text_type(type) && !intrinsic_rune_array(type)) || field.source->declaration_kind != "ref" ||
+      } else if ((!text_type(type) && !intrinsic_rune_array(type) && !view_word_product(type) &&
+                  !(type.kind == Type::array && arrays.at(type.identity).storage == PlaceKind::value &&
+                    arrays.at(type.identity).element == Type::uint64)) || field.source->declaration_kind != "ref" ||
                  !field.source->fixed_binding || !field.source->read_only) return false;
     }
     return true;

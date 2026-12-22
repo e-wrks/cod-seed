@@ -1021,6 +1021,9 @@ class ModuleBinder {
         method.parameters.size() == 1 && method.result.type == Type::uint64 && !method.result.borrowed() &&
         source.parameters.front().read_only && argument_mode(source.parameters.front()) == ArgumentMode::borrowed_ref)
       return;
+    const bool cursor_method = source.kind == Form::Kind::procedure &&
+        (receiver.kind == Type::lexical_record ||
+         (receiver.kind == Type::product && method.result.lexical_record() && source.parameters.front().read_only));
     if (builder || requirement) {
       if (method.parameters.size() != 2 || method.result.type != Type::void_type ||
           (method.parameters[1] != Type::string &&
@@ -1032,9 +1035,9 @@ class ModuleBinder {
       // A vocabulary requirement has no callable body. Direct calls use the concrete family.
       if (requirement) return;
       if (!source.body) implementation_gap(source.at, "missing concrete builder method");
-    } else if (!source.body || (!product && ((source.kind != Form::Kind::function && !renderer) ||
+    } else if (!source.body || (!product && ((source.kind != Form::Kind::function && !renderer && !cursor_method) ||
                                              method.parameters.size() != 1))) {
-      implementation_gap(source.at, "named receiver method outside a niladic function or renderer");
+      implementation_gap(source.at, "named receiver method outside a niladic function, cursor or renderer");
     }
     const bool runes = source.name == "iter" && program_.intrinsic_rune_array(receiver);
     if (!product && !named_receiver_type(receiver) && !runes)
@@ -2732,7 +2735,9 @@ class ModuleBinder {
       }
       if (form->kind == Form::Kind::conformance && !form->result_type) {
         const auto type = module_names().types.find(form->name);
-        const auto parent = resolve_type(*form->parent_type);
+        auto parent = resolve_type(*form->parent_type);
+        if (parent.kind == Type::abstract_application && parent.parameters.size() == 1)
+          parent = nominal_layouts_.resolve(parent, form->at);
         if (type == module_names().types.end() || type->second.kind != Type::product ||
             type->second.identity < first_local_schema || parent.kind != Type::abstract_type)
           implementation_gap(form->at, "conformance outside a fixed product and abstract parent");

@@ -7165,7 +7165,7 @@ class LLVMEmission {
                            b_.CreateStructGEP(view_loan_layout(), field, 0), component.type}, place);
         continue;
       }
-      if (!text_type(component.type)) {
+      if (!text_type(component.type) && component.type.kind != Type::product) {
         auto *value = emit_expression(input);
         if (!reachable()) return;
         b_.CreateStore(convert(value, actual.type, component.type), field);
@@ -7807,7 +7807,7 @@ class LLVMEmission {
           const auto bytes = module_.getDataLayout().getTypeAllocSize(array_header_).getFixedValue();
           return reachable() ? resolve_array_place(place, bytes) : nullptr;
         }
-        if (text_type(fact.type)) {
+        if (text_type(fact.type) || program_->view_word_product(fact.type)) {
           const auto [position, controller] = load_view_loan(expr, fact);
           return reachable() ? resolve_selection(controller, position, integer(sizeof(uint64_t)), true) : nullptr;
         }

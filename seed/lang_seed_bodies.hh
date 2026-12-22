@@ -10685,6 +10685,12 @@ class BodyExtraction {
         component.type = component_type;
         if (field.owner) {
           const auto owner = input_owner(type.owners.at(*field.owner));
+          if (component_type.kind == Type::product &&
+              (!value.read_only || !value.place || ungrouped_expression(input).kind != Kind::name ||
+               std::ranges::none_of(body_.instance.frame.inputs, [&](const CheckedInput &formal) {
+                 return formal.place == *value.place && formal.mode == ArgumentMode::borrowed_ref && !formal.binding_slot;
+               })))
+            implementation_gap(input.at, "view product component requires a whole readonly input");
           expect(value.view && !value.targets.contains(null_target) &&
                  admits_reference(value, component_type, owner, false, true, input.at),
                  input.at, "lexical record component requires a present loan in its declared owner");
