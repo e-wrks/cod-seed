@@ -8820,8 +8820,12 @@ class BodyExtraction {
         const bool regional_reference_field = !nullable &&
             (type.kind == Type::product || (fixed && (type.kind == Type::array || scalar_type(type)))) &&
             selection.kind == Kind::field && selected.product_field && selected.regional_storage;
+        const bool regional_word_element = !nullable && type == Type::uint64 &&
+            selection.kind == Kind::index && selected.indexed_target && selected.regional_storage &&
+            selected.operand_type.kind == Type::array && !reference_array(declarations(), selected.operand_type) &&
+            declarations().arrays.at(selected.operand_type.identity).index == Type::uint64;
         binding.retained_regional_target = text_type(type) || regional_array || retained_call_result ||
-            retained_selection || regional_reference_field ||
+            retained_selection || regional_reference_field || regional_word_element ||
             (selection.kind == Kind::make_object && selected.regional_storage &&
              (type.kind == Type::product || (fixed && scalar_type(type))));
       }
