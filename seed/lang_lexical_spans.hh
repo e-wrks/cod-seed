@@ -436,7 +436,8 @@ class LexicalSpanLayout {
         const auto &method = program.methods.at(target.method);
         const bool word_result = target.result.mode == ResultMode::borrowed_ref && target.result.type == Type::uint64;
         if ((!method.source->ordinary_procedure() && !word_result) || method.scope_inputs || method.source->c_linkage ||
-            method.source->operation || (target.result.borrowed() && !word_result)) continue;
+            (method.here_inputs() && !method.here_word_loan()) || method.source->operation ||
+            (target.result.borrowed() && !word_result)) continue;
         for (size_t i = 0; i < target.frame.inputs.size(); ++i) {
           const auto &input = target.frame.inputs[i];
           const auto &place = target.storage.at(input.place);

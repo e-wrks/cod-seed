@@ -209,6 +209,18 @@ See CoD v0.7.2 [Direct lexical access](https://github.com/e-wrks/cod-lang/blob/v
 and the two-entry control in [regional.py](../workloads/level-2/loan-forwarding/regional.py). See CoD v0.7.2
 [Graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Regions.md#graph-edges-and-backing-movement).
 
+A regional scalar constructed with `make UInt64 in r { … }` uses the
+extent allocator. The checked placement of r establishes which owner
+can resolve the offset. An allocator on its own cannot establish that
+fact. Keep both local bindings relative to r even after a call returns.
+When the procedure taking the supplied body also takes a word under P,
+preserve its target under P as well. HereReenter reads 59 through that
+formal after growth while the captured output under O still selects 41.
+The same allocation in this caller does not equate the two roles in
+other calls. The seed applies this route to scalar loans on ordinary
+void procedures with here parameters. Native and delayed entries retain
+their separate conventions.
+
 In LexicalReturn, the growth array has a known scalar layout and a local
 fill. Place it in the same span as the words even when the caller never
 borrows an element. Check actual movement as well as the three values.

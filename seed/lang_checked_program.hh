@@ -608,7 +608,7 @@ struct CheckedBinding {
   bool array_selection_slot = false;
   // A lexical slot holds the selected offset under a proved regional owner.
   std::optional<bool> selector_inclusive = {};
-  bool regional_record_slot = false;
+  bool regional_reference_slot = false;
   std::vector<size_t> view_owners;
 };
 
@@ -803,6 +803,14 @@ struct CheckedMethod {
   size_t here_inputs() const {
     return here.size() + (scope_inputs ? scope_inputs->lexical_here.size() : 0);
   }
+  // A here parameter is prepared separately. A scalar loan to the
+  // procedure still has to survive growth before the supplier runs.
+  bool here_word_loan() const {
+    return !here.empty() && source->ordinary_procedure() && !source->c_linkage &&
+        !source->symbolic && !scope_inputs && operation.empty() &&
+        result.mode == ResultMode::value && result.type == Type::void_type;
+  }
+
   bool has_higher_order_here() const {
     return std::ranges::any_of(here, [](const auto &formal) { return !formal.here.empty(); });
   }

@@ -69,6 +69,14 @@ a formal. The variants in [regional.py](regional.py) require a real move.
   The enclosing procedure sees **59** through output and **41** through
   saved. The caller still has its two separate words at **41 59**.
 
+* **HereSaved** starts with output already rebound to spare. The body
+  rebinds it to the saved target. The two entries give **59 59** then
+  **41 59**. Reading saved and the caller's slots gives **41 41 59**.
+
+These four suppliers run with lexical words and with two separately
+constructed regional words at each regional width. Both reentry cases
+also read trigger after growth and before calling the body.
+
 ## Mixed storage in one caller
 
 [WordRecord](WordRecord.cod) reduces the two lends in the compiler's

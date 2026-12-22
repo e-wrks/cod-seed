@@ -1822,13 +1822,16 @@ class BodyExtraction {
         (source.retained_regional_target || regional_input) && !source.value_binding &&
         (supplier.frame.region_controllers.contains(original.owner) ||
          (placement != supplier_body.input_placements.end() && placement->second == OwnerPlacement::region));
-    const bool live_view = (ordinary_here && regional_record_slot) || source.type.kind == Type::array ||
+    const bool regional_word_slot = ordinary_here && scalar_type(source.type) && !source.value_binding &&
+        source.retained_regional_target && owner_facts(supplier_body).owner_placement(original.owner) == OwnerPlacement::region;
+    const bool regional_slot = regional_record_slot || regional_word_slot;
+    const bool live_view = (ordinary_here && regional_slot) || source.type.kind == Type::array ||
         feedback_loan || receiving_loan || direct_bits ||
         (!retained_regional_record && (supplying || outlined.source->implicit_scope) && source.type.kind == Type::product &&
          declarations_.declarations_.bits_payload(source.type));
     const bool saved_reference = supplier.frame.saved_reference_owners.contains(original.owner);
     const bool local_region = (direct || outlined.delayed_defer || feedback_loan || receiving_loan ||
-        retained_regional_record || regional_record_slot || (outlined.here && source.type.kind == Type::array)) &&
+        retained_regional_record || regional_slot || (outlined.here && source.type.kind == Type::array)) &&
         supplier.frame.region_controllers.contains(original.owner);
     std::optional<OwnerPlacement> captured_aggregate;
     if (retained_regional_record || regional_record_slot) captured_aggregate = OwnerPlacement::region;
@@ -1886,26 +1889,26 @@ class BodyExtraction {
         !source.value_binding && !source.fixed && !source.retained_regional_target;
     if (live_handle_slot || live_scalar_slot || ((live_view || delayed_ref || live_aggregate_slot) && !source.value_binding)) {
       parameter.caller_place = Parameter::CallerPlace::reference_slot;
-      if (regional_record_slot) source.regional_record_slot = true;
+      if (regional_slot) source.regional_reference_slot = true;
       else if (!live_scalar_slot) expose_reference_slot(declarations_.declarations_, source);
-      if (live_handle_slot || live_scalar_slot || regional_record_slot || outlined.delayed_defer || outlined.handler ||
+      if (live_handle_slot || live_scalar_slot || regional_slot || outlined.delayed_defer || outlined.handler ||
           feedback_loan || receiving_loan || direct ||
           (outlined.here && source.type.kind == Type::array))
         parameter.fixed_binding = source.fixed;
     }
     if (captured_aggregate) body.input_placements.emplace(input_owner(role), *captured_aggregate);
-    if (regional_record_slot) body.input_placements.emplace(input_owner(role), OwnerPlacement::region);
+    if (regional_slot) body.input_placements.emplace(input_owner(role), OwnerPlacement::region);
     const auto mode = argument_mode(parameter);
     expect(handle || captured_aggregate || ordinary_loan(declarations_.declarations_, parameter, mode, parameter.type),
            expr.at, "seed needs an admitted lexical capture input");
     auto received = add_input(declarations_.declarations_, body, parameter, parameter.type, mode, input_owner(role));
     if (retained_regional_record)
       body.instance.frame.inputs.back().regional_loan_owner = input_owner(role);
-    if (regional_record_slot && parameter.selects_caller_ref_slot()) {
+    if (regional_slot && parameter.selects_caller_ref_slot()) {
       body.instance.frame.inputs.back().regional_slot_owner = input_owner(role);
       auto &captured = body.instance.bindings.at(received.binding);
       captured.retained_regional_target = true;
-      captured.regional_record_slot = true;
+      captured.regional_reference_slot = true;
     }
     received.native_attachment_owner = native_attachment_owner;
     outlined.captures.push_back({&expr, original, std::move(parameter), received});
@@ -2898,7 +2901,7 @@ class BodyExtraction {
       const bool managed_native_offer = body_.native_here_body() && type.kind == Type::array &&
           body_.instance.frame.inputs.size() <= body_.outline->here->reception.selected.size();
       if ((text_place || initializer_record || nullable_record_loan ||
-           (ordinary_loan_transport && !slot && scalar_type(type)) ||
+           (ordinary_borrow && !slot && scalar_type(type) && (ordinary_loan_transport || method_->here_word_loan())) ||
            ((ordinary_loan_transport || fitted_result_transport) && type.kind == Type::product) ||
            managed_native_offer ||
            (ordinary_borrow && !slot && type.kind == Type::array && ordinary_loan_callable(*method_))) &&
@@ -5220,7 +5223,8 @@ class BodyExtraction {
         loans.placements.emplace(input_owner(loan.role), *placement);
       } else if (bits_loan &&
                  (argument.mode == ArgumentMode::borrowed_read || argument.mode == ArgumentMode::borrowed_ref) &&
-                 transports_ordinary_loan(program, target) && placement == OwnerPlacement::region) {
+                 (transports_ordinary_loan(program, target) ||
+                  (scalar_type(argument.type) && target.here_word_loan())) && placement == OwnerPlacement::region) {
         // Save a controller and locator at selection, even for a bits field.
         // Later arguments, deferred execution and the callee can all move it.
         loans.placements.emplace(input_owner(loan.role), *placement);
@@ -8844,8 +8848,9 @@ class BodyExtraction {
             declarations().arrays.at(selected.operand_type.identity).index == Type::uint64;
         binding.retained_regional_target = text_type(type) || regional_array || retained_call_result ||
             retained_selection || regional_reference_field || regional_word_element ||
-            (selection.kind == Kind::make_object && selected.regional_storage &&
-             (type.kind == Type::product || (fixed && scalar_type(type))));
+            (selection.kind == Kind::make_object &&
+             ((type.kind == Type::product && selected.regional_storage) ||
+              (scalar_type(type) && (selected.regional_storage || selected.extent_allocator))));
       }
       if (initial && initial->readiness != PayloadReadiness::ready) {
         expect(local_reference_use(expr) == OperandUse::reference_binding, expr.at,

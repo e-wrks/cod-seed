@@ -2480,9 +2480,9 @@ class LLVMEmission {
     return entry.group || !body.places.empty() || !body.owners.empty() || !body.lexical_here.empty();
   }
   llvm::Value *pack_regional_slot(const CheckedOperation &operand) {
-    if (!operand.binding) throw std::logic_error("regional record capture lacks its binding");
+    if (!operand.binding) throw std::logic_error("regional capture lacks its binding");
     const auto *loan = bindings_.at(*operand.binding).reference();
-    if (!loan || !loan->shared_slot) throw std::logic_error("regional record capture lacks its offset slot");
+    if (!loan || !loan->shared_slot) throw std::logic_error("regional capture lacks its offset slot");
     return pack_address(loan->shared_slot);
   }
   llvm::Value *prepare_here(const CheckedOperation::SuppliedHere &body, const Location &at) {
@@ -8680,7 +8680,7 @@ class LLVMEmission {
             ? make_regional_loan(declaration)
             : ReferenceSlot{FormalOwner{*input.regional_loan_owner}, slot(b_.getInt64Ty(), "region.loan.offset"), place.type};
         receive_owner(loan, owner_identities_.at(*input.regional_loan_owner));
-        if (declaration.regional_record_slot) loan.shared_slot = loan.offset;
+        if (declaration.regional_reference_slot) loan.shared_slot = loan.offset;
         b_.CreateStore(b_.CreateExtractValue(arguments_[i], 0), loan.offset);
         binding.place = loan;
         if (declaration.direct_text_place) continue;
@@ -8719,7 +8719,7 @@ class LLVMEmission {
           binding.place = AbstractSelection{slot(abstract_edge_layout(false), "abstract.selection")};
         continue;
       }
-      if (declaration.regional_record_slot) {
+      if (declaration.regional_reference_slot) {
         auto loan = make_regional_loan(declaration);
         loan.shared_slot = loan.offset;
         binding.place = loan;

@@ -37,17 +37,32 @@ def lexical_loans():
     growth = local[local.index('    const ref growth'):local.index('    output <- 59')]
     reads = 'behave @print(output); behave @print(spare)'
     after = local.replace('proc update', 'proc invoke(here body() -> void) -> void { body() }\nproc update')
-    yield 'HereAfter', after.replace('behave @print(output)', 'invoke() {{ '+reads+' }}'), [59, 59, 41, 41, 59], 1
+    after = after.replace('behave @print(output)', 'invoke() {{ '+reads+' }}')
     helper = ('proc invoke(here body() -> void, ref trigger:UInt64 in P) -> void ∀[owner P] {\n'
               +growth.replace(' in O', ' in P')+'    body()\n}\n')
     during = local.replace(growth, '').replace('proc update', helper+'proc update').replace(
         'behave @print(output)', 'invoke(spare) {{ '+reads+' }}')
-    yield 'HereDuring', during, [59, 59, 41, 41, 59], 1
     # Read the two original slots, then rebind the first in the outline.
     again = during.replace('    body()\n', '    body()\n    body()\n').replace(
         '    output = spare\n', '').replace('    output <- 59', '    spare <- 59').replace(
         reads+' }}', reads+'; (output = spare):void }}\n    behave @print(output)')
-    yield 'HereReenter', again, [41, 59, 59, 59, 59, 41, 41, 59], 1
+    again = again.replace('    body()\n', '    assert trigger == 59:UInt64\n    body()\n', 1)
+    saved = during.replace('    body()\n', '    assert trigger == 59:UInt64\n    body()\n    body()\n').replace(
+        reads+' }}', reads+'; (output = saved):void }}')
+    for name, client, expected in [
+        ('HereSaved', saved, [59, 59, 41, 59, 41, 41, 59]),
+        ('HereAfter', after, [59, 59, 41, 41, 59]),
+        ('HereDuring', during, [59, 59, 41, 41, 59]),
+        ('HereReenter', again, [41, 59, 59, 59, 59, 41, 41, 59]),
+    ]:
+        yield name, client, expected, 1
+        for width in (32, 64):
+            region = client.replace('array Growth', 'region Store {}\narray Growth').replace(
+                '    val rank <- 17:UInt64\n    val first <- 29:UInt64',
+                f'    own region r:Store <- make region({width}:UInt64 -> ptr_bits) {{}}\n'
+                '    const ref rank = make UInt64 in r { 17:UInt64 }\n'
+                '    const ref first = make UInt64 in r { 29:UInt64 }')
+            yield f'{name}Region{width}', region, expected, 1
     made = local.replace('val first <- 29:UInt64', 'ref first = make UInt64 { 29:UInt64 }')
     yield 'MadeWord', made, [59, 41, 41, 59], 1
     replaced = made.replace('    update(rank, first)', '    const ref held = first\n'
