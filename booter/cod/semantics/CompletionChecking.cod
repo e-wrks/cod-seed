@@ -5,7 +5,7 @@ using "./NameResolution.cod" input_numeric_exit;
 using "./NameResolution.cod" { projected_send, SendOrder { ProjectedSend } };
 using "./OperandChecking.cod" { selected_equality, bounded_owner, selected_owner, CallableEvidence { OwnerBound } }
 using "./NativeDeclarations.cod" attached_here_call;
-using "./NameResolution.cod" { owned_region_binding, region_identity, callable_binding, bound_dbmr_publication };
+using "./NameResolution.cod" { owned_region_binding, region_identity, callable_binding, ordinary_constructor_binding, bound_dbmr_publication };
 using "./OperandChecking.cod" { stored_action_loan, region_consumption_link, region_publication_retry };
 using "./OperandChecking.cod" { checks_text_assertion, operand_text_intrinsic, authored_bounds_call, slice_value };
 using "./../graph/ModuleExports.cod" invalid_slice_step_identity;
@@ -29,7 +29,7 @@ using "./../syntax/ParserStorage.cod" ExprPayload {
         CaseFallthrough, CaseFailure
 };
 using "./../syntax/ParserStorage.cod" ExprPayload {
-    IndexSelection, NameReference, SymbolReference, IntegerLiteral, TypedIntegerLiteral, BooleanLiteral, ComparisonExpression,
+    IndexSelection, NameReference, SymbolReference, IntegerLiteral, TypedIntegerLiteral, DecimalLiteral, BooleanLiteral, TextLiteral, ComparisonExpression,
     ReturningCondition, Conditional, Disjunction, Conjunction, Parenthesized, FieldSelection, EmptyCall,
     CaseExpression, CaseArm, ConstructorCasePattern, ReferenceCasePattern, CaseFieldReceiver, BlockSyntax, BlockItem, ReturnValue,
     Call, ArgumentItem, RangeHeader, RangeLoop, WhileLoop, LocalBinding, LocalCallableSlot, ValuePlaceAlias, ArithmeticExpression,
@@ -48,7 +48,7 @@ using "./../syntax/ParserStorage.cod" DeferSyntax { NotADefer, DeferCall, DeferB
 using "./../syntax/ParserStorage.cod" LocalMode { ValueLocal, ReferenceLocal, ExceptionLocal };
 using "./../syntax/ParserStorage.cod" NameSyntax { OrdinaryName };
 using "./../syntax/ParserStorage.cod" CompletionSyntax { ReturnCompletion, BreakCompletion, ContinueCompletion };
-using "./DeclarationDemand.cod" { DeclarationDemands, needs_body_check };
+using "./DeclarationDemand.cod" { DeclarationDemands, needs_body_check, bound_source_body };
 using "./ExceptionTypes.cod" ExceptionType;
 using "./ExceptionConstructionFacts.cod" {
     ExceptionConstructionFacts, ExceptionConstructionFact { ConstructedException, ExceptionFieldInitializer, ExceptionInitializerTargetRead },
@@ -591,8 +591,10 @@ func retain_completion_rejection(nodes:const ExprNodes in N, recovery:Completion
     val body <- recovery[at].body;
     recovery[at].diagnostic <- code;
     recovery[body].unavailable <- true;
+    val finished <- at == body && (code == bottom_may_complete() ||
+        code == incomplete_constructor() || code == missing_scope_value())
     state.outstanding <- state.outstanding || recovery[body].deferred_checks ||
-        (!((code == bottom_may_complete() || code == incomplete_constructor()) && at == body) && !terminal_completion_check(nodes, at, body, used, revision));
+        (!finished && !terminal_completion_check(nodes, at, body, used, revision));
     state.remaining <- state.remaining - 1:UInt64;
     (state.findings <- state.findings + 1:UInt64):void
 }
@@ -3443,15 +3445,19 @@ func join_scope_paths(left:ScopePath, right:ScopePath) -> ScopePath {
 
 # A nested callback in operand preparation can return from the receiver
 # before it reaches the handoff under examination.
-func scope_scalar_preparation(nodes:const ExprNodes in N, facts:const OperandFacts in F, condition:bool, at:UInt64, used:UInt64, revision:UInt64)
+func scope_scalar_preparation(nodes:const ExprNodes in N, facts:const OperandFacts in F, condition:bool, operand:UInt64, used:UInt64, revision:UInt64)
     -> bool ∀[const owner N, const owner F] {
-    if (at == no_node()) return true;
+    if (operand == no_node()) return true;
+    val at <- ungrouped(nodes, revision, used, operand)
+    if (at == no_node()) return false;
     if (case nodes[at:AstRow] of {
         Occupied { val syntax <- node, } -> case syntax.payload of {
             NameReference -> true;
             IntegerLiteral -> true;
             TypedIntegerLiteral -> true;
+            DecimalLiteral -> true;
             BooleanLiteral -> true;
+            TextLiteral -> true;
             _ -> false
         };
         _ -> false
@@ -3594,6 +3600,25 @@ func scope_item_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
     if (!can_continue(sites, body) && !completion_flag_set(sites[callee].flags, local_return_flag()))
         return NoScopePath:ScopePath;
     return after
+}
+
+# A possible fallthrough alone is a runtime question. A return aimed
+# here, even in conditional cleanup, can still establish the result.
+# Returns in nested full scopes belong to their own invocation.
+func missing_procedure_result(nodes:const ExprNodes in N, names:const NameBindings in B, views:const SuppliedViews in V,
+    facts:const OperandFacts in F, sites:const CompletionSites in X, at:UInt64, revision:UInt64, used:UInt64)
+    -> bool ∀[const owner N, const owner B, const owner V, const owner F, const owner X] {
+    if (facts[at].kind == void_result() || facts[at].kind == never_result() ||
+        names[at].kind == ordinary_constructor_binding() ||
+        completion_flag_set(sites[at].flags, local_return_flag())) return false;
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false }
+    if (!bound_source_body(nodes, names, revision, used, at, callable) ||
+        callable.function_form || !can_continue(sites, callable.body)) return false;
+    ref route = make ScopeRoute {
+        scope <- at; group <- false; formal <- no_node(); feedback <- NoScopePath:ScopePath
+    }
+    return scope_item_path(nodes, names, facts, sites, views, route, callable.body,
+        NormalScopePath:ScopePath, used, revision) == NormalScopePath:ScopePath
 }
 
 func scope_here_actual(views:const SuppliedViews in V, links:const NameWork in L,
@@ -4604,6 +4629,10 @@ export func check_module_completion(nodes:const ExprNodes in N, tree:const Parse
                         (report.diagnostic <- bottom_may_complete()):void
                     };
                 };
+                if (report.diagnostic == 0:UInt8 &&
+                    missing_procedure_result(nodes, names, views, facts, sites, at, tree.revision, tree.used)) {
+                    (report.diagnostic <- missing_scope_value()):void
+                }
                 if (report.diagnostic == 0:UInt8) {
                     report.diagnostic <- record_array_read_completion(nodes, names, links, facts, views,
                         demand, sites, at, tree.used, tree.revision)

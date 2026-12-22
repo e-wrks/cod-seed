@@ -16,6 +16,30 @@ and `build/checked/bin/cod-booter --run`.
 - [Unsupplied](Unsupplied.cod) omits both installations. The
   callback needs a supply at the call, so the command must reject.
 
+## Establishing the result
+
+[Missing](Missing.cod) tries to catch a missing result. In this procedure
+the bare 42 is discarded. Both an empty body and this one must fail at
+the declaration before the caller can run. See [CoD v0.7.1, Establishing
+a callable result](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#establishing-a-callable-result).
+
+[The focused replay](missing.py) also checks a function tail, explicit
+return, unconditional cleanup and explicit tail transfer. Each gives
+42 twice. With `defer { if (flag) return 42 }` the first call delivers
+42 and the second reaches the handler for 91. An uncalled procedure
+whose only statement is an infinite loop can stay in the program.
+
+Run from the build checkout. Each booter checks declarations, providers,
+bitcode, object and hosted execution. The trusted seed links only the
+supported positive controls, excluding explicit tail transfer.
+
+```sh
+for driver in build/bin/cod-seed build/bin/cod-booter build/checked/bin/cod-booter
+do
+    python3 -B workloads/level-2/tail-transfer/missing.py "$driver"
+done
+```
+
 ## Preparing a transfer
 
 [Relay](Relay.cod) uses `effect return k(@mode)` in the same body as
