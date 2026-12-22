@@ -36,6 +36,23 @@ in [one source tree](../booter/shared/) for both stages.
   or 1. Reject 2 through 255 at the boundary before conversion to a bit.
   All patterns of a UInt8 or UInt64 result are valid, including zero.
 
+## When C needs a string value
+
+The [object writer](../booter/docs/LLVMInterop.md#first-declaration-profile) receives an output
+filename as bounded UTF-8. Evaluate the [`:CString` assertion](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/libraries/String.md#immutable-text)
+once during argument preparation. An embedded zero is valid in `String`.
+Reject a known failure statically. Otherwise a failed check raises
+`TypeAssertionFailedError` before provider entry. In
+[CStringCheck](../workloads/level-2/bin-keys/CStringCheck.cod),
+`"A\u{0}1"` reaches the handler and `"A界1"` supplies five bytes.
+
+The [adapter](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/Utf8Strings.md#borrowing-text-for-a-c-call)
+supplies stable bytes with a trailing zero outside that length. If a
+callback can move the source, an independent terminated copy can serve
+the immutable text for the whole call. Release any temporary even if
+preparing a later argument fails. A copy of a mutable array would miss
+the callback's writes to the selected target.
+
 ## Who owns disposal
 
 A successful owning acquisition creates one cleanup obligation. A borrowed

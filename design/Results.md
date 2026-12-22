@@ -82,7 +82,10 @@ The [transfer](../workloads/level-2/tail-transfer/) and
 booter paths. They establish neither general generator lowering nor seed
 support for explicit transfer.
 
-[Static fallthrough](https://github.com/e-wrks/cod-seed/commit/87c27880a491d2a23f4057ac5447e3d2c39c8269) covers empty and bare-value nonvoid
-procedures. At [the reviewed revision](https://github.com/e-wrks/cod-seed/tree/47b5362961be71025755dbc3dc0d28f429e4940a),
-adding a return only in a statically excluded branch could still suppress
-that diagnostic. The runtime check remains important on unresolved paths.
+At [87c2788](https://github.com/e-wrks/cod-seed/blob/87c27880a491d2a23f4057ac5447e3d2c39c8269/booter/cod/semantics/CompletionChecking.cod#L3605-L3622)
+both booters diagnosed empty and bare-value nonvoid procedures. Giving
+[`price`](../workloads/level-2/tail-transfer/Missing.cod) the body
+`if (true) { 0:UInt8 } else { return 42 }` still suppressed the diagnostic.
+Both booters accepted it and printed `91 91`. The excluded return cannot
+provide a result. With `flag` in place of `true`, the runtime check correctly
+gives `91 42`.

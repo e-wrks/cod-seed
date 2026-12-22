@@ -70,12 +70,22 @@ the release. None of the following requires a new bootstrap command.
   owns the swarm and children borrow it. Keep swarm resources tied to that
   live instance. Typed channels carry eligible ordinary regions. Preserve
   completion through cleanup. The transport implementation remains open.
+* **Reservation profiling.** The [production plan](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/RegionalAndLexicalStorageRefactor.md#future-e-wrkscod-reservation-profiling)
+  associates each initial reservation with a source site in the artifact.
+  Aggregate observations across activations while keeping live owners
+  separate. A site override changes the initial size only. Evaluate the
+  written inputs once and preserve the hard limit. Keep idle retention
+  separate from [live growth](BackingAndConstruction.md#growth-replacement-and-release).
 
 ## Extraction boundary
 
-Use actual production sources to establish that the booter supports the
-required language and library subset. Building a checked booter successor
-alone cannot settle that question. Compare immediate and saved executions,
+Defer both extraction and its discussion until the seed builds the booter
+and the booter supports enough of [CoD 0.6.0](https://github.com/e-wrks/cod-lang/blob/v0.6.0/spec/README.md)
+to compile the production compiler. The [first milestone](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#first-production-milestone)
+records evidence for the first condition. Check the second against the
+language and library features required by production sources.
+
+At that milestone compare immediate and saved executions,
 a manual dependency edit, two interpretations sharing a definition and
 independent diagnostics after damage. Production self-hosting is another
 result. Keep the [extraction guidance](README.md#starting-the-production-compiler)

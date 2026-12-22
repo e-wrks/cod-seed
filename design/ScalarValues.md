@@ -59,11 +59,14 @@ Trace [seed scalar operations](../seed/lang_scalar_operations.hh) and
 [Rune results](../workloads/level-2/rune-result/).
 
 [Open call operands](https://github.com/e-wrks/cod-seed/commit/37823850fb7cec95160dee28780e5ee91adca0e6) and [bare function tails](https://github.com/e-wrks/cod-seed/commit/a54d6a8a831466e9a3ab36a18f2820f9a107114f)
-cover different consumers. In the [reviewed revision](https://github.com/e-wrks/cod-seed/tree/47b5362961be71025755dbc3dc0d28f429e4940a)
+cover different consumers. At [3860d6e](https://github.com/e-wrks/cod-seed/blob/3860d6eab9ebbe3239fb8dfa6030a4f3e19103da/booter/cod/semantics/NameResolution.cod#L5634-L5657)
 the price example with separate explicit returns worked in both compilers.
 For `return case flag of { true -> 16777217.0; false -> 16777219.0 }`
 only the booters preserved both values. A bare case tail or value-producing
-`if` rounded early in both compilers. Keep those paths distinct in review.
+`if` rounded early in both compilers. Compare the
+[seed case context](https://github.com/e-wrks/cod-seed/blob/3860d6eab9ebbe3239fb8dfa6030a4f3e19103da/seed/lang_seed_bodies.hh#L13425-L13426)
+with the [booter tail context](https://github.com/e-wrks/cod-seed/blob/3860d6eab9ebbe3239fb8dfa6030a4f3e19103da/booter/cod/semantics/NameResolution.cod#L9653-L9662).
+An independently inferred Float32 local should retain that rounding.
 
 [Fixed-width fractions](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/FixedWidthFractions.md) remain deferred.
 Preserve the `//` reservation, `#` comments and representation-independent

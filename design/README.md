@@ -48,6 +48,14 @@ requires an offset even for a lexical target whose address appears stable.
 This lets a reviewer follow one selection through calls and growth without
 having to prove when a cached address remains valid.
 
+Review what justifies the result. In the [parcel example](ModuleWorlds.md#what-a-shared-lookup-can-lose),
+even correct prices can hide a lookup in the wrong module world.
+[Using tests to guard a mental model](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/README.md#when-tests-cannot-settle-a-design-question)
+is a serious engineering anti-pattern. Review the rule and the assumptions
+in the code and explanation directly. Reuse existing evidence. Add a test
+when it exposes an observable fault that existing checks miss and the
+expected result follows independently from the contract.
+
 ## Keeping a decision useful
 
 When an important choice about representation, algorithms or behavior across

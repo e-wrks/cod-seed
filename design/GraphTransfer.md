@@ -54,6 +54,14 @@ derivation that cannot bottom out require a mapping edge or implementation.
    abandoned partial mappings even if a handler continues inside the same
    session. Earlier valid writes can remain. No implicit rewind is needed.
 
+Check the correspondence in both directions. If two distinct source
+children meet a destination whose edges already share one child, reusing
+that child twice would merge the sources. Choose separate targets and
+preserve every source observation still needed, including when both
+graphs share an owner. Repeating the same pair is harmless. Reject a
+proved conflict in an explicit registration. A conflict discovered at
+runtime raises `AssertionFailedError` before changing the map.
+
 ## Implementation and limits
 
 The [product transfer replay](../workloads/level-2/product-transfer/)

@@ -52,6 +52,22 @@ The booter shares [non-ASCII predicates](../booter/library/pcl/Characters.cod)
 with pcl and keeps a direct ASCII path. A profile update needs agreement
 between both readers and the library on boundary characters.
 
+## What a shared lookup can lose
+
+In [Published](../workloads/level-2/type-qualified/public/parcel/local/Published.cod),
+the client selects `policy` from the [adapter](../workloads/level-2/type-qualified/public/parcel/local/Private.cod)
+and `Parcel` from Shipment. Inside `policy`, the adapter's private
+`Handling` conformance raises the minimum to 130. The client's own
+`Parcel::minimum()` still gives 100. Both calls use the same type UUID.
+
+Caching one minimum method under that UUID would let whichever call the
+compiler checked first decide both prices. This is the
+[global registration anti-pattern](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ModuleWorlds.md#global-registration-anti-pattern).
+Reuse a selection only where the relevant interpretation agrees. Trace
+which binding grants each use and which contributions it brings into
+that world. If both methods quoted 100, observing the prices could miss
+the same leak of a private conformance.
+
 ## Startup has its own dependencies
 
 Populate static namespaces before running initializers. For a

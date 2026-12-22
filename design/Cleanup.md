@@ -96,9 +96,11 @@ Compare [seed exceptions](../seed/lang_exceptions.hh) and
 distinguishes a locally recovered replacement from cancellation. The
 [observer](../workloads/level-2/argument-defaults/) expects `3 5 release 17`.
 
-At [the reviewed revision](https://github.com/e-wrks/cod-seed/tree/47b5362961be71025755dbc3dc0d28f429e4940a),
+At [3860d6e](https://github.com/e-wrks/cod-seed/blob/3860d6eab9ebbe3239fb8dfa6030a4f3e19103da/booter/cod/object/ModuleLowering.cod#L1343-L1355),
 a loop registering a deferred print of 7 twice before returning 42 gave
 `7 7 42` through the seed. Both booters could emit files that failed to
-link for lack of `cod_lang_exception_site`. Check the standalone link and
-execution when reviewing repeated registrations. A successful declaration
-check cannot establish runtime support.
+link for lack of `cod_lang_exception_site`. Two successive copies of the
+block worked. The same missing dependency affected a single-brace callback
+with a deferred block. Adding an unrelated array read to that caller
+hid the fault. Check the standalone link and execution with the minimal
+caller when reviewing repeated registrations.

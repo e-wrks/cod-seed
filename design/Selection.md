@@ -71,10 +71,14 @@ Compare [call clauses](../workloads/level-2/call-clauses/),
 [shared comparisons](../workloads/level-2/declaration-identities/) and
 [borrowed results](../workloads/level-2/borrowed-result-owners/).
 
-[Propagation within a guard](https://github.com/e-wrks/cod-seed/commit/52770b950b1e9233452b198813c7f016b14d638b) covers one join. In the
-[reviewed revision](https://github.com/e-wrks/cod-seed/tree/47b5362961be71025755dbc3dc0d28f429e4940a),
+[Propagation within a guard](https://github.com/e-wrks/cod-seed/commit/52770b950b1e9233452b198813c7f016b14d638b) covers one join. At
+[3860d6e](https://github.com/e-wrks/cod-seed/blob/3860d6eab9ebbe3239fb8dfa6030a4f3e19103da/booter/cod/semantics/OperandChecking.cod#L4460-L4518),
 nesting `if (Z is Y)` inside `if (X is Z || X is Y)` still gave `2 3 2`
-in both booters. This distinguishes the remaining scope problem from the
-ordinary transitive case. Prefer a checked producer promise when a client
-needs a stronger guarantee. Reconsider broader inference when an admitted
-caller cannot express it or recurring branches impose substantial cost.
+in both booters. The combined guard gave `1 3 1`. The disjunction alone
+correctly gave `2 2 2`. A call before the second test cannot rely on it.
+
+Prefer a checked producer promise when a client needs a stronger guarantee.
+[Defer stronger analysis](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/README.md#when-to-defer-stronger-analysis)
+when one explicit step preserves the caller's promised inference,
+diagnostics and outcomes at little cost. Reconsider it when a caller
+cannot express the operation or recurring branches impose substantial cost.

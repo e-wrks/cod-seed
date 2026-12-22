@@ -21,9 +21,9 @@ known width without inlining its target. This permits a first-field
 self-reference without recursive expansion of the layout.
 
 Keep the prefix, root, aligned extents, array headers and strides in the
-size calculation. Zero denotes a null stored link. Every addressable
-target has a positive offset. A 32-bit graph can have an exclusive end
-of 2³², so check the end before narrowing. The lexical width and each
+size calculation. Zero denotes a null stored link. Each addressable
+target in the graph has a positive offset. A 32-bit graph can have an
+exclusive end of 2³², so check the end before narrowing. The lexical width and each
 region's independently selected width stay fixed for that owner's lifetime.
 Exercise the width that changes the layout under review.
 
@@ -33,6 +33,14 @@ H-437. For [identity](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/Regi
 and normalized target locators. Preserve distinctions between subobjects
 even at equal byte addresses. A contextual null takes the other operand's
 owner. Two explicitly qualified nulls in different owners compare unequal.
+
+Keep [allocation authority](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Storage.md#owner-qualified-construction)
+with each checked role (H-438). In [Move](../workloads/level-2/loan-forwarding/Move.cod),
+`output` supplies a writable target and `const owner A` forbids
+construction through A. The caller grants `owner V` the authority
+to grow the same region. Carry the resolution context through forwarding
+without transferring V's grant to A. The callee needs to find the moved
+word through A even if it cannot prove that A and V coincide.
 
 ## Growth, replacement and release
 
