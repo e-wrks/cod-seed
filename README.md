@@ -48,6 +48,7 @@ The command uses the regular first booter, Python 3 and GNU patch. To use the su
 
 | Directory | Contents |
 | --- | --- |
+| [design/](design/README.md) | Engineering decisions shared by the seed and booter. |
 | [seed/](seed/) | C++20 bootstrap translator. |
 | [booter/](booter/) | CoD compiler, its bundled library, and its native providers. |
 | [booter/shared/](booter/shared/) | Shared runtime, LLVM bridge and C headers. The relative `seed/shared` symlink points here. |
