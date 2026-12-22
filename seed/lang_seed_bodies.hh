@@ -2689,7 +2689,7 @@ class BodyExtraction {
           (reference_aggregate(program, *result.type) || borrowed_bits_product(program, result))) return true;
       return program.bits_payload(*result.type) &&
           (method.operation == "[]" ||
-           (result.nullable() && scalar_type(*result.type)) ||
+           ((result.nullable() || result.mode == ResultMode::borrowed_ref) && scalar_type(*result.type)) ||
            (result.mode == ResultMode::borrowed_ref && result.type->kind == Type::sum));
     }
 
@@ -8851,9 +8851,17 @@ class BodyExtraction {
         const bool retained_selection = selection.kind == Kind::name && selected.binding &&
             (body_.instance.bindings.at(*selected.binding).retained_regional_target ||
              body_.instance.bindings.at(*selected.binding).regional_case_target);
-        const bool regional_reference_field = !nullable &&
-            (type.kind == Type::product || (fixed && (type.kind == Type::array || scalar_type(type)))) &&
-            selection.kind == Kind::field && selected.product_field && selected.regional_storage;
+        // The inline field of a bits product inherits the placement
+        // of the selected receiver even without graph field layout.
+        const bool regional_reference_field = selection.kind == Kind::field && selected.product_field && [&] {
+          if (scalar_type(type)) {
+            const auto &base = body_.instance.operations.at(&ungrouped_expression(*selection.children.front()));
+            return selected.regional_storage || (base.type.kind == Type::product && base.binding &&
+                body_.instance.bindings.at(*base.binding).retained_regional_target);
+          }
+          return !nullable && (type.kind == Type::product || (fixed && type.kind == Type::array)) &&
+              selected.regional_storage;
+        }();
         const bool regional_word_element = !nullable && type == Type::uint64 &&
             selection.kind == Kind::index && selected.indexed_target && selected.regional_storage &&
             selected.operand_type.kind == Type::array && !reference_array(declarations(), selected.operand_type) &&

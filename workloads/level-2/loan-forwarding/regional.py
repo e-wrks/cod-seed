@@ -217,7 +217,68 @@ main();
     yield 'IndexedBounds', bounds, [3, 11], 0
 
 
+def saved_loans(seed):
+    function = (HERE/'LendFunction.cod').read_text()
+    yield 'LendFunction', function, [43, 43], 1
+    yield 'LendProcedure', function.replace('func grow', 'proc grow'), [43, 43], 1
+    value = function.replace('-> void ∀', '-> UInt64 ∀').replace('):void', '):void\n    return x')
+    yield 'LendValue', value.replace('grow_word(rank)', 'behave @print(grow_word(rank))'), [43]*3, 1
+    forward = 'proc forward(ref v:UInt64 in O) -> void ∀[owner O] { grow_word(v) }\n'
+    relay = function.replace('proc demo', forward + 'proc demo').replace(
+        '    const ref kept = rank\n', '').replace('grow_word(rank)', 'forward(rank)').replace('print(kept)', 'print(rank)')
+    yield 'LendForward', relay, [43, 43], 1
+
+    lexical = (HERE/'Lexical.cod').read_text()
+    before = lexical[:lexical.index('    const ref saved')] + '    ptr c:UInt64 in O = output\n'
+    after = """    case c of {
+        null -> { behave @print(91:UInt64) }
+        ref v:const UInt64 in O -> { behave @print(v) }
+    }""" + lexical[lexical.index('\n}\n\nproc demo'):]
+    yield 'CaseWord', before + after, [17, 17, 29], 0
+    yield 'CaseNull', before.replace('= output', '= null') + after, [91, 17, 29], 0
+    change = lexical[lexical.index('    output = spare'):lexical.index('    saved <-')]
+    yield 'CaseSaved', before + change + after, [17, 17, 59], 1
+
+    pick = (HERE/'PickWord.cod').read_text()
+    grow = function[function.index('func grow_word'):function.index('proc demo')]
+    clean = pick[:pick.index('func pick')] + grow + """proc pick(ref x:UInt64 in O) -> ref UInt64 in O ∀[owner O] {
+    defer grow_word(x);
+    return x
+}
+""" + pick[pick.index('proc demo'):]
+    nullable = (HERE/'SavedField.cod').read_text()
+    writes = 'behave @print(saved); (saved <- 42:UInt64):void'
+    saved = nullable.replace('ptr saved:UInt64 in G', 'const ref saved')
+    saved = saved[:saved.index('    case saved')] + '    ' + writes + saved[saved.index('\n}\nproc main'):]
+    for width in (32, 64):
+        region = f'make region({width}:UInt64 -> ptr_bits) {{}}'
+        for name, source, expected in (
+            ('PickWord', pick, [43, 47]), ('PickCleanup', clean, [43, 47]),
+            ('SavedField', nullable, [17, 42]), ('SavedNull', nullable.replace('= item.tag', '= null'), [91, 17]),
+            ('SavedRef', saved, [17, 42]), ('SavedMutable', saved.replace('const ref saved', 'ref saved'), [17, 42]),
+            ('SavedCapture', saved.replace(writes, 'invoke() {{ ' + writes + ' }}'), [17, 42]),
+        ):
+            yield f'{name}{width}', source.replace('make region {}', region), expected, 1
+    for name, source in [('Nullable', nullable), ('Required', saved)]:
+        local = source.replace('    own region g:Store <- make region {}\n', '').replace(' in g {', ' {')
+        yield f'SavedLexical{name}', local, [17, 42], 1 if seed else 0
+
+    # An inline field and an indexed element have different locators under G.
+    box = (HERE/'HereRecord.cod').read_text().replace('saved = item', 'saved = item.tag').replace(
+        'invoke() {{ read(saved) }}', writes).replace('@print(items[0])', '@print(box.tag)\n    behave @print(items[0])')
+    yield 'SavedEdgeField', box, [17, 42, 7], 1
+    yield 'SavedEdgeCapture', box.replace(writes, 'invoke() {{ ' + writes + ' }}'), [17, 42, 7], 1
+    mutable = box.replace('const ref saved', 'ref saved')
+    yield 'SavedEdgeMutable', mutable, [17, 42, 7], 1
+    for name, source, target, expected in (
+        ('ToIndex', 'item.tag', 'item.slots[0]', [7, 17, 42]),
+        ('ToField', 'item.slots[0]', 'item.tag', [17, 42, 7]),
+    ):
+        yield name, mutable.replace('saved = item.tag', f'saved = {source}\n    saved = {target}'), expected, 1
+
+
 def cases(seed):
+    yield from saved_loans(seed)
     if seed:
         yield "SavedRoot", (HERE/"SavedRoot.cod").read_text(), [73, 41, 41, 53], 0
     yield from indexed_rows(seed)

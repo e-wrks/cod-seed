@@ -381,9 +381,10 @@ class LexicalSpanLayout {
   static bool scalar_loan_entry(const CheckedProgram &program, const CheckedInstance &target) {
     const auto &method = program.methods.at(target.method);
     const bool word_result = target.result.mode == ResultMode::borrowed_ref && target.result.type == Type::uint64;
-    const bool predicate = method.source->kind == Form::Kind::function && !method.source->symbolic &&
-        target.frame.owners.size() == 1 && target.result.mode == ResultMode::value && target.result.type == Type::boolean;
-    return (method.source->ordinary_procedure() || word_result || predicate) && !method.scope_inputs &&
+    const bool value_function = method.source->kind == Form::Kind::function && !method.source->symbolic &&
+        target.frame.owners.size() == 1 && target.result.mode == ResultMode::value && target.result.type &&
+        (*target.result.type == Type::void_type || scalar_type(*target.result.type));
+    return (method.source->ordinary_procedure() || word_result || value_function) && !method.scope_inputs &&
         !method.source->c_linkage && (!method.here_inputs() || method.here_word_loan()) &&
         !method.source->operation && (!target.result.borrowed() || word_result);
   }
@@ -403,6 +404,35 @@ class LexicalSpanLayout {
       std::set<size_t> values, selected;
       bool needs_arrays = false, indexed = false;
       for (const auto &[expression, operation] : caller.operations) {
+        // A field saved from an incoming product uses the same span
+        // that already supplies the whole product. The role alone is
+        // insufficient when another product in that role stays fixed.
+        if (expression->kind == Kind::pointer && operation.binding && operation.view &&
+            operation.type == Type::uint64 && !expression->children.empty()) {
+          const auto &input = *expression->children.front();
+          if (input.kind == Kind::field && caller.operations.at(&input).product_field) {
+            const auto &base = caller.operations.at(input.children.front().get());
+            const auto frame = frames_.find(caller.method);
+            if (frame != frames_.end() && base.type.kind == Type::product && base.owners.size() == 1 &&
+                frame->second.backs_record(*base.owners.begin(), base.type.identity))
+              frame->second.scalar_bindings.emplace(*operation.binding, *base.owners.begin());
+          }
+        }
+        if (expression->kind == Kind::case_expression && !expression->children.empty()) {
+          const auto &subject = *expression->children.front();
+          if (subject.kind == Kind::name && caller.operations.contains(&subject)) {
+            const auto &source = caller.operations.at(&subject);
+            if (source.binding && scalar_type(source.type) && source.view) {
+              for (const auto &arm : std::span(expression->children).subspan(1)) {
+                if (arm->case_bindings.empty() || !caller.operations.contains(arm.get()) ||
+                    caller.operations.at(arm.get()).case_pattern.kind != CasePattern::Kind::present) continue;
+                const auto &receiver = caller.operations.at(arm->case_bindings.front().get());
+                if (receiver.binding && receiver.view)
+                  copies[caller.method].emplace(*receiver.binding, *source.binding);
+              }
+            }
+          }
+        }
         if (expression->kind == Kind::pointer && operation.binding && scalar_type(operation.type) &&
             caller.bindings.at(*operation.binding).target_owner == 0 && !expression->children.empty()) {
           const auto &input = *expression->children.front();

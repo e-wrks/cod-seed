@@ -49,6 +49,29 @@ at the fresh String allocation, separate from refusal to grow an array.
 See CoD v0.4.0 [direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#direct-lexical-access)
 and [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Regions.md#graph-edges-and-backing-movement).
 
+## Saved words across calls
+
+[LendFunction](LendFunction.cod) passes the same lexical word to a
+function after saving another reference. Both reads must give **43**.
+The driver also tests a procedure, a function returning the updated
+value, and a relay. [PickWord](PickWord.cod) returns a regional word.
+With growth before return or in deferred cleanup, expect **43 47**.
+The callee writes 43 and the caller writes 47 through the receipt.
+
+[SavedField](SavedField.cod) selects tag after a leading word. Its
+nullable binding and the present arm must still select tag after growth.
+Expect **17 42** with lead unchanged, or **91 17** for explicit null.
+The driver varies binding mutability, captures a required reference in
+a synchronous body, and checks the field-free nullable loan after a
+rebind of the original formal. The lexical two-word Box moves in the
+seed and stays fixed in the tested booter. A regional Box must move
+at both pointer widths.
+
+In the [Box with an array](HereRecord.cod), rebinding the loan from
+tag to the indexed element gives **7 17 42**. The reverse gives
+**17 42 7**. The first number is the saved target's value before
+the write. The other two are tag and the element afterwards.
+
 ## A loan of a field
 
 [WordRecord](WordRecord.cod) lends the whole record and a separate word.

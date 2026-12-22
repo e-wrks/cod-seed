@@ -6354,6 +6354,10 @@ class LLVMEmission {
           b_.CreateStore(offset, loan->offset);
           return empty_scalar();
         }
+        if (checked_.at(&initializer).type == Type::null_ref) {
+          b_.CreateStore(integer(UINT64_MAX), loan->offset);
+          return empty_scalar();
+        }
         if (initializer.kind == Expression::Kind::name) {
           const auto &prior = checked_.at(&initializer);
           const auto *source = prior.binding ? bindings_.at(*prior.binding).reference() : nullptr;
@@ -6736,18 +6740,28 @@ class LLVMEmission {
       implementation_gap(expr.at, "the selected case place has no proved lifetime beyond its arm");
     const auto array_place = borrowed && subject_type.kind == Type::array
         ? std::optional{capture_array_place(subject)} : std::nullopt;
+    // Take the subject's selection once. An arm can rebind the slot or
+    // grow its backing before the next guard is reached.
+    std::optional<TargetLocator> scalar;
+    if (borrowed && scalar_type(subject_type) && subject.kind == K::name) {
+      if (const auto id = checked_.at(&subject).binding)
+        if (const auto *loan = bindings_.at(*id).reference(); loan && !loan->may_be_direct)
+          scalar = select_target(*loan);
+    }
     const bool lexical_reuse = checked_.at(&expr).lexical_reuse_case;
     const bool abstract = borrowed && subject_type.kind == Type::abstract_type && !lexical_reuse;
     const auto subject_projection = abstract || lexical_reuse ? Projection::slot : borrowed ? Projection::target : Projection::value;
-    auto *subject_value = array_place ? nullptr : emit_expression(subject, subject_projection);
+    auto *subject_value = array_place || scalar ? nullptr : emit_expression(subject, subject_projection);
     if (!reachable()) return nullptr;
     const bool regional = checked_.at(&expr).regional_storage;
     const bool regional_subject = borrowed &&
         (regional || (subject_type.kind == Type::sum && checked_.at(&subject).regional_storage));
-    auto *owner = array_place ? nullptr : lexical_graph_owner(subject);
+    auto *owner = scalar ? scalar->owner : array_place ? nullptr : lexical_graph_owner(subject);
     if (!array_place && !owner && regional_subject) owner = selected_owner(subject);
-    auto *offset = owner ? (abstract ? load_graph_edge(subject_value, owner) : regional_locator(owner, subject_value)) : nullptr;
-    auto *extent = owner && !abstract ? graph_size(graph_target_layout(subject_type), owner) : nullptr;
+    auto *offset = scalar ? scalar->offset :
+        owner ? (abstract ? load_graph_edge(subject_value, owner) : regional_locator(owner, subject_value)) : nullptr;
+    auto *extent = scalar ? scalar->extent :
+        owner && !abstract ? graph_size(graph_target_layout(subject_type), owner) : nullptr;
     auto *concrete_tag = abstract
         ? b_.CreateLoad(b_.getInt64Ty(), graph_discriminator_address(subject_value, owner)) : nullptr;
     auto *join = block("case.join");
@@ -6829,6 +6843,7 @@ class LLVMEmission {
         } else if (const auto *loan = bindings_.at(*binding.binding).reference()) {
           if (array_place) store_array_place(*loan, *array_place);
           else {
+            if (!owner || !offset) implementation_gap(receiver.at, "a case loan without its target locator");
             receive_owner(*loan, owner);
             b_.CreateStore(offset, loan->offset);
           }

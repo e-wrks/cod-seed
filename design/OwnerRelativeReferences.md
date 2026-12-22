@@ -176,6 +176,38 @@ separate from the controller that selects regional layout or authorizes
 allocation in a generic body. A missing regional controller alone cannot
 prove lexical placement.
 
+### Scalar calls and saved fields
+
+[Storage](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Storage.md#binding-access-and-placement)
+gives the binding and its target separate access. A borrowed
+[result](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/ResultsAndCleanup.md#scalar-result-reception)
+still selects the same target after successful cleanup.
+
+For the seed, `regional_place_result` includes ordinary required scalar
+references. The same decision establishes regional input placement,
+the return saved across cleanup, and the result convention at the call.
+On the lexical path, an ordinary single-owner function returning void or
+a scalar uses the same completed `scalar_bindings` as a procedure, both
+when preparing the argument and when receiving it. A function can grow
+the backing even when its result is independent.
+
+A saved UInt64 field of a backed incoming bits product uses that product's
+proved placement. Its field layout alone carries no such evidence.
+Changing the binding from fixed to rebindable leaves target placement
+unchanged. A scalar case on a backed name takes its subject locator once.
+An absent selection keeps the owner's absence representation. A present
+ref arm receives the offset under that owner. Selecting again from the
+subject name after a guard could pick up a replacement.
+
+In the booter use the existing WordReference in the position table
+for a field retained under a proved product role. Propagate it to
+the nullable binding, case subject and present receipt. An ordinary
+synchronous capture needs both the live slot and its owner view. The
+slot can then change independently of the selected owner. An indexed
+element on the right of a local reference rebind needs the same loan
+context as the direct initializer. Independent value reads, fixed
+product extents and raw pointer operations keep their own rules.
+
 ### One owner with several kinds of storage
 
 [ParserStorage](../booter/cod/syntax/ParserStorage.cod) lends a
@@ -540,20 +572,18 @@ at access. Direct-address optimization is deferred.
   changing the return in `finish_pop` to `lend(item.value)` with the
   generic helper from Detached stops at the pop during instantiation.
   That result covers refusal only.
-* Saving a **field** of the input is separate from saving the Box.
-  In the ab0f689 design review a Box with two UInt64 fields, lead
-  and tag, loses the seed's saved tag reference after growth with
-  lexical storage and both regional widths. The direct tag access
-  works. In the first booter the direct saved read works but the
-  captured saved field stops in lowering, even without a move.
-  Preserve 17 and the subsequent write of 42 through that selection.
-  At be37503 a nullable `ptr saved:UInt64 in G = item.tag` followed
-  by growth and a case receipt also fails. The first booter loses the
-  moved regional target at both widths. The seed takes the null arm
-  for that present target and loses the moved lexical target. Growth
-  before selection gives 17 42 and explicit null gives 91 17 in the
-  regional controls. Keep absence separate from the owner and locator
-  until reception.
+* Keep the seed's multi-owner value functions separate. Widening
+  product placement demand across those roles stopped translation of
+  `read_procedure_symbol` at `sites.input_tail` in the call to
+  `optional_syntax_link`. Not all suppliers agreed on the field's
+  representation. The current single-owner function route leaves that
+  connected set open.
+* Prepared single-brace supplier calls and deferred blocks need
+  separate coverage. The first must retain the earlier locator. The
+  second must read the live slot. At 481d380 the seed loses the first
+  through a lexical move and the second through a regional move.
+  Imported cleanup and materializing a captured scalar in the booter
+  have separate compiler limits.
 * The seed still uses fixed lexical storage for some case receipts,
   product arrays and mixed supplier sets. Keep the actual supplier
   component together when converting these. An observed move elsewhere
