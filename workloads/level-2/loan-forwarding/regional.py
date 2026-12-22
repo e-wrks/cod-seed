@@ -29,6 +29,7 @@ def lexical_loans(seed):
     mixed = (HERE/'WordRecord.cod').read_text()
     yield 'WordRecord', mixed, [41, 17], 0
     yield 'CaseBody', (HERE/'CaseBody.cod').read_text(), [41], 0
+    yield "CaseNested", (HERE/"CaseNested.cod").read_text(), [41], 1
     yield "ArrayFields", (HERE/"ArrayFields.cod").read_text(), [41, 31, 73], 0 if seed else 1
     # Both ways of selecting the same field must follow the live record.
     # The other instance has the same layout and independent storage.

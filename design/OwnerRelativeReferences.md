@@ -412,6 +412,11 @@ booter. The receipt supplies the lexical word extent. A name read
 resolves that receipt's locator. Value-only receipts keep their
 independent snapshots. [CaseBody](../workloads/level-2/loan-forwarding/CaseBody.cod)
 exercises the two uses of `body` and the declined guard.
+In `ModuleGraph.complete_graph_profile` a single `pending` receipt holds
+both source positions. A loan of either inline field requires placing
+the whole snapshot. Apply the field displacement at selection and lend
+each target under its respective role. The read of a reference stored
+in a field would require separate proof of its target.
 
 In the seed, `ImportedWhole` exposed a missing demand. The caller
 only lends a whole product and a separate scalar. It used a direct
@@ -480,6 +485,28 @@ an onward loan of a detached item to an entry expecting a span offset
 needs a located stop. Regional generic products keep the existing layout
 and controller. The seed's fixed lexical cases give behavioral evidence
 only.
+
+### Unfinished migration
+
+Retained direct addresses on these paths are temporary. The target
+representation remains a byte locator relative to the checked owner for
+ordinary lexical and regional references. Resolve from the current base
+at access. Direct-address optimization is deferred.
+
+* Connect generic product allocation and initialization to all readers
+  of stored edges and returned fields. Before inheriting a nested result
+  from a whole input, establish that the actual at the call uses that
+  input's convention. In the first booter at [1817cd2](https://github.com/e-wrks/cod-seed/commit/1817cd2e645a59562b3a23627aaa47433be8dbe0),
+  changing the return in `finish_pop` to `lend(item.value)` with the
+  generic helper from Detached stops at the pop during instantiation.
+  That result covers refusal only.
+* The seed still uses fixed lexical storage for some case receipts,
+  product arrays and mixed supplier sets. Keep the actual supplier
+  component together when converting these. An observed move elsewhere
+  in the same activation does not prove that a particular target moved.
+* Keep unproved incoming, captured and dynamically received bindings
+  visible until each has a checked association with its target owner.
+  Native handles and static image data keep their separate conventions.
 
 ## Reviewing a change
 

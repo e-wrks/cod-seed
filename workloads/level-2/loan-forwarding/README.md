@@ -125,6 +125,11 @@ read 41 twice. Writing 53 through the first updates the second. This
 checks separate receptions and shared targets without forcing a move.
 The checked reader currently stops at the declaration of the symbol.
 
+[CaseNested](CaseNested.cod) lends two different inline fields of a single
+case receipt. A third loan grows the backing before either field is read.
+Expect **41** from the first column and the second line. The seed retains
+fixed storage for the receipt. Only the booter moves that selected product.
+
 ## Lending an independent parameter
 
 [LentPair](LentPair.cod) writes a value parameter before lending it. Two
