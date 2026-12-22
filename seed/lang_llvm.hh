@@ -924,7 +924,7 @@ class LLVMEmission {
   }
   struct ArrayStorageLayout {
     llvm::Type *element;
-    uint64_t alignment, stride, prefix, largest_count;
+    uint64_t alignment, stride, prefix, largest_count, axis_limit;
     llvm::Value *reference_owner = nullptr;
     llvm::Value *reference_stride = nullptr;
     llvm::Value *reference_count_limit = nullptr;
@@ -941,7 +941,8 @@ class LLVMEmission {
     constexpr auto limit = std::uint64_t{std::numeric_limits<std::ptrdiff_t>::max()};
     if (alignment > alignof(std::max_align_t) || !stride || prefix > limit)
       implementation_gap(at, "target layout for array backing");
-    ArrayStorageLayout storage{element, alignment, stride, prefix, (limit - prefix) / stride};
+    ArrayStorageLayout storage{element, alignment, stride, prefix, (limit - prefix) / stride,
+                               integer_limit(brand_backing(array.index), false)};
     if (references) {
       if (!owner) throw std::logic_error("reference array without its checked regional owner");
       auto *narrow = graph_is_narrow(owner);
@@ -958,7 +959,8 @@ class LLVMEmission {
   }
 
   llvm::Value *array_count_fits(llvm::Value *count, const ArrayStorageLayout &layout) {
-    return b_.CreateICmpULE(count, layout.reference_count_limit ? layout.reference_count_limit : integer(layout.largest_count));
+    auto *physical = layout.reference_count_limit ? layout.reference_count_limit : integer(layout.largest_count);
+    return b_.CreateAnd(b_.CreateICmpULE(count, physical), b_.CreateICmpULE(count, integer(layout.axis_limit)));
   }
 
   void initialize_array_storage(llvm::Value *storage, llvm::Value *count, const ArrayStorageLayout &layout,
@@ -1000,7 +1002,8 @@ class LLVMEmission {
     b_.CreateCondBr(array_count_fits(count, layout), fits, overflow);
     b_.SetInsertPoint(overflow);
     auto *invalid = block("array.region.unrepresentable"), *unavailable = block("array.lexical.unrepresentable");
-    b_.CreateCondBr(b_.CreateExtractValue(capability, 0), invalid, unavailable);
+    b_.CreateCondBr(b_.CreateOr(b_.CreateExtractValue(capability, 0),
+                                b_.CreateICmpUGT(count, integer(layout.axis_limit))), invalid, unavailable);
     b_.SetInsertPoint(invalid);
     fail_path(ExceptionCategory::invalid_capacity, at);
     b_.SetInsertPoint(unavailable);
@@ -1430,7 +1433,7 @@ class LLVMEmission {
     if (!reachable()) return nullptr;
     if (discard) return empty_scalar();
     if (operation == BuiltinOperation::extent_bytes) return pack(extent_word(selection, extent_bytes), Type::uint64);
-    if (operation == BuiltinOperation::extent_size) return pack(extent_word(selection, extent_count), Type::uint64);
+    if (operation == BuiltinOperation::extent_size) return pack(extent_word(selection, extent_count), checked_.at(&expr).type);
     auto *offset = extent_word(selection, extent_offset);
     if (operation == BuiltinOperation::extent_alignment) {
       constexpr auto guarantee = alignof(std::max_align_t);
@@ -7304,12 +7307,12 @@ class LLVMEmission {
       if (auto *header = span_header(operand)) {
         if (discard) return empty_scalar();
         auto *address = span_address(span_for_array(operand), load(header), integer(sizeof(std::uint64_t)));
-        return pack(array_length(address), Type::uint64);
+        return pack(array_length(address), fact.type);
       }
       auto *address = emit_expression(operand, Projection::target);
       if (!reachable()) return nullptr;
       address = checked_address(address, operand, expr.at);
-      return discard ? empty_scalar() : pack(array_length(address), Type::uint64);
+      return discard ? empty_scalar() : pack(array_length(address), fact.type);
     }
     switch (expr.kind) {
     case K::membership: return emit_membership(expr, fact, discard);
@@ -7649,12 +7652,13 @@ class LLVMEmission {
       auto *last = emit_expression(*expr.children[1]);
       if (!reachable()) return nullptr;
       auto *index = storage_.at(*fact.place);
-      store_incoming(*fact.place, first);
       const auto &type = fact.operand_type;
+      store_incoming(*fact.place, convert_value(first, checked_.at(expr.children[0].get()).type, type));
+      last = convert_value(last, checked_.at(expr.children[1].get()).type, type);
       const auto test = [&] {
         auto *current = load_place(index, expr, &CheckedOperation::operand_type);
         auto *left = unpack(current, type), *right = unpack(last, type);
-        return type == Type::integer ? b_.CreateICmpSLT(left, right) : b_.CreateICmpULT(left, right);
+        return signed_bound(type) ? b_.CreateICmpSLT(left, right) : b_.CreateICmpULT(left, right);
       };
       auto *body = block("range.body"), *empty = block("range.empty"), *done = block("range.done");
       b_.CreateCondBr(test(), body, empty);

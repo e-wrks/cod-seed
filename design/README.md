@@ -13,6 +13,7 @@ to generated code.
 | [Module worlds](ModuleWorlds.md) | Which definition did the caller select, and when is its value ready? |
 | [Method selection](Selection.md) | Which binders can be solved, and what proves a requirement stronger? |
 | [Scalar values](ScalarValues.md) | Where does a numeral acquire its type, and when can conversion fail? |
+| [Array counts and iteration](ArrayIteration.md) | Which axis supplies the count and what survives until the next visit? |
 | [Execution preparation](ExecutionPreparation.md) | Which body can implement the selected operation, and what evidence must reach it? |
 | [Call entry](CallEntry.md) | What does a prepared call retain across rebinding and cleanup? |
 | [Checking composed actions](ComposedActions.md) | How can a correct scalar answer hide selection of the wrong receiver or owner? |

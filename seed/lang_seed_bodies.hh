@@ -2061,7 +2061,14 @@ class BodyExtraction {
       LoopSite site;
       std::optional<Type> lower;
 
-      const Expression &operand() const { return *site.loop->children[lower ? 1 : 0]; }
+      bool contextual_bound() const {
+        return site.loop->kind != Kind::while_loop && !site.loop->range_uses_selector &&
+            bare_range_integer(*site.loop->children[0]) != bare_range_integer(*site.loop->children[1]);
+      }
+
+      const Expression &operand() const {
+        return *site.loop->children[lower || (contextual_bound() && bare_range_integer(*site.loop->children[0])) ? 1 : 0];
+      }
     };
     struct PendingValue {
       std::variant<LocalDeclaration, ScalarReturn, AggregateReturn, BorrowedReturn, OwningOperandUse, ConditionalStatement,
@@ -7373,9 +7380,8 @@ class BodyExtraction {
           fail(source->at, "array literal element does not match '" + type_name(*element) + "'");
       }
       const size_t count = input.rune_elements ? input.rune_elements->size() : elements.size();
-      if (count)
-        expect(integer_literal_bits({count - 1, false}, brand_backing(index)).has_value(), expr.at,
-               "array literal has too many elements for its index domain");
+      expect(integer_literal_bits({count, false}, brand_backing(index)).has_value(), expr.at,
+             "array literal count does not fit its index type");
       auto family = names().types.at("array");
       family.kind = Type::array_application;
       family.parameters = {*element, index};
@@ -7668,7 +7674,7 @@ class BodyExtraction {
         case Kind::field: {
           const auto base = read(*expr.children.front());
           if (base.type == Type::never) return abrupt_place();
-          if (base.type.kind == Type::array && expr.text == "size") return array_size(expr, base);
+          if (base.type.kind == Type::array && expr.text == "size") return array_size(program(), expr, base);
           if (base.type.kind == Type::sum) return sum_field_operand(program(), expr, base, placement);
           return product_field_operand(program(), expr, base, placement);
         }
@@ -9802,15 +9808,47 @@ class BodyExtraction {
           selected->second.identity == exception_id(ExceptionCategory::index_out_of_bounds);
     }
 
-    CheckedOperation bounded_range(const Expression &source) {
-      const auto &start = ordinary_operand(*source.children[0], OperandUse::ordinary_argument);
-      if (start.type == Type::never) return abrupt_place();
-      const auto &stop = ordinary_operand(*source.children[1], OperandUse::ordinary_argument);
-      if (stop.type == Type::never) return abrupt_place();
-      const auto coordinate = widens(start.type, stop.type) ? stop.type : start.type;
+    // A bare bound has no evaluation effects. Establish its peer before
+    // defaulting it, without changing the order of the emitted expressions.
+    static bool bare_range_integer(const Expression &value) {
+      return ungrouped_expression(value).kind == Kind::integer;
+    }
+
+    static Type range_coordinate(const Expression &source, const Type &start, const Type &stop) {
+      const auto coordinate = widens(start, stop) ? stop : start;
       expect(fixed_integer(brand_backing(coordinate)) && coordinate.kind != Type::opaque_brand &&
-                 widens(start.type, coordinate) && widens(stop.type, coordinate),
+                 widens(start, coordinate) && widens(stop, coordinate),
              source.at, "bounded range endpoints require a common integer coordinate type");
+      return coordinate;
+    }
+
+    Type complete_range_peer(const Expression &source, const Type &peer) {
+      const auto &literal = *source.children[bare_range_integer(*source.children[0]) ? 0 : 1];
+      if (peer == Type::never) {
+        ordinary_operand(literal, OperandUse::ordinary_argument);
+        return Type::never;
+      }
+      expect(fixed_integer(brand_backing(peer)) && peer.kind != Type::opaque_brand, source.at,
+             "range endpoint requires an integer coordinate");
+      contextual_numeric_operand(literal, peer);
+      return peer;
+    }
+
+    Type range_bounds(const Expression &source) {
+      const auto &left = *source.children[0], &right = *source.children[1];
+      if (bare_range_integer(left) != bare_range_integer(right)) {
+        const auto &peer = ordinary_operand(bare_range_integer(left) ? right : left, OperandUse::ordinary_argument);
+        return complete_range_peer(source, peer.type);
+      }
+      const auto start = ordinary_operand(left, OperandUse::ordinary_argument).type;
+      if (start == Type::never) return Type::never;
+      const auto stop = ordinary_operand(right, OperandUse::ordinary_argument).type;
+      return stop == Type::never ? Type::never : range_coordinate(source, start, stop);
+    }
+
+    CheckedOperation bounded_range(const Expression &source) {
+      const auto coordinate = range_bounds(source);
+      if (coordinate == Type::never) return abrupt_place();
       CheckedOperation result;
       result.type = extraction_.nominal_layouts_.range_type(coordinate);
       bind_bits_result(result.type, result);
@@ -10496,11 +10534,12 @@ class BodyExtraction {
       return op;
     }
 
-    static CheckedOperation array_size(const Expression &expr, const CheckedOperation &array) {
+    static CheckedOperation array_size(const CheckedProgram &program, const Expression &expr,
+                                       const CheckedOperation &array) {
       if (array.type != Type::never)
         expect(array.view && array.type.kind == Type::array, expr.at, "array size requires a live array view");
       CheckedOperation op;
-      op.type = array.type == Type::never ? Type::never : Type::uint64;
+      op.type = array.type == Type::never ? Type::never : program.arrays.at(array.type.identity).index;
       op.builtin = BuiltinOperation::array_length;
       return op;
     }
@@ -10508,7 +10547,7 @@ class BodyExtraction {
     static CheckedOperation stored_field(const CheckedProgram &program, const OwnerFacts &facts,
                                          const Expression &expr, const CheckedOperation &base) {
       if (base.type == Type::never) return abrupt_place();
-      if (base.type.kind == Type::array && expr.text == "size") return array_size(expr, base);
+      if (base.type.kind == Type::array && expr.text == "size") return array_size(program, expr, base);
       if (base.readiness == PayloadReadiness::raw_slot && base.type.kind != Type::product)
         implementation_gap(expr.at, "field selection from a raw non-product place");
       const auto placement = [&](size_t owner) { return facts.owner_placement(owner); };
@@ -10678,7 +10717,7 @@ class BodyExtraction {
         CheckedOperation op;
         if (expr.text == "size") {
           expect(base.type.target->kind == Type::array, expr.at, "array size requires a typed fitted extent");
-          op.type = Type::uint64;
+          op.type = declarations().arrays.at(base.type.target->identity).index;
           op.builtin = BuiltinOperation::extent_size;
         } else if (expr.text == "nbytes" || expr.text == "alignment") {
           op.type = Type::uint64;
@@ -13111,20 +13150,18 @@ class BodyExtraction {
     }
 
     CheckedOperation prepare_loop_header(const Expression &expr) {
+      if (expr.kind != Kind::while_loop && !expr.range_uses_selector)
+        return range_header(range_bounds(expr));
       const auto &first = operand(expr, 0);
       if (first.type == Type::never) return operand_result(first);
       if (expr.kind == Kind::while_loop) return while_header(expr, first.type);
-      if (expr.range_uses_selector) return selector_range_header(expr, first.type);
-      const auto &last = operand(expr, 1);
-      return range_header(expr, first.type, last.type);
+      return selector_range_header(expr, first.type);
     }
 
-    static CheckedOperation range_header(const Expression &expr, const Type &lower, const Type &upper) {
-      expect(integral(lower) && (lower == upper || upper == Type::never),
-             expr.at, "seed needs an ordinary half-open scalar range");
+    static CheckedOperation range_header(const Type &coordinate) {
       CheckedOperation op;
-      if (upper == Type::never) op.type = Type::never;
-      else op.operand_type = lower;
+      if (coordinate == Type::never) op.type = Type::never;
+      else op.operand_type = coordinate;
       return op;
     }
 
@@ -13154,7 +13191,9 @@ class BodyExtraction {
         }
         if (bound.site.loop->kind == Kind::while_loop) return while_header(*bound.site.loop, *completed);
         if (bound.site.loop->range_uses_selector) return selector_range_header(*bound.site.loop, *completed);
-        if (bound.lower) return range_header(*bound.site.loop, *bound.lower, *completed);
+        if (bound.contextual_bound()) return range_header(complete_range_peer(*bound.site.loop, *completed));
+        if (bound.lower && *completed != Type::never)
+          return range_header(range_coordinate(*bound.site.loop, *bound.lower, *completed));
         if (*completed == Type::never) {
           CheckedOperation op;
           op.type = Type::never;

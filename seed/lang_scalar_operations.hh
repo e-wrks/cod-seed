@@ -105,14 +105,17 @@ inline std::optional<IntegerNumeral> integer_numeral(std::string_view spelling) 
   return IntegerNumeral{magnitude, negative};
 }
 
-inline std::optional<std::uint64_t> integer_literal_bits(IntegerNumeral numeral, const Type &type) {
-  const auto limit = type == Type::uint8 ? std::uint64_t{255} :
+inline std::uint64_t integer_limit(const Type &type, bool negative) {
+  return type == Type::uint8 ? std::uint64_t{255} :
       type == Type::uint32 ? std::uint64_t{0xffffffff} :
-      type == Type::integer ? std::uint64_t{INT64_MAX} + numeral.negative :
-      type == Type::int32 ? std::uint64_t{INT32_MAX} + numeral.negative :
-      type == Type::int8_backing ? std::uint64_t{INT8_MAX} + numeral.negative :
+      type == Type::integer ? std::uint64_t{INT64_MAX} + negative :
+      type == Type::int32 ? std::uint64_t{INT32_MAX} + negative :
+      type == Type::int8_backing ? std::uint64_t{INT8_MAX} + negative :
       std::numeric_limits<std::uint64_t>::max();
-  if (numeral.magnitude > limit || (numeral.negative && numeral.magnitude != 0 &&
+}
+
+inline std::optional<std::uint64_t> integer_literal_bits(IntegerNumeral numeral, const Type &type) {
+  if (numeral.magnitude > integer_limit(type, numeral.negative) || (numeral.negative && numeral.magnitude != 0 &&
       type != Type::integer && type != Type::int32 && type != Type::int8_backing)) return {};
   const auto bits = numeral.negative ? std::uint64_t{0} - numeral.magnitude : numeral.magnitude;
   return type == Type::int32 ? static_cast<std::uint32_t>(bits) : bits;

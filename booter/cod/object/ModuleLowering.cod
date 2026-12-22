@@ -166,7 +166,7 @@ using "./../syntax/ParserStorage.cod" {
     reserves_storage, ungrouped, checked_ref_argument, region_holder_access, region_placement_access,
     RegionHolderAccess { NotRegionHolder },
     completion_syntax, CompletionSyntax { ReturnCompletion, ContinueCompletion },
-    WhileSites, inspect_while, while_target, RangeSites, RangeBounds, inspect_range_loop, inspect_range_header, less_words, signed_less_words, signed_at_most_words,
+    WhileSites, inspect_while, local_loop_target, RangeSites, RangeBounds, inspect_range_loop, inspect_range_header, less_words, signed_less_words, signed_at_most_words,
     inspect_logical, LogicalSites, equal_words,
 };
 using "./../syntax/ParserStorage.cod" BinarySyntax { ArithmeticBinary, ComparisonBinary, IdentityBinary, ConcatBinary, InvalidBinary };
@@ -1191,7 +1191,7 @@ func prepare_storage_owner_view(nodes:const ExprNodes in N, facts:const OperandF
     ∀[const owner N, const owner F, owner C, owner P, const owner R] {
     # A structural region can be forwarded by a synchronous
     # supplier which borrows just its controller from the caller.
-    val view <- if (owner_site < nodes.size && region_role(nodes, owner_site)) {
+    val view <- if (owner_site < nodes.size:UInt64 && region_role(nodes, owner_site)) {
         no_node()
     } else { incoming_storage_view(facts, owner_site) };
     if (view != no_node()) {
@@ -5182,6 +5182,34 @@ func lower_case_break(nodes:const ExprNodes in N, names:const NameBindings in B,
     deliver_local_break(names, code, plan, state, if (used) { result } else { no_node() });
 }
 
+func lower_loop_body(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64, source:UInt64, test:UInt64, done:UInt64) -> bool
+    ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
+        owner C, owner P, owner R] {
+    val outer_index <- state.case_index;
+    val outer_join <- state.case_join;
+    val outer_arm <- state.case_arm;
+    val outer_next <- state.case_next;
+    val outer_completed <- state.case_completed;
+    val outer_resumed <- state.case_resumed;
+    state.case_index <- at;
+    state.case_join <- done;
+    state.case_arm <- at;
+    state.case_next <- test;
+    state.case_completed <- false;
+    state.case_resumed <- false;
+    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, source);
+    val advance <- state.live || state.case_resumed
+    state.case_index <- outer_index;
+    state.case_join <- outer_join;
+    state.case_arm <- outer_arm;
+    state.case_next <- outer_next;
+    state.case_completed <- outer_completed;
+    state.case_resumed <- outer_resumed;
+    return advance
+}
+
 func lower_while(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64) -> void
@@ -5202,25 +5230,7 @@ func lower_while(nodes:const ExprNodes in N, names:const NameBindings in B, link
     command(code, plan, branch_equal(), slot(loop.condition), 0:UInt64, done, body);
     position(code, plan, state, body);
 
-    val outer_index <- state.case_index;
-    val outer_join <- state.case_join;
-    val outer_arm <- state.case_arm;
-    val outer_next <- state.case_next;
-    val outer_completed <- state.case_completed;
-    val outer_resumed <- state.case_resumed;
-    state.case_index <- at;
-    state.case_join <- done;
-    state.case_arm <- at;
-    state.case_next <- test;
-    state.case_completed <- false;
-    state.case_resumed <- false;
-    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, loop.body);
-    state.case_index <- outer_index;
-    state.case_join <- outer_join;
-    state.case_arm <- outer_arm;
-    state.case_next <- outer_next;
-    state.case_completed <- outer_completed;
-    state.case_resumed <- outer_resumed;
+    lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state, at, loop.body, test, done):void
     if (plan.diagnostic != 0:UInt8) return;
     if (state.live) { finish_block(code, plan, state, test) };
     position(code, plan, state, done)
@@ -5238,7 +5248,7 @@ func lower_range(nodes:const ExprNodes in N, names:const NameBindings in B, link
         return;
     };
     if (bounds.selector != no_node()) {
-        lower_selector_loop(nodes, names, links, interfaces, facts, sites, code, plan, state, loop, bounds.selector);
+        lower_selector_loop(nodes, names, links, interfaces, facts, sites, code, plan, state, loop, at, bounds.selector);
         return
     };
     val start <- bounds.lower;
@@ -5257,28 +5267,42 @@ func lower_range(nodes:const ExprNodes in N, names:const NameBindings in B, link
         return;
     } else {};
 
-    val index <- slot(loop.header);
+    val coordinate <- scalar_representation(facts, loop.header)
+    val signed <- signed_integer_kind(coordinate)
+    val relation <- if (signed) { signed_less_words() } else { less_words() }
+    val index <- if (coordinate == scalar_i32()) { new_slot(plan) } else { slot(loop.header) }
+    val stop <- slot(limit)
+    if (scalar_representation(facts, limit) == scalar_i32()) {
+        stop <- new_slot(plan)
+        emit(code, plan, sign_extend_i32(), stop, slot(limit))
+    }
     val condition <- slot(at);
     val body <- new_block(plan);
     val done <- new_block(plan);
     val otherwise <- if (!literal && empty != no_node()) { new_block(plan) } else { done };
     val one <- new_slot(plan);
     emit(code, plan, word_constant(), one, 1:UInt64);
-    emit(code, plan, copy_word(), index, slot(start));
+    emit(code, plan, if (scalar_representation(facts, start) == scalar_i32()) { sign_extend_i32() } else { copy_word() },
+        index, slot(start))
     if (literal) {
         finish_block(code, plan, state, body);
     } else {
-        command(code, plan, compare_words(), condition, index, slot(limit), less_words());
+        command(code, plan, compare_words(), condition, index, stop, relation);
         command(code, plan, branch_equal(), condition, 0:UInt64, otherwise, body);
     };
     position(code, plan, state, body);
+    if (coordinate == scalar_i32()) {
+        val mask <- new_slot(plan)
+        emit(code, plan, word_constant(), mask, 4294967295:UInt64)
+        command(code, plan, word_and(), slot(loop.header), index, mask, 0:UInt64)
+    }
     lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, loop.body);
     if (plan.diagnostic != 0:UInt8) return;
     val body_continues <- state.live;
     if (body_continues) {
-        # The entry test proves index < limit <= max(u64). The step cannot overflow.
-        command(code, plan, checked_add(), index, index, one, arithmetic_fault());
-        command(code, plan, compare_words(), condition, index, slot(limit), less_words());
+        # A visited coordinate is strictly below the representable exclusive stop.
+        command(code, plan, wrap_add(), index, index, one, 0:UInt64);
+        command(code, plan, compare_words(), condition, index, stop, relation);
         command(code, plan, branch_equal(), condition, 0:UInt64, done, body);
         state.live <- false;
         {};
@@ -5295,13 +5319,83 @@ func lower_range(nodes:const ExprNodes in N, names:const NameBindings in B, link
     if (body_continues || empty_continues) { position(code, plan, state, done); } else {};
 }
 
+# Retain the selected header through the body. Resolve it afresh when
+# observing current, since an earlier iteration may have moved its owner.
+func array_cursor_view(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+    state:LoweringState in R, owner_site:UInt64, saved:UInt64) -> UInt64
+    ∀[const owner F, owner C, owner P, owner R] {
+    if (moving_array_owner(state, owner_site))
+        return resolve_span_place(code, plan, state, facts, owner_site, saved, 16:UInt64);
+    val view <- new_slot(plan)
+    emit(code, plan, copy_word(), view, saved)
+    adapt_array_loan(facts, code, plan, state, owner_site, view, false)
+    return view
+}
+
+func lower_array_loop(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, loop:const RangeSites in Lp,
+    at:UInt64, selector:UInt64) -> void ∀[const owner N, const owner B, const owner L, const owner EC, const owner F,
+        const owner S, owner C, owner P, owner R, const owner Lp] {
+    val owner_site <- facts[selector].owner
+    val saved <- new_slot(plan)
+    emit(code, plan, copy_word(), saved, slot(selector))
+    adapt_array_loan(facts, code, plan, state, owner_site, saved, true)
+    val index <- new_slot(plan)
+    val one <- new_slot(plan)
+    val stop <- new_slot(plan)
+    val body <- new_block(plan)
+    val advance <- new_block(plan)
+    val done <- new_block(plan)
+    val empty <- if (loop.empty == no_node()) { done } else { new_block(plan) }
+    emit(code, plan, word_constant(), index, 0:UInt64)
+    emit(code, plan, word_constant(), one, 1:UInt64)
+    emit(code, plan, load_target(), stop, array_cursor_view(facts, code, plan, state, owner_site, saved))
+    command(code, plan, branch_equal(), stop, 0:UInt64, empty, body)
+    position(code, plan, state, body)
+    val view <- array_cursor_view(facts, code, plan, state, owner_site, saved)
+    val data <- new_slot(plan)
+    emit(code, plan, array_data(), data, view)
+    val current <- slot(loop.header)
+    val kind <- facts[selector].array_scalar
+    if (kind == scalar_u8() || kind == scalar_rune()) {
+        val stride <- if (kind == scalar_u8()) { 1:UInt64 } else { 4:UInt64 }
+        command(code, plan, advance_bytes(), current, data, index, stride)
+        emit(code, plan, scalar_load(stride), current, current)
+    } else {
+        command(code, plan, advance_words(), current, data, index, 1:UInt64)
+        emit(code, plan, load_target(), current, current)
+    }
+    val repeated <- lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state,
+        at, loop.body, advance, done)
+    if (plan.diagnostic != 0:UInt8) return;
+    if (state.live) { finish_block(code, plan, state, advance) }
+    if (repeated) {
+        position(code, plan, state, advance)
+        command(code, plan, wrap_add(), index, index, one, 0:UInt64)
+        val more <- new_slot(plan)
+        command(code, plan, compare_words(), more, index, stop, less_words())
+        command(code, plan, branch_equal(), more, 0:UInt64, done, body)
+    }
+    if (empty != done) {
+        position(code, plan, state, empty)
+        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, loop.empty)
+        if (state.live) { finish_block(code, plan, state, done) }
+    }
+    if (facts[at].kind != never_result()) { position(code, plan, state, done) }
+}
+
 func lower_selector_loop(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, loop:const RangeSites in Lp,
-    selector:UInt64) -> void ∀[const owner N, const owner B, const owner L, const owner EC, const owner F,
+    at:UInt64, selector:UInt64) -> void ∀[const owner N, const owner B, const owner L, const owner EC, const owner F,
         const owner S, owner C, owner P, owner R, const owner Lp] {
     lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, selector);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
+    if (facts[selector].kind == source_array_loan()) {
+        lower_array_loop(nodes, names, links, interfaces, facts, sites, code, plan, state, loop, at, selector)
+        return
+    }
     val descriptor <- slot(selector);
     val item <- slot(loop.header);
     val coordinate <- scalar_representation(facts, loop.header);
@@ -5375,10 +5469,13 @@ func lower_selector_loop(nodes:const ExprNodes in N, names:const NameBindings in
         emit(code, plan, word_constant(), mask, 4294967295:UInt64);
         command(code, plan, word_and(), item, index, mask, 0:UInt64)
     };
-    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, loop.body);
+    val resume <- new_block(plan)
+    val body_continues <- lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state,
+        at, loop.body, resume, done)
     if (plan.diagnostic != 0:UInt8) return;
-    val body_continues <- state.live;
     if (body_continues) {
+        if (state.live) { finish_block(code, plan, state, resume) }
+        position(code, plan, state, resume)
         val advance <- new_block(plan);
         # The step is taken only if the next coordinate stays inside the interval.
         command(code, plan, compare_words(), test, magnitude, remaining, at_most_words());
@@ -6870,6 +6967,24 @@ func reserve_span_extent(code:NativeCommands in C, plan:NativePlan in P, state:L
     guard_word(code, plan, state, reserved, true, out_of_memory_identity(), first)
 }
 
+# A logical count must fit even when no byte allocation follows.
+func array_axis_maximum(backing:UInt8) -> UInt64 {
+    val kind <- declared_scalar(backing)
+    if (kind == scalar_u8()) return 255:UInt64;
+    if (kind == scalar_u32()) return 4294967295:UInt64;
+    return no_node()
+}
+
+func require_array_count(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    count:UInt64, limit:UInt64, first:UInt64) -> void ∀[owner C, owner P, owner R] {
+    if (limit == no_node()) return;
+    val maximum <- new_slot(plan)
+    val fits <- new_slot(plan)
+    emit(code, plan, word_constant(), maximum, limit)
+    command(code, plan, compare_words(), fits, count, maximum, at_most_words())
+    guard_word(code, plan, state, fits, true, invalid_capacity_identity(), first)
+}
+
 func array_count_fits(code:NativeCommands in C, plan:NativePlan in P,
     count:UInt64, stride:UInt64, header:UInt64) -> UInt64 ∀[owner C, owner P] {
     val maximum <- new_slot(plan);
@@ -7172,6 +7287,8 @@ func lower_array_storage(nodes:const ExprNodes in N, names:const NameBindings in
     };
     lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, length);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
+    require_array_count(code, plan, state, slot(length), array_axis_maximum(facts[at].array_index_backing),
+        syntax_first(nodes, state.syntax_used, at))
     val selection <- no_node();
     val presence <- no_node();
     if (claim != no_node()) {
@@ -7540,6 +7657,8 @@ func lower_reference_array(nodes:const ExprNodes in N, names:const NameBindings 
     };
     lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, length);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
+    require_array_count(code, plan, state, slot(length), array_axis_maximum(facts[at].array_index_backing),
+        syntax_first(nodes, state.syntax_used, at))
     val selection <- no_node();
     val presence <- no_node();
     if (scope != no_node()) {
@@ -7701,7 +7820,7 @@ func lower_shallow_array_spare(nodes:const ExprNodes in N, names:const NameBindi
 # Fit an aligned selection against the original bounded offer. A whole
 # array carries the validated count. A fixed target uses only its extent.
 func select_extent_fit(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    result:UInt64, extent:UInt64, count:UInt64, stride:UInt64, header:UInt64, alignment:UInt64)
+    result:UInt64, extent:UInt64, count:UInt64, stride:UInt64, header:UInt64, alignment:UInt64, limit:UInt64)
     -> void ∀[owner C, owner P, owner R] {
     val nonnull <- new_block(plan);
     val prefix_fits <- new_block(plan);
@@ -7732,6 +7851,13 @@ func select_extent_fit(code:NativeCommands in C, plan:NativePlan in P, state:Low
         val maximum <- new_slot(plan);
         val hit <- new_block(plan);
         command(code, plan, checked_subtract(), payload, available, header, arithmetic_fault());
+        if (limit != no_node()) {
+            val in_domain <- new_block(plan)
+            emit(code, plan, word_constant(), maximum, limit)
+            command(code, plan, compare_words(), fits, count, maximum, at_most_words())
+            command(code, plan, branch_equal(), fits, 0:UInt64, done, in_domain)
+            position(code, plan, state, in_domain)
+        }
         command(code, plan, checked_divide(), maximum, payload, stride, arithmetic_fault());
         command(code, plan, compare_words(), fits, count, maximum, at_most_words());
         command(code, plan, branch_equal(), fits, 0:UInt64, done, hit);
@@ -7795,6 +7921,8 @@ func lower_raw_layout(nodes:const ExprNodes in N, names:const NameBindings in B,
     };
     lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, count.item);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
+    require_array_count(code, plan, state, slot(count.item), array_axis_maximum(facts[receiver].array_index_backing),
+        syntax_first(nodes, state.syntax_used, at))
     measure_counted_layout(code, plan, state, slot(at), slot(count.item), element_stride,
         syntax_first(nodes, state.syntax_used, at))
 }
@@ -7816,11 +7944,11 @@ func lower_array_fit(nodes:const ExprNodes in N, names:const NameBindings in B, 
     lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, count.item);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     select_array_extent_fit(code, plan, state, slot(at), slot(cast.operand), slot(count.item),
-        no_node(), stride, stride, alignment_bytes)
+        no_node(), stride, stride, alignment_bytes, array_axis_maximum(facts[at].array_index_backing))
 }
 
 func select_array_extent_fit(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    result:UInt64, extent:UInt64, count:UInt64, controller:UInt64, stride32:UInt64, stride64:UInt64, alignment_bytes:UInt64)
+    result:UInt64, extent:UInt64, count:UInt64, controller:UInt64, stride32:UInt64, stride64:UInt64, alignment_bytes:UInt64, limit:UInt64)
     -> void ∀[owner C, owner P, owner R] {
     if (stride32 == 0:UInt64 || stride64 == 0:UInt64) { plan.diagnostic <- invalid_native_module(); return };
     val header <- new_slot(plan);
@@ -7835,7 +7963,7 @@ func select_array_extent_fit(code:NativeCommands in C, plan:NativePlan in P, sta
     };
     val stride <- new_slot(plan);
     choose_graph_word(code, plan, state, stride, width, stride32, stride64);
-    select_extent_fit(code, plan, state, result, extent, count, stride, header, alignment)
+    select_extent_fit(code, plan, state, result, extent, count, stride, header, alignment, limit)
 }
 
 func lower_fixed_extent_fit(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -7864,7 +7992,7 @@ func select_fixed_extent_fit(code:NativeCommands in C, plan:NativePlan in P, sta
     val alignment <- new_slot(plan);
     choose_graph_word(code, plan, state, bytes, width, size32, size64);
     choose_graph_word(code, plan, state, alignment, width, align32, align64);
-    select_extent_fit(code, plan, state, result, extent, no_node(), 0:UInt64, bytes, alignment)
+    select_extent_fit(code, plan, state, result, extent, no_node(), 0:UInt64, bytes, alignment, no_node())
 }
 
 func lower_fitted_initializer(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -10701,7 +10829,7 @@ func lower_generic_operations(operations:const GenericBodyOperations in O,
                 case state.aggregates[frame.copy_first + at] of {
                     GenericArrayLayout { val stride32 <-, val stride64 <-, val alignment <-, } -> {
                         select_array_extent_fit(code, plan, state, target, frame.base + offer, frame.base + count,
-                            generic_controller(frame, owner_formal), stride32, stride64, alignment)
+                            generic_controller(frame, owner_formal), stride32, stride64, alignment, no_node())
                     };
                     GenericRecordLayout { val size32 <-, val align32 <-, val size64 <-, val align64 <-, } -> {
                         controller <- generic_controller(frame, owner_formal);
@@ -11473,7 +11601,7 @@ func lower_ordinary_constructor_call(nodes:const ExprNodes in N, names:const Nam
     val sum <- false;
     val packed <- false
     if (imported != no_node():InterfaceRow) {
-        if (imported:UInt64 >= interfaces.size || links[at].imported_function == no_node()) {
+        if (imported:UInt64 >= interfaces.size:UInt64 || links[at].imported_function == no_node()) {
             plan.diagnostic <- invalid_native_module();
             return
         };
@@ -11652,7 +11780,7 @@ func lower_display_pair(nodes:const ExprNodes in N, names:const NameBindings in 
     at:UInt64, left:UInt64, right:UInt64, owner_site:UInt64, source_at:UInt64, recipe:InterfaceRow,
     first:InterfaceRow, second:InterfaceRow) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R] {
-    if (recipe >= interfaces.size || first >= interfaces.size || second >= interfaces.size ||
+    if (recipe >= interfaces.size:UInt64 || first >= interfaces.size:UInt64 || second >= interfaces.size:UInt64 ||
         left >= at || right >= at) { plan.diagnostic <- invalid_native_module(); return };
     val a <- prepare_display_piece(nodes, names, links, interfaces, facts, sites, code, plan, state, left);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
@@ -14440,7 +14568,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                     return
                 };
                 (BreakVoid) -> {
-                    if (while_target(nodes, names[at].declaration)) {
+                    if (local_loop_target(nodes, names[at].declaration)) {
                         if (names[at].declaration != state.case_index) { plan.diagnostic <- invalid_native_module(); return };
                         deliver_local_break(names, code, plan, state, no_node());
                         return
@@ -14456,7 +14584,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                     return
                 };
                 (ContinueVoid) -> {
-                    if (while_target(nodes, names[at].declaration)) {
+                    if (local_loop_target(nodes, names[at].declaration)) {
                         if (names[at].declaration != state.case_arm) { plan.diagnostic <- invalid_native_module(); return };
                         deliver_local_resume(nodes, names, code, plan, state);
                         return
@@ -17564,7 +17692,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
                     val entry <-, val local_entry <-, val materialized <-, } -> {
                     if (receiver32 != 0:UInt64 && bytes == 8:UInt64) {
                         selection <- constructor_binding(nodes, names, operand, tree.used, tree.revision);
-                        if (selection < selected.size) {
+                        if (selection < selected.size:UInt64) {
                             prepare_dbmr_projection(projections, at, base + at, interfaces, published, members, selected,
                                 selection, facts[operand].identity,
                                 links[at].generic_action_method, facts[at].action_field)
@@ -17573,7 +17701,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
                         if (entry != no_node() && !local_entry && !materialized) {
                             constructor <- nominal_action_constructor(nodes, names, links, operand, tree.used, tree.revision);
                             selection <- constructor_binding(nodes, names, constructor, tree.used, tree.revision);
-                            (action_tag_routes[at] <- if (selection < selected.size &&
+                            (action_tag_routes[at] <- if (selection < selected.size:UInt64 &&
                                 selected[selection:AstRow].source_relative &&
                                 selected[selection:AstRow].kind == record_export() &&
                                 selected[selection:AstRow].origin_module == facts[constructor].identity_module &&
@@ -17588,7 +17716,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
                     if (inspect_receiver_local(nodes, tree.revision, tree.used, at, receiver_local) &&
                         receiver_local.initializer < at && names[receiver_local.initializer].kind == ordinary_selection()) {
                         selection <- names[receiver_local.initializer].declaration;
-                        if (selection < selected.size) {
+                        if (selection < selected.size:UInt64) {
                             prepare_dbmr_forwarder(forwarders, entry_site, interfaces, published,
                                 facts[at].forwarding_method, base + entry_site, selected, selection)
                         }
