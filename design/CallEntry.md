@@ -42,6 +42,25 @@ established facts across checking, completion analysis and lowering.
   skips remaining work in that phase. Release each abandoned resource once
   and route the failure to the handlers active in that phase.
 
+### Entering with a region and a supplied body
+
+[CommitNotice](../workloads/level-2/loan-forwarding/CommitNotice.cod)
+passes the whole Batch to deliver. The caller keeps count in its own
+activation. The supplier accesses count while deliver owns the batch.
+The ordinary call and a non-tail `HereLaunch` use the same checked
+consumption link. Clear the holder's cleanup flag only after preparing
+the arguments and descriptor successfully, just before entry. Tail
+transfer keeps its existing pending controller.
+
+The [entry checks](../workloads/level-2/loan-forwarding/entry.py)
+observe the release before the caller prints count. Borrowing the two
+recipients delays release until after that print. A failed last argument
+leaves release to the caller. A failure in send or afterwards leaves
+release to deliver. All three propagate the original bounds failure.
+The trusted seed still declines the owning parameter with a supplied
+body. See CoD v0.7.2 [Payload transfer and place selection](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Storage.md#payload-transfer-and-place-selection)
+and [Direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Calls.md#direct-lexical-access).
+
 ## What an invocation retains
 
 A function value retains selected code. A functor value also fixes a
