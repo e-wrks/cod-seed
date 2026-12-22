@@ -67,6 +67,27 @@ a native disposal hook entirely in native code, including callbacks from
 libraries it closes. Register CoD work needing the resource separately so
 it runs while the resource remains live.
 
+## Tracing the generated provider
+
+The [provider guide](../booter/docs/LLVMInterop.md#generated-c-providers-for-the-first-booter)
+owns the detailed interface and stage limitations. Follow the actual
+consumer when selecting evidence.
+
+| Caller | Evidence to preserve |
+| --- | --- |
+| [Catalog and saved row](../booter/docs/LLVMInterop.md#typed-c-views-and-independent-values) | Decode each stored field with its actual width. A saved image remains readonly through projection. |
+| [Nested callbacks](../booter/docs/LLVMInterop.md#regional-loans-across-callbacks) | Each suspended frame resolves the original selection again. A valid read in the innermost frame cannot establish correct resumption of the outer two. |
+| [Source revision](../booter/docs/LLVMInterop.md#native-c-as-a-virtual-owner) | The bytes and line rows share one actual revision. Check each range against its own declared extent. |
+| [Dependent handle](../booter/docs/LLVMInterop.md#dependent-owning-handle-construction) | Retain the actual parent until disposal of the child. Preserve the current installation through [handle effects](../booter/docs/LLVMInterop.md#owning-native-handle-effects). |
+| [Native enum](../booter/docs/CompilerPipeline.md#enum-assertions-in-source-and-object-commands) | Use the declared backing and case membership at both boundaries. A sparse domain can have a hole below its largest code. Check an input before entering the body and a returned code after successful transport. |
+
+The [driver status](../booter/cod/CompilerStatus.cod) is a practical
+example. The earlier eight codes included 0 for success, 1 for rejection
+and 7 for source-open failure. This declaration also has
+`DiagnosticsIncomplete` at 8. Generate the admitted domain from the
+declaration. An old round trip of codes 0 through 7 cannot establish the
+current set. Keep CLI observations separate from stub-only outcomes.
+
 ## Implementation and limits
 
 Follow [seed providers](../seed/lang_c_provider.hh), booter

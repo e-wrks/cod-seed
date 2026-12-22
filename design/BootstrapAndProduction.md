@@ -28,7 +28,24 @@ Check [bootstrap output](../workloads/level-1/bootstrap-output.sh), a
 checked successor and actual hosted output separately. Keep one practical
 bootstrap mode while those trade-offs hold.
 
-[Whole-program expansion](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/SymbolicDynamicScope.md#complex-composition-and-initial-lowering)
+The [earlier build](https://github.com/e-wrks/cod-seed/blob/72ccdcfc85a6c6861dbc505a1f1e92f8f67974b9/Makefile#L67-L100)
+emitted the checked successor as an object directly. The
+[comparison in issue 8](https://github.com/e-wrks/cod-seed/issues/8)
+reported an 85.5% smaller successor with bitcode and `-O1`. A separate
+comparison held the first driver fixed and changed application emission.
+Shared-host medians included linking, execution and cleanup.
+
+| Client | Direct object | Bitcode and `-O0` | Bitcode and `-O1` |
+| --- | ---: | ---: | ---: |
+| Counted range | 75 ms | 89 ms | 94 ms |
+| Booleans | 139 ms | 140 ms | 152 ms |
+| pcl Keyword | 3,174 ms | 1,325 ms | 1,734 ms |
+
+Keyword's `-O0` executable occupied 1,260,552 bytes against 128,728 at
+`-O1`. These observations explain the starting choice. Measure cold and
+cached production builds separately before tuning the two commands.
+
+[Whole-program expansion](ExecutionPreparation.md#sharing-native-bodies)
 is acceptable for bounded cases. Preserve call-path checks and all
 observable effects whether bodies are shared or expanded. Use deep and
 branching graphs to compare artifact size and compile and run costs when
@@ -70,7 +87,7 @@ the release. None of the following requires a new bootstrap command.
   owns the swarm and children borrow it. Keep swarm resources tied to that
   live instance. Typed channels carry eligible ordinary regions. Preserve
   completion through cleanup. The transport implementation remains open.
-* **Reservation profiling.** The [production plan](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/RegionalAndLexicalStorageRefactor.md#future-e-wrkscod-reservation-profiling)
+* **Reservation profiling.** The [production plan](BackingGrowth.md#future-production-reservation-profiling)
   associates each initial reservation with a source site in the artifact.
   Aggregate observations across activations while keeping live owners
   separate. A site override changes the initial size only. Evaluate the

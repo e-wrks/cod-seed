@@ -44,12 +44,16 @@ word through A even if it cannot prove that A and V coincide.
 
 ## Growth, replacement and release
 
+[Backing growth](BackingGrowth.md) follows the interrupted write through
+the platform mapping operation and back into the caller. It separates
+current Linux behavior from other host candidates and future tuning.
+
 * Give each live full activation needing dynamic backing its own contiguous
   span. Materialize it at first need. Use a page-rounded initial allocation,
   then checked doubling to reach the required extent in one growth step.
   Keep the owner anchor outside the span. Recursive live activations cannot
   share the same storage.
-* [Extend in place or remap](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/RegionalAndLexicalStorageRefactor.md#growth-transfer-and-failure)
+* [Extend in place or remap](BackingGrowth.md#from-a-request-to-a-live-extent)
   the existing pages into the prefix of a larger span. Preserve offsets
   and alignment without copying payloads or fixing edges. Publish the new
   base only when the entire span is usable. Finish
@@ -64,11 +68,23 @@ word through A even if it cannot prove that A and V coincide.
   existing obligation with its holder, subject to earlier operand effects.
   After entry the callee cleans up even on failure. Deliver one replacement
   only after successful cleanup. Pair releases with the actual allocator.
-* Finish cleanup before ending the owner. The [bounded span cache](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/RegionalAndLexicalStorageRefactor.md#reusing-spans-after-lexical-cleanup)
+* Finish cleanup before ending the owner. The [bounded span cache](BackingGrowth.md#after-owner-cleanup)
   can then reuse a whole span with an empty allocation prefix for a new
   owner. Budget idle address reservations and retained pages separately.
   Prior references and initialization proofs expire. Cache tuning and
   host mapping choices need separate workload and host evidence.
+
+## Checking a change of holder
+
+After an ownership transfer the same region instance can remain live
+under a different holder. After consuming replacement the old instance
+has ended even if the new one has the same layout. A declaration in
+an active lexical scope alone cannot prove that the old target is live.
+Carry both holder availability and actual instance identity on normal
+and exceptional edges. Check loop backedges and uses retained by a
+callback, installation or deferred argument before retiring a holder.
+The [exception handoff](Cleanup.md#keeping-the-original-exception-live)
+is one consumer of that distinction.
 
 ## Initialization and live reuse
 
@@ -97,6 +113,14 @@ exact alignment, then a sufficient stronger alignment of the same length.
 Check typed fit, remove one extent or reserve fresh on a miss. Use the
 complete array layout for an array claim. Splitting or coalescing extents
 would need evidence of a real cost from this simpler policy.
+
+Return a detached link to the list for its whole extent. After two pops,
+keep both item loans alive. Two pushes can claim the two links once each.
+A third must take the fresh path if those were the only free links.
+This separates reuse of a link from reuse of the item it used to name.
+Keep policy settings and inspection with each concrete manager. For a
+manager that splits extents, measure the effect of a minimum remainder
+on the caller's own allocation sequence before adding a tuning option.
 
 ## Implementation and limits
 

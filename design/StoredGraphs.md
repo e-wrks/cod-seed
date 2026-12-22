@@ -39,6 +39,17 @@ pairs](https://github.com/e-wrks/cod-seed/commit/18d11f69fe7e09eb06ce5007e069296
 operation still evaluates its own path, width and owner and validates its
 own image. Sharing a descriptor cannot validate a later file.
 
+## Comparing builds in different directories
+
+For a single Git package, associate the repository URL and stable branch
+with its source root. Use package-relative defining names consistently
+for both reachable schema types and the callable selections they define.
+Build the reader independently with reordered declarations and renamed
+imports. Its lookup needs one compatible executable interpretation for
+each required tag. A traversal index or an absolute checkout path would
+bind a saved choice to one build. See the
+[rebuild example](../workloads/level-2/declaration-identities/README.md#rebuild-the-same-parcel-module).
+
 ## Keep the publication point explicit
 
 Prepare operands before consuming a private owner. Build the persistent

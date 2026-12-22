@@ -61,6 +61,37 @@ once for the selection. A binder inside the invocation result can select
 a different owner on each success. Carry the evidence needed for
 [owner resolution](OwnerRelativeReferences.md).
 
+## Checking the clause at the right call
+
+The [scoped relay](https://github.com/e-wrks/cod-seed/tree/7bc0dededd1d16708b58d69c5a3d9b540f622690/workloads/level-3/scoped-unification#public-correspondence) and [outer call](https://github.com/e-wrks/cod-seed/tree/31922d9/workloads/level-3/explicit-call-admission#two-operands-and-four-public-slots) comparisons
+varied one clause at a time. They used private implementations. At
+`compare_pair` the public order is A, B, U, V. The requirement
+`Relative[A,B]` consumes no extra argument. The inner `relation` has
+two owner roles L and R of its own. Two loan positions cannot reconstruct
+all four outer slots.
+
+| Change | Observation in the trials |
+| --- | --- |
+| Infer arguments, supply all four in order or name V then U | 41, 42 and 43 through either implementation |
+| Put owners in the two initial type positions | Unsupported type argument. A precise kind diagnostic was unverified. |
+| Use L and R on the outer call | Code 9 |
+| Replace Limit with Parcel, keeping both owners | Code 2 |
+| Exchange only the two actual owners | Code 5 |
+| Move just U to the front | Its positional argument moved too. Named clauses and the inner call were unchanged. |
+
+The [direct operation](https://github.com/e-wrks/cod-seed/blob/31922d9/workloads/level-2/knowhow/Direct.cod#L14) accepted inference but stopped on
+explicit positional owners. A separate [parameter label control](https://github.com/e-wrks/cod-seed/blob/31922d9/workloads/level-2/argument-defaults/Conflict.cod)
+on [1259b0c](https://github.com/e-wrks/cod-seed/commit/1259b0c55853a4838c57dacbc60ad5883f509dd4) left the positional call ambiguous while both
+labeled orders gave 2 after exchanging names on one method. A body
+returning `100 * a + b` distinguished 708 from a reversed mapping.
+
+[Pipeline](https://github.com/e-wrks/cod-seed/blob/7bc0ded/workloads/level-3/scoped-unification/Pipeline.cod) gave 43 in both declaration orders. A writable
+target justified an allocation-capable formal in the public contract.
+A nonallocating implementation did not remove that requirement from the
+caller. The [comparison](https://github.com/e-wrks/cod-seed/tree/7bc0ded/workloads/level-3/scoped-unification#scope-and-cost) tracked at most three owner pairs.
+This leaves general representations open. Compare the
+[composed action callers](ComposedActions.md#where-owner-evidence-comes-from).
+
 ## Implementation and limits
 
 The [seed](../seed/lang_seed_bodies.hh) needs the choices that affect

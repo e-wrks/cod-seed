@@ -88,6 +88,28 @@ readers skip the quoted fragments and retain the ordinary check. A vector
 with one live element and two backing slots must still reject index 1
 before lending it. This path supplies no general type evaluation engine.
 
+## Sharing native bodies
+
+H-143 selects direct LLVM lowering for the bootstrap implementation.
+Preserve checked source facts independently of derived text and bitcode.
+Use the standard pipeline. A second backend or a custom optimizer would
+add another path to reconcile before a caller needs it.
+
+Form the complete dependency view before preparing entry-driven execution.
+Keep recursive calls as edges to existing bodies. Share a body only when
+the relevant world, signature, representation and completion agree or
+the body takes the necessary distinctions as inputs. Keep aliases, actual
+owner grants, callable selections and cleanup visible where they matter.
+A cancelled installation can still have an effectful operand. Removing
+the write alone cannot establish that the operand or its code is dead.
+Use actual entry and callback roots to assess emitted reachability.
+
+Compare deep and branching workloads before changing the sharing policy.
+Separate receiver construction and copying from repeated invocation.
+Measure compilation, artifact size and execution on the same inputs.
+[Build organization](BootstrapAndProduction.md) can change independently
+of which source bodies a caller selects.
+
 ## Implementation and limits
 
 The [seed](../seed/lang_seed_bodies.hh) prepares the trusted calls it
