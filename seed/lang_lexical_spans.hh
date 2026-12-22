@@ -436,7 +436,7 @@ class LexicalSpanLayout {
         const auto &method = program.methods.at(target.method);
         const bool word_result = target.result.mode == ResultMode::borrowed_ref && target.result.type == Type::uint64;
         if ((!method.source->ordinary_procedure() && !word_result) || method.scope_inputs || method.source->c_linkage ||
-            method.here_inputs() || method.source->operation || (target.result.borrowed() && !word_result)) continue;
+            method.source->operation || (target.result.borrowed() && !word_result)) continue;
         for (size_t i = 0; i < target.frame.inputs.size(); ++i) {
           const auto &input = target.frame.inputs[i];
           const auto &place = target.storage.at(input.place);
@@ -509,6 +509,29 @@ class LexicalSpanLayout {
       for (const auto &[slot, source] : selections)
         if (const auto target = bindings.find(source); target != bindings.end())
           bindings.emplace(slot, target->second);
+    }
+    // Each literal has its own outline. The supplying method precedes
+    // that outline, including when a capture is forwarded to another one.
+    for (const auto &caller : program.instances) {
+      const auto frame = frames_.find(caller.method);
+      if (frame == frames_.end() || frame->second.scalar_bindings.empty()) continue;
+      for (const auto &[_, operation] : caller.operations) {
+        if (operation.native_call) continue;
+        for (const auto &argument : operation.here_arguments) {
+          const auto *body = std::get_if<CheckedOperation::SuppliedHere>(&argument);
+          if (!body) continue;
+          const auto &target = program.instances.at(body->instance);
+          const auto &scope = *program.methods.at(target.method).scope_inputs;
+          const auto first = scope.here_reception->selected.size();
+          for (size_t i = 0; i < body->places.size(); ++i) {
+            const auto &source = caller.operations.at(body->places[i]);
+            if (!source.binding || !frame->second.scalar_bindings.contains(*source.binding)) continue;
+            const auto &input = target.frame.inputs.at(first + i);
+            const auto &place = target.storage.at(input.place);
+            frames_[target.method].scalar_bindings.emplace(place.binding, place.scope);
+          }
+        }
+      }
     }
   }
 

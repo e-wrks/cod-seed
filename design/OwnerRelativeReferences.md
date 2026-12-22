@@ -195,7 +195,18 @@ An owner binding can also cross a synchronous callback boundary.
 uses the same trace inside the visitor and in the caller's cleanup.
 The outline captures the owner view and selects the backing once on entry.
 A temporary created by the enclosing procedure has no value in the
-outline's own native frame. See CoD v0.7.2
+outline's own native frame. The booter must bind all captured slots
+in the entry block before branching to choose regional or lexical backing.
+
+In [Lexical](../workloads/level-2/loan-forwarding/Lexical.cod) move the
+growth step into a procedure that calls the supplied body. Registration
+then precedes the move. The seed passes the address of the supplying
+activation's **offset slot** for a live scalar binding. A fixed selection
+can carry just its locator. Both use the captured owner to resolve each
+access. A second entry after the first rebinds output must observe the
+replacement. The earlier saved selection keeps its original target.
+See CoD v0.7.2 [Direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Calls.md#direct-lexical-access)
+and the two-entry control in [regional.py](../workloads/level-2/loan-forwarding/regional.py). See CoD v0.7.2
 [Graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Regions.md#graph-edges-and-backing-movement).
 
 In LexicalReturn, the growth array has a known scalar layout and a local

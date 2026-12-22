@@ -2504,10 +2504,21 @@ class LLVMEmission {
                      b_.CreateStructGEP(here_transfer_, activation, *transfer_defer_destination_));
     const auto &inputs = *method.scope_inputs;
     const auto first_capture = inputs.here_reception->selected.size();
+    const auto *span = lexical_span_layouts_.frame(instance.method);
     for (size_t i = 0; i < body.places.size(); ++i) {
       const auto &place = *body.places[i];
       const auto &formal = instance.frame.inputs.at(first_capture + i);
       auto *field = b_.CreateStructGEP(entry.activation, activation, entry.group + i);
+      if (span && span->scalar_bindings.contains(instance.storage.at(formal.place).binding)) {
+        const auto &operand = checked_.at(&place);
+        const auto *loan = bindings_.at(operand.binding.value()).reference();
+        if (!loan || !std::holds_alternative<LexicalOwner>(loan->owner))
+          implementation_gap(place.at, "capturing a word without its lexical locator");
+        auto *selected = formal.binding_slot ? pack_address(loan->offset)
+                                           : b_.CreateInsertValue(empty_scalar(), loan_position(*loan), 0);
+        b_.CreateStore(selected, field);
+        continue;
+      }
       if (formal.regional_slot_owner) {
         b_.CreateStore(pack_regional_slot(checked_.at(&place)), field);
         continue;
@@ -8631,8 +8642,8 @@ class LLVMEmission {
       const auto &place = storage.at(input.place);
       if (span_headers_.contains(place.binding)) continue;
       if (span_frame && span_frame->scalar_bindings.contains(place.binding)) {
-        auto *position = slot(b_.getInt64Ty(), "span.input.offset");
-        b_.CreateStore(b_.CreateExtractValue(arguments_[i], 0), position);
+        auto *position = input.binding_slot ? view_address(arguments_[i]) : slot(b_.getInt64Ty(), "span.input.offset");
+        if (!input.binding_slot) b_.CreateStore(b_.CreateExtractValue(arguments_[i], 0), position);
         bindings_.at(place.binding).place = ReferenceSlot{LexicalOwner{place.scope}, position, place.type};
         continue;
       }

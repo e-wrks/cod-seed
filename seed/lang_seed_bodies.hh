@@ -1880,11 +1880,15 @@ class BodyExtraction {
     // mutability when the receiving outline has ordinary lexical access.
     const bool live_aggregate_slot = direct_aggregate && !source.fixed;
     const bool live_handle_slot = native_lexical_loan && !source.fixed;
-    if (live_handle_slot || ((live_view || delayed_ref || live_aggregate_slot) && !source.value_binding)) {
+    // A synchronous read of a mutable scalar formal follows its binding
+    // in the supplier. This does not expose the supplier's caller's slot.
+    const bool live_scalar_slot = ordinary_here && incoming_loan && scalar_input &&
+        !source.value_binding && !source.fixed && !source.retained_regional_target;
+    if (live_handle_slot || live_scalar_slot || ((live_view || delayed_ref || live_aggregate_slot) && !source.value_binding)) {
       parameter.caller_place = Parameter::CallerPlace::reference_slot;
       if (regional_record_slot) source.regional_record_slot = true;
-      else expose_reference_slot(declarations_.declarations_, source);
-      if (live_handle_slot || regional_record_slot || outlined.delayed_defer || outlined.handler ||
+      else if (!live_scalar_slot) expose_reference_slot(declarations_.declarations_, source);
+      if (live_handle_slot || live_scalar_slot || regional_record_slot || outlined.delayed_defer || outlined.handler ||
           feedback_loan || receiving_loan || direct ||
           (outlined.here && source.type.kind == Type::array))
         parameter.fixed_binding = source.fixed;

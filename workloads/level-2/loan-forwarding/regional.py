@@ -33,6 +33,21 @@ def lexical_loans():
     via = local.replace('    update(rank, first)', '    const ref alias = rank\n    const ref another = alias\n'
                         '    update(another, first)')
     yield 'AliasChain', via, [59, 41, 41, 59], 1
+    # Move before registration or between registration and callback entry.
+    growth = local[local.index('    const ref growth'):local.index('    output <- 59')]
+    reads = 'behave @print(output); behave @print(spare)'
+    after = local.replace('proc update', 'proc invoke(here body() -> void) -> void { body() }\nproc update')
+    yield 'HereAfter', after.replace('behave @print(output)', 'invoke() {{ '+reads+' }}'), [59, 59, 41, 41, 59], 1
+    helper = ('proc invoke(here body() -> void, ref trigger:UInt64 in P) -> void ∀[owner P] {\n'
+              +growth.replace(' in O', ' in P')+'    body()\n}\n')
+    during = local.replace(growth, '').replace('proc update', helper+'proc update').replace(
+        'behave @print(output)', 'invoke(spare) {{ '+reads+' }}')
+    yield 'HereDuring', during, [59, 59, 41, 41, 59], 1
+    # Read the two original slots, then rebind the first in the outline.
+    again = during.replace('    body()\n', '    body()\n    body()\n').replace(
+        '    output = spare\n', '').replace('    output <- 59', '    spare <- 59').replace(
+        reads+' }}', reads+'; (output = spare):void }}\n    behave @print(output)')
+    yield 'HereReenter', again, [41, 59, 59, 59, 59, 41, 41, 59], 1
     made = local.replace('val first <- 29:UInt64', 'ref first = make UInt64 { 29:UInt64 }')
     yield 'MadeWord', made, [59, 41, 41, 59], 1
     replaced = made.replace('    update(rank, first)', '    const ref held = first\n'

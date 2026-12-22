@@ -61,6 +61,13 @@ a formal. The variants in [regional.py](regional.py) require a real move.
   give the same four observations as AliasChain.
 * **MadeRebind** saves first, binds first to a different word at 83,
   then calls update. The saved word stays 29, giving **59 41 29 41 59**.
+* **HereAfter** and **HereDuring** move the backing before registration
+  and between registration and callback entry respectively. Both read
+  **59 59** in the callback and **41 41 59** afterwards.
+* **HereReenter** starts with two distinct targets. The body prints
+  **41 59**, rebinds output to spare, then prints **59 59** on reentry.
+  The enclosing procedure sees **59** through output and **41** through
+  saved. The caller still has its two separate words at **41 59**.
 
 ## Mixed storage in one caller
 
