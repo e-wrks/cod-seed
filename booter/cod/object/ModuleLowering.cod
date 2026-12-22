@@ -1602,15 +1602,18 @@ func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     if (storage_locator_operand(facts, argument) && facts[argument].array_slot == no_node()) {
         val owner_site <- facts[argument].owner;
-        val word_owner <- stored_word_owner(state.word_positions, names[actual].declaration)
-        if (word_owner == no_node()) { (word_owner <- reference_owner(state.word_positions, actual)):void }
-        # A fixed record can be lent from the same scope as an indexed
-        # word. Only the graph selections above require record placement.
-        val fixed_record <- (facts[argument].kind == source_product_loan() || facts[argument].kind == product_kind()) &&
-            !facts[argument].lexical_record_argument && local_lexical_span(state.lexical_spans, owner_site)
-        if (!fixed_record && facts[argument].kind != generic_member_loan() && word_owner != owner_site &&
+        # Grouping preserves the selected target and its placement proof.
+        val selection <- ungrouped(nodes, state.syntax_revision, state.syntax_used, actual)
+        if (selection == no_node()) { plan.node <- actual; plan.diagnostic <- native_unsupported(); return }
+        val word_owner <- stored_word_owner(state.word_positions, names[selection].declaration)
+        if (word_owner == no_node()) { (word_owner <- reference_owner(state.word_positions, selection)):void }
+        # A shared incoming span means that every borrowed word product
+        # needs its own proved locator. Never send a frame address as one.
+        val product <- facts[argument].kind == source_product_loan() || facts[argument].kind == product_kind()
+        if (facts[argument].kind != generic_member_loan() && word_owner != owner_site &&
             facts[argument].kind != source_array_loan() && (moving_array_owner(state, owner_site) ||
-                (placed_word_loan(facts, argument) && local_lexical_span(state.lexical_spans, owner_site)))) {
+                ((product || placed_word_loan(facts, argument)) && local_lexical_span(state.lexical_spans, owner_site)) ||
+                (product && owner_site < facts.size && facts[owner_site].stateless_span))) {
             plan.node <- actual;
             plan.diagnostic <- native_unsupported();
             return
@@ -5727,7 +5730,14 @@ func retained_region_extent(nodes:const ExprNodes in N, facts:const OperandFacts
     at:UInt64, binding:const LocalBindingSites in I) -> UInt64
     ∀[const owner N, const owner F, const owner R, const owner I] {
     val owner_site <- facts[at].owner;
-    if (word_record(state.word_positions, at)) return facts[facts[at].identity].product_words * 8:UInt64;
+    if (word_record(state.word_positions, at)) {
+        val construction <- state.lexical_spans[at].word_construction
+        if (construction == no_node()) return 1:UInt64;
+        return case state.aggregates[construction] of {
+            ConstructBits { val words <-, } -> words * 8:UInt64
+            _ -> facts[construction].product_words * 8:UInt64
+        }
+    }
     if (facts[at].kind == scalar_u64() && reference_owner(state.word_positions, at) != no_node()) return 8:UInt64;
     val scalar_bytes <- placed_scalar_loan_bytes(facts, at);
     if (scalar_bytes != 0:UInt64) return scalar_bytes;
@@ -6439,7 +6449,7 @@ func lexical_record_controller(facts:const OperandFacts in F, code:NativeCommand
 func word_controller(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:const LoweringState in R, owner_site:UInt64) -> UInt64
     ∀[const owner F, owner C, owner P, const owner R] {
-    if (local_lexical_span(state.lexical_spans, owner_site)) {
+    if (local_lexical_span(state.lexical_spans, owner_site) || (owner_site < facts.size && facts[owner_site].stateless_span)) {
         return descriptor_word(code, plan, span_anchor(code, plan, state, facts, owner_site), 1:UInt64)
     }
     val received <- received_word_controller(state.word_positions, owner_site)
@@ -11186,7 +11196,10 @@ func lower_reference_record(nodes:const ExprNodes in N, names:const NameBindings
     size32:UInt64, align32:UInt64, size64:UInt64, align64:UInt64, constructor_member:UInt64, tag:UInt64) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F,
         const owner S, owner C, owner P, owner R] {
-    val direct <- if (lexical_graph) { lexical_record_controller(facts, code, plan, state, at) } else {
+    val direct <- if (lexical_graph) {
+        if (word_record(state.word_positions, at)) { word_controller(facts, code, plan, state, owner_site) }
+        else { lexical_record_controller(facts, code, plan, state, at) }
+    } else {
         if (formal_region) { extent_region_controller(facts, code, plan, state, owner_site) }
         else { region_controller(state, owner_site) }
     };
@@ -13886,7 +13899,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                 return
             };
             ConstructBits { val words <-, val tag <-, val first <-, } -> {
-                if (lexical_record_place(state, at)) {
+                if (lexical_record_place(state, at) || word_record(state.word_positions, at)) {
                     lower_reference_record(nodes, names, links, interfaces, facts, sites, code, plan, state,
                         at, state.lexical_spans[at].record_owner, words, first, no_node(), no_node(), no_node(), false, false, true,
                         words * 8:UInt64, 8:UInt64, words * 8:UInt64, 8:UInt64, no_node(), tag)
@@ -17415,14 +17428,14 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         } else { 0:UInt64 },
         make LexicalSpanSite {
             local <- false; words <- false; forwarded <- false; callback <- false; callback_argument <- false;
-            braced <- false; lends_field <- false; record <- no_node(); record_owner <- no_node(); first_record <- no_node(); next_record <- no_node()
+            word_construction <- no_node(); record <- no_node(); record_owner <- no_node(); first_record <- no_node(); next_record <- no_node()
         });
     ref word_positions = make WordPositions(lexical_spans.size, make NoWordPosition {})
     if (lexical_spans.size != 0:UInt64) {
         if (object_sites != 0:UInt64 && (plan.here_outcomes || object_has_c_entry(local_types, type_prefix))) {
             prepare_lexical_span(nodes, tree, names, links, facts, aggregates, lexical_spans, span_commands)
         }
-        prepare_word_positions(nodes, tree, names, facts, aggregates, lexical_spans, word_positions, span_commands)
+        prepare_word_positions(nodes, tree, names, facts, aggregates, cases, lexical_spans, word_positions, span_commands)
     }
     if (plan.here_outcomes) {
         val span_problem <- prepare_callback_spans(nodes, tree, names, links, facts, views, aggregates, lexical_spans, span_commands);

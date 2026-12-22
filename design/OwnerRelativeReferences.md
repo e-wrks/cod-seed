@@ -187,8 +187,10 @@ an array. Passing the two operands to one helper under a shared owner
 must also preserve both targets. Treating a fixed record address as a word
 offset broke that call. Keep each target's placement in the plan. Select
 the incoming word backing once for its role. Continue to use the original
-owner view for allocation and for other storage classes. The unrelated fixed
-record route still needs migration to owner-relative storage.
+owner view for allocation and for other storage classes. For a role supplying a span, place each eligible
+braced product in that span before its field initializers run. Require
+evidence for each actual passed under this convention. Leave the
+unsupported case at the use if the reservation cannot be established.
 
 A loan of `kind.x` changes what the record itself needs. If
 `inspect(kind)` writes 41, the loan must immediately see 41. Calling
@@ -207,6 +209,21 @@ and a second instance. Check the write through the record before the
 write through the word. Also check that the backing moved. A raw address
 and an allocation outside the span can produce all five values without
 exercising that requirement.
+
+The caller may only pass the whole product.
+[CaseSchemas](../booter/cod/semantics/CaseSchemas.cod) lends
+`schema.entries` directly in one branch. In another it calls
+`inspect_declaration` in ParserStorage, which lends `sites.entries`
+to `optional_syntax_link`. Changing the first branch to use separate
+fields and tag words would leave the second route broken. The same
+issue occurs for `binary.right_operand` in ScopedTextChecking.
+Follow the checked construction in the importing module and the
+ordinary product formal in the defining module. Use their common
+owner view even when a different word first required the span.
+A forward such as `inspect((item))` uses the placement of `item`.
+Resolve that association through the group without evaluating the
+operand again. Otherwise the relay can receive an offset correctly
+and still send a raw address to the next call.
 
 An owner binding can also cross a synchronous callback boundary.
 [BorrowedTrace](../workloads/level-2/container-membership/BorrowedTrace.cod)
@@ -321,16 +338,20 @@ Supplying the second word from a distinct regional owner instead gives four
 inputs. The lexical caller reserves two 8-byte aligned words. On both paths
 the callee's local slots are private to that activation.
 
-For a local braced product, the booter tracks the actual construction
-through reference copies before applying the common `WordRecord`
-convention. The checked word offset identifies the field within that
-instance. The seed uses the lexical record layout and resolves each field
+The booter follows a local braced product or an imported untagged
+`ConstructBits` recipe through reference copies. The local construction
+site supplies the extent. Each `WordRecord` carries the target role.
+Ordinary inline and writable product formals that receive locators
+use that role on entry and when forwarding to another call.
+[ImportedWhole and ImportedField](../workloads/level-2/loan-forwarding/README.md#a-loan-of-a-field)
+distinguish a borrow first made in the callee from one also retained
+in the caller. C storage and tagged constructions have separate rules.
+
+The seed uses the lexical record layout and resolves each placed field
 against the same span. Its additional field demand covers local roots
 with no incoming owners, scalar fields and a complete span plan.
-`CaseSchemas.prepare_reference_record` also passes a projected word, but
-its incoming roles and other storage do not establish that local plan.
-Keep that coverage separate. A role without a proved incoming backing
-cannot adopt a lexical locator on the strength of its name or type.
+Correct values in mixed bodies such as `prepare_reference_record` do
+not establish that the seed placed their records in a span.
 
 The seed's ordinary scalar path covers named lexical values lent to
 procedures and corresponding forwards. Its array path needs a complete

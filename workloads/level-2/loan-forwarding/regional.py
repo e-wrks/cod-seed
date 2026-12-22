@@ -33,6 +33,14 @@ def lexical_loans():
     behave @print(other.before)''')
     yield 'FieldLoan', field, [17, 17, 83, 31, 89], 1
     yield 'FieldDirect', field.replace('next(first)', 'next(kind.x)'), [17, 17, 83, 31, 89], 1
+    # The client may never lend a field itself. inspect still passes
+    # item.x across a second call in the module defining Kind.
+    imported = field[:field.index('array Growth')] + 'using "./Kind.cod" { Kind, inspect }\n' + (
+        field[field.index('array Growth'):field.index('data Kind')] + field[field.index('func next'):])
+    yield 'ImportedField', imported, [17, 17, 83, 31, 89], 1
+    whole = imported.replace('    ref first = kind.x\n', '').replace('    behave @print(first)\n', '')
+    whole = whole[:whole.index('    assert first')] + whole[whole.index('    behave @print(kind.x)'):]
+    yield 'ImportedWhole', whole.replace('inspect', 'relay'), [41, 83, 31, 89], 0
     alias = field.replace('ref first = kind.x', 'ref same = kind\n    ref first = (same).x')
     yield 'FieldAlias', alias, [17, 17, 83, 31, 89], 1
     rebound = field.replace('    assert next(second)', '    ref spare = other.x\n    assert next(second)').replace(
@@ -233,6 +241,7 @@ def verify(tool):
         home = Path(tmp)
         (home/'.cod/packages').mkdir(parents=True)
         source = home/'__main__.cod'
+        (home/'Kind.cod').write_bytes((HERE/'Kind.cod').read_bytes())
         (home/'Loans.cod').write_bytes((HERE.parent/'argument-defaults/Loans.cod').read_bytes())
         observer = ROOT/'workloads/level-3/fixity-expressions/observe_move.c'
         run([CLANG, '-DTRACE_MOVES', '-c', observer, '-o', 'move.o'], cwd=tmp, check=True)

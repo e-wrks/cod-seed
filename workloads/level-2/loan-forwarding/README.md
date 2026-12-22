@@ -60,6 +60,12 @@ in kind and the other instance retain 83, 31 and 89. FieldDirect passes
 reference. FieldRebind changes first to select the other field after
 the move. It gives **41 17 83 17 89**.
 
+[Kind](Kind.cod) defines the record and lends `item.x` inside `inspect`.
+ImportedWhole passes only the record after lending an unrelated word.
+The relay forwards the grouped record, preserving its original owner.
+Expect **41 83 31 89**. ImportedField also holds a reference to the
+field across one move, giving **17 17 83 31 89**.
+
 See the [placement decision](../../../design/OwnerRelativeReferences.md#one-owner-with-several-kinds-of-storage)
 and CoD v0.7.2 [Graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Regions.md#graph-edges-and-backing-movement).
 
