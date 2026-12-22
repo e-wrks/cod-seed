@@ -496,6 +496,17 @@ locator on a matching nested call or return. Resolve it against the current
 backing to read the payload. In `prepare_link` the word belongs to I, even
 when the allocation under O happens to grow that same backing.
 
+In `SourceContracts.propagate_function_effect` the same stack receives
+the range index `at` and the named word `caller`. Lending the latter
+can select a span for both calls. For a checked UInt64 loan under that
+local span, evaluate the temporary once and reserve an aligned eight-byte
+cell during argument preparation. Pass the locator into I. That cell
+survives the call and its cleanup. The deque copies its value into O.
+[LentRange](../workloads/level-2/loan-forwarding/LentRange.cod) checks
+both pushes and an empty pop. This costs one cell per reached temporary
+until the span closes. The generic temporary marker alone also covers
+Rune and numeric receivers and cannot establish this convention.
+
 The lexical generic product path still allocates an independent
 `lexical_extent`. The [detached item rule](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/libraries/Collections.md#detached-deque-items-and-vector-slot-loans)
 keeps the selected slot alive. The checked return in `finish_pop` projects
@@ -536,6 +547,13 @@ at access. Direct-address optimization is deferred.
   works. In the first booter the direct saved read works but the
   captured saved field stops in lowering, even without a move.
   Preserve 17 and the subsequent write of 42 through that selection.
+  At be37503 a nullable `ptr saved:UInt64 in G = item.tag` followed
+  by growth and a case receipt also fails. The first booter loses the
+  moved regional target at both widths. The seed takes the null arm
+  for that present target and loses the moved lexical target. Growth
+  before selection gives 17 42 and explicit null gives 91 17 in the
+  regional controls. Keep absence separate from the owner and locator
+  until reception.
 * The seed still uses fixed lexical storage for some case receipts,
   product arrays and mixed supplier sets. Keep the actual supplier
   component together when converting these. An observed move elsewhere

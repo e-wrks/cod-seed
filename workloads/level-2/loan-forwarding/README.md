@@ -138,6 +138,12 @@ the caller keeps **41**. The trusted seed has fixed storage in this case.
 [LentMove](LentMove.cod) saves a generic input result before growth and
 writes through it afterwards. Expect **41 59** with one move in the booter.
 
+[LentRange](LentRange.cod) pushes two range indices and a named local
+on the same stack, as in `SourceContracts.propagate_function_effect`.
+Lending the local activates a lexical span in the booter. Each index
+must reach the method under that same convention. Expect **41 18 17**
+and then an empty pop. A fourth item also prints 99.
+
 [Detached](Detached.cod) follows the two kinds of loan in
 `ModuleGraph.enter_required_calls`. The generic input result aliases the
 parameter, giving **41 73** across a write. The deque copied the inputs

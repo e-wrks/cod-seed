@@ -18,6 +18,7 @@ def lexical_loans(seed):
             f'make region({width}:UInt64 -> ptr_bits) {{}}'), [17, 42], 1
     yield 'LentPair', (HERE/'LentPair.cod').read_text(), [59, 41], 0 if seed else ['large move', 'move']
     yield "LentMove", (HERE/"LentMove.cod").read_text(), [41, 59], 0 if seed else 1
+    yield 'LentRange', (HERE/'LentRange.cod').read_text(), [41, 18, 17], 0
     detached = (HERE/'Detached.cod').read_text()
     observed = [41, 73, 0, 41, 59, 41]
     yield 'Detached', detached, observed, 0
