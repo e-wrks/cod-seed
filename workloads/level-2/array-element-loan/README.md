@@ -33,3 +33,20 @@ scalar, an ordinary value result and a user-defined value-returning
 `([])` each retain the independent 17, 9, 17 trace. Trusted seed translation
 covers the valid inputs except the instance `([])` declaration, which
 belongs to the checked tests here.
+
+## Recovery array and indexed value transfer
+
+[Recovery.cod](Recovery.cod) reduces the return recovery table used while
+checking multiple failing generic demands. A procedure replaces a
+zero-length array through its caller's slot. The caller must read 3.
+A second test writes a row while evaluating its input grows the same
+backing. The immediate reads must give 17 and 41.
+
+Run on Linux with the matching runtime. The [driver](recovery.py) links
+the existing movement observer and checks both with and without an
+unrelated allocation, with sum, ordinary record and C record layouts.
+
+```sh
+python3 workloads/level-2/array-element-loan/recovery.py build/bin/cod-booter
+python3 workloads/level-2/array-element-loan/recovery.py build/checked/bin/cod-booter
+```

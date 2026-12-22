@@ -4133,7 +4133,7 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
                 IndexArray { val array <-, val stride <-, val byte_stride <-, } -> {
                     index_owner <- facts[array].owner;
                     target_owner <- index_owner;
-                    (target_width <- if (byte_stride) { stride } else { stride * 8:UInt64 }):void
+                    (target_width <- lexical_element_bytes(stride, byte_stride)):void
                 };
                 ProjectBitsField -> { (target_owner <- facts[place].owner):void };
                 ProjectRegionRoot { val stored_extent <-, val scalar_bytes <-, } | stored_extent == 0:UInt64 -> {
@@ -8616,10 +8616,14 @@ func lower_value_pack_index(nodes:const ExprNodes in N, names:const NameBindings
         { emit(code, plan, load_target(), slot(at), slot(at)) };
 }
 
+func lexical_element_bytes(stride:UInt64, byte_stride:bool) -> UInt64 {
+    return if (byte_stride) { stride } else { stride * 8:UInt64 }
+}
+
 func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    at:UInt64, array:UInt64, index:UInt64, stride:UInt64, byte_stride:bool, backed_stride:UInt64) -> void
+    at:UInt64, array:UInt64, index:UInt64, stride:UInt64, byte_stride:bool, backed_stride:UInt64, retain_row:bool) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R] {
     lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, array);
@@ -8643,7 +8647,7 @@ func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B
     } };
     guard_array_index(code, plan, state, view, slot(index), syntax_first(nodes, state.syntax_used, at));
     if (moving) {
-        val width <- if (byte_stride) { stride } else { stride * 8:UInt64 };
+        val width <- lexical_element_bytes(stride, byte_stride);
         val displacement <- new_slot(plan);
         val header <- new_slot(plan);
         emit(code, plan, word_constant(), header, 16:UInt64);
@@ -8651,9 +8655,11 @@ func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B
         command(code, plan, checked_multiply(), displacement, slot(index), displacement, arithmetic_fault());
         command(code, plan, checked_add(), displacement, header, displacement, arithmetic_fault());
         command(code, plan, checked_add(), slot(at), slot(array), displacement, arithmetic_fault());
-        # A C record also has a byte stride. Resolve the whole selected
-        # row before projecting its fields or copying an independent value.
+        if (retain_row) return;
+        # Resolve the full row for immediate field, tag and copy operations.
+        # A C record also has a byte stride.
         if (reference_owner(state.word_positions, at) != no_node() ||
+            facts[at].kind == source_sum_target() || facts[at].kind == independent_sum_bits() ||
             facts[at].kind == source_product_loan() || facts[at].kind == product_kind()) {
             val target <- resolve_span_place(code, plan, state, facts, owner_site, slot(at), width)
             emit(code, plan, copy_word(), slot(at), target)
@@ -9281,10 +9287,28 @@ func lower_bits_replacement(nodes:const ExprNodes in N, names:const NameBindings
     destination:UInt64, input:UInt64, words:UInt64, layout:UInt64, c_layout:UInt64) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R] {
-    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, destination);
-    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    # Select the destination once. An allocation in the input can move
+    # the array before the copy, including when the input is a constructor.
     val owner_site <- facts[destination].owner;
-    retain_storage_address(facts, code, plan, state, owner_site, slot(destination));
+    val row_bytes <- 0:UInt64;
+    if (destination < state.aggregates.size) {
+        case state.aggregates[destination] of {
+            IndexArray { val array <-, val index <-, val stride <-, val byte_stride <-, val backed_stride <-, }
+                | moving_array_owner(state, facts[array].owner) -> {
+                owner_site <- facts[array].owner;
+                row_bytes <- lexical_element_bytes(stride, byte_stride);
+                lower_array_index(nodes, names, links, interfaces, facts, sites, code, plan, state, destination,
+                    array, index, stride, byte_stride, backed_stride, true)
+            }
+            _ -> {}
+        }
+    };
+    if (row_bytes == 0:UInt64) {
+        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, destination);
+        if (!state.live || plan.diagnostic != 0:UInt8) return;
+        retain_storage_address(facts, code, plan, state, owner_site, slot(destination))
+    };
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
     lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     val saved <- slot(input);
@@ -9297,7 +9321,12 @@ func lower_bits_replacement(nodes:const ExprNodes in N, names:const NameBindings
             copy_bits_from_place(facts, code, plan, state, saved, input, layout)
         }
     };
-    resolve_storage_address(facts, code, plan, state, owner_site, slot(destination), 1:UInt64);
+    if (row_bytes != 0:UInt64) {
+        val address <- resolve_span_place(code, plan, state, facts, owner_site, slot(destination), row_bytes);
+        emit(code, plan, copy_word(), slot(destination), address)
+    } else {
+        resolve_storage_address(facts, code, plan, state, owner_site, slot(destination), 1:UInt64)
+    };
     if (uses_c_record_storage(facts, destination)) {
         copy_c_record(code, plan, state, slot(destination), saved, c_layout, true, false)
     } else {
@@ -14600,7 +14629,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
             };
             IndexArray { val array <-, val index <-, val stride <-, val byte_stride <-, val backed_stride <-, } -> {
                 lower_array_index(nodes, names, links, interfaces, facts, sites, code, plan, state, at,
-                    array, index, stride, byte_stride, backed_stride);
+                    array, index, stride, byte_stride, backed_stride, false);
                 return
             };
             EraseRegionalArray { val operand <-, val stride32 <-, val stride64 <-, } -> {

@@ -347,7 +347,8 @@ export FreightOrder;
         repeated += (fees.split('export ')[1].replace('Weight::', head + '::') +
                      bill[bill.index('proc bill'):bill.index('bill();')]).replace(
             'charge', 'charge' + str(index)).replace('bill', 'bill' + str(index))
-    check('three-demands', repeated, reject='__main__.cod:8:19:', families=uses)
+    check('three-demands', repeated, reject='__main__.cod:8:19:', families=uses,
+          notes=('__main__.cod:15:19: error:', '__main__.cod:22:19: error:', '__main__.cod:11:12: note:'))
 
     # v0.7.0 ModuleWorlds, One required quote and two callable overloads.
     # Run the two published blocks verbatim before adding observations.

@@ -843,28 +843,33 @@ and its consumers together under the [pre-2.0 rule](#managed-targets-before-cod-
 [NativeRow](../workloads/level-2/array-size-iteration/NativeRow.cod)
 at [3c5ff6c](https://github.com/e-wrks/cod-seed/commit/3c5ff6c3cccfe1e04d28e2dd7e812cba966c7e09)
 exercises an immediate C field read when the caller and callee use the
-same moving representation. Three boundaries remain open.
+same moving representation. At 3d7bd2b, dropping the sibling Growth
+could leave a caller reading a replacement offset as an address. The
+checked successor hit the same mismatch on the second failing generic
+demand. Its return recovery array starts empty and is replaced through
+the caller’s slot.
 
-* Omitting only the Growth construction and its assertion can leave
-  the caller with a word span but fixed array access. An incoming
-  allocator can still supply a span-backed replacement through the
-  writable slot. Apply the [backing convention](#managed-array-storage)
-  to the original array and its replacement across all suppliers.
-* With a lent lexical word and a sibling byte array, both inspection
-  and assignment of an indexed sum can dereference an unresolved
-  offset. Keep scalar slot, native C row and CoD aggregate row distinct
-  in the existing checked index operation through lowering. Use the
-  scalar width, C layout or lexical and packed row extents only after
-  that choice. Resolve a row for the immediate consumer.
-* Saving the C word field or an ordinary whole row before growth can
-  retain a stale address. The same failure affects narrow fields in
-  both layouts. Preserve the owner and target locator through reception
-  and apply the proved projection layout. The ordinary UInt64 field
-  survives a move. A saved direct UInt8 or UInt32 element can instead
-  silently miss a subsequent write.
+[Recovery](../workloads/level-2/array-element-loan/Recovery.cod) exercises
+both the header and a later row transfer. For initialized lexical sum and
+C record arrays, the booter establishes the [backing](#managed-array-storage)
+at construction. The supplying activation owns the slot through replacement.
+The callee installs another offset under that same owner. This placement
+does not establish the ordinary product loan convention for a sum or C row.
 
-These are pending compiler repairs. They need no additional runtime
-tag or general change to native storage.
+The index operation checks the coordinate once. Immediate sum inspection
+resolves the full row for tag and payload. For a direct indexed bits
+replacement on a moving lexical array, retain the relative position until
+the input and any independent snapshot complete. A call in that input can
+relocate the array. Resolve the full destination just before copying, using
+the checked C byte stride or the lexical row extent in words.
+
+**Still open.** Complete the producer and consumer migration on both
+compilers. A saved C word field or ordinary whole row can retain a stale
+address across growth. Narrow fields in both layouts are affected. A saved
+direct UInt8 or UInt32 element can silently miss a subsequent write. Carry
+the owner and selected offset through reception, keeping the scalar, C row
+and CoD aggregate alternatives explicit. These changes need no additional
+runtime tag or general change to native storage.
 
 ## Reviewing a change
 
