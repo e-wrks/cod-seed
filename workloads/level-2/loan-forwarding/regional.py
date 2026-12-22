@@ -11,7 +11,7 @@ RUNTIME = ROOT / 'build/lib/libcod-runtime.a'
 
 
 def lexical_loans(seed):
-    yield 'LentPair', (HERE/'LentPair.cod').read_text(), [59, 41], 0 if seed else 2
+    yield 'LentPair', (HERE/'LentPair.cod').read_text(), [59, 41], 0 if seed else ['large move', 'move']
     yield "LentMove", (HERE/"LentMove.cod").read_text(), [41, 59], 0 if seed else 1
     detached = (HERE/'Detached.cod').read_text()
     observed = [41, 73, 0, 41, 59, 41]
@@ -331,8 +331,9 @@ def verify(tool):
             result = run([home/'client'], cwd=tmp, capture_output=True, text=True, timeout=20)
             assert result.returncode == 0, (name, result)
             assert result.stdout.split() == list(map(str, expected)), (name, result)
-            assert result.stderr.splitlines() == ['large move'] * moves, (name, result)
-            print(name, *expected, 'moves', moves)
+            trace = ['large move'] * moves if isinstance(moves, int) else moves
+            assert result.stderr.splitlines() == trace, (name, result)
+            print(name, *expected, 'moves', len(trace))
 
 
 if __name__ == '__main__':
