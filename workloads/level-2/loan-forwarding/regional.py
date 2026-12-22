@@ -33,13 +33,20 @@ def cases(seed):
     changed = update.replace('const owner A, owner V', 'owner A, owner V').replace(
         'grow(last)', 'grow(output)').replace('    const ref g =', '    m <- 23:UInt64; const ref g =')
     yield 'InputWrite', changed, [41, 41, 23, 23], 2
+    # Rebinding the formal changes its next use, but the pending write
+    # still belongs to rank. The trial also checks both neighbours.
+    rebound = update.replace('ref output:UInt64 in A,', 'ref output:UInt64 in A, ref spare:UInt64 in A,').replace(
+        'update(row.rank, row.last)', 'update(row.rank, row.first, row.last)').replace(
+        transfer, '(output <- { output = spare; grow(last) }):void; assert output == 29:UInt64')
+    yield 'RebindInput', rebound, [41, 41, 17, 17], 2
+    isolated = rebound.replace('(output <- { output = spare; grow(last) }):void;', 'output = spare; grow(last):void;')
+    yield 'RebindRead', isolated, [17] * 4, 2
+    # Keep the earlier selection live through a distinct binding. Rebinding
+    # output changes the next read, while the original target remains rank.
+    saved = rebound.replace('    (output <-', '    const ref prior:UInt64 in A = output; (output <-').replace(
+        'assert output == 29:UInt64', 'assert output == 29:UInt64; assert prior == 41:UInt64')
+    yield 'RebindSaved', saved, [41, 41, 17, 17], 2
     if not seed:
-        # Rebinding the formal changes its next use, but the pending write
-        # still belongs to rank. The trial also checks both neighbours.
-        rebound = update.replace('ref output:UInt64 in A,', 'ref output:UInt64 in A, ref spare:UInt64 in A,').replace(
-            'update(row.rank, row.last)', 'update(row.rank, row.first, row.last)').replace(
-            transfer, '(output <- { output = spare; grow(last) }):void; assert output == 29:UInt64')
-        yield 'RebindInput', rebound, [41, 41, 17, 17], 2
         observe = 'const ref viewed = {}; output <- 45:UInt64; behave @print(viewed)'
         yield 'Live', update.replace(transfer, observe.format('output <- grow(last)')), [45, 45] * 2 + [17, 17], 2
         yield 'Snapshot', update.replace(transfer, observe.format('(output <- grow(last))')), [41, 45] * 2 + [17, 17], 2

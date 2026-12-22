@@ -72,9 +72,9 @@ python3 -B workloads/level-2/loan-forwarding/regional.py
   and sees a later 45. Parenthesizing the transfer saves 41 instead.
 * RebindInput redirects the formal to the first field during input
   evaluation. The pending write still reaches rank and the next read
-  sees 29. This control runs on the booters. A separate trusted seed
-  translation faults on that next read after movement. Omitting the
-  read leaves the expected 41 in rank.
+  sees 29 on all three drivers. RebindRead removes the pending write
+  and keeps 17 in rank. RebindSaved checks a separately retained
+  selection of rank after both the rebind and growth. It reads 41.
 * The whole-row deferred call runs through both booters' bitcode commands.
   Their declaration and provider checks still report incomplete completion
   coverage for this form. The scalar case also runs declaration checking.

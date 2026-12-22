@@ -1644,6 +1644,7 @@ class BodyExtraction {
     const auto id = body.instance.bindings.size();
     auto &binding = body.instance.bindings.emplace_back(type, read_only, value, fixed);
     binding.requires_initialized = !value;
+    if (!value) binding.target_owner = owner;
     const auto place = value || input ? std::optional{reserve_storage(body, name, type, owner, read_only,
                                                                       input && owner != 0, id)}
                                       : std::nullopt;
@@ -2897,8 +2898,13 @@ class BodyExtraction {
            ((ordinary_loan_transport || fitted_result_transport) && type.kind == Type::product) ||
            managed_native_offer ||
            (ordinary_borrow && !slot && type.kind == Type::array && ordinary_loan_callable(*method_))) &&
-          owner_placement(owner) == OwnerPlacement::region)
+          owner_placement(owner) == OwnerPlacement::region) {
         body_.instance.frame.inputs.back().regional_loan_owner = owner;
+        // Rebinding this formal changes its own locator, not the caller's
+        // slot or the owner established for the invocation.
+        if (!slot && scalar_type(type))
+          body_.instance.bindings.at(local.binding).retained_regional_target = true;
+      }
       if (ordinary_loan_transport && !slot && parameter.read_only && const_input_owner(owner) &&
           owner_placement(owner) == OwnerPlacement::lexical && declarations().lexical_self_record(type))
         body_.instance.frame.inputs.back().lexical_record_owner = owner;
