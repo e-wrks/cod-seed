@@ -43,7 +43,7 @@ using "./../semantics/NativeDeclarations.cod" {
         PreparedOrdinaryConstructor, PreparedOrdinaryConstruction, PreparedConstructorArgument, PreparedConstructorField },
     ArraySlotElement { ProductArrayElement, SumArrayElement, ByteArrayElement, RequiredReferenceArrayElement, NullableReferenceArrayElement }, declared_c_layout,
 };
-using "./../semantics/OperandChecking.cod" { array_bounds_checked, uses_c_record_storage, allocation_before_initializers, storage_locator_operand, product_loan_result, product_kind, borrowed_ref };
+using "./../semantics/OperandChecking.cod" { array_bounds_checked, placed_scalar_loan_bytes, uses_c_record_storage, allocation_before_initializers, storage_locator_operand, product_loan_result, product_kind, borrowed_ref };
 using "./../semantics/OperandChecking.cod" GenericOperand { GenericHereRecord, RelayIntermediate, RelayConstruction };
 using "./../semantics/OperandChecking.cod" scalar_rune;
 using "./../syntax/ParserStorage.cod" CaseFieldMode { CaseFieldValue };
@@ -187,7 +187,7 @@ export data ObjectAggregateOperation =
     ConstructReferenceArray { length:UInt64, fill:UInt64, nullable:bool, } |
     IndexReferenceArray { array:UInt64, index:UInt64, binding:bool, extent32:UInt64, extent64:UInt64, } |
     BindReferenceArraySlot { destination:UInt64, source:UInt64, } |
-    IndexArray { array:UInt64, index:UInt64, stride:UInt64, byte_stride:bool, backed_stride:UInt64, } |
+    IndexArray { array:UInt64, index:UInt64, stride:UInt64, byte_stride:bool, backed_stride:UInt64, save_element:bool, } |
     IndexValuePack { pack:UInt64, index:UInt64, } |
     TransferProduct { destination:UInt64, input:UInt64, layout:UInt64, maps:bool, method_layout:UInt64, } |
     ProductSteps { first:UInt64, past:UInt64, commands:UInt64, geometry:BackedLayout, } |
@@ -1253,6 +1253,14 @@ func plan_shallow_spare(nodes:const ExprNodes in N, facts:const OperandFacts in 
     }
 }
 
+# A zero byte width denotes one lexical word. Array identity and the
+# coordinate domain have no role in choosing the element stride.
+func packed_scalar_stride(kind:UInt8) -> UInt64 {
+    if (kind == scalar_u8()) return 1:UInt64;
+    if (kind == scalar_rune()) return 4:UInt64;
+    return 0:UInt64
+}
+
 func record_array_index(interfaces:const ModuleInterfaces in I, local_types:const ModuleInterfaces in K,
     prefixes:const LayoutPrefixes in B, c_layouts:const ABIStorageRows in C, layouts:const AggregateFacts in L,
     type:const DeclaredType in T, plans:ObjectAggregateSites in P, at:UInt64, array:UInt64, index:UInt64, use_c_layout:bool)
@@ -1265,7 +1273,7 @@ func record_array_index(interfaces:const ModuleInterfaces in I, local_types:cons
     };
     if (stride == 0:UInt64) return false;
     plans[at] <- make IndexArray {
-        array <- array; index <- index; stride <- stride; byte_stride <- use_c_layout;
+        array <- array; index <- index; stride <- stride; byte_stride <- use_c_layout; save_element <- false;
         backed_stride <- if (use_c_layout) { 0:UInt64 } else { (packed_element_stride(type, layouts, interfaces, prefixes.imported)):UInt64 }
     };
     return true
@@ -2011,6 +2019,7 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
     val lexical_text <- false;
     val extent <- 0:UInt64;
     val words <- 0:UInt64;
+    val indexed_bytes <- 0:UInt64;
     val problem <- no_node();
     val next <- no_node();
     val recipe <- no_node();
@@ -2388,16 +2397,17 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
                     }):void
                 };
                 case views[at] of {
-                    ObjectScalarIndex { val target <-, val index <-, } -> {
+                    ObjectScalarIndex { val target <-, val index <-, val loan <-, val writable <-, } -> {
                         if (array_bounds_checked(facts, at) && facts[at].reference_index == no_node()) {
                             if (facts[target].kind == source_value_pack()) {
                                 (plans[at] <- make IndexValuePack { pack <- target; index <- index }):void
                             } else {
+                                indexed_bytes <- packed_scalar_stride(facts[target].array_scalar);
                                 (plans[at] <- make IndexArray {
                                     array <- target; index <- index;
-                                    stride <- if (facts[target].array_scalar == scalar_rune()) { 4:UInt64 } else { 1:UInt64 };
-                                    byte_stride <- facts[target].array_scalar == scalar_u8() || facts[target].array_scalar == scalar_rune();
-                                    backed_stride <- 0:UInt64
+                                    stride <- if (indexed_bytes != 0:UInt64) { indexed_bytes } else { 1:UInt64 };
+                                    byte_stride <- indexed_bytes != 0:UInt64; backed_stride <- 0:UInt64;
+                                    save_element <- !loan && !writable && placed_scalar_loan_bytes(facts, at) != 0:UInt64
                                 }):void
                             }
                         }

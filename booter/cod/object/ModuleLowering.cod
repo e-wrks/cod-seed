@@ -74,7 +74,7 @@ using "./../semantics/NameResolution.cod" { checked_direct_invocation, selected_
 using "./../semantics/OperandChecking.cod" {
     observes_host_argument_count, observes_host_argument_item, observed_host_path, unentered_host_callable,
 };
-using "./../semantics/OperandChecking.cod" { has_byte_place, uses_c_record_storage };
+using "./../semantics/OperandChecking.cod" { has_byte_place, packed_byte_loan, uses_c_record_storage };
 using "./../semantics/OperandChecking.cod" { is_raw_array_element, array_slot_alias };
 using "./../semantics/OperandChecking.cod" {
     selected_arithmetic_call, builtin_arithmetic_call, builtin_arithmetic_operation, ordinary_argument_value, source_value_pack,
@@ -1671,6 +1671,12 @@ func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
                 prepare_call_owner(nodes, facts, code, plan, state, argument)
             }
         };
+        return
+    };
+    if (packed_byte_loan(facts, actual) && facts[argument].reception != independent_value() &&
+        region_controller(state, facts[actual].owner) == no_node()) {
+        plan.node <- actual;
+        plan.diagnostic <- native_unsupported();
         return
     };
     if (storage_locator_operand(facts, argument) && facts[argument].array_slot == no_node() &&
@@ -4050,10 +4056,13 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
         val retained <- new_slot(plan);
         emit(code, plan, copy_word(), retained, slot(input));
         val binding_controller <- direct_record_controller(facts, code, plan, state, declaration);
-        if (regional_pointer || (scalar_loan_bytes(facts, state.word_positions, declaration) != 0:UInt64 && facts[declaration].reception == nullable_ptr())) {
-            nullable_storage_address_from(facts, code, plan, state, facts[declaration].owner, binding_controller, retained, 1:UInt64, true)
-        } else {
-            retain_storage_address_from(facts, code, plan, state, facts[declaration].owner, binding_controller, retained)
+        # An indexed loan already supplies the selected relative position.
+        if (!selected_scalar_element(state.aggregates, input)) {
+            if (regional_pointer || (scalar_loan_bytes(facts, state.word_positions, declaration) != 0:UInt64 && facts[declaration].reception == nullable_ptr())) {
+                nullable_storage_address_from(facts, code, plan, state, facts[declaration].owner, binding_controller, retained, 1:UInt64, true)
+            } else {
+                retain_storage_address_from(facts, code, plan, state, facts[declaration].owner, binding_controller, retained)
+            }
         };
         if (captured_record == no_node()) { emit(code, plan, copy_word(), slot(declaration), retained) }
         else { emit(code, plan, store_target(), captured_record, retained) };
@@ -4145,7 +4154,7 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
         };
         val local_owner <- stored_word_owner(state.word_positions, declaration)
         if (local_owner != no_node()) { (target_owner <- local_owner):void }
-        val selected <- if (index_owner == no_node() && !fixed_product_word(state.word_positions, place) && (local_owner != no_node() || placed_word_loan(facts, place) ||
+        val selected <- if (index_owner == no_node() && !fixed_product_word(state.word_positions, place) && (local_owner != no_node() || placed_word_loan(facts, place) || packed_byte_loan(facts, place) ||
             reference_owner(state.word_positions, place) != no_node())) {
             word_controller(facts, code, plan, state, target_owner)
         } else { region_controller(state, target_owner) }
@@ -6318,9 +6327,16 @@ func lower_binding(nodes:const ExprNodes in N, names:const NameBindings in B, li
         return
     };
     if (retained_extent != 0:UInt64) {
+        if (binding.mode == ReferenceLocal && placed_scalar_loan_bytes(facts, at) != 0:UInt64 &&
+            retains_argument_offset(nodes, names, facts, state, initializer, facts[at].owner)) {
+            lower_identity_locator(names, code, plan, state, initializer)
+            emit(code, plan, copy_word(), slot(at), slot(initializer))
+            return
+        }
         lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, initializer);
         if (state.live && plan.diagnostic == 0:UInt8) {
             emit(code, plan, copy_word(), slot(at), slot(initializer));
+            if (selected_scalar_element(state.aggregates, initializer)) return;
             val controller <- direct_record_controller(facts, code, plan, state, at);
             if (binding.mode == PointerLocal) {
                 nullable_storage_address_from(facts, code, plan, state, facts[at].owner, controller, slot(at), retained_extent, true)
@@ -8616,6 +8632,13 @@ func lower_value_pack_index(nodes:const ExprNodes in N, names:const NameBindings
         { emit(code, plan, load_target(), slot(at), slot(at)) };
 }
 
+func selected_scalar_element(plans:const ObjectAggregateSites in P, at:UInt64) -> bool ∀[const owner P] {
+    return at < plans.size && case plans[at] of {
+        IndexArray { val save_element <-, } -> save_element
+        _ -> false
+    }
+}
+
 func lexical_element_bytes(stride:UInt64, byte_stride:bool) -> UInt64 {
     return if (byte_stride) { stride } else { stride * 8:UInt64 }
 }
@@ -8623,7 +8646,7 @@ func lexical_element_bytes(stride:UInt64, byte_stride:bool) -> UInt64 {
 func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    at:UInt64, array:UInt64, index:UInt64, stride:UInt64, byte_stride:bool, backed_stride:UInt64, retain_row:bool) -> void
+    at:UInt64, array:UInt64, index:UInt64, stride:UInt64, byte_stride:bool, backed_stride:UInt64, retain_position:bool) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R] {
     lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, array);
@@ -8642,11 +8665,20 @@ func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B
     if (moving) {
         (view <- resolve_span_place(code, plan, state, facts, owner_site, slot(array), 16:UInt64)):void
     } else { if (retained_view != no_node()) {
-        view <- retained_view;
+        if (retain_position) {
+            view <- new_slot(plan);
+            emit(code, plan, copy_word(), view, retained_view)
+        } else { (view <- retained_view):void };
         adapt_array_loan(facts, code, plan, state, owner_site, view, false)
     } };
     guard_array_index(code, plan, state, view, slot(index), syntax_first(nodes, state.syntax_used, at));
-    if (moving) {
+    if (moving || retain_position) {
+        if (!moving && (retained_view == no_node() || region_controller(state, owner_site) == no_node())) {
+            plan.node <- at;
+            plan.diagnostic <- native_unsupported();
+            return
+        };
+        val base <- if (moving) { slot(array) } else { retained_view };
         val width <- lexical_element_bytes(stride, byte_stride);
         val displacement <- new_slot(plan);
         val header <- new_slot(plan);
@@ -8654,8 +8686,8 @@ func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B
         emit(code, plan, word_constant(), displacement, width);
         command(code, plan, checked_multiply(), displacement, slot(index), displacement, arithmetic_fault());
         command(code, plan, checked_add(), displacement, header, displacement, arithmetic_fault());
-        command(code, plan, checked_add(), slot(at), slot(array), displacement, arithmetic_fault());
-        if (retain_row) return;
+        command(code, plan, checked_add(), slot(at), base, displacement, arithmetic_fault());
+        if (retain_position) return;
         # Resolve the full row for immediate field, tag and copy operations.
         # A C record also has a byte stride.
         if (reference_owner(state.word_positions, at) != no_node() ||
@@ -13152,8 +13184,12 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
             else { emit(code, plan, load_target(), slot(at), captured) };
             val owner_site <- facts[declaration].owner;
             val loan_controller <- direct_record_controller(facts, code, plan, state, declaration);
-            resolve_scalar_loan(facts, code, plan, state, owner_site, loan_controller, slot(at), loan_bytes,
-                facts[declaration].reception == nullable_ptr())
+            if (packed_byte_loan(facts, declaration)) {
+                resolve_storage_range_from(facts, code, plan, state, owner_site, loan_controller, slot(at), 1:UInt64, 1:UInt64)
+            } else {
+                resolve_scalar_loan(facts, code, plan, state, owner_site, loan_controller, slot(at), loan_bytes,
+                    facts[declaration].reception == nullable_ptr())
+            }
             return
         };
     };
@@ -14627,9 +14663,9 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                 lower_value_pack_index(nodes, names, links, interfaces, facts, sites, code, plan, state, at, pack, index);
                 return
             };
-            IndexArray { val array <-, val index <-, val stride <-, val byte_stride <-, val backed_stride <-, } -> {
+            IndexArray { val array <-, val index <-, val stride <-, val byte_stride <-, val backed_stride <-, val save_element <-, } -> {
                 lower_array_index(nodes, names, links, interfaces, facts, sites, code, plan, state, at,
-                    array, index, stride, byte_stride, backed_stride, false);
+                    array, index, stride, byte_stride, backed_stride, save_element);
                 return
             };
             EraseRegionalArray { val operand <-, val stride32 <-, val stride64 <-, } -> {

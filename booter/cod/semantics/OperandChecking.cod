@@ -925,6 +925,12 @@ func set_region_scalar_bytes(facts:OperandFacts in F, at:UInt64, bytes:UInt64) -
     (facts[at].operation_checks <- with_operand_flag(flags, 576460752303423488:UInt64, bytes == 4:UInt64 || bytes == 8:UInt64)):void
 }
 
+# An indexed byte stays packed even when its owner is lexical.
+export func packed_byte_loan(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
+    return facts[at].kind == scalar_u8() && has_byte_place(facts, at) &&
+        region_scalar_bytes(facts, at) == 1:UInt64 && storage_locator_operand(facts, at)
+}
+
 export func uses_c_record_storage(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
     return (facts[at].operation_checks / 256:UInt64) % 2:UInt64 != 0:UInt64
 }
@@ -7280,6 +7286,9 @@ func check_argument_value(nodes:const ExprNodes in N, facts:OperandFacts in F, a
         return unproved_nonnull_borrow();
     if (binds_local_storage(nodes, actual) ||
         facts[actual].kind == 0:UInt8 || facts[actual].kind == null_literal()) return unproved_operand();
+    # An ordinary lexical scalar formal expects a word cell.
+    if (packed_byte_loan(facts, actual) &&
+        region_placement_access(nodes, facts[actual].owner) == NotRegionHolder) return unproved_operand();
     if (text_target_storage(kind) && !stable_text_loan &&
         region_placement_access(nodes, facts[actual].owner) != NotRegionHolder)
         return unsupported_text_operation();
@@ -24308,18 +24317,32 @@ func receive_case_bits(facts:OperandFacts in F, at:UInt64, type:const DeclaredTy
     return 0:UInt8
 }
 
-func complete_array_index_literal(facts:OperandFacts in F, array:UInt64, index:UInt64) -> UInt8 ∀[owner F] {
-    if (facts[index].kind != unresolved_integer()) return 0:UInt8;
-    if (facts[array].array_index_identity != no_node()) return explicit_brand_literal_required();
-    if (facts[array].array_index_backing == builtin_u8()) return complete_numeric_operand(facts, index, scalar_u8());
-    return complete_numeric_operand(facts, index,
-        if (facts[array].array_index_backing == builtin_u32()) { scalar_u32() } else { scalar_u64() })
-}
-
-func require_branded_array_index(facts:OperandFacts in F, array:UInt64, index:UInt64) -> UInt8 ∀[owner F] {
-    if (!compatible_operand_nominal(facts, index, numeric_brand_type(), facts[array].array_index_identity,
-        facts[array].array_index_module)) return wrong_operand_type();
-    return require_prepared_typed_bits(facts, index, numeric_brand_type())
+# The coordinate supplies a value, even when the element supplies a
+# writable loan. Preserve the operand's own representation on widening.
+func require_slot_array_index(facts:OperandFacts in F, array:UInt64, index:UInt64, binds:bool)
+    -> UInt8 ∀[owner F] {
+    if (binds) return unproved_operand();
+    ref domain = make ArrayIndexDomain {
+        defining_module <- facts[array].array_index_module;
+        identity <- facts[array].array_index_identity;
+        backing <- facts[array].array_index_backing
+    };
+    if (domain.identity != no_node()) {
+        if (facts[index].kind == unresolved_integer()) return explicit_brand_literal_required();
+        if (!compatible_operand_nominal(facts, index, numeric_brand_type(), domain.identity,
+            domain.defining_module)) return wrong_operand_type();
+        return require_prepared_typed_bits(facts, index, numeric_brand_type())
+    };
+    val expected <- if (domain.backing == builtin_u8()) { scalar_u8() } else {
+        if (domain.backing == builtin_u32()) { scalar_u32() } else { scalar_u64() }
+    };
+    if (facts[index].kind == unresolved_integer()) {
+        val problem <- complete_numeric_operand(facts, index, expected);
+        if (problem != 0:UInt8) return problem
+    };
+    val actual <- facts[index].kind;
+    return require_prepared_typed_bits(facts, index,
+        if (widens_unsigned(actual, expected)) { actual } else { expected })
 }
 
 func check_indexed_case_subject(nodes:const ExprNodes in N, facts:OperandFacts in F,
@@ -24337,34 +24360,13 @@ func check_indexed_case_subject(nodes:const ExprNodes in N, facts:OperandFacts i
         (array_member != no_node() && facts[array_site].array_member != array_member))
         return unsupported_case_subject();
     if (array_payload_readiness(facts, array_site) != (ReadyPayload:PayloadReadiness)) return raw_place_use_required();
-    if (binds_local_storage(nodes, index)) return unproved_operand();
-    val literal_problem <- complete_array_index_literal(facts, array_site, index);
-    if (literal_problem != 0:UInt8) return literal_problem;
-    val diagnostic <- if (facts[array_site].array_index_identity != no_node()) {
-        require_branded_array_index(facts, array_site, index)
-    } else { require_prepared_typed_bits(facts, index, scalar_u64()) };
+    val diagnostic <- require_slot_array_index(facts, array_site, index, binds_local_storage(nodes, index));
     if (diagnostic != 0:UInt8) return diagnostic;
     set_fact(facts, at, source_sum_target(), borrowed_ref(), owner_site, schema.identity, 0:UInt8);
     facts[at].identity_module <- schema.defining_module;
     facts[at].target_readonly <- 1:UInt8;
     set_checks_array_bounds(facts, at, true);
     return 0:UInt8
-}
-
-func require_slot_array_index(nodes:const ExprNodes in N, facts:OperandFacts in F, target:UInt64, index:UInt64)
-    -> UInt8 ∀[const owner N, owner F] {
-    val literal_problem <- complete_array_index_literal(facts, target, index);
-    if (literal_problem != 0:UInt8) return literal_problem;
-    if (facts[target].array_index_identity != no_node()) {
-        if (binds_local_storage(nodes, index)) return unproved_operand();
-        return require_branded_array_index(facts, target, index)
-    };
-    if (facts[target].array_index_backing == builtin_u8()) return require_typed_bits(nodes, facts, index, scalar_u8());
-    if (facts[target].array_index_backing == builtin_u32()) return require_typed_bits(nodes, facts, index, scalar_u32());
-    val element <- facts[target].array_scalar;
-    if (element == scalar_u8()) return require_bits(nodes, facts, index);
-    if (element != 0:UInt8) return require_typed_bits(nodes, facts, index, scalar_u64());
-    return require_widening_u64(nodes, facts, index)
 }
 
 func check_reference_array_index(nodes:const ExprNodes in N, facts:OperandFacts in F,
@@ -24375,7 +24377,7 @@ func check_reference_array_index(nodes:const ExprNodes in N, facts:OperandFacts 
         val owner_site <- facts[array].owner;
         if (facts[array].reception != borrowed_ref() || facts[array].target_presence != present_target() ||
             region_placement_access(nodes, owner_site) == NotRegionHolder) return unproved_owner();
-        val problem <- require_slot_array_index(nodes, facts, array, index);
+        val problem <- require_slot_array_index(facts, array, index, binds_local_storage(nodes, index));
         if (problem != 0:UInt8) return problem;
         if (binding && facts[array].target_readonly != 0:UInt8) return expected_writable_place();
         if (!binding && array_payload_readiness(facts, array) != (ReadyPayload:PayloadReadiness)) return raw_place_use_required();
@@ -24409,6 +24411,21 @@ func check_value_pack_index(nodes:const ExprNodes in N, links:const NameWork in 
     return 0:UInt8
 }
 
+# Choose the requested representation from the slot payload and its
+# use alone. No array, coordinate, syntax site or operand table enters.
+enum ElementUse:UInt8 {
+    ElementValue, ElementDestination, ElementLoan, PackedByteLoan, OutboundByte, TextElement, UnsupportedElementLoan,
+}
+
+func select_element_use(kind:UInt8, destination:bool, outbound:bool, local:bool) -> ElementUse {
+    if (outbound) return if (kind == scalar_u8()) { (OutboundByte:ElementUse) } else { (UnsupportedElementLoan:ElementUse) };
+    if (kind == string_kind()) return (TextElement:ElementUse);
+    if (destination) return (ElementDestination:ElementUse);
+    if (local && kind == scalar_u8()) return PackedByteLoan:ElementUse;
+    if (local) return if (loan_scalar_width(kind) != 0:UInt64) { (ElementLoan:ElementUse) } else { (UnsupportedElementLoan:ElementUse) };
+    return (ElementValue:ElementUse)
+}
+
 func check_slot_array_index(nodes:const ExprNodes in N, links:const NameWork in W, facts:OperandFacts in F,
     at:UInt64, target:UInt64, index:UInt64, destination:bool, loan:bool)
     -> UInt8 ∀[const owner N, const owner W, owner F] {
@@ -24422,12 +24439,13 @@ func check_slot_array_index(nodes:const ExprNodes in N, links:const NameWork in 
         return unproved_nonnull_borrow();
     val element_identity <- facts[target].array_element_identity;
     val element_kind <- facts[target].array_scalar;
-    if (loan && element_kind != scalar_u8()) return wrong_operand_type();
     val nominal_element <- element_kind == scalar_enum() || brand_type(element_kind);
-    val diagnostic <- require_slot_array_index(nodes, facts, target, index);
+    val diagnostic <- require_slot_array_index(facts, target, index, binds_local_storage(nodes, index));
     if (diagnostic != 0:UInt8) return diagnostic;
+    val use <- select_element_use(element_kind, destination, loan, local_reference_input(links, at));
+    if (use == (UnsupportedElementLoan:ElementUse)) return wrong_operand_type();
     val raw <- array_payload_readiness(facts, target) == (RawArrayElements:PayloadReadiness);
-    if (element_kind == string_kind()) {
+    if (use == (TextElement:ElementUse)) {
         if (destination) return expected_writable_place();
         if (raw || facts[target].owner != static_text_owner()) return unproved_owner();
         set_fact(facts, at, string_kind(), borrowed_ref(), static_text_owner(), 0:UInt64, 0:UInt8);
@@ -24437,11 +24455,10 @@ func check_slot_array_index(nodes:const ExprNodes in N, links:const NameWork in 
     };
     val asserting <- raw_element_assertion(links, at)
     val raw_selection <- raw_pointer_selection(links, at)
-    val word_loan <- local_reference_input(links, at) && element_kind == scalar_u64() &&
-        facts[target].array_index_identity == no_node() && facts[index].kind == scalar_u64()
-    if (raw && (loan || (!destination && !asserting && !raw_selection))) return raw_place_use_required();
-    if (destination || loan || word_loan || (raw && asserting) || raw_selection) {
-        if (destination && facts[target].target_readonly != 0:UInt8) return expected_writable_place();
+    if (raw && (use == (OutboundByte:ElementUse) || (use != (ElementDestination:ElementUse) && !asserting && !raw_selection)))
+        return raw_place_use_required();
+    if (use != (ElementValue:ElementUse) || (raw && asserting) || raw_selection) {
+        if (use == (ElementDestination:ElementUse) && facts[target].target_readonly != 0:UInt8) return expected_writable_place();
         if (element_kind != 0:UInt8) {
             set_fact(facts, at, element_kind, borrowed_ref(), facts[target].owner,
                 if (nominal_element) { element_identity } else { 0:UInt64 }, 0:UInt8)
@@ -24454,12 +24471,16 @@ func check_slot_array_index(nodes:const ExprNodes in N, links:const NameWork in 
             facts[at].target_readonly <- facts[target].target_readonly;
             set_byte_place(facts, at, element_kind == scalar_u8())
         };
-        if (word_loan) {
+        if (use == (PackedByteLoan:ElementUse)) {
+            set_byte_place(facts, at, true)
+            set_region_scalar_bytes(facts, at, 1:UInt64)
+        }
+        if (use == (ElementLoan:ElementUse) || use == (PackedByteLoan:ElementUse)) {
             facts[at].target_readonly <- facts[target].target_readonly
             facts[at].selection <- at
             mark_storage_locator_operand(facts, at)
         }
-        if (loan) {
+        if (use == (OutboundByte:ElementUse)) {
             facts[at].target_readonly <- 1:UInt8;
             facts[at].selection <- at;
             mark_outbound_array_loan(facts, target)
@@ -24512,9 +24533,7 @@ func check_byte_read(nodes:const ExprNodes in N, names:const NameBindings in B,
         facts[array_site].owner != owner_site || facts[array_site].identity_module != expected_module ||
         facts[array_site].identity != expected_identity || facts[array_site].target_readonly == 0:UInt8)
         return unproved_operand();
-    val literal_problem <- complete_array_index_literal(facts, array_site, index);
-    if (literal_problem != 0:UInt8) return literal_problem;
-    val diagnostic <- require_typed_bits(nodes, facts, index, scalar_u64());
+    val diagnostic <- require_slot_array_index(facts, array_site, index, binds_local_storage(nodes, index));
     if (diagnostic != 0:UInt8) return diagnostic;
     set_result(facts, at, scalar_u8());
     set_checks_array_bounds(facts, at, true);
@@ -24878,12 +24897,7 @@ func check_indexed_aggregate_element(facts:OperandFacts in F, at:UInt64, array:U
         (array_member != no_node() && facts[array].array_member != array_member))
         return unproved_nonnull_borrow();
     if (writable && facts[array].target_readonly != 0:UInt8) return expected_writable_place();
-    if (index_binds_storage) return unproved_operand();
-    val literal_problem <- complete_array_index_literal(facts, array, index);
-    if (literal_problem != 0:UInt8) return literal_problem;
-    val diagnostic <- if (facts[array].array_index_identity != no_node()) {
-        require_branded_array_index(facts, array, index)
-    } else { require_prepared_widening_u64(facts, index) };
+    val diagnostic <- require_slot_array_index(facts, array, index, index_binds_storage);
     if (diagnostic != 0:UInt8) return diagnostic;
     val kind <- if (element.kind == sum_type()) { source_sum_target() } else { source_product_loan() };
     set_fact(facts, at, kind, borrowed_ref(), owner_site, element.identity, 0:UInt8);

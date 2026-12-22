@@ -1,7 +1,7 @@
 # A live count and its starting value
 
-[CoD v0.7.1, Indexed storage and traversal](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/libraries/Collections.md#indexed-storage-and-traversal)
-and [Binding, access and placement](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Storage.md#binding-access-and-placement)
+[CoD v0.7.3, Indexed storage and traversal](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/libraries/Collections.md#indexed-storage-and-traversal)
+and [Binding, access and placement](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Storage.md#binding-access-and-placement)
 govern [Counts.cod](Counts.cod). The local reference receives an indexed read
 of an addressable builtin element. Writing through either spelling updates
 the same element. The separate value stays 17. The program prints 9, 41, 17.
@@ -19,7 +19,7 @@ It checks the bound once via an index expression that prints 5. A failing
 index then reaches the default bounds handler and prints 91. The rejected
 programs check the location and reason and leave no output.
 
-The [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Regions.md#graph-edges-and-backing-movement)
+The [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Regions.md#graph-edges-and-backing-movement)
 cases force growth between reception and use at both regional widths.
 Changing the index preserves the selected second element. Replacing the
 array binding leaves the loan with the original array and the replacement
@@ -28,8 +28,32 @@ The Linux replay also grows an ordinary lexical span between
 selection and use. Expect 9, 41, 17 on the straight path and 17, 9, 41
 with deferred reads and writes. A copy made before growth also sees 9.
 
-The scope is an inline UInt64 element with a UInt64 index. A grouped
-scalar, an ordinary value result and a user-defined value-returning
+[Index domain and element representation](../../../design/ArrayIteration.md#index-types-and-element-representation)
+are independent. The matrix changes just the axis and coordinate of
+Counts to UInt8, UInt32, Axis32 and Axis64, in named and intrinsic
+arrays. It checks the three lossless unsigned widenings, rejects a
+foreign brand or narrowing and checks write access through the loan.
+A separate set varies the element to UInt8 or UInt32 with a UInt64 axis.
+
+[Rows.cod](Rows.cod) transfers and inspects a sum. A correctly typed
+coordinate selects the same slot both times. The negative cases isolate
+each use. [Before.cod](Before.cod) prints 71 from the coordinate and 73
+from the input. The valid write prints 71 73 41. On a bounds failure,
+71 91 17 shows that the input never ran and the old value survived.
+[Pick.cod](Pick.cod) grows the same owner while computing the coordinate.
+The coordinate prints 71 once. The selected second element changes from
+17 to 41, and the first stays 17. Both regional runs must move. The
+lexical run moves on each booter and stays fixed on the seed.
+
+[Cells.cod](Cells.cod) checks that reading and writing the middle byte
+preserves its neighbors after a move. It prints 9 5 41 17. A copy still
+reads 9 after the original binding selects the first byte, giving
+9 41 9 17. The trusted seed keeps fixed lexical storage for this rebind.
+The regional controls repeat the middle write at both owner widths with
+UInt8 and UInt32 elements. A packed byte sent to an ordinary lexical
+word formal or rebound to a word cell must stop at the incompatible use.
+
+A grouped scalar, an ordinary value result and a user-defined value-returning
 `([])` each retain the independent 17, 9, 17 trace. Trusted seed translation
 covers the valid inputs except the instance `([])` declaration, which
 belongs to the checked tests here.

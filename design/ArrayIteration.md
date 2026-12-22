@@ -61,15 +61,46 @@ needed fields at the existing selection boundary. A helper that can still
 look up the original axis through a syntax row or the full operand table
 leaves the same mistake possible. No extra pass or runtime tag is needed.
 
-**Migration remains open.** At [053dbcc](https://github.com/e-wrks/cod-seed/commit/053dbcc7f5cab6cf05d3f868bcfabc9193c93b90)
-both booters gave **17 9 17** for Counts with UInt8, UInt32 or even
-`type Axis64 =: UInt64`. That trace belongs to the [independent value controls](../workloads/level-2/array-element-loan/README.md).
-The [booter's local loan test](https://github.com/e-wrks/cod-seed/blob/aa12c02c4b859d9fa1c12199841d13c4b0f03bbc/booter/cod/semantics/OperandChecking.cod#L24433-L24434)
-and the [seed's regional retention test](https://github.com/e-wrks/cod-seed/blob/aa12c02c4b859d9fa1c12199841d13c4b0f03bbc/seed/lang_seed_bodies.hh#L8893-L8898)
-both depend on a UInt64 element and a UInt64 index. Remove the index
-conditions as each path adopts the typed interface. Preserve readonly
-access, a saved selection across backing movement and the independent
-result of a user-defined value-returning read.
+### Scalar selections and sum coordinates
+
+The first regression changed only Counts and its coordinate. At 57d8357
+the checked booters returned **17 9 17** for a direct loan with UInt8,
+UInt32, Axis32 or Axis64. That trace belongs to the independent read.
+The seed could lose the same loan across regional growth. The booter
+also used different coordinate requirements for case inspection and
+assignment of the same sum.
+
+* In the seed, `CheckedArray::slot()` projects the element type and
+  storage mode. Retain the regional scalar selection established during
+  indexing. Do not consult the operand array type again at receipt.
+  Compute displacement from the checked ordinal and element layout.
+* In the booter, `require_slot_array_index` completes a literal or
+  checks the actual type against the declared domain. Lossless unsigned
+  widening applies to a coordinate even if the selected cell is writable.
+  A strict brand still requires the matching nominal identity.
+* `select_element_use` receives the scalar kind and the requested use.
+  A local byte element is a packed one-byte target even in a lexical
+  span. Keep the access extent and byte-place evidence together through
+  receipt and rebind. Ordinary lexical scalar cells still occupy a word.
+  A readonly outbound byte and an independent grouped read retain their
+  own conventions.
+* The object plan records when a checked scalar selection delivers its
+  position. Keep the original array through coordinate evaluation, use
+  the header for bounds, then retain its offset plus the checked
+  displacement for a direct loan. A copied loan takes the same selection.
+  A new selection in a rebindable local leaves earlier copies intact.
+
+[Cells](../workloads/level-2/array-element-loan/Cells.cod) distinguishes
+a packed loan from a word access with neighboring bytes. [Rows](../workloads/level-2/array-element-loan/Rows.cod)
+uses one domain for inspection and transfer. [Before](../workloads/level-2/array-element-loan/Before.cod)
+checks the order of a transfer and its default bounds failure.
+
+**Migration remains open.** Keep the [remaining managed storage work](OwnerRelativeReferences.md#managed-array-storage)
+visible, including legacy fixed lexical paths, generic and imported
+layouts, references stored in arrays and saved aggregate projections.
+A local packed byte cannot be sent under an ordinary lexical word
+convention. Retain a located limit until the receiving role accepts
+that layout.
 
 ## Builtin cursor
 

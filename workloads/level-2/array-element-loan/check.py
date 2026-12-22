@@ -100,6 +100,95 @@ def rejected():
     ref cell:UInt64 in s = counts[i]'''), 'ref cell'
 
 
+AXES = ('UInt8', 'UInt32', 'Axis32', 'Axis64')
+ROWS = (HERE / 'Rows.cod').read_text()
+
+
+def with_axis(source, axis, intrinsic=False):
+    brand = f'type {axis} =: UInt{axis[4:]};\n' if axis.startswith('Axis') else ''
+    if 'array Rows' in source:
+        return source.replace('array Rows[UInt32]', brand + f'array Rows[{axis}]').replace('1:UInt32', '1:'+axis)
+    name = f'array[UInt64, {axis}]' if intrinsic else 'Counts'
+    declaration = '' if intrinsic else f'array Counts[{axis}]:UInt64;'
+    return source.replace('array Counts[UInt64]:UInt64;', brand + declaration).replace(
+        'Counts', name).replace('val i <- 0:UInt64', 'val i <- 0:'+axis)
+
+
+def narrow(source, kind):
+    for n in (17, 9, 41):
+        source = source.replace(f'{n}:UInt64', f'{n}:{kind}')
+    # Observe the write through an ordinary independent read before widening.
+    source = source.replace('    behave @print(counts[i])', '    val current <- counts[i]\n    behave @print(current)')
+    for operand in ('cell', 'current', 'saved'):
+        source = source.replace(f'print({operand})', f'print({operand}:UInt64)')
+    return source.replace('array Counts[UInt64]:UInt64;', f'array Counts[UInt64]:{kind};')
+
+
+def byte_cells(seed):
+    cells = (HERE / 'Cells.cod').read_text()
+    yield 'Neighbors', cells, '9 5 41 17', 1
+    yield 'Last', cells.replace('12:UInt64', '3:UInt64').replace(
+        'ref chosen = a[1]', 'ref chosen = a[2]'), '17 5 9 41', 1
+    # The trusted translator still uses fixed lexical storage for this rebind.
+    yield 'Reselect', cells.replace('    behave @print(alias', '    chosen = a[0]\n    behave @print(alias'), '9 41 9 17', int(not seed)
+    for width in (32, 64):
+        for kind, axis in [('UInt8', 'UInt32'), ('UInt32', 'UInt64')]:
+            source = cells.replace('Cells[UInt32]:UInt8', f'Cells[{axis}]:{kind}')
+            source = source.replace('proc demo() -> void {', 'region Store {}\nproc demo() -> void {\n'
+                                    f'    own region r:Store <- make region({width}:UInt64 -> ptr_bits) {{}}')
+            source = source.replace('0:UInt8)', f'0:{kind}) in r').replace('7:UInt8)', '7:UInt8) in r')
+            for value in (5, 9, 17, 41):
+                source = source.replace(f'<- {value}:UInt8', f'<- {value}:{kind}')
+            yield f'Neighbors{kind}Region{width}', source, '9 5 41 17', 1
+
+
+def coordinates(seed):
+    before = (HERE / 'Before.cod').read_text()
+    yield 'BoundsBeforeInput', before, '71 91 17', 0
+    yield 'PositionBeforeInput', before.replace('return 2:UInt32', 'return 1:UInt32'), '71 73 41', 0
+    pick = (HERE / 'Pick.cod').read_text()
+    yield 'Pick', pick, '71 17 41 17', int(not seed)
+    for width in (32, 64):
+        placed = pick.replace('    ref a =', f'    own region r:Store <- make region({width}:UInt64 -> ptr_bits) {{}}\n    ref a =')
+        yield f'Pick{width}', placed.replace('17:UInt64)', '17:UInt64) in r'), '71 17 41 17', 1
+    live = '9 41 17'
+    controls = {name: source for name, source, *_ in [*cases(), *lexical_growth()]}
+    for axis in AXES:
+        for intrinsic in (False, True):
+            label = axis + ('Builtin' if intrinsic else 'Named')
+            yield label, with_axis(BASE, axis, intrinsic), live, 0
+            yield label+'Grouped', with_axis(controls['Grouped'], axis, intrinsic), '17 9 17', 0
+        for moved in ('Move32', 'Move64', 'LexicalCounts'):
+            yield axis+moved, with_axis(controls[moved], axis), live, 1
+        yield axis+'Rows', with_axis(ROWS, axis), '41', 0
+    for axis, given in [('UInt32', 'UInt8'), ('UInt64', 'UInt8'), ('UInt64', 'UInt32')]:
+        source = with_axis(BASE, axis).replace('0:'+axis, '0:'+given)
+        yield given+'Into'+axis, source, live, 0
+    for kind in ('UInt8', 'UInt32'):
+        for case in ('Counts', 'Move32', 'Move64', 'LexicalCounts'):
+            yield 'Element'+kind+case, narrow(controls[case], kind), live, int(case != 'Counts')
+
+
+def invalid_coordinates():
+    cells = (HERE / 'Cells.cod').read_text()
+    update = 'proc update(x:UInt8 in O) -> void forall [owner O] { x <- 41:UInt8 }\n'
+    yield 'PackedArgument', cells.replace('proc demo', update+'proc demo').replace(
+        'chosen <- 41:UInt8', 'update(chosen)'), 'update(chosen)'
+    yield 'PackedRebind', cells.replace('    chosen <- 41:UInt8', '    val other <- 1:UInt8\n    chosen = other'), 'chosen = other'
+    for axis in AXES:
+        for intrinsic in (False, True):
+            name = axis + ('Builtin' if intrinsic else 'Named')
+            yield name+'ReadOnly', with_axis(BASE.replace('ref counts =', 'ref counts:const Counts =').replace(
+                WRITE+'\n', ''), axis, intrinsic), 'cell <-'
+        rows = with_axis(ROWS, axis).replace('1:'+axis, '1:UInt64')
+        yield axis+'Case', rows.replace('    rows[i] <- make Present { n <- 41 }\n', ''), 'case rows[i]'
+        yield axis+'Write', rows[:rows.index('    case')] + '}\ntest();\n', 'rows[i] <-'
+        yield axis+'Read', with_axis(BASE, axis).replace('0:'+axis, '0:UInt64'), 'ref cell ='
+    yield 'Foreign', 'type Other =: UInt32;\n' + with_axis(BASE, 'Axis32').replace('0:Axis32', '0:Other'), 'ref cell ='
+    yield 'Bare', with_axis(BASE, 'Axis64').replace('val i <- 0:Axis64', '').replace('counts[i]', 'counts[0]'), 'ref cell ='
+    yield 'Oversize', with_axis(BASE, 'UInt8').replace('counts[i]', 'counts[256]'), 'ref cell ='
+
+
 def checked(driver, source, out, expected=None, bad=None):
     for mode, dest in [('--check-declarations', None), ('--emit-c-provider', out),
                        ('--emit-bc', out / 'app.bc'), ('', out / 'app.o'), ('--run', None)]:
@@ -107,6 +196,11 @@ def checked(driver, source, out, expected=None, bad=None):
         r = run(cmd, cwd=source.parent, text=True, capture_output=True, timeout=20)
         if bad:
             assert r.returncode == 1 and not any(out.iterdir()) and not r.stdout, (out.name, r)
+            if out.name not in ('DirectWrite', 'Inferred', 'Explicit', 'Strengthen', 'Owner'):
+                assert f'__main__.cod:{bad}:' in r.stderr and ': error:' in r.stderr, (out.name, r)
+                if out.name.endswith('ReadOnly'):
+                    assert 'A writable place is required' in r.stderr, (out.name, r)
+                continue
             reason = 'The actual owner disagrees' if out.name == 'Owner' else 'A writable place is required'
             assert f'__main__.cod:{bad}:5:' in r.stderr and reason in r.stderr, (out.name, r)
             continue
@@ -126,7 +220,7 @@ def verify(driver):
         source = home / '__main__.cod'
         observer = ROOT / 'workloads/level-3/fixity-expressions/observe_move.c'
         run([CLANG, '-DTRACE_MOVES', '-c', observer, '-o', 'move.o'], cwd=tmp, check=True)
-        for name, text, expected, moves in [*cases(), *lexical_growth()]:
+        for name, text, expected, moves in [*cases(), *lexical_growth(), *coordinates(seed), *byte_cells(seed)]:
             if seed and name == 'IndexedValue':  # Instance ([]) is outside trusted translation.
                 continue
             out = home / name
@@ -143,7 +237,7 @@ def verify(driver):
             assert r.stderr.splitlines() == ['large move'] * moves, (name, r)
             print(name, expected, 'moves', moves)
         if not seed:
-            for name, text, site in rejected():
+            for name, text, site in [*rejected(), *invalid_coordinates()]:
                 out = home / name
                 out.mkdir()
                 source.write_text(text)
