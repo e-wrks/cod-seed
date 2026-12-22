@@ -2489,6 +2489,26 @@ class LLVMEmission {
     if (!loan || !loan->shared_slot) throw std::logic_error("regional capture lacks its offset slot");
     return pack_address(loan->shared_slot);
   }
+  llvm::Value *capture_loan(const Expression &place, const CheckedInstance &target, size_t index) {
+    const auto &formal = target.frame.inputs.at(index);
+    const auto *span = lexical_span_layouts_.frame(target.method);
+    if (span && span->scalar_bindings.contains(target.storage.at(formal.place).binding)) {
+      const auto &operand = checked_.at(&place);
+      const auto *loan = bindings_.at(operand.binding.value()).reference();
+      if (!loan || !std::holds_alternative<LexicalOwner>(loan->owner))
+        implementation_gap(place.at, "capturing a word without its lexical locator");
+      return formal.binding_slot ? pack_address(loan->offset)
+                                 : b_.CreateInsertValue(empty_scalar(), loan_position(*loan), 0);
+    }
+    if (formal.regional_slot_owner) return pack_regional_slot(checked_.at(&place));
+    if (formal.regional_loan_owner) {
+      const auto loan = PreparedLoan::select(*this, place);
+      return loan ? b_.CreateInsertValue(empty_scalar(), loan->position(*this), 0) : nullptr;
+    }
+    const auto &scope = *program_->methods.at(target.method).scope_inputs;
+    const auto projection = scope.live_bindings.contains(index) ? Projection::slot : Projection::target;
+    return pack_view(emit_expression(place, projection), place);
+  }
   llvm::Value *prepare_here(const CheckedOperation::SuppliedHere &body, const Location &at) {
     const auto &entry = here_entries_.at(body.instance);
     auto *value = b_.CreateInsertValue(llvm::UndefValue::get(here_), entry.entry, 0);
@@ -2508,33 +2528,10 @@ class LLVMEmission {
                      b_.CreateStructGEP(here_transfer_, activation, *transfer_defer_destination_));
     const auto &inputs = *method.scope_inputs;
     const auto first_capture = inputs.here_reception->selected.size();
-    const auto *span = lexical_span_layouts_.frame(instance.method);
     for (size_t i = 0; i < body.places.size(); ++i) {
-      const auto &place = *body.places[i];
-      const auto &formal = instance.frame.inputs.at(first_capture + i);
-      auto *field = b_.CreateStructGEP(entry.activation, activation, entry.group + i);
-      if (span && span->scalar_bindings.contains(instance.storage.at(formal.place).binding)) {
-        const auto &operand = checked_.at(&place);
-        const auto *loan = bindings_.at(operand.binding.value()).reference();
-        if (!loan || !std::holds_alternative<LexicalOwner>(loan->owner))
-          implementation_gap(place.at, "capturing a word without its lexical locator");
-        auto *selected = formal.binding_slot ? pack_address(loan->offset)
-                                           : b_.CreateInsertValue(empty_scalar(), loan_position(*loan), 0);
-        b_.CreateStore(selected, field);
-        continue;
-      }
-      if (formal.regional_slot_owner) {
-        b_.CreateStore(pack_regional_slot(checked_.at(&place)), field);
-        continue;
-      }
-      if (formal.regional_loan_owner) {
-        const auto loan = PreparedLoan::select(*this, place);
-        if (!loan) return nullptr;
-        b_.CreateStore(b_.CreateInsertValue(empty_scalar(), loan->position(*this), 0), field);
-        continue;
-      }
-      const auto projection = inputs.live_bindings.contains(first_capture + i) ? Projection::slot : Projection::target;
-      b_.CreateStore(pack_view(emit_expression(place, projection), place), field);
+      auto *selection = capture_loan(*body.places[i], instance, first_capture + i);
+      if (!reachable()) return nullptr;
+      b_.CreateStore(selection, b_.CreateStructGEP(entry.activation, activation, entry.group + i));
     }
     for (size_t i = 0; i < body.owners.size(); ++i)
       b_.CreateStore(owner_identity(body.owners[i], at), b_.CreateStructGEP(entry.activation, activation, entry.group + body.places.size() + i));
@@ -2546,19 +2543,12 @@ class LLVMEmission {
     for (const auto *site : instance.delayed_group_sites) {
       const auto &action = *instance.operations.at(site).delayed_supplier_defer;
       const auto &field = entry.delayed_actions.at(action.instance);
-      const auto target_id = program_->instances[action.instance].method;
-      const auto &target = program_->methods[target_id];
+      const auto &target = program_->instances.at(action.instance);
       auto *captures = b_.CreateStructGEP(entry.activation, activation, field.field);
       for (size_t i = 0; i < action.places.size(); ++i) {
-        const auto &place = *action.places[i];
-        const auto &formal = program_->instances.at(action.instance).frame.inputs.at(i);
-        if (formal.regional_slot_owner) {
-          b_.CreateStore(pack_regional_slot(checked_.at(&place)), b_.CreateStructGEP(field.captures, captures, i));
-          continue;
-        }
-        const auto projection = target.scope_inputs->live_bindings.contains(i) ? Projection::slot : Projection::target;
-        auto *address = emit_expression(place, projection);
-        b_.CreateStore(pack_view(address, place), b_.CreateStructGEP(field.captures, captures, i));
+        auto *selection = capture_loan(*action.places[i], target, i);
+        if (!reachable()) return nullptr;
+        b_.CreateStore(selection, b_.CreateStructGEP(field.captures, captures, i));
       }
       for (size_t i = 0; i < action.owners.size(); ++i)
         b_.CreateStore(owner_identity(action.owners[i], site->at),

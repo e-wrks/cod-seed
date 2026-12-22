@@ -291,7 +291,66 @@ def saved_loans(seed):
         yield name, mutable.replace('saved = item.tag', f'saved = {source}\n    saved = {target}'), expected, 1
 
 
+def prepared_inputs(seed):
+    live = (HERE/'LentCapture.cod').read_text()
+    yield 'LentCapture', live, [17, 41, 41], 1
+    frozen = live.replace('    visit(() => {{ behave @print(past)',
+                          '    val frozen <- past\n    visit(() => {{ behave @print(frozen)')
+    yield 'SnapshotCapture', frozen, [17, 17, 41], 1
+    yield 'SharedLoan', (HERE.parent/'argument-defaults/SharedLoan.cod').read_text(), [3141, 3141, 41, 41], 4
+
+    prepared = (HERE/'SupplierCall.cod').read_text()
+    for name, client in [('Local', prepared), ('Regional', prepared.replace(
+            'val rank <- 17:UInt64\n    val first <- 29:UInt64',
+            'own region store:Store <- make region {}\n'
+            '    ref rank = make UInt64 in store { 17:UInt64 }\n'
+            '    ref first = make UInt64 in store { 29:UInt64 }'))]:
+        if seed:
+            yield 'Registered'+name, client, [17, 17, 59], 1
+        yield 'RegisteredBlock'+name, client.replace('defer show(a);', 'defer { show(a) }'), [59, 17, 59], 1
+        yield 'Ordinary'+name, client.replace('invoke() { defer show(a); }', 'defer show(a);'), [17, 17, 59], 1
+    if seed:
+        yield 'LaterText', (HERE/'LaterText.cod').read_text(), [2, 3], 1
+
+    client = (HERE/'SmallField.cod').read_text()
+    growth = client[client.index('    const ref more'):client.index('    return anchor')]
+    call = 'behave @print(read(left.x, grow(anchor.x)))'
+    method = next(line for line in client.splitlines() if line.startswith('func read'))
+    for width in (32, 64):
+        tiny = client.replace('make region {}', f'make region({width}:UInt64 -> ptr_bits) {{}}')
+        for kind in ('UInt8', 'UInt32'):
+            row = tiny.replace('x:UInt8', 'x:'+kind).replace('2:UInt8', '2:'+kind).replace('a:const UInt8', 'a:const '+kind)
+            yield kind+str(width), row, [23], 1
+            ptr = row.replace('a:const', 'ptr a:const').replace(
+                'return a:UInt64 * 10 + b', 'return case a of { null -> 91; ref n:const '+kind+' in A -> n:UInt64 * 10 + b }')
+            yield f'Present{kind}{width}', ptr, [23], 1
+            yield f'Absent{kind}{width}', ptr.replace(call,
+                f'ptr empty:{kind} in store = null;\n    behave @print(read(empty, grow(anchor.x)))'), [91], 1
+            write = row.replace('a:const ', 'a:').replace('return a:UInt64 * 10 + b', f'a <- b:{kind}; return a:UInt64')
+            yield f'Write{kind}{width}', write.replace(call,
+                'assert read(left.x, grow(anchor.x)) == 3\n    assert left.pad == 11:UInt8\n    behave @print(left.x:UInt64)'), [3], 1
+        labels = tiny.replace('a:const UInt8 in A, b:UInt64', 'b:UInt64, a:const UInt8 in A')
+        yield f'Labels{width}', labels.replace('left.x, grow(anchor.x)', 'left.x -> a, grow(anchor.x) -> b'), [23], 1
+        flag = tiny.replace('x:UInt8', 'x:bool').replace('a:const UInt8', 'a:const bool').replace(
+            '2:UInt8', 'true').replace('a:UInt64 * 10 + b', 'if (a) { 20 + b } else { b }')
+        yield f'Boolean{width}', flag, [23], 1
+        deferred = tiny.replace(method, 'proc read(a:const UInt8 in A, b:UInt64) -> void ∀[const owner A] { behave @print(a:UInt64 * 10 + b) }')
+        yield f'Deferred{width}', deferred.replace(call, 'defer read(left.x, 3);\n    assert grow(anchor.x) == 3'), [23], 1
+        inside = tiny.replace('const owner A', 'owner A').replace('a:const UInt8', 'a:UInt8').replace('return a:UInt64', '\n'+growth.replace(' in O', ' in A')+'    return a:UInt64')
+        yield f'AfterEntry{width}', inside.replace('grow(anchor.x)', '3'), [23], 1
+        box = tiny.replace(method, 'proc read(here visit(n:UInt64) -> void, a:const Box in A, b:UInt64) -> void ∀[const owner A] { visit(a.x * 10 + b) }').replace(
+            'make Tiny in store { pad <- 11:UInt8; x <- 2:UInt8 }', 'make Box in store { x <- 2 }').replace(
+            call, 'read(left, grow(anchor.x)) (n) => { behave @print(n) }')
+        yield f'Box{width}', box, [23], 1
+        yield f'BoxInside{width}', box.replace('const owner A', 'owner A').replace('a:const Box', 'a:Box').replace(
+            ' visit(a.x', '\n'+growth.replace(' in O', ' in A')+'    visit(a.x').replace('grow(anchor.x)', '3'), [23], 1
+        yield f'Numbers{width}', box.replace('data Tiny { pad:UInt8, x:UInt8 }','array Numbers[UInt64]:UInt64').replace(
+            'a:const Box','a:const Numbers').replace('a.x *','a[0] *').replace(
+            'make Box in store { x <- 2 }','make Numbers(1, 2) in store'), [23], 1
+
+
 def cases(seed):
+    yield from prepared_inputs(seed)
     yield from saved_loans(seed)
     if seed:
         yield "SavedRoot", (HERE/"SavedRoot.cod").read_text(), [73, 41, 41, 53], 0
@@ -393,6 +452,7 @@ def verify(tool):
         home = Path(tmp)
         (home/'.cod/packages').mkdir(parents=True)
         source = home/'__main__.cod'
+        (home/'Arms.cod').write_bytes((HERE/'Arms.cod').read_bytes())
         (home/'Invoke.cod').write_bytes((HERE/'Invoke.cod').read_bytes())
         (home/'Table.cod').write_bytes((HERE/'Table.cod').read_bytes())
         kind = (HERE/'Kind.cod').read_text()

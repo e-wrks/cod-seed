@@ -493,6 +493,32 @@ class LexicalSpanLayout {
         }
       }
       for (const auto &[expression, operation] : caller.operations) {
+        // An outline forwarding a borrowed scalar depends on the supplying
+        // activation. Establish that edge before choosing the receiver's
+        // convention, including a call registered for later cleanup.
+        if (!operation.native_call) for (const auto &argument : operation.here_arguments) {
+          const auto *body = std::get_if<CheckedOperation::SuppliedHere>(&argument);
+          if (!body) continue;
+          const auto &outline = program.instances.at(body->instance);
+          const auto &scope = *program.methods.at(outline.method).scope_inputs;
+          const auto captures = [&](const CheckedInstance &target, size_t first, const auto &places) {
+            for (size_t i = 0; i < places.size(); ++i) {
+              const auto &source = caller.operations.at(places[i]);
+              if (!source.binding || !scalar_type(source.type) || source.owners.size() != 1) continue;
+              const auto &input = target.frame.inputs.at(first + i);
+              if (input.regional_slot_owner || input.regional_loan_owner) continue;
+              const auto &place = target.storage.at(input.place);
+              const auto owner = *source.owners.begin();
+              if (owner && caller.frame.owners.contains(owner))
+                entries[{target.method, place.scope}].emplace_back(caller.method, owner);
+            }
+          };
+          captures(outline, scope.here_reception->selected.size(), body->places);
+          for (const auto *site : outline.delayed_group_sites) {
+            const auto &action = *outline.operations.at(site).delayed_supplier_defer;
+            captures(program.instances.at(action.instance), 0, action.places);
+          }
+        }
         if (!operation.callee || other_entries.contains(*operation.callee)) continue;
         const auto &target = program.instances.at(*operation.callee);
         if (!scalar_loan_entry(program, target)) continue;

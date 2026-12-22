@@ -1095,6 +1095,12 @@ func read_scalar_place(facts:const OperandFacts in F, code:NativeCommands in C, 
             record_place_controller(facts, code, plan, state, at), width, false);
         return
     };
+    val loan <- placed_scalar_loan_bytes(facts, at)
+    if ((loan == 1:UInt64 || loan == 4:UInt64) && region_scalar_bytes(facts, at) == 0:UInt64) {
+        transfer_record_scalar(code, plan, state, slot(at), slot(at),
+            record_controller(facts, code, plan, state, facts[at].owner), loan, false)
+        return
+    }
     if (has_byte_place(facts, at)) { emit(code, plan, load_byte(), slot(at), slot(at)) }
     else { if (region_scalar_bytes(facts, at) == 4:UInt64) {
         emit(code, plan, load_u32(), slot(at), slot(at))
@@ -1421,6 +1427,81 @@ func construct_named_receiver(facts:const OperandFacts in F, interfaces:const Mo
     snapshot_action_selection(code, plan, slot(at), locator, plan.function_base + entry_site, true)
 }
 
+# Only a slot whose storing operation retains a locator can supply an
+# offset. The address of a captured slot stays with the supplying body.
+data LoanOperand =
+    ExistingOffset { role:UInt64, source:UInt64, } |
+    InlineOffset { role:UInt64, source:UInt64, small:UInt64, wide:UInt64, } |
+    AbsentOperand { role:UInt64, } |
+    OtherOperand {}
+
+func retains_argument_offset(nodes:const ExprNodes in N, names:const NameBindings in B,
+    facts:const OperandFacts in F, state:const LoweringState in R, source:UInt64, role:UInt64)
+    -> bool ∀[const owner N, const owner B, const owner F, const owner R] {
+    val place <- names[source].declaration
+    if (place >= source || facts[source].owner != role || facts[source].reservation != no_node() ||
+        (names[source].kind != local_binding() && names[source].kind != formal_binding())) return false;
+    if (stored_word_owner(state.word_positions, place) == role) return true;
+    if (facts[place].owner != role || facts[place].reception == local_place()) return false;
+    if (reference_owner(state.word_positions, place) == role && !fixed_product_word(state.word_positions, place)) return true;
+    if (region_controller(state, role) == no_node()) return false;
+    if (names[source].kind == formal_binding()) return storage_locator_operand(facts, place);
+    ref binding = make LocalBindingSites {
+        binding <- no_node(); initializer <- no_node(); mode <- ReferenceLocal; declaration_const <- false
+    }
+    return inspect_local_binding(nodes, state.syntax_revision, state.syntax_used, place, binding) &&
+        binding.initializer < place && retained_region_extent(nodes, facts, state, place, binding) != 0:UInt64
+}
+
+func select_loan_operand(nodes:const ExprNodes in N, names:const NameBindings in B,
+    facts:const OperandFacts in F, state:const LoweringState in R, argument:UInt64, actual:UInt64)
+    -> val LoanOperand ∀[const owner N, const owner B, const owner F, const owner R] {
+    val role <- facts[argument].owner
+    val source <- ungrouped(nodes, state.syntax_revision, state.syntax_used, actual)
+    if (role >= facts.size || source >= facts.size || facts[source].owner != role) return make OtherOperand;
+    if (facts[source].kind == null_literal()) return make AbsentOperand { role <- role };
+    if (retains_argument_offset(nodes, names, facts, state, source, role))
+        return make ExistingOffset { role <- role; source <- source };
+    val base <- no_node()
+    if (source < state.aggregates.size && region_controller(state, role) != no_node()) {
+        case state.aggregates[source] of {
+            ProjectRecordField { val receiver <-, val offset32 <-, val offset64 <-, } -> {
+                base <- ungrouped(nodes, state.syntax_revision, state.syntax_used, receiver)
+                if (base < source && offset32 != no_node() && offset64 != no_node() &&
+                    facts[base].reception != nullable_ptr() && retains_argument_offset(nodes, names, facts, state, base, role))
+                    return make InlineOffset { role <- role; source <- base; small <- offset32; wide <- offset64 }
+            }
+            _ -> {}
+        }
+    }
+    return make OtherOperand
+}
+
+func prepare_loan_operand(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, argument:UInt64, actual:UInt64)
+    -> bool ∀[const owner N, const owner B, const owner F, owner C, owner P, owner R] {
+    val width <- no_node()
+    val displacement <- no_node()
+    case select_loan_operand(nodes, names, facts, state, argument, actual) of {
+        ExistingOffset { val source <-, } -> {
+            lower_identity_locator(names, code, plan, state, source)
+            emit(code, plan, copy_word(), slot(argument), slot(source))
+        }
+        InlineOffset { val role <-, val source <-, val small <-, val wide <-, } -> {
+            lower_identity_locator(names, code, plan, state, source)
+            width <- new_slot(plan)
+            displacement <- new_slot(plan)
+            if (small != wide) { command(code, plan, graph_width(), width, region_controller(state, role), 0:UInt64, 0:UInt64) }
+            choose_graph_word(code, plan, state, displacement, width, small, wide)
+            command(code, plan, checked_add(), slot(argument), slot(source), displacement, arithmetic_fault())
+        }
+        AbsentOperand -> { emit(code, plan, word_constant(), slot(argument), 0:UInt64) }
+        OtherOperand -> { return false }
+    }
+    if (facts[argument].owner_chain != no_node()) { prepare_call_owner(nodes, facts, code, plan, state, argument) }
+    return true
+}
+
 func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, argument:UInt64, actual:UInt64) -> void
@@ -1571,6 +1652,11 @@ func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
         };
         return
     };
+    if (storage_locator_operand(facts, argument) && facts[argument].array_slot == no_node() &&
+        !checked_ref_argument(nodes, argument) && (placed_scalar_loan_bytes(facts, argument) != 0:UInt64 ||
+            facts[argument].kind == source_product_loan() || facts[argument].kind == product_kind() ||
+            facts[argument].kind == source_array_loan()) &&
+        prepare_loan_operand(nodes, names, facts, code, plan, state, argument, actual)) return;
     if ((has_byte_place(facts, actual) || region_scalar_bytes(facts, actual) == 4:UInt64) &&
         facts[argument].reception != independent_value()) {
         plan.node <- actual;
@@ -1641,7 +1727,7 @@ func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
                 word_controller(facts, code, plan, state, owner_site)
             } else { region_controller(state, owner_site) }
             if (facts[argument].reception == nullable_ptr() &&
-                (facts[argument].kind == source_product_loan() || placed_word_loan(facts, argument))) {
+                (facts[argument].kind == source_product_loan() || placed_scalar_loan_bytes(facts, argument) != 0:UInt64)) {
                 nullable_storage_address_from(facts, code, plan, state, owner_site, argument_backing, slot(argument), 1:UInt64, true)
             } else { retain_storage_address_from(facts, code, plan, state, owner_site, argument_backing, slot(argument)) }
         }
@@ -3971,12 +4057,14 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
         val root_width <- region_scalar_bytes(facts, place);
         # A borrowed word carries its placement even without a root width.
         # Keep the selected locator across the input, including a move.
-        val target_owner <- if (root_width != 0:UInt64 || placed_word_loan(facts, place)) {
+        val loan <- placed_scalar_loan_bytes(facts, place)
+        val target_owner <- if (root_width != 0:UInt64 || loan != 0:UInt64) {
             (facts[place].owner)
         } else { no_node() }
         val target_width <- if (root_width != 0:UInt64) { root_width } else {
             if (has_byte_place(facts, place)) { 1:UInt64 } else { 8:UInt64 }
         };
+        if (loan != 0:UInt64) { (target_width <- loan):void }
         if (place < state.aggregates.size) {
             case state.aggregates[place] of {
                 IndexArray { val array <-, val stride <-, val byte_stride <-, } -> {
@@ -4006,6 +4094,12 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
             (destination <- resolve_span_place(code, plan, state, facts, index_owner, prepared_place, target_width)):void
         } else { resolve_storage_range_from(facts, code, plan, state, target_owner, selected, destination, target_width, target_width) };
         val stored <- extend_arithmetic_operand(facts, code, plan, input, facts[place].kind);
+        if ((loan == 1:UInt64 || loan == 4:UInt64) && root_width == 0:UInt64) {
+            transfer_record_scalar(code, plan, state, destination, stored,
+                record_controller(facts, code, plan, state, facts[place].owner), loan, true)
+            emit(code, plan, copy_word(), slot(at), destination)
+            return
+        }
         if (has_byte_place(facts, place)) { emit(code, plan, store_byte(), destination, stored) }
         else { if (region_scalar_bytes(facts, place) == 4:UInt64) {
             emit(code, plan, store_u32(), destination, stored)
@@ -12910,9 +13004,13 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
     };
     val local_owner <- stored_word_owner(state.word_positions, declaration)
     if (local_owner != no_node()) {
-        if (captured != no_node()) { plan.node <- at; plan.diagnostic <- native_unsupported(); return }
+        val position <- slot(declaration)
+        if (captured != no_node()) {
+            position <- slot(at)
+            emit(code, plan, load_target(), position, captured)
+        }
         val snapshot_bytes <- local_product_bytes(state.word_positions, declaration)
-        val address <- resolve_span_place(code, plan, state, facts, local_owner, slot(declaration),
+        val address <- resolve_span_place(code, plan, state, facts, local_owner, position,
             if (snapshot_bytes == 0:UInt64) { 8:UInt64 } else { snapshot_bytes })
         emit(code, plan, copy_word(), slot(at), address)
         return

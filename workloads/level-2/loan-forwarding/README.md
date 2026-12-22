@@ -265,3 +265,33 @@ The governing CoD v0.7.1 rules are [binding, access and placement](https://githu
 [argument binding and defaults](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#argument-binding-and-defaults),
 [deferred registration and execution](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#deferred-registration-and-execution)
 and [graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Regions.md#graph-edges-and-backing-movement).
+
+### Supplier registration and narrow inputs
+
+Run `python3 workloads/level-2/loan-forwarding/regional.py` from the built
+tree. The script translates each trusted input separately and checks each
+regular stage on its own clients. The linked movement observer forces
+the affected region or span to change address. The tests follow CoD v0.7.3
+[argument order](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Calls.md#argument-binding-and-defaults)
+and [deferred registration](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/ResultsAndCleanup.md#deferred-registration-and-execution).
+
+* [SmallField](SmallField.cod) selects the second field before another
+  argument grows its owner. Expect 23, including reversed formal order.
+  A write must reach x and leave the adjacent pad intact. Nullable
+  receipt distinguishes 23 from 91. The callee-growth cases move after
+  entry. [SharedLoan](../argument-defaults/SharedLoan.cod) exercises
+  required and nullable results at both regional widths.
+* [LentCapture](LentCapture.cod) reads 17 then 41 through the supplier's
+  cell. A separate value captured before entry reads 17 twice.
+  [SupplierCall](SupplierCall.cod) registers before rebinding and reads
+  17 at drain. The corresponding block selects the replacement and reads
+  59. Both leave the original cells at 17 and 59.
+* The trusted translation of [LaterText](LaterText.cod) passes two
+  String loans through [offer](Arms.cod). The first selection survives
+  the second call's growth, giving 2 and 3. Checked nested text admission
+  is a separate limit.
+
+For each regular driver also run `--run` on [Plan](../cap-members/Plan.cod)
+and [LineBytes](LineBytes.cod). Expect 1 8 7 2 8 7 and 2 0 2 3 11 17.
+The byte reader publishes a two-byte span on success. A request for four
+bytes consumes the three available bytes and leaves the old span intact.
