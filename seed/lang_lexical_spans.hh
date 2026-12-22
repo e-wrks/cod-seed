@@ -95,8 +95,14 @@ class LexicalSpanLayout {
       const auto found = parents.find(expression);
       return found == parents.end() ? nullptr : found->second;
     };
+    // An unrelated input array does not change the placement of a
+    // local product. Keep the incoming-array convention independent.
+    const auto separate_array = [&](const CheckedOperation &operation) {
+      return !frame.record_types.empty() && !frame.incoming_owner && operation.owners.size() == 1 &&
+          *operation.owners.begin() != 0;
+    };
     for (const auto &[expression, operation] : body.operations) {
-      if (expression->kind != Kind::make_object || operation.type.kind != Type::array) continue;
+      if (expression->kind != Kind::make_object || operation.type.kind != Type::array || separate_array(operation)) continue;
       const auto &shape = program.arrays.at(operation.type.identity);
       const auto *declaration = parent(expression);
       if (!scalar_type(shape.element) || operation.readiness != PayloadReadiness::ready ||
@@ -118,7 +124,7 @@ class LexicalSpanLayout {
     }
     if (frame.allocations.empty() && frame.record_types.empty()) return false;
     for (const auto &[expression, operation] : body.operations) {
-      if (operation.type.kind != Type::array) continue;
+      if (operation.type.kind != Type::array || separate_array(operation)) continue;
       if (frame.allocations.contains(expression) ||
           (expression->kind == Kind::pointer && operation.binding && frame.array_bindings.contains(*operation.binding)))
         continue;
@@ -372,6 +378,16 @@ class LexicalSpanLayout {
     }
   }
 
+  static bool scalar_loan_entry(const CheckedProgram &program, const CheckedInstance &target) {
+    const auto &method = program.methods.at(target.method);
+    const bool word_result = target.result.mode == ResultMode::borrowed_ref && target.result.type == Type::uint64;
+    const bool predicate = method.source->kind == Form::Kind::function && !method.source->symbolic &&
+        target.frame.owners.size() == 1 && target.result.mode == ResultMode::value && target.result.type == Type::boolean;
+    return (method.source->ordinary_procedure() || word_result || predicate) && !method.scope_inputs &&
+        !method.source->c_linkage && (!method.here_inputs() || method.here_word_loan()) &&
+        !method.source->operation && (!target.result.borrowed() || word_result);
+  }
+
   // Establish one incoming convention for each checked lexical role.
   // A forwarding edge needs the same proof all the way back to each
   // allocating activation. Other entries cannot supply it by accident.
@@ -384,32 +400,12 @@ class LexicalSpanLayout {
     std::map<size_t, std::map<size_t, size_t>> copies;
     std::map<size_t, std::vector<std::pair<size_t, size_t>>> receipts;
     for (const auto &caller : program.instances) {
-      std::set<size_t> values, selected, projected;
-      // Close field placement for a local root. A helper with incoming
-      // owners can also forward products from outside this local graph.
-      const bool local_root = caller.frame.owners.empty();
-      const auto demand_field = [&](const Expression &input) {
-        if (!local_root || input.kind != Kind::field || !caller.operations.contains(&input)) return;
-        const auto &field = caller.operations.at(&input);
-        if (!field.product_field || field.type != Type::uint64 || !field.view) return;
-        const auto &parent = caller.operations.at(input.children.front().get());
-        if (!local_record(parent)) return;
-        const auto &schema = program.schemas.at(parent.type.identity);
-        if (schema.bits && !schema.application && std::ranges::all_of(schema.fields,
-            [](const auto &member) { return scalar_type(member.type); }))
-          projected.insert(parent.type.identity);
-      };
+      std::set<size_t> values, selected;
       bool needs_arrays = false, indexed = false;
       for (const auto &[expression, operation] : caller.operations) {
-        if (operation.callee)
-          for (size_t i = 0; i < operation.arguments.size(); ++i)
-            if (operation.arguments[i].mode == ArgumentMode::borrowed_ref ||
-                operation.arguments[i].mode == ArgumentMode::borrowed_read)
-              demand_field(operation.argument(*expression, i));
         if (expression->kind == Kind::pointer && operation.binding && scalar_type(operation.type) &&
             caller.bindings.at(*operation.binding).target_owner == 0 && !expression->children.empty()) {
           const auto &input = *expression->children.front();
-          if (operation.view) demand_field(input);
           if (input.kind == Kind::name && caller.operations.contains(&input)) {
             const auto &source = caller.operations.at(&input);
             if (source.binding) {
@@ -450,14 +446,7 @@ class LexicalSpanLayout {
       const auto previous = frames_.find(caller.method);
       bool ready = !needs_arrays || (previous != frames_.end() && previous->second.owns_span);
       LexicalSpanFrame arrays;
-      if (!projected.empty()) {
-        auto &frame = frames_[caller.method];
-        frame.owns_span = true;
-        frame.record_types.insert(projected.begin(), projected.end());
-        if (!complete_frame(program, caller, frame, nullptr))
-          implementation_gap(program.methods.at(caller.method).source->at, "a projected word without lexical placement");
-        ready = true;
-      } else if (!ready && previous == frames_.end() && (indexed || !values.empty())) {
+      if (!ready && previous == frames_.end() && (indexed || !values.empty())) {
         arrays.owns_span = true;
         ready = complete_frame(program, caller, arrays, nullptr);
         if (ready && !arrays.scalar_bindings.empty())
@@ -476,13 +465,7 @@ class LexicalSpanLayout {
       for (const auto &[expression, operation] : caller.operations) {
         if (!operation.callee || other_entries.contains(*operation.callee)) continue;
         const auto &target = program.instances.at(*operation.callee);
-        const auto &method = program.methods.at(target.method);
-        const bool word_result = target.result.mode == ResultMode::borrowed_ref && target.result.type == Type::uint64;
-        const bool predicate = method.source->kind == Form::Kind::function && !method.source->symbolic &&
-            target.frame.owners.size() == 1 && target.result.mode == ResultMode::value && target.result.type == Type::boolean;
-        if ((!method.source->ordinary_procedure() && !word_result && !predicate) || method.scope_inputs || method.source->c_linkage ||
-            (method.here_inputs() && !method.here_word_loan()) || method.source->operation ||
-            (target.result.borrowed() && !word_result)) continue;
+        if (!scalar_loan_entry(program, target)) continue;
         for (size_t i = 0; i < target.frame.inputs.size(); ++i) {
           const auto &input = target.frame.inputs[i];
           const auto &place = target.storage.at(input.place);
@@ -498,9 +481,11 @@ class LexicalSpanLayout {
           const auto &source = operation.argument(*expression, i);
           const auto &actual = caller.operations.at(&source);
           if (source.kind == Kind::field && actual.product_field && actual.type == Type::uint64 &&
-              actual.owners == std::set<size_t>{0} && frames_.contains(caller.method) &&
-              frames_.at(caller.method).backs_record(0, actual.operand_type.identity)) {
-            entries[role].emplace_back(caller.method, 0);
+              actual.owners.size() == 1 && frames_.contains(caller.method) &&
+              frames_.at(caller.method).backs_record(*actual.owners.begin(), actual.operand_type.identity)) {
+            // The product proof covers this supplier, including forwarded
+            // owners. Other inputs of this role still have to agree.
+            entries.try_emplace(role);
             continue;
           }
           if (source.kind != Kind::name || !actual.binding || actual.owners.size() != 1 || actual.nullable_view) {
@@ -590,18 +575,92 @@ class LexicalSpanLayout {
   void prepare_record_call_frames(const CheckedProgram &program, const std::set<size_t> &other_entries) {
     IncomingOwners entries;
     std::map<OwnerSite, std::set<size_t>> loans;
+    std::map<size_t, std::set<OwnerSite>> demands, unsupported;
+    std::map<size_t, IncomingOwners> connected;
+    std::map<size_t, std::set<size_t>> constructions;
     for (const auto &caller : program.instances) {
+      const auto demand_field = [&](const Expression &input, bool admitted) {
+        if (input.kind != Kind::field || !caller.operations.contains(&input)) return;
+        const auto &field = caller.operations.at(&input);
+        if (!field.product_field || field.type != Type::uint64 || !field.view) return;
+        const auto &parent = caller.operations.at(input.children.front().get());
+        if (parent.type.kind != Type::product || !parent.view || parent.owners.size() != 1) return;
+        const auto &schema = program.schemas.at(parent.type.identity);
+        if (schema.bits && !schema.application && std::ranges::all_of(schema.fields,
+            [](const auto &member) { return scalar_type(member.type); }))
+          (admitted ? demands : unsupported)[parent.type.identity].emplace(caller.method, *parent.owners.begin());
+      };
       for (const auto &[expression, operation] : caller.operations) {
-        if (!operation.callee || other_entries.contains(*operation.callee)) continue;
+        if (expression->kind == Kind::make_object && local_record(operation) && expression->initializer_block)
+          constructions[caller.method].insert(operation.type.identity);
+        if (expression->kind == Kind::pointer && operation.binding && operation.view &&
+            scalar_type(operation.type) && !expression->children.empty())
+          demand_field(*expression->children.front(), true);
+        if (!operation.callee) continue;
         const auto &target = program.instances.at(*operation.callee);
+        const bool admitted = !other_entries.contains(*operation.callee) && scalar_loan_entry(program, target);
+        for (size_t i = 0; i < operation.arguments.size(); ++i)
+          if (operation.arguments[i].mode == ArgumentMode::borrowed_ref ||
+              operation.arguments[i].mode == ArgumentMode::borrowed_read)
+            demand_field(operation.argument(*expression, i), admitted);
+        if (other_entries.contains(*operation.callee)) continue;
         for (const auto &input : target.frame.inputs) {
           if (!input.lexical_record_owner) continue;
           const auto owner = *input.lexical_record_owner;
           const OwnerSite site{target.method, owner};
-          entries[site].emplace_back(caller.method, written_owner(caller, *expression, operation,
-              null_target - 1 - owner, target.frame.owners.at(owner)));
-          loans[site].insert(target.storage.at(input.place).type.identity);
+          const OwnerSite actual{caller.method, written_owner(caller, *expression, operation,
+              null_target - 1 - owner, target.frame.owners.at(owner))};
+          const auto type = target.storage.at(input.place).type.identity;
+          entries[site].push_back(actual);
+          loans[site].insert(type);
+          connected[type][site].push_back(actual);
+          connected[type][actual].push_back(site);
         }
+      }
+    }
+    // A receiver has one convention across all its supplying paths.
+    // A root also keeps the same placement when it supplies two receivers.
+    // Try each connected set privately. A failed array or record plan
+    // must neither publish partial placements nor clear an existing one.
+    for (const auto &[type, sites] : demands) {
+      std::set<OwnerSite> visited;
+      const auto &edges = connected[type];
+      for (const auto site : sites) {
+        if (visited.contains(site)) continue;
+        std::vector<OwnerSite> pending{site};
+        std::set<size_t> suppliers;
+        bool closed = true;
+        while (!pending.empty()) {
+          const auto current = pending.back();
+          pending.pop_back();
+          if (!visited.insert(current).second) continue;
+          if (unsupported[type].contains(current)) closed = false;
+          if (!current.second) {
+            suppliers.insert(current.first);
+          } else if (!loans.contains(current) || !loans.at(current).contains(type)) {
+            closed = false;
+          }
+          if (const auto next = edges.find(current); next != edges.end())
+            pending.insert(pending.end(), next->second.begin(), next->second.end());
+        }
+        if (!closed || suppliers.empty()) continue;
+        std::map<size_t, LexicalSpanFrame> proposed;
+        for (const auto method : suppliers) {
+          const auto placed = frames_.find(method);
+          if (placed != frames_.end() && placed->second.backs_record(0, type)) continue;
+          if (!constructions[method].contains(type)) { closed = false; break; }
+          const auto &caller = program.instances.at(*program.methods.at(method).instance);
+          auto &frame = proposed[method];
+          if (placed != frames_.end()) frame = placed->second;
+          frame.owns_span = true;
+          frame.record_types.insert(type);
+          if (!complete_frame(program, caller, frame, nullptr) || frame.unrepresented_record_use) {
+            closed = false;
+            break;
+          }
+        }
+        if (closed)
+          for (auto &[method, frame] : proposed) frames_.insert_or_assign(method, std::move(frame));
       }
     }
     // This convention shares the completed backing decision. A record that
@@ -712,8 +771,8 @@ public:
         break;
       }
     }
-    prepare_scalar_frames(program, other_entries);
     prepare_record_call_frames(program, other_entries);
+    prepare_scalar_frames(program, other_entries);
   }
 
   const LexicalSpanFrame *frame(size_t method) const {

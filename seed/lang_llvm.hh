@@ -5586,6 +5586,9 @@ class LLVMEmission {
         (*current_owners)[index] = owner_identity(*operand.owners.begin(), child.at);
         return b_.CreateInsertValue(empty_scalar(), loan_position(*slot), 0);
       }
+      if (child.kind == Expression::Kind::field && operand.product_field &&
+          lexical_graph_record(checked_.at(child.children.front().get())))
+        implementation_gap(child.at, "a projected word without a compatible receiving owner");
     }
     if (formal && formal->lexical_record_owner) {
       const auto &target = program_->instances.at(*call.callee);

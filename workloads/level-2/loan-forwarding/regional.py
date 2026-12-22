@@ -14,6 +14,7 @@ def lexical_loans():
     # ParserStorage.read_procedure_symbol lends a record and a separate word.
     mixed = (HERE/'WordRecord.cod').read_text()
     yield 'WordRecord', mixed, [41, 17], 0
+    yield 'CaseBody', (HERE/'CaseBody.cod').read_text(), [41], 0
     # Both ways of selecting the same field must follow the live record.
     # The other instance has the same layout and independent storage.
     field = mixed.replace('data Kind {', 'array Growth[UInt64]:UInt8\ndata Kind { before:UInt64,').replace(
@@ -41,6 +42,9 @@ def lexical_loans():
     whole = imported.replace('    ref first = kind.x\n', '').replace('    behave @print(first)\n', '')
     whole = whole[:whole.index('    assert first')] + whole[whole.index('    behave @print(kind.x)'):]
     yield 'ImportedWhole', whole.replace('inspect', 'relay'), [41, 83, 31, 89], 0
+    # Move while the inner helper holds just the borrowed field.
+    during = imported[:imported.index('    const ref growth')] + imported[imported.index('    assert next(first)'):]
+    yield 'InsideFill', during.replace('Kind.cod', 'Growing.cod'), [17, 17, 83, 31, 89], 1
     alias = field.replace('ref first = kind.x', 'ref same = kind\n    ref first = (same).x')
     yield 'FieldAlias', alias, [17, 17, 83, 31, 89], 1
     rebound = field.replace('    assert next(second)', '    ref spare = other.x\n    assert next(second)').replace(
@@ -241,7 +245,12 @@ def verify(tool):
         home = Path(tmp)
         (home/'.cod/packages').mkdir(parents=True)
         source = home/'__main__.cod'
-        (home/'Kind.cod').write_bytes((HERE/'Kind.cod').read_bytes())
+        kind = (HERE/'Kind.cod').read_text()
+        (home/'Kind.cod').write_text(kind)
+        (home/'Growing.cod').write_text(kind.replace('func fill', 'array Growth[UInt64]:UInt8\nfunc fill').replace(
+            '    value <-', '''    const ref growth = make Growth(1048576:UInt64, 7:UInt8) in S
+    assert growth[1048575:UInt64] == 7:UInt8
+    value <-'''))
         (home/'Loans.cod').write_bytes((HERE.parent/'argument-defaults/Loans.cod').read_bytes())
         observer = ROOT/'workloads/level-3/fixity-expressions/observe_move.c'
         run([CLANG, '-DTRACE_MOVES', '-c', observer, '-o', 'move.o'], cwd=tmp, check=True)

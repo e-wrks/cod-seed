@@ -64,7 +64,21 @@ the move. It gives **41 17 83 17 89**.
 ImportedWhole passes only the record after lending an unrelated word.
 The relay forwards the grouped record, preserving its original owner.
 Expect **41 83 31 89**. ImportedField also holds a reference to the
-field across one move, giving **17 17 83 31 89**.
+field across one move, giving **17 17 83 31 89**. InsideFill moves
+the backing before the first write, while the helper holds just the
+borrowed field. Expect the same five words.
+
+For a mixed supplier control, export `fill` in the generated Growing
+module and add it to the client's import. After `assert inspect(kind)`,
+add `assert fill(make UInt64 { 1:UInt64 })`. This second supplier falls
+outside the seed's scalar loan plan. The seed currently stops at
+`fill(item.x)` without publishing bitcode. Sending that field's old
+address to a helper that can move it would lose the first write.
+
+[CaseBody](CaseBody.cod) borrows an independent NodeId received in
+a case arm. The guard reads the revision but declines on the sibling
+flag. The next arm reads the original subject and returns **41**.
+The unrelated lexical word keeps **17**.
 
 See the [placement decision](../../../design/OwnerRelativeReferences.md#one-owner-with-several-kinds-of-storage)
 and CoD v0.7.2 [Graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Regions.md#graph-edges-and-backing-movement).

@@ -225,6 +225,15 @@ Resolve that association through the group without evaluating the
 operand again. Otherwise the relay can receive an offset correctly
 and still send a raw address to the next call.
 
+The guard in `ParserStorage.caller_default_return` borrows a pattern
+variable named `body`. It is a copy of a NodeId in the arm's lexical
+storage. The surrounding `body` receives an independent UInt64. See
+[case heads and control](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Source.md#case-heads-and-control).
+Keep the lexical layout of a copied product. Capture all fields before
+reserving for a lent copy, since that reservation can move the subject.
+Stored references keep their selected targets. Use the saved subject
+again if the guard declines.
+
 An owner binding can also cross a synchronous callback boundary.
 [BorrowedTrace](../workloads/level-2/container-membership/BorrowedTrace.cod)
 uses the same trace inside the visitor and in the caller's cleanup.
@@ -347,11 +356,30 @@ use that role on entry and when forwarding to another call.
 distinguish a borrow first made in the callee from one also retained
 in the caller. C storage and tagged constructions have separate rules.
 
-The seed uses the lexical record layout and resolves each placed field
-against the same span. Its additional field demand covers local roots
-with no incoming owners, scalar fields and a complete span plan.
-Correct values in mixed bodies such as `prepare_reference_record` do
-not establish that the seed placed their records in a span.
+A lent product from a case value receipt uses `LocalProduct` in the
+booter. The receipt supplies the lexical word extent. A name read
+resolves that receipt's locator. Value-only receipts keep their
+independent snapshots. [CaseBody](../workloads/level-2/loan-forwarding/CaseBody.cod)
+exercises the two uses of `body` and the declined guard.
+
+In the seed, `ImportedWhole` exposed a missing demand. The caller
+only lends a whole product and a separate scalar. It used a direct
+record even though the scalar already had a span. In `InsideFill` a
+retained field in the
+caller had already placed the product. The direct field address passed
+to `fill` then failed as soon as growth moved the backing.
+
+Follow the checked product inputs of each owner back to every supplying
+construction. Two helpers supplied by the same construction must also
+agree. Plan the connected roles for that product together. Commit trial
+frame changes only when the suppliers all have a compatible placement.
+A separate incoming array need not participate. Keep the agreement
+checks at emission for both the whole argument and the projected word.
+Mixed uses outside the supported plan still require separate migration.
+The seed can retain direct storage there. In particular the
+multi-owner predicate `optional_syntax_link` is outside the scoped
+scalar entry plan. Inspect unoptimized output before claiming backed
+transport for a particular caller.
 
 The seed's ordinary scalar path covers named lexical values lent to
 procedures and corresponding forwards. Its array path needs a complete
