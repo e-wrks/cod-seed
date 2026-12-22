@@ -10,11 +10,12 @@ CLANG = ROOT / '.deps/llvm/bin/clang'
 RUNTIME = ROOT / 'build/lib/libcod-runtime.a'
 
 
-def lexical_loans():
+def lexical_loans(seed):
     # ParserStorage.read_procedure_symbol lends a record and a separate word.
     mixed = (HERE/'WordRecord.cod').read_text()
     yield 'WordRecord', mixed, [41, 17], 0
     yield 'CaseBody', (HERE/'CaseBody.cod').read_text(), [41], 0
+    yield "ArrayFields", (HERE/"ArrayFields.cod").read_text(), [41, 31, 73], 0 if seed else 1
     # Both ways of selecting the same field must follow the live record.
     # The other instance has the same layout and independent storage.
     field = mixed.replace('data Kind {', 'array Growth[UInt64]:UInt8\ndata Kind { before:UInt64,').replace(
@@ -199,7 +200,7 @@ def cases(seed):
     if seed:
         yield "SavedRoot", (HERE/"SavedRoot.cod").read_text(), [73, 41, 41, 53], 0
     yield from indexed_rows(seed)
-    yield from lexical_loans()
+    yield from lexical_loans(seed)
     move = (HERE/'Move.cod').read_text()
     yield 'Move', move, [41, 41, 17, 17], 2
     relay = ('proc relay(ref a:UInt64 in X, ref b:UInt64 in Y) -> void forall[const owner X, owner Y] {\n'

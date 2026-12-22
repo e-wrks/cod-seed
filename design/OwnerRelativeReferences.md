@@ -257,6 +257,25 @@ key after a leading sentinel. They include a fixed lexical array
 and both regional widths. Grouping the indexed expression itself
 still stops during checked operand analysis.
 
+`GenericBodyChecking` lends a `BodyCursor` containing scalar fields and
+three array references. Separate the position of the whole cursor, each
+field's position within it and the array-header position held by that
+field. In an ordinary lexical record the field already holds a byte
+offset. Keep it as a word. A receiving procedure uses the supplied span
+to resolve the record and then the selected array. A length of zero
+still has a real header. For a regional graph use the existing packed
+layout and graph-edge decode once. The span used to find the record
+must never select that layout.
+
+In [ArrayFields](../workloads/level-2/loan-forwarding/ArrayFields.cod),
+moving the backing inside the call must preserve the empty array,
+the neighboring path and the mutable target reached through a fixed
+binding. The caller observes 73 in the original array. The ordinary
+lexical construction here admits inline values and required array
+references under the same owner. Nullable fields, managed construction
+and arbitrary references need their own placement evidence.
+The trusted seed uses fixed lexical storage for this caller.
+
 The guard in `ParserStorage.caller_default_return` borrows a pattern
 variable named `body`. It is a copy of a NodeId in the arm's lexical
 storage. The surrounding `body` receives an independent UInt64. See
