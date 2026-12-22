@@ -1818,14 +1818,15 @@ class BodyExtraction {
           return input.place == *original.place && !input.binding_slot && input.mode == ArgumentMode::borrowed_ref &&
                  input.regional_loan_owner == original.owner;
         });
-    const bool regional_record_slot = (direct || ordinary_here) && source.type.kind == Type::product &&
+    const bool captured_slot = ordinary_here || outlined.delayed_defer || outlined.handler;
+    const bool regional_record_slot = (direct || captured_slot) && source.type.kind == Type::product &&
         (source.retained_regional_target || regional_input) && !source.value_binding &&
         (supplier.frame.region_controllers.contains(original.owner) ||
          (placement != supplier_body.input_placements.end() && placement->second == OwnerPlacement::region));
-    const bool regional_word_slot = ordinary_here && scalar_type(source.type) && !source.value_binding &&
+    const bool regional_word_slot = captured_slot && scalar_type(source.type) && !source.value_binding &&
         source.retained_regional_target && owner_facts(supplier_body).owner_placement(original.owner) == OwnerPlacement::region;
     const bool regional_slot = regional_record_slot || regional_word_slot;
-    const bool live_view = (ordinary_here && regional_slot) || source.type.kind == Type::array ||
+    const bool live_view = (captured_slot && regional_slot) || source.type.kind == Type::array ||
         feedback_loan || receiving_loan || direct_bits ||
         (!retained_regional_record && (supplying || outlined.source->implicit_scope) && source.type.kind == Type::product &&
          declarations_.declarations_.bits_payload(source.type));
@@ -2692,6 +2693,7 @@ class BodyExtraction {
     static bool regional_place_result(const CheckedProgram &program, const CheckedMethod &method) {
       const auto &result = method.result;
       if (!result.type || !result.borrowed()) return false;
+      if (result.mode == ResultMode::borrowed_ref && text_type(*result.type)) return true;
       if (result.mode == ResultMode::borrowed_ref &&
           (reference_aggregate(program, *result.type) || borrowed_bits_product(program, result))) return true;
       return program.bits_payload(*result.type) &&
@@ -2716,6 +2718,20 @@ class BodyExtraction {
            (method.result.mode == ResultMode::value &&
             (scalar_type(*method.result.type) || *method.result.type == Type::void_type ||
              (arithmetic_operation_name(method.operation) && program.bits_payload(*method.result.type)))));
+    }
+
+    // The same parameter fixes the placement at specialization and entry.
+    // A here formal does not change the explicit operand's target owner.
+    static bool regional_target_input(const CheckedMethod &method,
+                                      const Parameter &parameter, const Type &type) {
+      if (parameter.owner.empty() || parameter.selects_caller_place()) return false;
+      const auto mode = argument_mode(parameter);
+      if (mode != ArgumentMode::borrowed_read && mode != ArgumentMode::borrowed_ref &&
+          mode != ArgumentMode::borrowed_ptr) return false;
+      const bool supplier = !method.here.empty() && !method.source->c_linkage &&
+          !method.source->symbolic && !method.scope_inputs && method.operation.empty();
+      return (ordinary_loan_callable(method) || supplier) &&
+          (scalar_type(type) || type.kind == Type::product || type.kind == Type::array || text_type(type));
     }
 
     static bool reference_aggregate_loan(const CheckedProgram &program, const Parameter &parameter,
@@ -2915,14 +2931,11 @@ class BodyExtraction {
       const bool fitted_result_transport = ordinary_borrow && ordinary_loan_callable(*method_) &&
           method_->result.fitted_extent();
       const bool initializer_record = ordinary_borrow && method_->product_initializer && reference_product(declarations(), type);
-      const bool nullable_record_loan = method_ && type.kind == Type::product && mode == ArgumentMode::borrowed_ptr &&
-          !parameter.owner.empty() && !parameter.selects_caller_place() && transports_ordinary_loan(declarations(), *method_);
+      const bool placed_input = method_ && regional_target_input(*method_, parameter, type);
       const bool managed_native_offer = body_.native_here_body() && type.kind == Type::array &&
           body_.instance.frame.inputs.size() <= body_.outline->here->reception.selected.size();
-      if ((text_place || initializer_record || nullable_record_loan ||
-           (ordinary_borrow && !slot && scalar_type(type) && (ordinary_loan_transport || method_->here_word_loan())) ||
+      if ((text_place || initializer_record || placed_input || managed_native_offer ||
            ((ordinary_loan_transport || fitted_result_transport) && type.kind == Type::product) ||
-           managed_native_offer ||
            (ordinary_borrow && !slot && type.kind == Type::array && ordinary_loan_callable(*method_))) &&
           owner_placement(owner) == OwnerPlacement::region) {
         body_.instance.frame.inputs.back().regional_loan_owner = owner;
@@ -2930,7 +2943,7 @@ class BodyExtraction {
         // slot or the owner established for the invocation.
         // A local copy of a required product input likewise keeps its
         // own offset under this owner, including inside a here supplier.
-        if (!slot && (scalar_type(type) || (ordinary_loan_transport && type.kind == Type::product)))
+        if (!slot && (scalar_type(type) || placed_input))
           body_.instance.bindings.at(local.binding).retained_regional_target = true;
       }
       // Fixed products can take the lexical route only after all
@@ -5225,6 +5238,9 @@ class BodyExtraction {
         loans.placements.emplace(input_owner(loan.role), OwnerPlacement::lexical);
         loans.lexical_array_result = true;
       }
+      if (placement == OwnerPlacement::region &&
+          regional_target_input(target, target.input_parameters()[loan.operand], argument.type))
+        loans.placements.emplace(input_owner(loan.role), *placement);
       if (argument.type.kind == Type::array && !argument.binding_slot && ordinary_loan_callable(target) &&
           (argument.mode == ArgumentMode::borrowed_read || argument.mode == ArgumentMode::borrowed_ref)) {
         const auto &array = program.arrays.at(argument.type.identity);
@@ -5237,29 +5253,17 @@ class BodyExtraction {
             loans.placements.emplace(input_owner(loan.role), OwnerPlacement::lexical);
           else if (const auto placement = facts.owner_placement(owner))
             loans.placements.emplace(input_owner(loan.role), *placement);
-        } else if (placement == OwnerPlacement::region && array.element.kind == Type::product &&
-                   program.bits_payload(array.element)) {
-          // A relay can lend an indexed product into a call that grows
-          // this backing. Preserve the supplying array's regional role.
-          loans.placements.emplace(input_owner(loan.role), *placement);
         }
       }
-      const bool bits_product = argument.type.kind == Type::product && program.bits_payload(argument.type);
-      const bool bits_loan = argument.binding_slot ? bits_product && !deferred
-                                                  : bits_product || scalar_type(argument.type);
       if (loan.aggregate || exception_loan) {
         const auto placement = exception_loan ? std::optional{OwnerPlacement::region} : facts.owner_placement(owner);
         expect(placement.has_value(), at, "seed needs an admitted actual placement for an aggregate loan");
         if (!role.read_only && !facts.product_allocation_permitted(owner))
           fail(at, "const owner cannot supply a writable aggregate owner");
         loans.placements.emplace(input_owner(loan.role), *placement);
-      } else if (bits_loan &&
-                 (argument.mode == ArgumentMode::borrowed_read || argument.mode == ArgumentMode::borrowed_ref) &&
-                 (transports_ordinary_loan(program, target) ||
-                  transports_view_input(program, target, target.input_parameters()[loan.operand], argument.type) ||
-                  (scalar_type(argument.type) && target.here_word_loan())) && placement == OwnerPlacement::region) {
-        // Save a controller and locator at selection, even for a bits field.
-        // Later arguments, deferred execution and the callee can all move it.
+      } else if (argument.binding_slot && !deferred && argument.type.kind == Type::product &&
+                 program.bits_payload(argument.type) && transports_ordinary_loan(program, target) &&
+                 placement == OwnerPlacement::region) {
         loans.placements.emplace(input_owner(loan.role), *placement);
       } else if (target.result.type && text_type(*target.result.type) &&
                  target.result.owner == role.name && !role.read_only) {
@@ -8863,7 +8867,7 @@ class BodyExtraction {
         binding.retained_regional_target = initial->projects_region() ||
             (origin.kind == Kind::name && selection.binding &&
              body_.instance.bindings.at(*selection.binding).retained_regional_target);
-      } else if (!receiving && !value && nullable && extraction_.reference_product(type) &&
+      } else if (!receiving && !value && nullable && (extraction_.reference_product(type) || scalar_type(type)) &&
           !initial->prepared_reference && placement == OwnerPlacement::region) {
         binding.retained_regional_target = true;
       } else if (!receiving && !value && !null && initial->view && !initial->prepared_reference &&

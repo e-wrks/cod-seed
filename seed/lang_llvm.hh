@@ -596,12 +596,14 @@ class LLVMEmission {
     const auto large = target.getABITypeAlign(layout.wide).value();
     return small == large ? integer(small) : graph_geometry(graph_is_narrow(owner), small, large);
   }
-  llvm::Value *graph_field_address(GraphLayout layout, llvm::Value *row, size_t field, llvm::Value *owner) {
+  llvm::Value *graph_field_offset(GraphLayout layout, size_t field, llvm::Value *owner) {
     const auto &target = module_.getDataLayout();
     const auto small = target.getStructLayout(llvm::cast<llvm::StructType>(layout.narrow))->getElementOffset(field);
     const auto large = target.getStructLayout(llvm::cast<llvm::StructType>(layout.wide))->getElementOffset(field);
-    auto *offset = small == large ? integer(small) : graph_geometry(graph_is_narrow(owner), small, large);
-    return b_.CreateGEP(b_.getInt8Ty(), row, offset);
+    return small == large ? integer(small) : graph_geometry(graph_is_narrow(owner), small, large);
+  }
+  llvm::Value *graph_field_address(GraphLayout layout, llvm::Value *row, size_t field, llvm::Value *owner) {
+    return b_.CreateGEP(b_.getInt8Ty(), row, graph_field_offset(layout, field, owner));
   }
   const SumLayout &sum_layout(size_t id, bool regional = false, bool narrow = false) {
     ensure_inline_layout(Type{Type::sum, {}, id});
@@ -2525,12 +2527,14 @@ class LLVMEmission {
         b_.CreateStore(pack_regional_slot(checked_.at(&place)), field);
         continue;
       }
+      if (formal.regional_loan_owner) {
+        const auto loan = PreparedLoan::select(*this, place);
+        if (!loan) return nullptr;
+        b_.CreateStore(b_.CreateInsertValue(empty_scalar(), loan->position(*this), 0), field);
+        continue;
+      }
       const auto projection = inputs.live_bindings.contains(first_capture + i) ? Projection::slot : Projection::target;
-      auto *address = emit_expression(place, projection);
-      auto *selection = formal.regional_loan_owner
-          ? b_.CreateInsertValue(empty_scalar(), regional_locator(selected_owner(place), address), 0)
-          : pack_view(address, place);
-      b_.CreateStore(selection, field);
+      b_.CreateStore(pack_view(emit_expression(place, projection), place), field);
     }
     for (size_t i = 0; i < body.owners.size(); ++i)
       b_.CreateStore(owner_identity(body.owners[i], at), b_.CreateStructGEP(entry.activation, activation, entry.group + body.places.size() + i));
@@ -2547,6 +2551,11 @@ class LLVMEmission {
       auto *captures = b_.CreateStructGEP(entry.activation, activation, field.field);
       for (size_t i = 0; i < action.places.size(); ++i) {
         const auto &place = *action.places[i];
+        const auto &formal = program_->instances.at(action.instance).frame.inputs.at(i);
+        if (formal.regional_slot_owner) {
+          b_.CreateStore(pack_regional_slot(checked_.at(&place)), b_.CreateStructGEP(field.captures, captures, i));
+          continue;
+        }
         const auto projection = target.scope_inputs->live_bindings.contains(i) ? Projection::slot : Projection::target;
         auto *address = emit_expression(place, projection);
         b_.CreateStore(pack_view(address, place), b_.CreateStructGEP(field.captures, captures, i));
@@ -4503,6 +4512,14 @@ class LLVMEmission {
     unsigned field = 1;
     for (size_t i = 0; i < operation.arguments.size(); ++i) {
       const auto &input = operation.argument(expr, i);
+      if (plan.target.kind == ScopedHandlerTarget::frame) {
+        const auto &handler = program_->instances.at(plan.target.id);
+        const auto first = program_->methods.at(handler.method).scope_inputs->named->explicit_parameters;
+        if (handler.frame.inputs.at(first + i).regional_slot_owner) {
+          b_.CreateStore(pack_regional_slot(checked_.at(&input)), b_.CreateStructGEP(layout, record, field++));
+          continue;
+        }
+      }
       const auto projection = operation.arguments[i].binding_slot ? Projection::slot : Projection::target;
       auto *address = emit_expression(input, projection);
       if (!reachable()) return nullptr;
@@ -4703,9 +4720,12 @@ class LLVMEmission {
     target->addIncoming(address, resolved);
     return target;
   }
-  llvm::Value *graph_root_address(llvm::Value *owner, GraphLayout layout) {
+  llvm::Value *graph_root_offset(llvm::Value *owner) {
     auto root = runtime("cod_lang_graph_region_root_offset", b_.getInt64Ty(), {b_.getPtrTy()});
-    return region_address(owner, b_.CreateCall(root, {owner}), graph_size(layout, owner));
+    return b_.CreateCall(root, {owner});
+  }
+  llvm::Value *graph_root_address(llvm::Value *owner, GraphLayout layout) {
+    return region_address(owner, graph_root_offset(owner), graph_size(layout, owner));
   }
   llvm::Value *regional_target(llvm::Value *owner, llvm::Value *offset, llvm::Type *layout,
                                llvm::Value *relative_to = nullptr) {
@@ -5521,6 +5541,82 @@ class LLVMEmission {
     return pack_view(snapshot, facts.type);
   }
 
+  // Only a checked slot, a delivered locator or a projection of one
+  // can establish the offset. Never retain a GEP across another operand.
+  class PreparedLoan {
+    struct Absent {};
+    struct Offset { llvm::Value *bytes; };
+    llvm::Value *owner_;
+    std::variant<Absent, Offset> target_;
+    PreparedLoan(llvm::Value *owner, Offset offset) : owner_(owner), target_(offset) {}
+    explicit PreparedLoan(llvm::Value *owner) : owner_(owner), target_(Absent{}) {}
+  public:
+    llvm::Value *owner() const { return owner_; }
+    llvm::Value *position(LLVMEmission &emitter) const {
+      if (const auto *offset = std::get_if<Offset>(&target_)) return offset->bytes;
+      return emitter.integer(UINT64_MAX);
+    }
+    static std::optional<PreparedLoan> select(LLVMEmission &e, const Expression &source) {
+      const auto &expr = ungrouped_expression(source);
+      const auto &fact = e.checked_.at(&expr);
+      using K = Expression::Kind;
+      if (expr.kind == K::null_ref) return PreparedLoan(e.selected_owner(source));
+      if (expr.kind == K::name && fact.binding) {
+        if (const auto *slot = e.bindings_.at(*fact.binding).reference())
+          return PreparedLoan(e.loan_controller(*slot), Offset{e.loan_position(*slot)});
+      }
+      if (fact.regional_borrowed_result && fact.callee) {
+        std::vector<llvm::Value *> owners;
+        auto *result = e.emit_ordinary_call(expr, owners);
+        if (!e.reachable()) return {};
+        return PreparedLoan(e.selected_owner(source), Offset{e.b_.CreateExtractValue(result, 0)});
+      }
+      if (expr.kind == K::index && !fact.callee && !fact.argument_sources) {
+        const auto item = e.select_indexed_place(expr);
+        if (!e.reachable()) return {};
+        if (!item.region || text_type(fact.type))
+          implementation_gap(expr.at, "a regional indexed argument without a target locator");
+        auto *position = item.position;
+        if (item.edge_bytes) {
+          auto *edge = e.load_graph_edge(e.resolve_indexed(item), item.region);
+          position = e.b_.CreateSelect(e.b_.CreateIsNull(edge), e.integer(UINT64_MAX), edge);
+        }
+        return PreparedLoan(item.region, Offset{position});
+      }
+      if (expr.kind == K::field && fact.product_field &&
+          (fact.operand_type.kind == Type::product || fact.operand_type.kind == Type::region_schema)) {
+        const auto &parent = *expr.children.front();
+        const auto base = [&]() -> std::optional<PreparedLoan> {
+          if (fact.operand_type.kind == Type::product) return select(e, parent);
+          auto *owner = fact.region_holder ? e.load(e.storage_.at(*fact.region_holder))
+                                          : e.emit_expression(parent, Projection::target);
+          if (!e.reachable()) return {};
+          return PreparedLoan(owner, Offset{e.graph_root_offset(owner)});
+        }();
+        if (!base) return {};
+        auto *owner = base->owner_;
+        auto *offset = base->position(e);
+        if (e.checked_.at(&parent).targets.contains(null_target)) e.require_present(offset, expr.at);
+        const auto schema = fact.operand_type.identity;
+        const auto index = *fact.product_field;
+        auto *field = e.b_.CreateAdd(offset, e.graph_field_offset(e.graph_product_layout(schema), index, owner));
+        if (e.program_->schemas.at(schema).fields.at(index).stores_target()) {
+          auto *width = e.graph_geometry(e.graph_is_narrow(owner), 4, 8);
+          auto *edge = e.load_graph_edge(e.region_address(owner, field, width), owner);
+          field = e.b_.CreateSelect(e.b_.CreateIsNull(edge), e.integer(UINT64_MAX), edge);
+        }
+        return PreparedLoan(owner, Offset{field});
+      }
+      implementation_gap(expr.at, "a managed argument without a checked target locator for " + type_name(fact.type));
+    }
+  };
+  void require_present(llvm::Value *offset, const Location &at) {
+    auto *present = block("loan.present"), *absent = block("loan.absent");
+    b_.CreateCondBr(b_.CreateICmpEQ(offset, integer(UINT64_MAX)), absent, present);
+    b_.SetInsertPoint(absent);
+    fail_path(ExceptionCategory::null_pointer, at);
+    b_.SetInsertPoint(present);
+  }
   llvm::Value *prepare_argument(const Expression &expr, size_t index,
                                 std::vector<llvm::Value *> *current_owners = nullptr, bool save_selection = false,
                                 llvm::AllocaInst *temporary_owner = nullptr) {
@@ -5549,6 +5645,14 @@ class LLVMEmission {
       if (selection.view_component && selected.kind == Expression::Kind::field) {
         const auto saved = load_view_loan(selected, selection);
         return reachable() ? encode_adaptive_text(saved.first, saved.second, argument.type) : nullptr;
+      }
+    }
+    if (call.invokes_here && adaptive_here_loan(argument.type, argument.mode) &&
+        operand.binding && ungrouped_expression(child).kind == Expression::Kind::name) {
+      const auto *slot = bindings_.at(*operand.binding).reference();
+      if (slot && !slot->may_be_direct) {
+        const auto loan = PreparedLoan::select(*this, child);
+        return b_.CreateInsertValue(empty_scalar(), loan->position(*this), 0);
       }
     }
     if (formal && formal->regional_slot_owner) return pack_regional_slot(operand);
@@ -5628,11 +5732,18 @@ class LLVMEmission {
     }
     if (formal && formal->regional_loan_owner) {
       if (!current_owners) throw std::logic_error("regional loan argument lacks owner preparation");
-      const auto selected = [&]() -> SelectedPlace {
-        if (!formal->binding_slot) return prepare_reference(child);
-        auto *cell = emit_expression(child, Projection::slot);
-        return reachable() ? SelectedPlace{cell, selected_owner(child)} : SelectedPlace{};
-      }();
+      if (!formal->binding_slot) {
+        const auto loan = PreparedLoan::select(*this, child);
+        if (!loan) return nullptr;
+        auto *position = loan->position(*this);
+        if (argument.reference == Preparation::checked) require_present(position, child.checked_ref_argument.value());
+        if (current_owners->empty()) current_owners->resize(call.argument_count(expr));
+        (*current_owners)[index] = loan->owner();
+        return b_.CreateInsertValue(empty_scalar(), position, 0);
+      }
+      auto *cell = emit_expression(child, Projection::slot);
+      if (!reachable()) return nullptr;
+      const SelectedPlace selected{cell, selected_owner(child)};
       if (!reachable()) return nullptr;
       auto *target = check_selected_target(selected.address);
       if (current_owners->empty()) current_owners->resize(call.argument_count(expr));

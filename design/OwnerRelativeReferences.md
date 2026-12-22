@@ -192,6 +192,24 @@ Missing owner or offset evidence
 requires a located refusal. This needs no extra pass or runtime tag.
 The [native and static contracts](#how-to-interpret-a-location) remain separate.
 
+**Seed coverage in progress.** The actual owner placement and the borrowed
+input together select regional transport at specialization and entry.
+This applies to required and nullable scalar inputs and to ordinary
+product, array and text loans, including explicit inputs beside a
+supplier. A view result does not disqualify a regional input.
+`PreparedLoan` selects the current offset from a checked slot, a delivered
+regional result, or a checked inline or indexed projection. Reading a
+stored edge is an immediate access. Its decoded target survives the next
+operand. An unrepresented producer for this input gets a translation limit.
+The existing owner arguments carry the controller.
+
+`ModuleGraph` passes a captured string table on to `visit_child` in the
+scoped dependency handler. For a retained regional record, the handler
+and the delayed supplier block borrow the original offset slot. Its
+owner association remains live when an earlier call grows that region.
+The captured slot starts after the handler's explicit inputs. This does
+not establish transport for arbitrary dynamic or generated entries.
+
 ### Managed array storage
 
 In [NativeRow](../workloads/level-2/array-size-iteration/NativeRow.cod),
