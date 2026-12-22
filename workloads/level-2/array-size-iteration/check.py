@@ -86,6 +86,30 @@ def reject_changed_count(cwd, source):
     assert result.stdout.split() == ["92"], result
 
 
+custom = fixture("Custom")
+trace = "10 20 30 0 40 20 30 1 40 20"
+manual = custom.replace("for (item in list) { behave @print(item) }", """view c := list.iter()
+    while (c.has_current()) {
+        behave @print(c.current())
+        c.advance()
+    }""")
+edited = manual.replace("const ref list = make Notes { count <- 2 }", "ref list = make Notes { count <- 1 }").replace(
+    "view c := list.iter()", """view c := list.iter()
+    list.count <- 2
+    list = make Notes { count <- 0 }""")
+exercise("Manual", manual, trace)
+exercise("LiveReceiver", edited.replace("    list = make Notes { count <- 0 }", ""), trace)
+moved = edited.replace("proc test() -> void {", """array Growth[UInt64]:UInt8
+region Store {}
+proc test() -> void {
+    own region g:Store <- make region {}""").replace(
+    "ref list = make Notes", "ref list:Notes in g = make Notes in g").replace(
+    "list = make Notes { count <- 0 }", """list = make Notes in g { count <- 0 }
+    ref more = make Growth(1048576, 7:UInt8) in g
+    assert more[0] == 7:UInt8""")
+exercise("SavedReceiver", moved, trace, move=True)
+exercise("TagManual", fixture("TagManual"), "17 17")
+
 for name, expected in [("Counts", "1785 41 42"), ("Layout", "4294967311 42 43 255"),
                        ("Imported", "51"), ("Brand", "36"),
                        ("Visits", "17 41 2 8"), ("Recipients", "5"), ("Runes", "2 2"), ("Zip", "7")]:

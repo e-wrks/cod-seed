@@ -146,3 +146,20 @@ The trusted manual control reads 0 and 1 after receiving the cursor,
 changing count from 1 to 2 through the original target, and rebinding
 the source to a different product with count 0. TagManual separately
 borrows a named UInt64 array. These establish explicit calls only.
+
+The booter records a local product's unary parent on its declaration
+and publishes it through the existing applied conformance payload.
+Limit this path to a plain record with no inline parent. Keep the
+short scalar method path. A readonly product query with an explicit
+owner uses the ordinary owner association and view destination.
+For the complete readonly formal the placement supplied at entry is
+sufficient. Keep the saved resolution context alongside the target and
+use that context when projecting the component. A bits product loan
+and a source product loan both supply a target here. Loading the first
+word as a scalar would deliver the count in place of the selection.
+Subobjects and nullable or opened product owners retain their earlier
+requirements.
+
+The manual controls cover mutation of a lexical product and replacement
+of a regional binding before growth. Rebinding the lexical product itself
+still encounters a writable-place diagnostic in the first booter.
