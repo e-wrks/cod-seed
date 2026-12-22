@@ -293,6 +293,12 @@ def saved_loans(seed):
 
 def prepared_inputs(seed):
     yield 'Guard', (HERE/'Guard.cod').read_text(), [17], 0
+    field = (HERE/'FieldFlag.cod').read_text()
+    yield 'FieldFlag', field, [17, 29, 41], 1
+    for width in (32, 64):
+        placed = field.replace('proc test', 'region R {}\nproc test').replace(
+            '    ref report', f'    own region r:R <- make region({width}:UInt64 -> ptr_bits) {{}}\n    ref report')
+        yield f'FieldFlag{width}', placed.replace('make Report {', 'make Report in r {'), [17, 29, 41], 1
     flags = (HERE/'Flags.cod').read_text()
     yield 'Flags', flags, [17], 1
     yield 'FlagsVal', flags.replace('ref readonly = make bool { false }', 'val readonly <- false').replace(

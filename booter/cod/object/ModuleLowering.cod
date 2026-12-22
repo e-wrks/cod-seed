@@ -1431,7 +1431,7 @@ func construct_named_receiver(facts:const OperandFacts in F, interfaces:const Mo
 # offset. The address of a captured slot stays with the supplying body.
 data LoanOperand =
     ExistingOffset { role:UInt64, source:UInt64, } |
-    InlineOffset { role:UInt64, source:UInt64, small:UInt64, wide:UInt64, } |
+    InlineOffset { role:UInt64, source:UInt64, lexical:UInt64, small:UInt64, wide:UInt64, } |
     AbsentOperand { role:UInt64, } |
     OtherOperand {};
 
@@ -1463,13 +1463,16 @@ func select_loan_operand(nodes:const ExprNodes in N, names:const NameBindings in
     if (retains_argument_offset(nodes, names, facts, state, source, role))
         return make ExistingOffset { role <- role; source <- source };
     val base <- no_node()
-    if (source < state.aggregates.size && region_controller(state, role) != no_node()) {
+    if (source < state.aggregates.size) {
         case state.aggregates[source] of {
-            ProjectRecordField { val receiver <-, val offset32 <-, val offset64 <-, } -> {
+            ProjectRecordField { val receiver <-, val offset <-, val offset32 <-, val offset64 <-, } -> {
                 base <- ungrouped(nodes, state.syntax_revision, state.syntax_used, receiver)
-                if (base < source && offset32 != no_node() && offset64 != no_node() &&
-                    facts[base].reception != nullable_ptr() && retains_argument_offset(nodes, names, facts, state, base, role))
-                    return make InlineOffset { role <- role; source <- base; small <- offset32; wide <- offset64 }
+                if (base < source && offset != no_node() && offset32 != no_node() && offset64 != no_node() &&
+                    facts[base].reception != nullable_ptr() && retains_argument_offset(nodes, names, facts, state, base, role)) {
+                    return make InlineOffset {
+                        role <- role; source <- base; lexical <- offset * 8:UInt64; small <- offset32; wide <- offset64
+                    }
+                }
             }
             _ -> {}
         }
@@ -1477,22 +1480,40 @@ func select_loan_operand(nodes:const ExprNodes in N, names:const NameBindings in
     return make OtherOperand
 }
 
+# Layout selects a byte displacement without resolving the product.
+func inline_displacement(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    layout:UInt64, lexical:UInt64, small:UInt64, wide:UInt64) -> UInt64 ∀[owner C, owner P, owner R] {
+    val displacement <- new_slot(plan)
+    emit(code, plan, word_constant(), displacement, lexical)
+    if (layout == no_node() || (small == lexical && wide == lexical)) return displacement;
+    val packed <- new_block(plan)
+    val ready <- new_block(plan)
+    command(code, plan, branch_equal(), layout, 0:UInt64, ready, packed)
+    position(code, plan, state, packed)
+    val width <- no_node()
+    if (small != wide) {
+        width <- new_slot(plan)
+        command(code, plan, graph_width(), width, layout, 0:UInt64, 0:UInt64)
+    }
+    choose_graph_word(code, plan, state, displacement, width, small, wide)
+    finish_block(code, plan, state, ready)
+    position(code, plan, state, ready)
+    return displacement
+}
+
 func prepare_loan_operand(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, argument:UInt64, actual:UInt64)
     -> bool ∀[const owner N, const owner B, const owner F, owner C, owner P, owner R] {
-    val width <- no_node()
     val displacement <- no_node()
     case select_loan_operand(nodes, names, facts, state, argument, actual) of {
         ExistingOffset { val source <-, } -> {
             lower_identity_locator(names, code, plan, state, source)
             emit(code, plan, copy_word(), slot(argument), slot(source))
         }
-        InlineOffset { val role <-, val source <-, val small <-, val wide <-, } -> {
+        InlineOffset { val role <-, val source <-, val lexical <-, val small <-, val wide <-, } -> {
             lower_identity_locator(names, code, plan, state, source)
-            width <- new_slot(plan)
-            displacement <- new_slot(plan)
-            if (small != wide) { command(code, plan, graph_width(), width, region_controller(state, role), 0:UInt64, 0:UInt64) }
-            choose_graph_word(code, plan, state, displacement, width, small, wide)
+            displacement <- inline_displacement(code, plan, state,
+                record_controller(facts, code, plan, state, role), lexical, small, wide)
             command(code, plan, checked_add(), slot(argument), slot(source), displacement, arithmetic_fault())
         }
         AbsentOperand -> { emit(code, plan, word_constant(), slot(argument), 0:UInt64) }
@@ -1642,7 +1663,7 @@ func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
             # The argument is an independent word lent under the selected
             # input owner. A growing owner needs a locator even for a loop index.
             val role <- facts[argument].owner
-            if (placed_word_loan(facts, argument) && role < facts.size &&
+            if (placed_scalar_loan_bytes(facts, argument) != 0:UInt64 && role < facts.size &&
                 (local_lexical_span(state.lexical_spans, role) || facts[role].stateless_span)) {
                 place_lent_word(nodes, facts, code, plan, state, role, actual, slot(argument), slot(actual))
             } else { emit(code, plan, place_address(), slot(argument), slot(actual)) }
@@ -1826,6 +1847,17 @@ func resolve_scalar_loan(facts:const OperandFacts in F, code:NativeCommands in C
     }
 }
 
+func use_lexical_word_extent(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    layout:UInt64, extent:UInt64) -> void ∀[owner C, owner P, owner R] {
+    val lexical <- new_block(plan)
+    val resolved <- new_block(plan)
+    command(code, plan, branch_equal(), layout, 0:UInt64, lexical, resolved)
+    position(code, plan, state, lexical)
+    emit(code, plan, word_constant(), extent, 8:UInt64)
+    finish_block(code, plan, state, resolved)
+    position(code, plan, state, resolved)
+}
+
 func resolve_backed_place(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:LoweringState in R, owner_site:UInt64, controller:UInt64, address:UInt64,
     size32:UInt64, size64:UInt64, is_scalar_loan:bool) -> void
@@ -1857,13 +1889,7 @@ func resolve_backed_place(facts:const OperandFacts in F, code:NativeCommands in 
         if (layout == no_node()) {
             emit(code, plan, word_constant(), extent, 8:UInt64)
         } else { if (controller == received_word_controller(state.word_positions, owner_site)) {
-            val lexical <- new_block(plan)
-            val resolved <- new_block(plan)
-            command(code, plan, branch_equal(), layout, 0:UInt64, lexical, resolved)
-            position(code, plan, state, lexical)
-            emit(code, plan, word_constant(), extent, 8:UInt64)
-            finish_block(code, plan, state, resolved)
-            position(code, plan, state, resolved)
+            use_lexical_word_extent(code, plan, state, layout, extent)
         } }
     }
     command(code, plan, region_address(), address, selected, address, extent);
@@ -9657,17 +9683,11 @@ func generic_controller(frame:const GenericFrame in F, owner_formal:UInt64) -> U
 func whole_word_input(frame:const GenericFrame in F, place:const GenericPlace in A) -> bool
     ∀[const owner F, const owner A] {
     return frame.backings != no_node() && place.owner_formal < frame.formals && place.slot < frame.formals &&
-        place.address && place.offset == no_node() && place.required_reference_extent == 8:UInt64
+        place.address && !place.nullable && place.offset == no_node() && place.required_reference_extent != 0:UInt64
 }
 
-func generic_place_backing(frame:const GenericFrame in F, place:const GenericPlace in A) -> UInt64
-    ∀[const owner F, const owner A] {
-    if (whole_word_input(frame, place)) return frame.backings + place.owner_formal;
-    return generic_controller(frame, place.owner_formal)
-}
-
-func generic_reference(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    word:UInt64, controller:UInt64, retain:bool) -> UInt64 ∀[owner C, owner P, owner R] {
+func generic_reference_access(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    word:UInt64, controller:UInt64, retain:bool, bytes:UInt64, layout:UInt64) -> UInt64 ∀[owner C, owner P, owner R] {
     if (controller == no_node()) return word;
     val selected <- new_slot(plan);
     val backed <- new_block(plan);
@@ -9679,12 +9699,20 @@ func generic_reference(code:NativeCommands in C, plan:NativePlan in P, state:Low
         command(code, plan, region_locator(), selected, controller, word, 0:UInt64)
     } else {
         val extent <- new_slot(plan);
-        emit(code, plan, word_constant(), extent, 1:UInt64);
+        emit(code, plan, word_constant(), extent, bytes);
+        if (layout != no_node() && bytes < 8:UInt64) {
+            use_lexical_word_extent(code, plan, state, layout, extent)
+        }
         command(code, plan, region_address(), selected, controller, word, extent)
     };
     finish_block(code, plan, state, ready);
     position(code, plan, state, ready);
     return selected
+}
+
+func generic_reference(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    word:UInt64, controller:UInt64, retain:bool) -> UInt64 ∀[owner C, owner P, owner R] {
+    return generic_reference_access(code, plan, state, word, controller, retain, 1:UInt64, no_node())
 }
 
 func generic_nullable_reference(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
@@ -9715,8 +9743,12 @@ func lower_generic_place(code:NativeCommands in C, plan:NativePlan in P, state:L
     val binding <- frame.base + place.slot;
     if (place.offset == no_node() && place.nullable)
         return generic_nullable_reference(code, plan, state, binding, controller, false);
+    if (whole_word_input(frame, place)) {
+        return generic_reference_access(code, plan, state, binding, frame.backings + place.owner_formal, false,
+            place.scalar_bytes, controller)
+    }
     val base <- if (place.address) {
-        generic_reference(code, plan, state, binding, generic_place_backing(frame, place), false)
+        generic_reference(code, plan, state, binding, controller, false)
     } else { binding };
     if (place.offset == no_node()) return base;
     val field <- new_slot(plan);
@@ -10112,6 +10144,7 @@ func lower_generic_element_write(code:NativeCommands in C, plan:NativePlan in P,
     val target <- lower_generic_element(code, plan, state, frame, destination, destination_max, stride64, width);
     if (target == no_node()) return;
     val input <- no_node();
+    val bits <- no_node()
     val source_owner <- no_node();
     case source of {
         IndexedElementSource { val place <-, } -> {
@@ -10128,6 +10161,13 @@ func lower_generic_element_write(code:NativeCommands in C, plan:NativePlan in P,
         };
         BorrowedElementSource { val loan <-, } -> {
             input <- lower_generic_place(code, plan, state, frame, loan);
+            if (whole_word_input(frame, loan)) {
+                bits <- new_slot(plan)
+                transfer_record_scalar(code, plan, state, input, bits, generic_controller(frame, loan.owner_formal),
+                    loan.scalar_bytes, false)
+                emit(code, plan, scalar_store(stride64), target, bits)
+                return
+            };
             (source_owner <- loan.owner_formal):void
         }
     };
@@ -10152,7 +10192,7 @@ func lower_generic_element_write(code:NativeCommands in C, plan:NativePlan in P,
             generic_controller(frame, destination.owner_formal), generic_controller(frame, source_owner));
         return
     };
-    val bits <- new_slot(plan);
+    bits <- new_slot(plan);
     emit(code, plan, if (stride64 == 1:UInt64) { load_byte() } else { load_target() }, bits, input);
     emit(code, plan, if (stride64 == 1:UInt64) { store_byte() } else { store_target() }, target, bits)
 }
@@ -10273,7 +10313,10 @@ func lower_generic_managed_array(operations:const GenericBodyOperations in O, co
                 no_node(), generic_controller(frame, fill.owner_formal))
         } else { if (fill.address) {
             initial <- new_slot(plan);
-            emit(code, plan, if (stride == 1:UInt64) { load_byte() } else { load_target() }, initial, target)
+            if (whole_word_input(frame, fill)) {
+                transfer_record_scalar(code, plan, state, target, initial, generic_controller(frame, fill.owner_formal),
+                    fill.scalar_bytes, false)
+            } else { emit(code, plan, scalar_load(stride), initial, target) }
         } } }
     };
     val storage <- new_slot(plan);

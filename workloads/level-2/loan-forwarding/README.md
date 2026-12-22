@@ -297,6 +297,10 @@ and [deferred registration](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/
   `receipt_formal` call shape. After a move check true and false and
   read the neighboring element as 17. UInt8 and UInt32 variants
   check their maximum and 7 in separate cells of the same owner.
+* [FieldFlag](FieldFlag.cod) lends the second of two adjacent Boolean
+  fields through a relay. Check the neighbor and surrounding values
+  after growth in the receiving call. Expect 17 29 41 after one move
+  with either lexical storage or a region at either width.
 * [Guard](Guard.cod) forwards an initialized reference from within
   the same branch, as when `ModuleGraph` supplies `binding_workspace`.
   Moving only the invocation outside the branch must leave the

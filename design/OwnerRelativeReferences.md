@@ -257,6 +257,16 @@ array element in that activation must leave both cells distinct.
 This covers the ordinary word path. A packed array element needs its
 own proved stride and access before it can be passed to such a formal.
 
+At `prepare_case_pattern`, `report.regional_roles` is an inline Boolean
+in a borrowed product. The enclosing call passes it through another
+formal to `prepare_reference_case`. For this selection, `InlineOffset`
+adds the field displacement to the retained product position. Convert
+the lexical word index to bytes once. Choose a packed displacement
+only under a regional layout controller. A lexical layout can still use
+a moving backing. A field storing a reference requires reading the
+edge instead. [FieldFlag](../workloads/level-2/loan-forwarding/FieldFlag.cod)
+exercises the inline projection at different lexical and packed offsets.
+
 **Remaining work.** `OtherOperand` still reaches existing lowering for
 unconverted producers. Retire address preparation and conversion there
 as each producer and its receivers acquire checked locator evidence.
@@ -736,14 +746,22 @@ locals to a deque. The booter receives all inputs before reserving a cell
 in the callee's span for a lent value parameter. The initial copy, every
 write and every loan use that cell. The caller retains its own value.
 
-A checked whole required UInt64 input carries the owner role of its
-formal. The generic entry establishes the backing handle once at the
+A checked whole required scalar input (UInt64, UInt32, UInt8 or bool)
+carries the owner role of its formal. The generic entry establishes the backing handle once at the
 role's receiving formal. View word zero selects layout. Word one carries
 an allocation grant only where required. Word two can supply the lexical
 span even to a borrowing call without that grant. Forward the original
 locator on a matching nested call or return. Resolve it against the current
 backing to read the payload. In `prepare_link` the word belongs to I, even
 when the allocation under O happens to grow that same backing.
+
+The [public vector](../workloads/level-2/vector-public-growth.cod)
+borrows a lexical UInt8 for `grow_filled` under F. O owns the replacement
+array. A full lexical word must be resolved and read under F before
+filling byte elements under O. The same distinction applies to the
+value lent for indexed transfer. Record the whole input's required
+extent from the checked scalar role, then select the actual access
+width from its layout. An eight-byte extent cannot establish the role.
 
 In `SourceContracts.propagate_function_effect` the same stack receives
 the range index `at` and the named word `caller`. Lending the latter
