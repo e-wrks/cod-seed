@@ -170,9 +170,10 @@ class LLVMEmission {
   // A proved formal owner has one incoming resolution context, even
   // when several separately rebindable slots select targets in it.
   struct FormalOwner { size_t role; };
+  struct BoundController { llvm::AllocaInst *slot; };
   struct ReceivedOwner { llvm::Value *slot; };
   struct LexicalOwner { size_t role; };
-  using OwnerBinding = std::variant<FormalOwner, LexicalOwner, ReceivedOwner>;
+  using OwnerBinding = std::variant<FormalOwner, LexicalOwner, BoundController, ReceivedOwner>;
   struct ReferenceSlot {
     OwnerBinding owner;
     llvm::Value *offset;
@@ -344,6 +345,7 @@ class LLVMEmission {
     return binding.address<NativeSlot>();
   }
   llvm::Value *loan_controller(const ReferenceSlot &loan) {
+    if (const auto *bound = std::get_if<BoundController>(&loan.owner)) return load(bound->slot);
     if (const auto *role = std::get_if<FormalOwner>(&loan.owner)) return owner_identities_.at(role->role);
     if (const auto *role = std::get_if<LexicalOwner>(&loan.owner))
       return lexical_span(role->role ? owner_identities_.at(role->role) : lexical_allocation_owner());
@@ -6351,6 +6353,9 @@ class LLVMEmission {
       const auto selected = checked_.at(&initializer).type == Type::null_ref
           ? SelectedPlace{null_pointer(), selected_owner(declaration)} : prepare_reference(initializer);
       if (!reachable()) return nullptr;
+      if (const auto saved = saved_reference_owner_slots_.find(*binding.binding + 1);
+          saved != saved_reference_owner_slots_.end())
+        b_.CreateStore(selected.owner, saved->second);
       receive_owner(*loan, selected.owner);
       b_.CreateStore(regional_locator(selected.owner, selected.address), loan->offset);
       return empty_scalar();
@@ -8605,8 +8610,14 @@ class LLVMEmission {
       if (binding.array_selection_slot || span_slot)
         return array_slot_loan(binding.type, slot(array_selection_, "array.binding"));
       auto *offset = slot(b_.getInt64Ty(), "region.loan.offset");
-      if (binding.retained_regional_target && binding.target_owner && frame.owners.contains(*binding.target_owner))
-        return ReferenceSlot{FormalOwner{*binding.target_owner}, offset, binding.type};
+      if (binding.retained_regional_target && binding.target_owner) {
+        const auto role = *binding.target_owner;
+        if (frame.owners.contains(role)) return ReferenceSlot{FormalOwner{role}, offset, binding.type};
+        if (const auto local = frame.region_controllers.find(role); local != frame.region_controllers.end())
+          return ReferenceSlot{BoundController{storage_.at(local->second)}, offset, binding.type};
+        if (const auto saved = saved_reference_owner_slots_.find(role); saved != saved_reference_owner_slots_.end())
+          return ReferenceSlot{BoundController{saved->second}, offset, binding.type};
+      }
       return ReferenceSlot{ReceivedOwner{slot(b_.getPtrTy(), "region.loan.owner")}, offset, binding.type};
     };
     for (size_t i = 0; i < frame.inputs.size(); ++i) {

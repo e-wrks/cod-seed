@@ -227,7 +227,14 @@ struct CheckedOperation {
   std::variant<std::monostate, PlacementRoot, InstanceRoot, FreshPlacementRoot> selected_root;
   bool lexical_noreuse = false;
   bool lexical_reuse_case = false;
-  struct ProjectReference {};
+  // A symbolic loan alone says nothing about backing. A projection
+  // through a stored region root establishes its controller.
+  struct ProjectReference { bool regional = false; };
+  bool projects_region() const {
+    if (!prepared_reference) return false;
+    const auto *projection = std::get_if<ProjectReference>(&*prepared_reference);
+    return projection && projection->regional;
+  }
   // Retain this prepared operand's actual owner when the call returns normally.
   struct BorrowedCallOwner { size_t operand; };
   std::optional<std::variant<ProjectReference, BorrowedCallOwner>> prepared_reference;

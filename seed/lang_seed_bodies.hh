@@ -2622,7 +2622,7 @@ class BodyExtraction {
       result.place = source.place;
       result.exception_owner = source.exception_owner;
       result.region_holder = source.region_holder;
-      if (source.prepared_reference) result.prepared_reference = CheckedOperation::ProjectReference{};
+      if (source.prepared_reference) result.prepared_reference = CheckedOperation::ProjectReference{source.projects_region()};
       if (source.type.kind == Type::region && !source.type.owned) result.symbol = source.symbol;
       if (source.exception_read && source.exception_read->part == CheckedOperation::ExceptionRead::view)
         result.exception_read = source.exception_read;
@@ -8811,7 +8811,15 @@ class BodyExtraction {
           ((named_array(declarations(), type) &&
             (placement == OwnerPlacement::region || (!placement && body_.instance.frame.owners.contains(owner)))) ||
            (placement == OwnerPlacement::lexical && intrinsic_scalar_array(declarations(), type)));
-      if (!receiving && !value && nullable && extraction_.reference_product(type) &&
+      if (!receiving && !value && scalar_type(type) && body_.instance.frame.saved_reference_owners.contains(owner)) {
+        // An independent reception establishes the owner once. A copy
+        // of that loan keeps the role and takes its own target.
+        const auto &origin = ungrouped_expression(input);
+        const auto &selection = body_.instance.operations.at(&origin);
+        binding.retained_regional_target = initial->projects_region() ||
+            (origin.kind == Kind::name && selection.binding &&
+             body_.instance.bindings.at(*selection.binding).retained_regional_target);
+      } else if (!receiving && !value && nullable && extraction_.reference_product(type) &&
           !initial->prepared_reference && placement == OwnerPlacement::region) {
         binding.retained_regional_target = true;
       } else if (!receiving && !value && !null && initial->view && !initial->prepared_reference &&
@@ -10727,14 +10735,14 @@ class BodyExtraction {
         expect(!member.direct_text_place(), expr.at, "seed needs a lexical direct String field");
         op.region_holder = base.place;
         op.regional_storage = member.stores_target();
-        if (!base.type.owned) op.prepared_reference = CheckedOperation::ProjectReference{};
+        if (!base.type.owned) op.prepared_reference = CheckedOperation::ProjectReference{member.stores_target()};
       }
       else if (!program.bits_payload(type)) {
         const auto placement = placement_of(single_owner(base, expr.at));
         expect(placement.has_value() && reference_product(program, type),
                expr.at, "seed needs an established placement for this reference-bearing product field");
         op.regional_storage = *placement == OwnerPlacement::region;
-      } else if (base.prepared_reference) op.prepared_reference = CheckedOperation::ProjectReference{};
+      } else if (base.prepared_reference) op.prepared_reference = CheckedOperation::ProjectReference{base.projects_region()};
       op.view = op.indexed_target = true;
       op.read_only = base.read_only || (member.stores_target() ? member.readonly_target() : readonly_field(member));
       op.fixed_binding = base.read_only || (member.direct_text_place() ? readonly_field(member) : member.source->fixed_binding);
@@ -12534,7 +12542,7 @@ class BodyExtraction {
            (text_type(value.type) && value.read_only && value.owners.size() == 1) ||
            native_handle_view(value) || instance_bound_view(value) || here_view_result())) {
         preserve_view(result, value);
-        if (value.prepared_reference) result.prepared_reference = CheckedOperation::ProjectReference{};
+        if (value.prepared_reference) result.prepared_reference = CheckedOperation::ProjectReference{value.projects_region()};
       }
       return result;
     }

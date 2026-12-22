@@ -11,6 +11,17 @@ RUNTIME = ROOT / 'build/lib/libcod-runtime.a'
 
 
 def lexical_loans():
+    # ParserStorage.read_procedure_symbol lends a record and a separate word.
+    mixed = (HERE/'WordRecord.cod').read_text()
+    yield 'WordRecord', mixed, [41, 17], 0
+    indexed = mixed.replace('data Kind', 'array Counts[UInt64]:UInt64\ndata Kind').replace(
+        'val first <- 0:UInt64', 'ref counts = make Counts(2:UInt64, 0:UInt64)\n    ref first = counts[0:UInt64]')
+    yield 'IndexRecord', indexed, [41, 17], 0
+    for name, source in [('WordPair', mixed), ('IndexPair', indexed)]:
+        pair = source.replace('item:Kind in S)', 'item:Kind in S, first:UInt64 in S)').replace(
+            'item.x <- 41:UInt64', 'item.x <- 41:UInt64\n    first <- 31:UInt64').replace(
+            'inspect(kind) || !next(first)', 'inspect(kind, first)')
+        yield name, pair, [41, 31], 0
     yield 'LexicalReturn', (HERE.parent/'argument-defaults/LexicalReturn.cod').read_text(), [41, 41, 41], 1
     local = (HERE/'Lexical.cod').read_text()
     relay = ('proc relay(ref a:UInt64 in X, ref b:UInt64 in X) -> void ∀[owner X] {\n'
@@ -50,6 +61,8 @@ def lexical_loans():
 
 
 def cases(seed):
+    if seed:
+        yield "SavedRoot", (HERE/"SavedRoot.cod").read_text(), [73, 41, 41, 53], 0
     yield from lexical_loans()
     move = (HERE/'Move.cod').read_text()
     yield 'Move', move, [41, 41, 17, 17], 2

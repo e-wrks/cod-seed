@@ -49,6 +49,20 @@ at the fresh String allocation, separate from refusal to grow an array.
 See CoD v0.4.0 [direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#direct-lexical-access)
 and [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Regions.md#graph-edges-and-backing-movement).
 
+## Mixed storage in one caller
+
+[WordRecord](WordRecord.cod) reduces the two lends in the compiler's
+`read_procedure_symbol`. A fixed record and a named word receive **41 17**.
+[regional.py](regional.py) also lends an indexed word. When the helper takes
+both under one role, the second write changes to 31. Check **41 31** in both
+forms. Neither record is part of the array.
+
+[SavedRoot](SavedRoot.cod) exercises the seed's scoped region symbol.
+The inner installation reads 73. The saved outer selection and its copy
+read 41 twice. Writing 53 through the first updates the second. This
+checks separate receptions and shared targets without forcing a move.
+The checked reader currently stops at the declaration of the symbol.
+
 ## Prepared loans across growth
 
 [Prepared.cod](Prepared.cod) passes one field twice. The deferred call

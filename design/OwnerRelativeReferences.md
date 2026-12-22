@@ -162,6 +162,29 @@ separate from the controller that selects regional layout or authorizes
 allocation in a generic body. A missing regional controller alone cannot
 prove lexical placement.
 
+### One owner with several kinds of storage
+
+[ParserStorage](../booter/cod/syntax/ParserStorage.cod) lends a
+`ProcedureTypeSites` record and a separate word in
+`read_procedure_symbol`. Giving the word a span does not place the
+record there. In [WordRecord](../workloads/level-2/loan-forwarding/WordRecord.cod)
+the two writes must give **41 17**, including when the word comes from
+an array. Passing the two operands to one helper under a shared owner
+must also preserve both targets. Treating a fixed record address as a word
+offset broke that call. Keep each target's placement in the plan. Select
+the incoming word backing once for its role. Continue to use the original
+owner view for allocation and for other storage classes. The fixed record
+route still needs migration to owner-relative storage.
+
+The seed can reuse the region controller in the owner's storage slot
+for references proved to target that region. A construction binder has
+that slot only during construction. The cleanup record carries custody
+separately. For a projection through a stored region root, capture the
+controller when the selection succeeds. Each copy takes the target
+offset under that same captured owner. A new selection under a new
+installation has its own owner. A saved symbol binding by itself proves
+neither regional storage nor an existential result opening.
+
 ## From selection to use
 
 1. **Establish the operation.** The booter checks the binding, target owner,
@@ -197,6 +220,7 @@ handles this case and where the broader change remains open.
 | --- | --- | --- |
 | Seed binding analysis | [Target owner](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_checked_program.hh#L581-L603) and [scalar formals](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_seed_bodies.hh#L2897-L2908) | A rebindable scalar formal keeps its regional owner. Exposing a caller's slot is a separate operation. |
 | Seed LLVM emission | [Binding alternatives](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L170-L208), [slot creation](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L8510-L8517) and [owner lookup](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L331-L370) | `FormalOwner` selects a common entry in `owner_identities_`. Each formal keeps its own offset. `shared_slot` concerns an alias of a binding slot. |
+| Seed controller sharing | [Controller lookup](../seed/lang_llvm.hh) and [SavedRoot](../workloads/level-2/loan-forwarding/SavedRoot.cod) | `BoundController` reuses the owned region slot in RebindSaved. Its row no longer allocates a second controller. Two symbol installations in SavedRoot establish two owner slots. The two selections sharing the outer owner and the independent inner selection use three offsets. |
 | Seed lexical placement | [Span planning](../seed/lang_lexical_spans.hh) and [argument preparation](../seed/lang_llvm.hh) | `prepare_scalar_frames` follows the incoming owner roles for ordinary named scalar loans. A local indexed loan uses the offset from `select_indexed_place`. Each local value selected for backing reserves its own aligned extent when its declaration runs. |
 | Seed delivery | [Assignment emission](../seed/lang_llvm.hh) | `AssignmentDestination` distinguishes a saved target locator, an index selection, a graph field and a binding slot. Resolving a backed scalar consults its current owner. This also distinguishes a prepared destination from a receiving item that still needs evaluation. |
 | Booter operand checking | [Builtin array indexing](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/semantics/OperandChecking.cod#L24177-L24209) | The direct UInt64 case carries the array owner, selection and readonly facts. Its width check leaves UInt8 and UInt32 elements outside this path. |
