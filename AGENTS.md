@@ -24,6 +24,8 @@ During autonomous development under an active goal, commit coherent changes with
 
 **Correctness comes first during bootstrap.** Choose the simplest implementation that preserves the caller’s guarantees and makes failures easy to diagnose. Defer optimizations that complicate reasoning or debugging. Follow the [current engineering guidance](design/README.md#correctness-during-bootstrap) when weighing a faster path.
 
+Use [fixed-size TLS slots](design/CallEntry.md#thread-local-slots-and-variable-length-state) and prefer static allocation in native TLS. A platform fallback must preserve each slot's compiled size and alignment. Keep variable-length storage outside the slot.
+
 - Prioritize correctness, compile speed, runtime performance and maintainability through 2.0. Fix defects affecting supported operations and implement specified invalid-input behavior, including default bounds exceptions. Reserve dedicated security analysis for its planned workstream.
 - Establish declared callable signatures independently of body shape and checking demand. Resolve calls against every visible candidate under the language rules. Demand may schedule work such as result inference and effect analysis. Missing evidence must remain explicit and must never silently change applicability, resolve an ambiguity or select a fallback.
 - Share the semantic graph across checking and execution. For the same revision and interpretation, checks may add evidence, diagnose errors and block delivery. Preserve the established identities, selections, argument preparation, ownership and cleanup that execution uses. Apply this as a design and review principle without requiring separate graphs or a new enforcement mechanism.

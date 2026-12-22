@@ -82,6 +82,20 @@ evidence at reception. Keep the explicit result where it establishes
 the fact cheaply. Revisit inference when an actual caller loses the
 guarantee or has to repeat that proof.
 
+### Choosing a discriminating caller
+
+These comparisons use the implementation at each linked revision.
+Keep its private spelling and scope with the observations.
+
+| Possible false conclusion | More revealing comparison |
+| --- | --- |
+| A one-word choice can deliver a record | Compare the [branded index](https://github.com/e-wrks/cod-seed/blob/75424c6/workloads/level-3/action-syntax-and-pcl/cases/Tree.cod), the [imported choice](https://github.com/e-wrks/cod-seed/blob/75424c6/workloads/level-3/action-syntax-and-pcl/pcl/Alternative.cod) and the [three-field result](https://github.com/e-wrks/cod-seed/blob/75424c6/workloads/level-3/action-syntax-and-pcl/limits/Wide.cod) that stopped at the receiver result. |
+| Matching scalar answers establish the tree loan | The [scalar control](https://github.com/e-wrks/cod-seed/tree/ea04010609c25506a8b3513188453942e012c473/workloads/level-3/shared-bind#evidence-lifetime-and-limits) can lose the tree identity. In the [later local action](https://github.com/e-wrks/cod-seed/blob/7bc0ded/workloads/level-3/scoped-unification/Third.cod), close the scratch owner and inspect the retained results. |
+| Sharing the receiver permits one invocation | Repeat the [generic charge](https://github.com/e-wrks/cod-seed/tree/216b763f7d1e09f498b4ed12d70fa360f3c123e9/workloads/level-3/cap-invocation) with the same selection in both slots. Count both visits. |
+| A successful shipment run exercised eligibility | Call the [factory](https://github.com/e-wrks/cod-seed/blob/ea04010609c25506a8b3513188453942e012c473/workloads/level-3/action-syntax-and-pcl/clients/shipping.cod#L105-L110) directly. Compare [fresh rules](https://github.com/e-wrks/cod-seed/blob/ea04010609c25506a8b3513188453942e012c473/workloads/level-3/action-syntax-and-pcl/clients/Eligibility.tail) with the [two retained selections](https://github.com/e-wrks/cod-seed/blob/15c7a1d9aa56c7bc814dffb3226cdfa423915c3d/workloads/level-3/boolean-retry/Common.cod#L8-L20) used above. |
+| A local supply survives a transfer | Remove the outer supply in the [callback case](https://github.com/e-wrks/cod-seed/tree/430e2c75cbe85a6b9fc163c73eb3d5fc0de81d5e/workloads/level-3/fallback-entry#supply-at-the-callback-entry) and compare ordinary invocation with a transfer that retires the supplier. |
+| A Boolean result establishes parser success | The [scalar control](https://github.com/e-wrks/cod-seed/blob/cc0b75692084bdeae59f0f1b138e40faa5c742b5/workloads/level-3/choice-exits/Flag.inc#L1-L9) can return false on either outcome. Follow the [retry helper](https://github.com/e-wrks/cod-seed/tree/ea04010609c25506a8b3513188453942e012c473/workloads/level-3/shared-bind) through both failed arms before accepting delivery. |
+
 ## Call boundaries in parser libraries
 
 [Ordinary retry](https://github.com/e-wrks/cod-seed/blob/cc0b75692084bdeae59f0f1b138e40faa5c742b5/workloads/level-3/choice-exits/Pending.inc#L39-L53) can merge the hint for x at offset zero
@@ -98,7 +112,9 @@ In the [two-entry comparison](https://github.com/e-wrks/cod-seed/tree/7944c95e36
 after a miss on x. Separately, consume `ar` and retain the hint x for a
 later failure expecting y. The helper must first inspect the previous
 outcome and save consumption and hints. Initialize empty success for
-each new child only after saving what its parent needs.
+each new child only after saving what its parent needs. Compare the
+[entry to advance](https://github.com/e-wrks/cod-seed/blob/579ebbdb93eb4bb13dccd51eb993d763e2814bfa/workloads/level-3/shared-bind/Boundary.inc#L17-L21) with the [explicit success write](https://github.com/e-wrks/cod-seed/blob/579ebbdb93eb4bb13dccd51eb993d763e2814bfa/workloads/level-3/shared-bind/Reader.cod#L42-L47)
+in the library reader. Removing the latter exposes the pure case.
 
 | Entry initialized | Fresh bind | Expected tokens on `ar` |
 | --- | --- | --- |

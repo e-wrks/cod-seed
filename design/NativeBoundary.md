@@ -88,6 +88,15 @@ and 7 for source-open failure. This declaration also has
 declaration. An old round trip of codes 0 through 7 cannot establish the
 current set. Keep CLI observations separate from stub-only outcomes.
 
+Use an exact-width C type of matching signedness and emit a scoped
+constant for each published name. Reject a missing exact mapping.
+Aliases can denote the same value. Check sparse domains by membership
+before entering CoD or publishing normal feedback. An unknown code takes
+the `COD_NATIVE_BOUNDARY_ERROR` path. Check completion before touching
+normal result storage. A protected callback departure or acquisition
+failure may leave that storage uninitialized. The same byte can be valid
+on an ordinary `u8` interface.
+
 ## Implementation and limits
 
 Follow [seed providers](../seed/lang_c_provider.hh), booter

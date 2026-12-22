@@ -68,6 +68,13 @@ which binding grants each use and which contributions it brings into
 that world. If both methods quoted 100, observing the prices could miss
 the same leak of a private conformance.
 
+Order matters independently of visibility. The reviewed
+[default selection](https://github.com/e-wrks/cod-seed/blob/48f70d4f9147eb5d25415a9f867e399f360322ec/booter/cod/semantics/QualifiedImports.cod#L108-L154) gathered parent and additional relations
+separately. The [receiver view](https://github.com/e-wrks/cod-seed/blob/48f70d4f9147eb5d25415a9f867e399f360322ec/booter/cod/graph/NamedRecordViews.cod#L132-L183) sorted handles for storage.
+The [two client orders](https://github.com/e-wrks/cod-seed/tree/48f70d4f9147eb5d25415a9f867e399f360322ec/workloads/level-2/type-qualified/public/parcel) both reached ambiguity at the first
+call with either import spelling. Preserve the order in which selections
+contribute to a list even if the lookup index uses a different order.
+
 ## Startup has its own dependencies
 
 Populate static namespaces before running initializers. For a

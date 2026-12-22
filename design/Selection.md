@@ -92,6 +92,23 @@ caller. The [comparison](https://github.com/e-wrks/cod-seed/tree/7bc0ded/workloa
 This leaves general representations open. Compare the
 [composed action callers](ComposedActions.md#where-owner-evidence-comes-from).
 
+### Isolating a change in applicability
+
+Start with the [direct client](https://github.com/e-wrks/cod-seed/blob/67d54f2/workloads/level-2/knowhow/Direct.cod), then vary the [inner clause](https://github.com/e-wrks/cod-seed/blob/7bc0ded/workloads/level-3/scoped-unification/check.py#L199-L218)
+with the [outer client](https://github.com/e-wrks/cod-seed/blob/7bc0ded/workloads/level-3/scoped-unification/Both.cod#L20-L32) unchanged. The [reverse comparison](https://github.com/e-wrks/cod-seed/blob/31922d9/workloads/level-3/explicit-call-admission/check.py#L177-L208)
+fixes the relay and varies its caller. Reconstructing roles from
+[loan positions alone](https://github.com/e-wrks/cod-seed/blob/7bc0ded/workloads/level-3/scoped-unification/compiler.patch#L784-L831) in the historical implementation
+misses the two leading type slots.
+
+Keep the [overload controls](https://github.com/e-wrks/cod-seed/tree/71c9984805accb138cdafe77d62ef64420e05ae1/workloads/level-3/overload-selection) and [literal cases](https://github.com/e-wrks/cod-seed/tree/d5a1747b2493da3bdfdef0ba61385e4de3d8e3a6/workloads/level-3/overload-literals)
+separate. In a UInt8 and UInt64 family, 1 leaves a tie and 256 selects
+UInt64. In the [two-tier comparison](https://github.com/e-wrks/cod-seed/tree/7bc0ded/workloads/level-3/scoped-unification#which-method-runs), naming both roles
+excluded the shared method and changed 60 to 1743. In the
+[procedure variant](https://github.com/e-wrks/cod-seed/blob/31922d9/workloads/level-3/explicit-call-admission/check.py#L128-L149) a Boolean method alone read `@rate`,
+yet a numeric call still needed the supply. Installing 59 gave 1731.
+Moving the read to the selected method gave 1759. The first observation
+concerns the whole family and the second concerns the selected body.
+
 ## Implementation and limits
 
 The [seed](../seed/lang_seed_bodies.hh) needs the choices that affect

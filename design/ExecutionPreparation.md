@@ -92,6 +92,7 @@ before lending it. This path supplies no general type evaluation engine.
 
 H-143 selects direct LLVM lowering for the bootstrap implementation.
 Preserve checked source facts independently of derived text and bitcode.
+H-144 and H-145 keep implementation and verification focused.
 Use the standard pipeline. A second backend or a custom optimizer would
 add another path to reconcile before a caller needs it.
 
@@ -104,9 +105,15 @@ A cancelled installation can still have an effectful operand. Removing
 the write alone cannot establish that the operand or its code is dead.
 Use actual entry and callback roots to assess emitted reachability.
 
+H-141 permits initial procedure expansion while code size stays reasonable.
+Keep whole-program call checks even when inlining removes a native call.
+Defer extra machine-code sharing machinery until a workload justifies it.
 Compare deep and branching workloads before changing the sharing policy.
 Separate receiver construction and copying from repeated invocation.
-Measure compilation, artifact size and execution on the same inputs.
+Measure compilation, IR and native artifact sizes and execution on the
+same inputs. For the numerical gather, compare named numeric boundaries
+and an independent calculation over separate arrays. Repeating the same
+path with more spellings does not check different arithmetic.
 [Build organization](BootstrapAndProduction.md) can change independently
 of which source bodies a caller selects.
 

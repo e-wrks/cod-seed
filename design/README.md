@@ -70,6 +70,11 @@ requires an offset even for a lexical target whose address appears stable.
 This lets a reviewer follow one selection through calls and growth without
 having to prove when a cached address remains valid.
 
+For [thread-local bindings](CallEntry.md#thread-local-slots-and-variable-length-state),
+fix each slot's size and alignment at compile time and prefer static native
+TLS allocation. A platform fallback changes how the thread gets the slot.
+The slot still has a fixed layout. Keep growing data outside it.
+
 Review what justifies the result. In the [parcel example](ModuleWorlds.md#what-a-shared-lookup-can-lose),
 even correct prices can hide a lookup in the wrong module world.
 [Using tests to guard a mental model](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/README.md#when-tests-cannot-settle-a-design-question)

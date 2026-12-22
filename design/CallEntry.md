@@ -97,11 +97,36 @@ are a separate startup decision.
 
 ## Thread-local slots and variable-length state
 
+**Engineering decision for both bootstrap compilers.** Determine every
+TLS slot's size and alignment at compile time. Variable-sized TLS slots
+are unsupported. Prefer static allocation in native TLS. If the target
+platform or loading model cannot supply it, a fallback can allocate the
+fixed layout per thread. Preserve fresh thread entry, isolation, nested
+callbacks and restoration on every exit. Keep this choice internal to
+the implementation.
+
 For two threads installing the same symbol, plan one typed slot per used
 declaration in the compiled program. Each thread gets its own instance.
 A nested installation changes the contents and preserves the previous
 binding for restoration. Re-entering CoD through C on the same thread
 must still see that thread's active installation.
+
+Size the slot for the [symbol's own storage category](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#symbolic-storage-categories).
+A `UInt64` payload is independent of the supplying place. A borrowed
+selection needs its target and owner evidence. If one symbol admits
+several bounded representations, a tagged union sized and aligned for
+all its alternatives is one option. Include any required presence state.
+The largest alternative for an unrelated symbol has no bearing on this
+slot. A fixed reference to a separately retained environment can also
+keep the slot size independent of the environment size.
+
+Consider recursive calls installing `@quote`. One slot locates the
+current installation. Each still-live activation must preserve its own
+predecessor and any release obligation. A union only accommodates one
+alternative at a time. Restore each predecessor on return and on failure.
+Check a callback inside the innermost call and another after unwinding
+one level. Neither a particular union layout nor a maximum nesting depth
+follows from the language contract.
 
 The [seed](https://github.com/e-wrks/cod-seed/blob/04c7a869a1a572a20978f5f64d703dfe12e652f6/seed/lang_llvm.hh#L9173-L9186)
 declares typed TLS globals for used symbols. The [booter's LLVM provider](https://github.com/e-wrks/cod-seed/blob/04c7a869a1a572a20978f5f64d703dfe12e652f6/booter/shared/native/llvm/cod_llvm_commands.c#L2217-L2233)
@@ -110,13 +135,14 @@ Both examples specify a fixed cell with LLVM's general dynamic TLS model.
 That model describes how to find the instance. It does not imply a CoD
 dictionary lookup or a fresh heap allocation for each installation.
 
-Prefer compiler-declared native TLS for known slots where the target and
-loading model support it. Leave the final access sequence to the toolchain.
-A fallback must preserve fresh thread entry, nested callbacks and restoration
-on exceptional exits. A compiled offset has no meaning as a persistent symbol
-identity. Variable-length [cause history](Cleanup.md#cause-history-and-reporting-under-allocation-failure)
-illustrates the other dimension. Its fixed TLS header can refer to a growing
-record array without imposing a maximum chain length on every thread.
+To verify static allocation on a target, check the linked image and the
+loader's behavior. The IR alone establishes only the declared layout and
+access model. A compiled offset cannot serve as persistent symbol identity.
+
+Keep growing data outside TLS slots. For example, the
+[cause history](Cleanup.md#cause-history-and-reporting-under-allocation-failure)
+uses a fixed TLS header referring to a separately growing record array.
+Its length places no additional demand on the thread's TLS layout.
 
 ## Stored selections and live slots
 
