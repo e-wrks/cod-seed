@@ -95,6 +95,29 @@ on every departure. Ordinary writes through those bindings survive
 restoration. [Entry defaults](ModuleWorlds.md#startup-has-its-own-dependencies)
 are a separate startup decision.
 
+## Thread-local slots and variable-length state
+
+For two threads installing the same symbol, plan one typed slot per used
+declaration in the compiled program. Each thread gets its own instance.
+A nested installation changes the contents and preserves the previous
+binding for restoration. Re-entering CoD through C on the same thread
+must still see that thread's active installation.
+
+The [seed](https://github.com/e-wrks/cod-seed/blob/04c7a869a1a572a20978f5f64d703dfe12e652f6/seed/lang_llvm.hh#L9173-L9186)
+declares typed TLS globals for used symbols. The [booter's LLVM provider](https://github.com/e-wrks/cod-seed/blob/04c7a869a1a572a20978f5f64d703dfe12e652f6/booter/shared/native/llvm/cod_llvm_commands.c#L2217-L2233)
+looks up a reference cell by module and declaration while emitting code.
+Both examples specify a fixed cell with LLVM's general dynamic TLS model.
+That model describes how to find the instance. It does not imply a CoD
+dictionary lookup or a fresh heap allocation for each installation.
+
+Prefer compiler-declared native TLS for known slots where the target and
+loading model support it. Leave the final access sequence to the toolchain.
+A fallback must preserve fresh thread entry, nested callbacks and restoration
+on exceptional exits. A compiled offset has no meaning as a persistent symbol
+identity. Variable-length [cause history](Cleanup.md#cause-history-and-reporting-under-allocation-failure)
+illustrates the other dimension. Its fixed TLS header can refer to a growing
+record array without imposing a maximum chain length on every thread.
+
 ## Stored selections and live slots
 
 Suppose two activations install different bindings for the same symbol.
