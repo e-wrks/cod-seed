@@ -498,6 +498,7 @@ struct CheckedArray {
   Type element;
   std::optional<Type> application = {};
   PlaceKind storage = PlaceKind::value;
+  std::optional<size_t> applied_parent = {};
 };
 
 struct ArrayTemplate {

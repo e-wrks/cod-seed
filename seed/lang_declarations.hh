@@ -265,6 +265,13 @@ class ModuleBinder {
            type.kind == Type::lexical_record || type.kind == Type::product_template || type.kind == Type::product;
   }
 
+  // Publication must carry the same selected .iter() that a local
+  // named array supplies, including across a second type selection.
+  bool publishes_receiver_members(const Type &type) const {
+    return named_receiver_type(type) ||
+           (type.kind == Type::array && program_.arrays.at(type.identity).applied_parent);
+  }
+
   Type bind_view_type(const Type &name, Type view, const CheckedMethod &method, const Location &at) const {
     const auto &shape = program_.views.at(view.identity);
     const auto &definition = *shape.source;
@@ -1039,10 +1046,11 @@ class ModuleBinder {
                                              method.parameters.size() != 1))) {
       implementation_gap(source.at, "named receiver method outside a niladic function, cursor or renderer");
     }
-    const bool runes = source.name == "iter" && program_.intrinsic_rune_array(receiver);
-    if (!product && !named_receiver_type(receiver) && !runes)
+    const bool iterator = source.name == "iter" && receiver.kind == Type::array &&
+        (program_.intrinsic_rune_array(receiver) || program_.arrays.at(receiver.identity).applied_parent);
+    if (!product && !named_receiver_type(receiver) && !iterator)
       implementation_gap(source.at, "unsupported named receiver type");
-    if ((text_type(receiver) || receiver == Type::uint32 || receiver == Type::uint64 || runes) &&
+    if ((text_type(receiver) || receiver == Type::uint32 || receiver == Type::uint64 || iterator) &&
         (!source.parameters.front().read_only || source.owner_parameters.size() != 1 ||
          !source.owner_parameters.front().read_only))
       implementation_gap(source.at, "this named method needs a readonly receiver under a readonly owner");
@@ -1100,7 +1108,7 @@ class ModuleBinder {
       using Kind = ModuleNames::Resource::Kind;
       auto &previous = published->second;
       if (previous.kind == Kind::type && resource.kind == Kind::type &&
-          previous.type == resource.type && named_receiver_type(resource.type)) {
+          previous.type == resource.type && publishes_receiver_members(resource.type)) {
         select_receiver_members(previous.receiver_members, resource.receiver_members, at);
         previous.string_parents.insert(resource.string_parents.begin(), resource.string_parents.end());
       } else if (reexporting && previous.kind == resource.kind &&
@@ -1452,7 +1460,7 @@ class ModuleBinder {
         if (form.symbolic) fail(form.at, "unknown exported symbol '" + form.name + "'");
         fail(form.at, "unknown exported resource '" + form.name + "'");
       }
-      if (resource->kind == Resource::Kind::type && named_receiver_type(resource->type)) {
+      if (resource->kind == Resource::Kind::type && publishes_receiver_members(resource->type)) {
         if (resource->type == Type::string) resource->string_parents = module_names().string_parents;
         const auto &views = module_names().public_receiver_members;
         if (const auto members = views.find({resource->type.kind, resource->type.identity}); members != views.end())
@@ -2687,6 +2695,7 @@ class ModuleBinder {
     }
     const auto first_local_abstract = program_.abstract_templates.size();
     const auto first_local_schema = program_.schemas.size();
+    const auto first_local_array = program_.arrays.size();
     if (!register_nominal_types(source, diagnostics)) return false;
     std::vector<const Form *> definitions;
     std::map<const Form *, Fulfillment> implementations;
@@ -2741,6 +2750,14 @@ class ModuleBinder {
         auto parent = resolve_type(*form->parent_type);
         if (parent.kind == Type::abstract_application && parent.parameters.size() == 1)
           parent = nominal_layouts_.resolve(parent, form->at);
+        if (type != module_names().types.end() && type->second.kind == Type::array &&
+            type->second.identity >= first_local_array && parent.kind == Type::abstract_type &&
+            program_.abstract_types.at(parent.identity).application) {
+          auto &array = program_.arrays.at(type->second.identity);
+          if (array.applied_parent) implementation_gap(form->at, "multiple named array parents");
+          array.applied_parent = parent.identity;
+          continue;
+        }
         if (type == module_names().types.end() || type->second.kind != Type::product ||
             type->second.identity < first_local_schema || parent.kind != Type::abstract_type)
           implementation_gap(form->at, "conformance outside a fixed product and abstract parent");

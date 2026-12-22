@@ -2570,7 +2570,7 @@ class BodyExtraction {
     }
 
     const CheckedFamily *product_member(const Type &receiver, const std::string &name) const {
-      if (receiver.kind != Type::product) return nullptr;
+      if (receiver.kind != Type::product && !(receiver.kind == Type::array && name == "iter")) return nullptr;
       // A generic product publishes once on the family, independently of
       // the concrete schema used for this receiver's storage.
       const auto *application = declarations().member_application(receiver);
@@ -5645,7 +5645,7 @@ class BodyExtraction {
         }
         const auto kind = prepared_first->type.kind;
         if (kind == Type::lexical_record) member = view_member(prepared_first->type, expr.text);
-        else if (kind == Type::array && expr.text == "iter") member = rune_iterator(prepared_first->type, expr.at);
+        else if (!member && kind == Type::array && expr.text == "iter") member = rune_iterator(prepared_first->type, expr.at);
         else if (kind != Type::product) {
           if (expr.text == "iter" && text_type(prepared_first->type)) member = dependent_iterator(*prepared_first, expr.at);
           if (!member) member = text_member(kind, expr.text);
@@ -13189,15 +13189,22 @@ class BodyExtraction {
       return op;
     }
 
-    CheckedOperation product_iteration(const Expression &loop, const Type &type) {
+    CheckedOperation authored_iteration(const Expression &loop, const Type &type) {
       const auto &program = declarations();
       std::optional<Type> item;
-      for (auto parent : program.schemas.at(type.identity).abstract_parents) {
+      const auto consider = [&](size_t parent) {
         const auto &application = program.abstract_types.at(parent).application;
-        if (!application || application->identity != program.iterable_template) continue;
+        if (!application || application->identity != program.iterable_template) return;
         if (item && *item != application->parameters.front())
           implementation_gap(loop.at, "multiple applicable Iterable contracts");
         item = application->parameters.front();
+      };
+      if (text_type(type)) {
+        for (auto parent : names().string_parents) consider(parent);
+      } else if (type.kind == Type::array) {
+        if (auto parent = program.arrays.at(type.identity).applied_parent) consider(*parent);
+      } else {
+        for (auto parent : program.schemas.at(type.identity).abstract_parents) consider(parent);
       }
       const auto &source = *loop.children.front();
       if (!item || !scalar_type(*item)) implementation_gap(source.at, "expected an Iterable with a scalar item");
@@ -13205,7 +13212,8 @@ class BodyExtraction {
       const auto bind = [&](Expression &site, const char *name, const Expression &receiver) -> const CheckedOperation & {
         const auto &actual = body_.instance.operations.at(&receiver);
         const auto *member = actual.type.kind == Type::lexical_record ? view_member(actual.type, name)
-                                                                    : product_member(actual.type, name);
+                             : text_type(actual.type) ? text_member(Type::string, name)
+                             : product_member(actual.type, name);
         if (!member || member->methods.size() != 1) implementation_gap(source.at, "expected one cursor method");
         site.kind = Kind::call;
         site.at = source.at;
@@ -13227,6 +13235,8 @@ class BodyExtraction {
 
     CheckedOperation selector_range_header(const Expression &loop, const Type &type) {
       if (type == Type::never) return abrupt_place();
+      if (text_type(type) || (type.kind == Type::array && product_member(type, "iter")))
+        return authored_iteration(loop, type);
       if (type.kind == Type::array) {
         const auto &source = body_.instance.operations.at(loop.children.front().get());
         const auto &array = declarations().arrays.at(type.identity);
@@ -13247,7 +13257,7 @@ class BodyExtraction {
         return op;
       }
       if (type.kind == Type::product && !declarations().bounded_range(type) && !declarations().slice_value(type))
-        return product_iteration(loop, type);
+        return authored_iteration(loop, type);
       expect(declarations().bounded_range(type) || declarations().slice_value(type), loop.children[0]->at,
              "range loop requires a Range or fully bounded Slice");
       const auto &fields = declarations().schemas.at(type.identity).fields;
