@@ -446,6 +446,41 @@ required here outcomes or a C entry. Ordinary word loans now use their
 own checked placement facts. Keep the separate [native checks](NativeBoundary.md)
 for C entries and callback lifetimes.
 
+## Words entering a generic method
+
+`ModuleGraph.enter_required_calls` lends its UInt64 parameter and then
+locals to a deque. The booter receives all inputs before reserving a cell
+in the callee's span for a lent value parameter. The initial copy, every
+write and every loan use that cell. The caller retains its own value.
+
+A checked whole required UInt64 input carries the owner role of its
+formal. The generic entry establishes the backing handle once at the
+role's receiving formal. View word zero selects layout. Word one carries
+an allocation grant only where required. Word two can supply the lexical
+span even to a borrowing call without that grant. Forward the original
+locator on a matching nested call or return. Resolve it against the current
+backing to read the payload. In `prepare_link` the word belongs to I, even
+when the allocation under O happens to grow that same backing.
+
+The lexical generic product path still allocates an independent
+`lexical_extent`. The [detached item rule](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/libraries/Collections.md#detached-deque-items-and-vector-slot-loans)
+keeps the selected slot alive. The checked return in `finish_pop` projects
+`item.value` inline. The direct nested return in `pop_back` inherits that
+source from the completed specialization. A null branch contributes no
+target. The method entry retains this fact across modules. Keep the fixed
+projection through a local pointer and the case receipt. Converting it to
+a span offset would lose the item. Allocating another cell would change
+the target. A whole input returned by `lend` in the same owner instead
+keeps its own locator. See [the callers](../workloads/level-2/loan-forwarding/README.md#lending-an-independent-parameter).
+
+Migrating these lexical products requires construction, stored edges,
+field access and returned projections to agree at every supplier. That
+work remains open. A mixed result without a single proved convention or
+an onward loan of a detached item to an entry expecting a span offset
+needs a located stop. Regional generic products keep the existing layout
+and controller. The seed's fixed lexical cases give behavioral evidence
+only.
+
 ## Reviewing a change
 
 Start with the existing results from the [array](../workloads/level-2/array-element-loan/README.md) and

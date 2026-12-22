@@ -119,11 +119,11 @@ using "./../semantics/OperandChecking.cod" { storage_locator_operand, region_sca
 using "./../semantics/OperandChecking.cod" caller_storage_result;
 using "./../semantics/OperandChecking.cod" OwnerRequirement { ManagedAllocator, LexicalAllocator };
 using "./../semantics/OperandChecking.cod" requires_regional_owner;
-using "./../semantics/OperandChecking.cod" GenericOperand { FactoryInvocation, GenericInvocation, GenericTemporary, GenericStorageInvocation, LocalActionArgument, FirstActionResult, SecondActionResult };
+using "./../semantics/OperandChecking.cod" GenericOperand { FactoryInvocation, GenericInvocation, GenericTemporary, GenericStorageInvocation, UnprovedWordInvocation, LocalActionArgument, FirstActionResult, SecondActionResult };
 using "./NativeCommands.cod" { NativeUnitRow, NativeUnitRows };
 using "./LexicalSpanPlan.cod" {
     LexicalSpanSites, LexicalSpanSite, prepare_lexical_span, place_lexical_records,
-    WordPositions, WordPosition { NoWordPosition }, word_record, stored_word_owner, local_product_bytes, reference_owner, incoming_word_owner, prepare_word_positions,
+    WordPositions, WordPosition { NoWordPosition }, word_record, stored_word_owner, local_product_bytes, reference_owner, fixed_product_word, incoming_word_owner, prepare_word_positions,
     received_word_controller, bind_word_controller,
     local_lexical_span, moving_lexical_owner, callback_span_owner, prepare_callback_spans,
 };
@@ -3513,6 +3513,12 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
 func receive_scalar_call_result(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:LoweringState in R, at:UInt64, loan_bytes:UInt64) -> void
     ∀[const owner F, owner C, owner P, owner R] {
+    if (fixed_product_word(state.word_positions, at)) return;
+    if (facts[at].generic_operand == UnprovedWordInvocation && local_lexical_span(state.lexical_spans, facts[at].owner)) {
+        plan.node <- at
+        plan.diagnostic <- native_unsupported()
+        return
+    }
     val controller <- direct_record_controller(facts, code, plan, state, at);
     if (controller == no_node() && moving_array_owner(state, facts[at].owner)) {
         plan.node <- at;
@@ -3835,6 +3841,12 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
         retained_local <- inspect_local_binding(nodes, state.syntax_revision, state.syntax_used, declaration, retained_binding) &&
             retained_region_extent(nodes, facts, state, declaration, retained_binding) != 0:UInt64
     };
+    if (rebind && fixed_product_word(state.word_positions, declaration) != fixed_product_word(state.word_positions, input) &&
+        facts[input].kind != null_literal()) {
+        plan.node <- input
+        plan.diagnostic <- native_unsupported()
+        return
+    }
     val regional_pointer <- declaration < place && retained_regional_record_pointer(facts, declaration);
     if (rebind && (regional_pointer || retained_record_loan(state, declaration) || regional_text || retained_local ||
         (declaration < place && (reference_owner(state.word_positions, declaration) != no_node() ||
@@ -3938,7 +3950,7 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
         };
         val local_owner <- stored_word_owner(state.word_positions, declaration)
         if (local_owner != no_node()) { (target_owner <- local_owner):void }
-        val selected <- if (index_owner == no_node() && (local_owner != no_node() || placed_word_loan(facts, place) ||
+        val selected <- if (index_owner == no_node() && !fixed_product_word(state.word_positions, place) && (local_owner != no_node() || placed_word_loan(facts, place) ||
             reference_owner(state.word_positions, place) != no_node())) {
             word_controller(facts, code, plan, state, target_owner)
         } else { region_controller(state, target_owner) }
@@ -9205,7 +9217,7 @@ data BoundHereEntries { block:UInt64, scope:UInt64, receipt:UInt64, arms:UInt64,
 array GenericBoundHereEntries[UInt64]:BoundHereEntries;
 
 data GenericFrame {
-    base:UInt64, owners:UInt64, owner_views:UInt64, allocation_role:UInt64, allocation_controller:UInt64,
+    base:UInt64, formals:UInt64, owners:UInt64, backings:UInt64, owner_views:UInt64, allocation_role:UInt64, allocation_controller:UInt64,
     allocator:UInt64, copy_first:UInt64, supplier:UInt64, supplier_count:UInt64, action_destination:UInt64,
     bound_here:BoundHereEntries,
 }
@@ -9215,8 +9227,20 @@ func generic_controller(frame:const GenericFrame in F, owner_formal:UInt64) -> U
     return frame.owners + owner_formal
 }
 
-# A present nongraph reference is a full-width locator in a region and a
-# direct address in the represented lexical profile.
+# The layout controller remains zero for a lexical loan. A received
+# whole word can still have an offset into a moving lexical backing.
+func whole_word_input(frame:const GenericFrame in F, place:const GenericPlace in A) -> bool
+    ∀[const owner F, const owner A] {
+    return frame.backings != no_node() && place.owner_formal < frame.formals && place.slot < frame.formals &&
+        place.address && place.offset == no_node() && place.required_reference_extent == 8:UInt64
+}
+
+func generic_place_backing(frame:const GenericFrame in F, place:const GenericPlace in A) -> UInt64
+    ∀[const owner F, const owner A] {
+    if (whole_word_input(frame, place)) return frame.backings + place.owner_formal;
+    return generic_controller(frame, place.owner_formal)
+}
+
 func generic_reference(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
     word:UInt64, controller:UInt64, retain:bool) -> UInt64 ∀[owner C, owner P, owner R] {
     if (controller == no_node()) return word;
@@ -9266,7 +9290,9 @@ func lower_generic_place(code:NativeCommands in C, plan:NativePlan in P, state:L
     val binding <- frame.base + place.slot;
     if (place.offset == no_node() && place.nullable)
         return generic_nullable_reference(code, plan, state, binding, controller, false);
-    val base <- if (place.address) { (generic_reference(code, plan, state, binding, controller, false)):UInt64 } else { binding };
+    val base <- if (place.address) {
+        generic_reference(code, plan, state, binding, generic_place_backing(frame, place), false)
+    } else { binding };
     if (place.offset == no_node()) return base;
     val field <- new_slot(plan);
     if (place.indirect && (place.nullable || place.required_reference_extent != 0:UInt64)) {
@@ -9952,7 +9978,10 @@ func prepare_generic_call_argument(code:NativeCommands in C, plan:NativePlan in 
         prepared.view <- no_node();
         return
     };
-    val target <- lower_generic_place(code, plan, state, frame, argument.place);
+    val forward <- argument.locator && !argument.abstract_selection && whole_word_input(frame, argument.place)
+    val target <- if (forward) { frame.base + argument.place.slot } else {
+        lower_generic_place(code, plan, state, frame, argument.place)
+    }
     val controller <- generic_controller(frame, argument.place.owner_formal);
     if (argument.abstract_selection) {
         if (controller == no_node()) { plan.diagnostic <- invalid_native_module(); return };
@@ -9963,7 +9992,7 @@ func prepare_generic_call_argument(code:NativeCommands in C, plan:NativePlan in 
         copy_abstract_selection(code, plan, state, target, selection, width);
         (prepared.word <- selection):void
     } else {
-        (prepared.word <- if (argument.locator) {
+        (prepared.word <- if (argument.locator && !forward) {
             if (argument.place.nullable) {
                 generic_nullable_reference(code, plan, state, target, controller, true)
             } else { generic_reference(code, plan, state, target, controller, true) }
@@ -9979,7 +10008,10 @@ func prepare_generic_call_argument(code:NativeCommands in C, plan:NativePlan in 
             chain <- new_slot(plan);
             emit(code, plan, word_constant(), chain, 0:UInt64)
         };
-        write_storage_owner_view(code, plan, prepared.view, controller, chain, no_node())
+        val span <- if (frame.owner_views != no_node() && argument.place.owner_formal < frame.formals) {
+            descriptor_load(code, plan, frame.owner_views + argument.place.owner_formal, 2:UInt64)
+        } else { no_node() }
+        write_storage_owner_view(code, plan, prepared.view, controller, chain, span)
     };
     return
 }
@@ -10703,10 +10735,14 @@ func lower_generic_operations(operations:const GenericBodyOperations in O,
                 finish_block(code, plan, state, state.return_target)
             };
             ReturnGenericPointer { val input <-, val word_loan <-, } -> {
-                operand <- lower_generic_place(code, plan, state, frame, input);
-                if (word_loan) {
-                    operand <- generic_nullable_reference(code, plan, state, operand, generic_controller(frame, input.owner_formal), true)
-                };
+                if (word_loan && whole_word_input(frame, input)) {
+                    (operand <- frame.base + input.slot):void
+                } else {
+                    operand <- lower_generic_place(code, plan, state, frame, input)
+                    if (word_loan) {
+                        (operand <- generic_nullable_reference(code, plan, state, operand, generic_controller(frame, input.owner_formal), true)):void
+                    }
+                }
                 emit(code, plan, copy_word(), returned_word(), operand);
                 finish_block(code, plan, state, state.return_target)
             };
@@ -14725,11 +14761,34 @@ func receive_word_owner(facts:const OperandFacts in F, code:NativeCommands in C,
     }
 }
 
+# A value parameter lent in the body needs a cell in this activation.
+# Finish receiving all inputs before any reservation can fail.
+func place_lent_inputs(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, first:UInt64) -> void
+    ∀[const owner N, const owner L, const owner F, owner C, owner P, owner R] {
+    val formal <- first
+    while (formal != no_node()) { {{
+        val role <- stored_word_owner(state.word_positions, formal)
+        if (role != no_node()) {
+            val extent <- new_slot(plan)
+            val value <- new_slot(plan)
+            emit(code, plan, copy_word(), value, slot(formal))
+            emit(code, plan, word_constant(), extent, 8:UInt64)
+            reserve_span_extent(code, plan, state, slot(formal), span_anchor(code, plan, state, facts, role),
+                extent, 8:UInt64, syntax_first(nodes, state.syntax_used, formal))
+            val address <- resolve_span_place(code, plan, state, facts, role, slot(formal), 8:UInt64)
+            emit(code, plan, store_target(), address, value)
+        };
+        (formal <- links[formal].next):void
+    }} }
+}
+
 func receive_formals(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
                      code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
                      signature:UInt64, first:UInt64, first_argument:UInt64, caller_owner:UInt64,
                      result_destination:UInt64, view_receiver:bool) -> void
     ∀[const owner N, const owner L, const owner F, owner C, owner P, owner R] {
+    val has_lent <- false
     val formal <- first;
     val index <- first_argument;
     val chain <- no_node();
@@ -14755,9 +14814,11 @@ func receive_formals(nodes:const ExprNodes in N, links:const NameWork in L, fact
             if (result_destination != no_node()) {
                 emit(code, plan, receive_parameter(), result_destination, index)
             };
+            if (has_lent) { place_lent_inputs(nodes, links, facts, code, plan, state, first) }
             if (has_view) { receive_borrowed_view_owners(nodes, facts, code, plan, state, signature, no_node()) };
             return
         };
+        if (stored_word_owner(state.word_positions, formal) != no_node()) { (has_lent <- true):void }
         form <- inspect_formal(nodes, state.syntax_revision, state.syntax_used, formal, sites);
         if (form != OrdinaryFormal && form != HereFormalSyntax && form != MirroredSliceFormalSyntax) {
             plan.node <- formal;
@@ -15945,16 +16006,18 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
     val placements <- bodies[selected].body.placements;
     val owner_base <- no_node();
     val view_base <- no_node();
+    val backing_base <- no_node();
     val allocation_controller <- no_node();
     plan.slots <- base + slots;
     if (placements != 0:UInt64) {
-        if (formals > (no_node() - plan.slots) / 2:UInt64) {
+        if (formals > (no_node() - plan.slots) / 3:UInt64) {
             plan.diagnostic <- invalid_native_module();
             return
         };
         owner_base <- plan.slots;
         view_base <- owner_base + formals;
-        (plan.slots <- view_base + formals):void
+        backing_base <- view_base + formals;
+        (plan.slots <- backing_base + formals):void
     };
     val allocator <- if (allocates) { new_slot(plan) } else { no_node() };
     val supplier_count <- bodies[selected].body.supplier_count;
@@ -15992,6 +16055,7 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
         argument <- argument + 1:UInt64;
         if (placements != 0:UInt64) {
             emit(code, plan, word_constant(), owner_base + formal, 0:UInt64)
+            emit(code, plan, word_constant(), backing_base + formal, 0:UInt64)
         };
         if (placements != 0:UInt64 && placement < fields_past) {
             case operations[placement] of {
@@ -16001,6 +16065,8 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
                         view <- view_base + formal;
                         emit(code, plan, receive_parameter(), view, argument);
                         emit(code, plan, load_target(), owner_base + formal, view);
+                        emit(code, plan, copy_word(), backing_base + formal, owner_base + formal)
+                        select_borrowed_backing(code, plan, state, view, backing_base + formal):void
                         if (allocates && role == allocation_role) {
                             allocation_controller <- owner_base + formal;
                             emit(code, plan, load_target(), allocator, descriptor_word(code, plan, view, 1:UInt64))
@@ -16025,7 +16091,7 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
     val action_destination <- if (action_result) { new_slot(plan) } else { no_node() };
     if (action_result) { emit(code, plan, receive_parameter(), action_destination, argument) };
     const ref frame = make GenericFrame {
-        base <- base; owners <- owner_base; owner_views <- view_base;
+        base <- base; formals <- formals; owners <- owner_base; backings <- backing_base; owner_views <- view_base;
         allocation_role <- allocation_role; allocation_controller <- allocation_controller;
         allocator <- allocator; copy_first <- copy_first; supplier <- supplier; supplier_count <- supplier_count; action_destination <- action_destination;
         bound_here <- bound_here
@@ -17500,7 +17566,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         if (object_sites != 0:UInt64 && (plan.here_outcomes || object_has_c_entry(local_types, type_prefix))) {
             prepare_lexical_span(nodes, tree, names, links, facts, aggregates, lexical_spans, span_commands)
         }
-        prepare_word_positions(nodes, tree, names, facts, aggregates, cases, lexical_spans, word_positions, span_commands)
+        prepare_word_positions(nodes, tree, links, names, facts, aggregates, cases, lexical_spans, word_positions, span_commands)
     }
     if (plan.here_outcomes) {
         val span_problem <- prepare_callback_spans(nodes, tree, names, links, facts, views, aggregates, lexical_spans, span_commands);

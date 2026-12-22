@@ -125,6 +125,22 @@ read 41 twice. Writing 53 through the first updates the second. This
 checks separate receptions and shared targets without forcing a move.
 The checked reader currently stops at the declaration of the symbol.
 
+## Lending an independent parameter
+
+[LentPair](LentPair.cod) writes a value parameter before lending it. Two
+allocations move the booter's lexical backing. The callee reads **59** and
+the caller keeps **41**. The trusted seed has fixed storage in this case.
+[LentMove](LentMove.cod) saves a generic input result before growth and
+writes through it afterwards. Expect **41 59** with one move in the booter.
+
+[Detached](Detached.cod) follows the two kinds of loan in
+`ModuleGraph.enter_required_calls`. The generic input result aliases the
+parameter, giving **41 73** across a write. The deque copied the inputs
+before either changed. Popping gives **0 41** and the third pop is absent.
+Both detached slots survive, giving **59 41** after modifying only one.
+The driver also keeps the first pointer in a local and puts the queue in
+a separate region at each width with both inputs still lexical.
+
 ## Prepared loans across growth
 
 [Prepared.cod](Prepared.cod) passes one field twice. The deferred call

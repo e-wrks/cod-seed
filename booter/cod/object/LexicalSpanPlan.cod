@@ -1,8 +1,8 @@
 using "./AggregateObjectPlan.cod" { ObjectAggregateSites, ObjectAggregateOperation { InitializeStoredReference, InitializeBitsField, ReceiveBitsField, ProjectBitsField, ProjectRecordField, CopyProduct, ConstructArray, IndexArray, ConstructReferenceRecord, ConstructBits } };
-using "./../semantics/NameResolution.cod" { NameBindings, NameWork, array_receiver_use, function_value_reference, record_type };
+using "./../semantics/NameResolution.cod" { NameBindings, NameWork, formal_binding, array_receiver_use, function_value_reference, record_type };
 using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { PreparedNativeOperand, PreparedObjectNativeHere } };
 using "./../semantics/OperandChecking.cod" {
-    discarded_result_mode, storage_locator_operand, placed_word_loan, ordinary_argument_value, scalar_u64,
+    GenericOperand { GenericProductProjection }, discarded_result_mode, storage_locator_operand, placed_word_loan, ordinary_argument_value, scalar_u64,
     OperandFacts, is_statement_operand, scalar_kind, source_array_loan, source_product_loan, product_kind, borrowed_ref, independent_value,
     present_target, absent_target, never_result, local_place, scalar_u8, array_slot_alias, array_slot_loan, outbound_array_loan,
     OwnerRequirement { ManagedAllocator, LexicalAllocator }, native_callback_lexical_owner,
@@ -14,6 +14,7 @@ using "./../syntax/ParserStorage.cod" {
     inspect_callable, CallableSites, CallableSyntax { CEntry, ModuleCallable },
     inspect_invocation, DirectCallSites, InvocationSyntax { OrdinaryInvocation },
     inspect_sequence_entry, SequenceEntry, SequenceSyntax { ArgumentSequence }, first_sequence_entry,
+    CaseSites, inspect_case, case_pattern, CasePatternSyntax { ReferenceCaseTarget },
     signature_formals, inspect_local_binding, reserves_storage, LocalBindingSites, LocalMode { ReferenceLocal, ValueLocal },
     inspect_assignment, AssignmentSites, AssignmentSyntax { PlaceTransfer, PlaceRebind },
     ungrouped, inspect_field_selection, FieldSelectionSites, inspect_construction, ConstructionSites, ConstructionSyntax { BracedConstruction },
@@ -32,6 +33,7 @@ export array LexicalSpanSites[UInt64]:LexicalSpanSite;
 # the target owner's storage. Its own activation can be a different one.
 export data WordPosition =
     NoWordPosition {} |
+    FixedProductWord {} |
     LocalWord { owner_site:UInt64, } |
     LocalProduct { owner_site:UInt64, bytes:UInt64, } |
     WordReference { target_owner:UInt64, } |
@@ -123,10 +125,15 @@ func array_record_construction(facts:const OperandFacts in F, places:const Objec
     return found && item == no_node()
 }
 
-export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseResult in T,
+export func fixed_product_word(words:const WordPositions in W, at:UInt64) -> bool ∀[const owner W] {
+    return at < words.size && case words[at] of { FixedProductWord -> true; _ -> false }
+}
+
+export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseResult in T, links:const NameWork in L,
     names:const NameBindings in B, facts:const OperandFacts in F, places:const ObjectAggregateSites in A,
     cases:const ConstructorCaseFacts in C, spans:LexicalSpanSites in P, words:WordPositions in W, commands:UInt64 in D)
-    -> void ∀[const owner N, const owner T, const owner B, const owner F, const owner A, const owner C, owner P, owner W, owner D] {
+    -> void ∀[const owner N, const owner T, const owner L, const owner B, const owner F, const owner A, const owner C, owner P, owner W, owner D] {
+    ref choice = make CaseSites { subject <- no_node(); items <- no_node() }
     ref binding = make LocalBindingSites {
         binding <- no_node(); initializer <- no_node(); mode <- ValueLocal; declaration_const <- false
     }
@@ -136,6 +143,7 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
         initializer <- no_node(); contents <- no_node()
     }
     val role <- no_node()
+    val arm <- no_node()
     val input <- no_node()
     val definition <- no_node()
     ref projection = make FieldSelectionSites { receiver <- no_node(); field <- no_node() }
@@ -200,10 +208,13 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
                     }
                     if (input < at && facts[input].reception == local_place()) {
                         definition <- names[input].declaration
-                        if (definition < input && names[definition].scope == role &&
-                            inspect_local_binding(nodes, tree.revision, tree.used, definition, binding) &&
-                            binding.mode == (ValueLocal:LocalMode) &&
-                            !reserves_storage(nodes, tree.revision, tree.used, binding.initializer)) {
+                        if (definition < input && ((names[input].kind == formal_binding() &&
+                            facts[definition].owner == role && facts[definition].reception == local_place() &&
+                            facts[definition].kind == scalar_u64() && !storage_locator_operand(facts, definition)) ||
+                            (names[definition].scope == role &&
+                             inspect_local_binding(nodes, tree.revision, tree.used, definition, binding) &&
+                             binding.mode == (ValueLocal:LocalMode) &&
+                             !reserves_storage(nodes, tree.revision, tree.used, binding.initializer)))) {
                             # Reserving the word does not establish movable
                             # placement for every record and array in scope.
                             spans[role].words <- true
@@ -304,6 +315,23 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
                 (inspect_local_binding(nodes, tree.revision, tree.used, at, binding) &&
                  binding.mode == (ReferenceLocal:LocalMode) && reference_owner(words, binding.initializer) == role)) {
                 (words[at] <- make WordReference { target_owner <- role }):void
+            }
+        }
+        # A detached generic product stays on its original extent through
+        # grouping, the case receipt and names of that selection.
+        if (role < spans.size && facts[at].kind == scalar_u64() && names[at].scope == role &&
+            facts[at].reception != independent_value()) {
+            definition <- names[at].declaration
+            if (case_pattern(nodes, tree.used, at) == ReferenceCaseTarget) {
+                arm <- links[at].enclosing_case_arm
+                if (arm < links.size && inspect_case(nodes, tree.revision, tree.used, links[arm].arm_case, choice)) {
+                    (definition <- choice.subject):void
+                }
+            } else { if (inspect_local_binding(nodes, tree.revision, tree.used, at, binding) &&
+                binding.mode != (ValueLocal:LocalMode)) { (definition <- binding.initializer):void } }
+            if (facts[at].generic_operand == GenericProductProjection || fixed_product_word(words, definition) ||
+                fixed_product_word(words, ungrouped(nodes, tree.revision, tree.used, at))) {
+                (words[at] <- make FixedProductWord {}):void
             }
         }
         # A local fill with a known lexical layout can grow the same

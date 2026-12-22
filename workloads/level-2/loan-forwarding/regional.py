@@ -11,6 +11,20 @@ RUNTIME = ROOT / 'build/lib/libcod-runtime.a'
 
 
 def lexical_loans(seed):
+    yield 'LentPair', (HERE/'LentPair.cod').read_text(), [59, 41], 0 if seed else 2
+    yield "LentMove", (HERE/"LentMove.cod").read_text(), [41, 59], 0 if seed else 1
+    detached = (HERE/'Detached.cod').read_text()
+    observed = [41, 73, 0, 41, 59, 41]
+    yield 'Detached', detached, observed, 0
+    yield 'DetachedAlias', detached.replace('case pending.pop_back() of {',
+        'ptr popped:UInt64 in here = pending.pop_back()\n    case popped of {', 1), observed, 0
+    for width in (32, 64):
+        separate = detached.replace('proc drain', 'region Storage {}\nproc drain').replace(
+            '    ref pending', f'    own region r:Storage <- make region({width}:UInt64 -> ptr_bits) {{}}\n    ref pending'
+        ).replace('here:QueueStore', 'r:QueueStore')
+        for name in ('newest', 'oldest', 'extra'):
+            separate = separate.replace(f'{name}:UInt64 in here', f'{name}:UInt64 in r')
+        yield f'Detached{width}', separate, observed, 0
     # ParserStorage.read_procedure_symbol lends a record and a separate word.
     mixed = (HERE/'WordRecord.cod').read_text()
     yield 'WordRecord', mixed, [41, 17], 0
