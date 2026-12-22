@@ -42,6 +42,13 @@ established facts across checking, completion analysis and lowering.
   skips remaining work in that phase. Release each abandoned resource once
   and route the failure to the handlers active in that phase.
 
+Apply [the managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation)
+to both sides of every call, including implicit calls. Send the selected
+owner and offset through entry and further calls. A definition default or
+the body can move the backing before the first read. Only the immediate
+access may resolve the address. A deferred call saves the selection at
+registration. A deferred block that reads a live binding selects it at exit.
+
 ### Entering with a region and a supplied body
 
 [CommitNotice](../workloads/level-2/loan-forwarding/CommitNotice.cod)

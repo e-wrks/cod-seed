@@ -49,7 +49,7 @@ needed to identify it and find its current backing.
 | `OwnerBinding` | The checked association with an actual owner and the means to resolve targets there. A caller can supply this context once for several parameters. |
 | `ReferenceSlot` | The location of a binding in S and the rule for interpreting its contents under O. A slot can be rebound only as its contract allows. |
 | `TargetLocator` | One selected target under O, independent of any later change to the source slot. Retain the required layout, extent, access, initialization and lifetime evidence for each view. |
-| `ResolvedAddress` | A native address for the current access. Resolve a retained locator again after an operation that can move the backing. |
+| `ResolvedAddress` | A native address confined to the immediate access. Each new access resolves its locator against the current base. |
 
 Use `std::variant` in the C++ seed and sum types in the CoD booter to
 express mutually exclusive alternatives. For example, a retained target in
@@ -152,6 +152,45 @@ the old branch and any flag used only to select it. Preserve the checks
 for matching owners, valid loans, layout and safe publication. Keep a
 located refusal until the replacement can preserve the operation.
 The [implementation map](#implementation-map) records incomplete paths.
+
+### No early address preparation
+
+[SharedLoan](../workloads/level-2/argument-defaults/SharedLoan.cod) calls
+[`borrow`](../workloads/level-2/argument-defaults/Loans.cod) with
+`borrow(first -> a, advance(first, last) -> b)`. The first operand selects
+a cell holding 17. The second grows the same backing, writes 41 to that
+cell and returns a different cell. Reading the returned selection must
+give **41**. A snapshot would give 17. Repeating the selection after a
+rebind could choose another cell.
+
+**Never prepare an absolute address for a managed reference.** Apply this
+to every operand, including the receiver and the last or only argument.
+Follow the [CoD v0.7.3 evaluation order](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Calls.md#argument-binding-and-defaults).
+Perform selection and its required checks once at the prescribed point.
+The callee can itself move the backing before the first access, so even
+entry is too early to resolve a target for later use.
+
+* Represent a selected managed target only by a `TargetLocator` with a checked
+  `OwnerBinding` and a typed relative byte offset. Preserve explicit absence
+  under the same owner for a nullable selection. Share a proved owner
+  context across arguments while keeping their selections independent.
+* Give offsets and resolved addresses distinct compiler types, including
+  the slots naming them in lowering. Limit offset construction to checked
+  placement, selection and forwarding. A raw word, an LLVM value of
+  unknown origin or a `ResolvedAddress` cannot fill the offset field.
+  Never recover an offset by subtracting a new base from a saved address.
+* Preserve the locator through entry, forwarding, returned loans, captures
+  of a selection and [deferred calls](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/ResultsAndCleanup.md#deferred-registration-and-execution).
+  For live access carry the `ReferenceSlot` and select its current contents
+  at use. Locate a managed slot relative to its own owner S. Resolve the
+  selected target under O only for the immediate read or write.
+
+Use the [existing representation split](#representation-decision) in both
+compilers. Unpack to machine words only at emission. Remove every
+direct-address fallback for managed loans, including generated calls.
+Missing owner or offset evidence
+requires a located refusal. This needs no extra pass or runtime tag.
+The [native and static contracts](#how-to-interpret-a-location) remain separate.
 
 ### Managed array storage
 
@@ -660,11 +699,22 @@ only.
 
 ### Unfinished migration
 
-Retained direct addresses on these paths are temporary. The target
-representation remains a byte locator relative to the checked owner for
-ordinary lexical and regional references. Resolve from the current base
-at access. Apply the [pre-2.0 rule](#managed-targets-before-cod-20).
+Retained absolute addresses of managed targets are defects under the
+[preparation rule](#no-early-address-preparation). Migrate each producer
+and its consumers together under the [pre-2.0 rule](#managed-targets-before-cod-20).
 
+* At [053dbcc](https://github.com/e-wrks/cod-seed/commit/053dbcc7f5cab6cf05d3f868bcfabc9193c93b90)
+  the seed-generated SharedLoan printed `3141 3141 2 2` after observed
+  moves at both regional widths. Both booters gave `3141 3141 41 41`.
+  The seed passed the old address of `first` alongside the correct owner.
+  Subtracting the current base in `borrow` lost the selection and both
+  nullable calls took the null arm. Both booters generated programs that
+  crashed after movement in `read(left.x, grow(anchor.x))` with a required
+  UInt8 field. With x values 2 and 3, `read` computes ten times its first
+  input plus the second. Moving a different owner restored **23** on the
+  first booter.
+  Cover narrow fields, nullable inputs and calls with a supplied body
+  through the same preparation and entry decisions.
 * Connect generic product allocation and initialization to all readers
   of stored edges and returned fields. Before inheriting a nested result
   from a whole input, establish that the actual at the call uses that

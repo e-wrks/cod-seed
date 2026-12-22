@@ -75,6 +75,12 @@ inferred non-escape. Keep required owner, access and lifetime checks.
 See [managed targets](OwnerRelativeReferences.md#managed-targets-before-cod-20)
 and [arrays](OwnerRelativeReferences.md#managed-array-storage).
 
+**Never prepare absolute addresses for managed references.** Retain a
+[typed owner-relative selection](OwnerRelativeReferences.md#no-early-address-preparation)
+or the live binding slot required by the operation. Resolve an address
+only for immediate access. Enforce this through the compiler types at
+each preparation and forwarding boundary.
+
 For [thread-local bindings](CallEntry.md#thread-local-slots-and-variable-length-state),
 fix each slot's size and alignment at compile time and prefer static native
 TLS allocation. A platform fallback changes how the thread gets the slot.
@@ -114,8 +120,9 @@ progress and run details. Routine helper changes need no separate note.
 
 When work on `e-wrks/cod` begins, start its `design/` directory with the
 decisions from this collection that still apply to production callers.
-Carry the [pre-2.0 restriction](#correctness-during-bootstrap) into both
-`cod` and `cfe` from their first milestone.
+Carry the [pre-2.0 restriction](#correctness-during-bootstrap) and the
+[managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation)
+into both `cod` and `cfe` from their first milestone.
 Prefer designs supported by a working implementation and a counterexample
 that distinguishes it from a plausible mistake. Carry over the reasoning
 and relevant examples, link the source revision and check the contract
