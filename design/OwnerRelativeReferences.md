@@ -619,6 +619,33 @@ at access. Direct-address optimization is deferred.
   visible until each has a checked association with its target owner.
   Native handles and static image data keep their separate conventions.
 
+### Indexed row follow-up
+
+[NativeRow](../workloads/level-2/array-size-iteration/NativeRow.cod)
+at [3c5ff6c](https://github.com/e-wrks/cod-seed/commit/3c5ff6c3cccfe1e04d28e2dd7e812cba966c7e09)
+exercises an immediate C field read when the caller and callee use the
+same moving representation. Three boundaries remain open.
+
+* Omitting only the Growth construction and its assertion can leave
+  the caller with a word span but fixed array access. An incoming
+  allocator can still supply a span-backed replacement through the
+  writable slot. Prove a common convention for the whole supplier set.
+* With a lent lexical word and a sibling byte array, both inspection
+  and assignment of an indexed sum can dereference an unresolved
+  offset. Keep scalar slot, native C row and CoD aggregate row distinct
+  in the existing checked index operation through lowering. Use the
+  scalar width, C layout or lexical and packed row extents only after
+  that choice. Resolve a row for the immediate consumer.
+* Saving the C word field or an ordinary whole row before growth can
+  retain a stale address. The same failure affects narrow fields in
+  both layouts. Preserve the owner and target locator through reception
+  and apply the proved projection layout. The ordinary UInt64 field
+  survives a move. A saved direct UInt8 or UInt32 element can instead
+  silently miss a subsequent write.
+
+These are pending compiler repairs. They need no additional runtime
+tag or general change to native storage.
+
 ## Reviewing a change
 
 Start with the existing results from the [array](../workloads/level-2/array-element-loan/README.md) and
