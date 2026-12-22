@@ -11,6 +11,10 @@ RUNTIME = ROOT / 'build/lib/libcod-runtime.a'
 
 
 def lexical_loans(seed):
+    record = (HERE/'HereRecord.cod').read_text()
+    for width in (32, 64):
+        yield f'HereRecord{width}', record.replace('make region {}',
+            f'make region({width}:UInt64 -> ptr_bits) {{}}'), [17, 42], 1
     yield 'LentPair', (HERE/'LentPair.cod').read_text(), [59, 41], 0 if seed else ['large move', 'move']
     yield "LentMove", (HERE/"LentMove.cod").read_text(), [41, 59], 0 if seed else 1
     detached = (HERE/'Detached.cod').read_text()
@@ -312,6 +316,7 @@ def verify(tool):
         home = Path(tmp)
         (home/'.cod/packages').mkdir(parents=True)
         source = home/'__main__.cod'
+        (home/'Invoke.cod').write_bytes((HERE/'Invoke.cod').read_bytes())
         kind = (HERE/'Kind.cod').read_text()
         (home/'Kind.cod').write_text(kind)
         (home/'Growing.cod').write_text(kind.replace('func fill', 'array Growth[UInt64]:UInt8\nfunc fill').replace(

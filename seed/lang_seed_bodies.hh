@@ -2909,7 +2909,9 @@ class BodyExtraction {
         body_.instance.frame.inputs.back().regional_loan_owner = owner;
         // Rebinding this formal changes its own locator, not the caller's
         // slot or the owner established for the invocation.
-        if (!slot && scalar_type(type))
+        // A local copy of a required product input likewise keeps its
+        // own offset under this owner, including inside a here supplier.
+        if (!slot && (scalar_type(type) || (ordinary_loan_transport && type.kind == Type::product)))
           body_.instance.bindings.at(local.binding).retained_regional_target = true;
       }
       // Fixed products can take the lexical route only after all

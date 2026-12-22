@@ -316,6 +316,23 @@ other calls. The seed applies this route to scalar loans on ordinary
 void procedures with here parameters. Native and delayed entries retain
 their separate conventions.
 
+A local copy of a product input can outlive a move before an imported
+supplier runs. In [HereRecord](../workloads/level-2/loan-forwarding/HereRecord.cod)
+the caller owns the Box. The borrowed input and its copy use separate
+offset slots under G. The seed propagates the established regional input
+to the local copy. For a checked word record under an incoming role, the
+booter includes that role in the capture layout. The outline reads the
+saved offset using the same backing as the enclosing call. Passing the
+result on to read needs the usual argument conversion exactly once.
+
+At c4029fe the checked successor failed even on a declaration check
+of `42;`. In `PackageGraphPaths.read_installed_bundled_module`, inputs
+already contained the locator of packages. Treating it as an address
+in the path_key body subtracted the base again. The resulting store
+in retain_bundled_module failed. HereRecord also checks the independent
+seed error where a copied address survived until growth. Its tag must
+read 17 and the original array must receive 42 after the move.
+
 In LexicalReturn, the growth array has a known scalar layout and a local
 fill. Place it in the same span as the words even when the caller never
 borrows an element. Check actual movement as well as the three values.
