@@ -66,10 +66,12 @@ establish or failures harder to diagnose. Revisit it when a workload shows
 a material cost and the alternative preserves the same observable results,
 diagnostics and cleanup.
 
-For example, the [owner-relative design](OwnerRelativeReferences.md#how-to-interpret-a-location)
-requires an offset even for a lexical target whose address appears stable.
-This lets a reviewer follow one selection through calls and growth without
-having to prove when a cached address remains valid.
+**Do not use escape analysis to choose storage or reference representation
+during bootstrap.** Remove branches that depend on inferring that a reference
+cannot escape. Keep the checks that enforce owner, access and lifetime rules.
+The [array storage decision](OwnerRelativeReferences.md#managed-array-storage)
+shows why even an apparently local array needs a consistent representation
+across calls.
 
 For [thread-local bindings](CallEntry.md#thread-local-slots-and-variable-length-state),
 fix each slot's size and alignment at compile time and prefer static native

@@ -118,6 +118,43 @@ Revisit it in the longer term if a production workload shows a material cost
 and the alternative preserves selection, relocation and lifetime through
 every use.
 
+### Managed array storage
+
+In [NativeRow](../workloads/level-2/array-size-iteration/NativeRow.cod),
+`replace(rows)` installs a new array through a `ref var` parameter.
+The caller must print **7 41** with or without the unrelated `Growth`
+allocation. Removing it exposed a mismatch. The callee supplied an offset
+and the caller read it as an address.
+
+**Adopted for both bootstrap compilers.** Allocate managed arrays in their
+actual owner's backing from construction. This includes lexical arrays of
+products, sums and `data "C"` records. C layout determines field offsets and
+stride. The [owner](#how-to-interpret-a-location) determines how to locate
+the array. Native loans and static image data keep their own contracts.
+
+Registers or fixed stack storage are optional only for an independent
+lexical array of scalars whose representation rules out retaining a
+reference to the array or an element. If deciding this requires inspecting
+uses, use backing. Scalar width alone proves nothing. Accept the extra
+reservations during bootstrap and preserve allocation failure and cleanup.
+
+Share the array's `OwnerBinding` across its elements. Give each saved
+selection its own relative `TargetLocator`, including after the array
+binding changes. For a stored `ref` or `ptr`, distinguish the slot from
+the selected target and preserve absence. Allow the constructor for a
+managed locator to accept only an owner association and relative offset
+for its location. Resolve to a `ResolvedAddress` only for immediate access.
+This requires no per-element owner record.
+
+**Migration is open.** Remove placement and forwarding branches based on
+inferred non-escape, sibling allocations or predicted stability. Convert
+construction, calls, replacement, indexed operations, views and captures
+together for each affected caller. Keep the checks for valid loans and
+matching owners. Diagnose unsupported paths at the use. The fixed array
+paths described below record [remaining work](#indexed-row-follow-up).
+This policy uses the [allocation freedom](https://github.com/e-wrks/cod-lang/blob/v0.7.3/design/RegionalAndLexicalStorageRefactor.md#physical-allocation-and-optimization)
+in CoD v0.7.3 and preserves [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Regions.md#graph-edges-and-backing-movement).
+
 ### Lexical slots and caller storage
 
 When a callee binds a local reference to a caller’s lexical target, the
@@ -260,8 +297,8 @@ and still send a raw address to the next call.
 In [NameResolution](../booter/cod/semantics/NameResolution.cod),
 `bind_synonym_target` borrows `edges[declaration]`. The same activation
 lends the whole array, a second product array, a path and a failure word
-to `complete_synonym`. When the word needs a span, give the initialized
-local product arrays their own positions in it. Check the index once,
+to `complete_synonym`. Give the initialized local product arrays their
+own positions in the lexical span. Check the index once,
 using the current count, and locate the row past the header at the
 lexical word stride. Use the same placement proof when lending the row.
 Keep the full row for a value copy. Preserve the existing narrower
@@ -323,8 +360,9 @@ save the selected record before preparing the replacement. Resolve it
 again after preparation. In the lexical span, convert a copy of the new
 selection to an offset for the field. The expression still delivers
 the selected array. The booter uses `adapt_array_field` on both sides
-of this boundary for required arrays. A zero backing preserves fixed
-storage. The packed path already translates its own graph edge.
+of this boundary for required arrays. The zero-backing path for fixed
+managed arrays remains to be removed. The packed path already translates
+its own graph edge.
 
 For `ref recipient:const String in G`, the procedure can rebind its
 own slot and can only read the target. When entry supplies a locator,
@@ -629,7 +667,8 @@ same moving representation. Three boundaries remain open.
 * Omitting only the Growth construction and its assertion can leave
   the caller with a word span but fixed array access. An incoming
   allocator can still supply a span-backed replacement through the
-  writable slot. Prove a common convention for the whole supplier set.
+  writable slot. Apply the [backing convention](#managed-array-storage)
+  to the original array and its replacement across all suppliers.
 * With a lent lexical word and a sibling byte array, both inspection
   and assignment of an indexed sum can dereference an unresolved
   offset. Keep scalar slot, native C row and CoD aggregate row distinct
