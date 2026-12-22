@@ -7114,6 +7114,10 @@ class LLVMEmission {
     const auto layout = value_pack_layout(*checked_.at(&pack).type.target);
     return {b_.CreateGEP(layout.element, data, remaining)};
   }
+  llvm::Type *indexed_element_type(ArrayElement slot) {
+    if (slot.storage != PlaceKind::value) return b_.getInt64Ty();
+    return text_type(slot.type) ? b_.getPtrTy() : inline_layout(slot.type);
+  }
   IndexedSelection select_indexed_place(const Expression &expr, llvm::Value **early_reference = nullptr) {
     const auto &array = *expr.children[0];
     if (checked_.at(&array).type.kind == Type::arguments) return select_pack_element(expr, array);
@@ -7126,8 +7130,9 @@ class LLVMEmission {
     const auto &array_type = checked_.at(&array).type;
     if (array_type.kind != Type::array) throw std::logic_error("indexed place without a checked array type");
     const auto &shape = program_->arrays.at(array_type.identity);
-    const bool references = shape.storage != PlaceKind::value;
-    auto *element = references ? b_.getInt64Ty() : text_type(shape.element) ? b_.getPtrTy() : inline_layout(shape.element);
+    const auto slot = shape.slot();
+    const bool references = slot.storage != PlaceKind::value;
+    auto *element = indexed_element_type(slot);
     const auto prefix = array_prefix(element);
     if (references && !region) throw std::logic_error("reference array index without its checked regional owner");
     if (early_reference) {
@@ -7150,13 +7155,18 @@ class LLVMEmission {
     auto *address = bounds_checks_ || !backed || place.may_be_direct ? header_address() : nullptr;
     if (bounds_checks_)
       check_index_bounds(index, array_length(address), brand_backing(shape.index) == Type::integer, expr.at);
+    return indexed_slot(place, span, address, element, prefix, references, index);
+  }
+  IndexedSelection indexed_slot(const ArrayPlace &place, llvm::Value *span, llvm::Value *address,
+                                llvm::Type *element, std::uint64_t prefix, bool references, llvm::Value *index) {
+    auto *region = place.region;
     if (references) {
       auto *stride = graph_geometry(graph_is_narrow(region), 4, 8);
       auto *displacement = b_.CreateAdd(integer(prefix), b_.CreateMul(index, stride));
       return {b_.CreateAdd(place.position, displacement), nullptr, region, 0, false, stride};
     }
     const auto bytes = module_.getDataLayout().getTypeAllocSize(element).getFixedValue();
-    if (!backed) return {b_.CreateGEP(element, array_data(address), index)};
+    if (!region && !span) return {b_.CreateGEP(element, array_data(address), index)};
     auto *displacement = b_.CreateAdd(integer(prefix), b_.CreateMul(index, integer(bytes)));
     auto *position = b_.CreateAdd(place.position, displacement);
     if (place.may_be_direct) {

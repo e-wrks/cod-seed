@@ -8258,7 +8258,8 @@ class BodyExtraction {
       }
       const CheckedArray pack_layout{nullptr, Type::uint64, pack ? *array.type.target : Type{Type::void_type}};
       const auto &shape = pack ? pack_layout : declarations().arrays.at(array.type.identity);
-      op.type = shape.element;
+      const auto slot = shape.slot();
+      op.type = slot.type;
       op.operand_type = array.type;
       op.view = !pack;
       op.indexed_target = true;
@@ -8266,15 +8267,16 @@ class BodyExtraction {
       op.owners = array.owners;
       op.regional_storage = array.owners.size() == 1 &&
           owner_placement(*array.owners.begin()) == OwnerPlacement::region;
+      op.regional_scalar_element = slot.retains_scalar(op.regional_storage);
       op.read_only = array.read_only;
-      if (shape.storage != PlaceKind::value) {
+      if (slot.storage != PlaceKind::value) {
         expect(op.regional_storage, expr.at, "seed needs the actual regional owner of a reference array");
-        op.nullable_view = shape.storage == PlaceKind::pointer;
+        op.nullable_view = slot.storage == PlaceKind::pointer;
         if (op.nullable_view) op.targets.insert(null_target);
       }
-      if (rebind) expect(shape.storage != PlaceKind::value, expr.at, "indexed reference binding requires a reference slot");
+      if (rebind) expect(slot.storage != PlaceKind::value, expr.at, "indexed reference binding requires a reference slot");
       if (writing && !rebind)
-        expect(shape.storage == PlaceKind::value, expr.at, "seed indexed value transfer requires a value slot");
+        expect(slot.storage == PlaceKind::value, expr.at, "seed indexed value transfer requires a value slot");
       if (array.readiness == PayloadReadiness::raw_elements) {
         if (writing && !rebind) op.initializes_raw_element = true;
         else op.readiness = PayloadReadiness::raw_slot;
@@ -8890,12 +8892,8 @@ class BodyExtraction {
           return !nullable && (type.kind == Type::product || (fixed && type.kind == Type::array)) &&
               selected.regional_storage;
         }();
-        const bool regional_word_element = !nullable && type == Type::uint64 &&
-            selection.kind == Kind::index && selected.indexed_target && selected.regional_storage &&
-            selected.operand_type.kind == Type::array && !reference_array(declarations(), selected.operand_type) &&
-            declarations().arrays.at(selected.operand_type.identity).index == Type::uint64;
         binding.retained_regional_target = text_type(type) || regional_array || retained_call_result ||
-            retained_selection || regional_reference_field || regional_word_element ||
+            retained_selection || regional_reference_field || selected.regional_scalar_element ||
             (selection.kind == Kind::make_object &&
              ((type.kind == Type::product && selected.regional_storage) ||
               (scalar_type(type) && (selected.regional_storage || selected.extent_allocator))));
