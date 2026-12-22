@@ -147,10 +147,15 @@ def coordinates(seed):
     yield 'BoundsBeforeInput', before, '71 91 17', 0
     yield 'PositionBeforeInput', before.replace('return 2:UInt32', 'return 1:UInt32'), '71 73 41', 0
     pick = (HERE / 'Pick.cod').read_text()
-    yield 'Pick', pick, '71 17 41 17', int(not seed)
-    for width in (32, 64):
-        placed = pick.replace('    ref a =', f'    own region r:Store <- make region({width}:UInt64 -> ptr_bits) {{}}\n    ref a =')
-        yield f'Pick{width}', placed.replace('17:UInt64)', '17:UInt64) in r'), '71 17 41 17', 1
+    replace = pick.replace('return 1:UInt32', 'assert a[0] == 53:UInt64\n    return 0:UInt32').replace(
+        '    ref cell = a[pick(a)]', '    const ref spare = make Counts(1:UInt64, 53:UInt64)\n'
+                                    '    ref cell = a[(a = spare).size + pick(a)]')
+    for label, text, expected in [('Pick', pick, '71 17 41 17'), ('PickOriginal', replace, '71 17 41 53')]:
+        yield label, text, expected, int(not seed)
+        for width in (32, 64):
+            placed = text.replace('    ref a =', f'    own region r:Store <- make region({width}:UInt64 -> ptr_bits) {{}}\n    ref a =')
+            placed = placed.replace('17:UInt64)', '17:UInt64) in r').replace('53:UInt64)', '53:UInt64) in r')
+            yield f'{label}{width}', placed, expected, 1
     live = '9 41 17'
     controls = {name: source for name, source, *_ in [*cases(), *lexical_growth()]}
     for axis in AXES:

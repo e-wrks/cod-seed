@@ -44,6 +44,9 @@ from the input. The valid write prints 71 73 41. On a bounds failure,
 The coordinate prints 71 once. The selected second element changes from
 17 to 41, and the first stays 17. Both regional runs must move. The
 lexical run moves on each booter and stays fixed on the seed.
+In the second version the coordinate rebinds the array to a single
+element containing 53. The helper sees that replacement. Only the
+original array admits index 1 and receives the write, giving 71 17 41 53.
 
 [Cells.cod](Cells.cod) checks that reading and writing the middle byte
 preserves its neighbors after a move. It prints 9 5 41 17. A copy still
