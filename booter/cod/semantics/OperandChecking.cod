@@ -10931,7 +10931,10 @@ func select_receiver_member(source:const SourceBytes in S, nodes:const ExprNodes
     owners:CallOwners in O, callee:UInt64, spelling:UInt64, arguments:UInt64, labelled:bool,
     used:UInt64, revision:UInt64, method:UInt64 in M)
     -> UInt8 ∀[const owner S, const owner N, const owner B, const owner L, const owner E, const owner F, owner O, owner M] {
-    val candidate <- links[names[callee].declaration].first_receiver_method;
+    # An implicit iterator has no member token. Use the same local candidates
+    # and receiver comparison as a written niladic projection.
+    val root <- if (spelling == no_node()) { used - 1:UInt64 } else { names[callee].declaration }
+    val candidate <- links[root].first_receiver_method;
     val exact <- false;
     val ambiguous <- false;
     val receiver <- no_node();
@@ -10939,6 +10942,7 @@ func select_receiver_member(source:const SourceBytes in S, nodes:const ExprNodes
     val fit <- (UnrepresentedValue:ValueApplicability);
     val applies <- false;
     val match <- 0:UInt8;
+    val matches <- false;
     val name <- no_node();
     ref first = make UInt64 { no_node() };
     for (unused in 0:UInt64 .. used) {
@@ -10951,7 +10955,10 @@ func select_receiver_member(source:const SourceBytes in S, nodes:const ExprNodes
             name <- definition_name(nodes, revision, used, candidate);
             if (receiver >= used || name >= used || !callable_formals(nodes, revision, used, candidate, first))
                 return invalid_operand_tree();
-            if (same_name(source, nodes, spelling, name) && (first == no_node()) == (arguments == no_node())) {
+            matches <- if (spelling == no_node()) {
+                source_spelling_is(source, syntax_first(nodes, used, name), syntax_past(nodes, used, name), "iter")
+            } else { same_name(source, nodes, spelling, name) };
+            if (matches && (first == no_node()) == (arguments == no_node())) {
                 applies <- text_conforms(facts[callee].kind, facts[receiver].kind);
                 if (facts[callee].kind == source_array_loan() || facts[callee].kind == string_brand_type()) {
                     (applies <- same_operand_type(facts, callee, receiver)):void
@@ -20656,7 +20663,7 @@ func prepare_case_arm(nodes:const ExprNodes in N, names:const NameBindings in B,
 func local_regional_record_pointer(names:const NameBindings in B, facts:const OperandFacts in F, subject:UInt64)
     -> bool ∀[const owner B, const owner F] {
     return facts[subject].kind == source_product_loan() && facts[subject].reception == nullable_ptr() &&
-        (storage_locator_operand(facts, subject) || (names[subject].kind == local_binding() &&
+        (storage_locator_operand(facts, subject) || ((names[subject].kind == local_binding() || names[subject].kind == loop_index()) &&
             names[subject].declaration < subject && storage_locator_operand(facts, names[subject].declaration)))
 }
 
@@ -23491,10 +23498,22 @@ func check_comparison(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UI
 
 # The builtin cursor visits the selected array. A bits current is a value,
 # even where an indexed read could have supplied a writable place.
-func check_array_current(facts:OperandFacts in F, at:UInt64, array:UInt64) -> UInt8 ∀[owner F] {
+func check_array_current(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64, array:UInt64) -> UInt8 ∀[const owner N, owner F] {
     if (facts[array].reception != borrowed_ref() || facts[array].target_presence != present_target())
         return unproved_nonnull_borrow();
     if (array_payload_readiness(facts, array) != (ReadyPayload:PayloadReadiness)) return raw_place_use_required();
+    val mode <- facts[array].array_element_mode
+    if (mode != 0:UInt8) {
+        if ((mode != 2:UInt8 && mode != 4:UInt8) ||
+            region_placement_access(nodes, facts[array].owner) == NotRegionHolder) return unproved_owner();
+        set_fact(facts, at, source_product_loan(), if (mode == 4:UInt8) { nullable_ptr() } else { borrowed_ref() },
+            facts[array].owner, facts[array].array_element_identity, 0:UInt8)
+        facts[at].identity_module <- facts[array].array_element_module
+        facts[at].target_readonly <- 1:UInt8
+        facts[at].selection <- at
+        mark_storage_locator_operand(facts, at)
+        return 0:UInt8
+    }
     val element <- facts[array].array_scalar
     if (element == string_kind()) {
         if (facts[array].owner != static_text_owner()) return unproved_owner();
@@ -23509,8 +23528,11 @@ func check_array_current(facts:OperandFacts in F, at:UInt64, array:UInt64) -> UI
     return 0:UInt8
 }
 
-func check_range_header(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64, used:UInt64, revision:UInt64) -> UInt8
-    ∀[const owner N, owner F] {
+func check_range_header(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, selected:const SelectedExports in E, facts:OperandFacts in F, owners:CallOwners in O,
+    members:const ConcreteMembers in M, interfaces:const ModuleInterfaces in I, published:UInt64, spellings:const SourceBytes in I,
+    at:UInt64, used:UInt64, revision:UInt64) -> UInt8
+    ∀[const owner S, const owner N, const owner B, const owner L, const owner E, owner F, owner O, const owner M, const owner I] {
     ref bounds = make RangeBounds { index_binding <- no_node(); lower <- no_node(); upper <- no_node(); selector <- no_node(); };
     if (!inspect_range_header(nodes, revision, used, at, bounds)) return invalid_operand_tree();
     val selector <- bounds.selector;
@@ -23519,7 +23541,22 @@ func check_range_header(nodes:const ExprNodes in N, facts:OperandFacts in F, at:
             set_result(facts, at, never_result());
             return 0:UInt8
         };
-        if (facts[selector].kind == source_array_loan()) return check_array_current(facts, at, selector);
+        if (facts[selector].kind == source_array_loan()) {
+            ref method = make UInt64 { no_node() }
+            val local_issue <- select_receiver_member(source, nodes, names, links, selected, facts, owners,
+                selector, no_node(), no_node(), false, used, revision, method)
+            if (local_issue != 0:UInt8) return local_issue;
+            ref imported = make UInt64 { no_node() }
+            val imported_issue <- select_imported_named_member(members, source, spellings, interfaces, published,
+                facts[selector].identity_module, facts[selector].identity, source_array_loan(),
+                no_node(), no_node(), 0:UInt8, imported)
+            if (imported_issue != 0:UInt8) return imported_issue;
+            if (method != no_node() && imported != no_node()) return ambiguous_value_call();
+            # The indexed path implements only the builtin iterator. An authored
+            # choice still needs the four ordinary calls and their effects.
+            if (method != no_node() || imported != no_node()) return unproved_call_target();
+            return check_array_current(nodes, facts, at, selector)
+        };
         if (!selector_value(facts[selector].kind)) return wrong_operand_type();
         if (facts[selector].selector_endpoints != 3:UInt8) return unresolved_slice_iteration();
         val coordinate <- facts[selector].range_coordinate;
@@ -39718,8 +39755,10 @@ func check_operand(source:const SourceBytes in S,
                 };
                 (BoundedRangeExpression) -> { return check_selector(nodes, facts, at, used, revision); };
                 (SliceExpression) -> { return check_selector(nodes, facts, at, used, revision); };
-                (RangeHeader) -> { return check_range_header(nodes, facts, at, used, revision); };
-                (SelectorRangeHeader) -> { return check_range_header(nodes, facts, at, used, revision); };
+                (RangeHeader) -> { return check_range_header(source, nodes, names, links, selected, facts, owners,
+                    members, interfaces, published, spellings, at, used, revision); };
+                (SelectorRangeHeader) -> { return check_range_header(source, nodes, names, links, selected, facts, owners,
+                    members, interfaces, published, spellings, at, used, revision); };
                 (WhileLoop) -> { return check_while_result(nodes, facts, at, used, revision) };
                 (RangeLoop) -> { return check_range_result(nodes, facts, at, used, revision); };
                 (BooleanLiteral) -> {

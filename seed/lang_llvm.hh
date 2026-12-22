@@ -8144,9 +8144,10 @@ class LLVMEmission {
     const auto &element = fact.operand_type;
     auto *header = span_header(source);
     auto *span = header ? span_for_array(source) : nullptr;
-    const auto selected = header ? ArrayPlace{load(header), nullptr} : capture_array_place(source);
+    const auto selected = header ? ArrayPlace{load(header), nullptr} : capture_array_place(source, fact.regional_storage);
     if (!reachable()) return nullptr;
-    auto *layout = text_type(element) ? b_.getPtrTy() : inline_layout(element);
+    llvm::Type *layout = fact.regional_storage ? b_.getInt64Ty() :
+        text_type(element) ? static_cast<llvm::Type *>(b_.getPtrTy()) : inline_layout(element);
     const auto view = [&] {
       if (!span && !selected.region) return b_.CreateIntToPtr(selected.position, b_.getPtrTy());
       return resolve_indexed({selected.position, span, selected.region, array_prefix(layout), selected.may_be_direct});
@@ -8159,10 +8160,23 @@ class LLVMEmission {
     b_.CreateCondBr(b_.CreateIsNull(count), empty, body);
     b_.SetInsertPoint(body);
     auto *index = load(cursor);
-    auto *place = b_.CreateGEP(layout, array_data(view()), index);
-    auto *item = b_.CreateLoad(layout, place);
-    if (text_type(element)) b_.CreateStore(item, binding_slot(*fact.binding));
-    else store_incoming(*fact.place, pack(item, element));
+    auto *data = array_data(view());
+    if (fact.regional_storage) {
+      const auto *target = bindings_.at(*fact.binding).reference();
+      if (!target || !selected.region) throw std::logic_error("array cursor lost its target owner");
+      auto *stride = graph_geometry(graph_is_narrow(selected.region), 4, 8);
+      auto *cell = b_.CreateGEP(b_.getInt8Ty(), data, b_.CreateMul(index, stride));
+      receive_owner(*target, selected.region);
+      // Graph edges encode absence with zero. A local pointer slot uses
+      // the same absent position as an ordinary nullable binding.
+      auto *edge = load_graph_edge(cell, selected.region);
+      b_.CreateStore(b_.CreateSelect(b_.CreateIsNull(edge), integer(UINT64_MAX), edge), target->offset);
+    } else {
+      auto *place = b_.CreateGEP(layout, data, index);
+      auto *item = b_.CreateLoad(layout, place);
+      if (text_type(element)) b_.CreateStore(item, binding_slot(*fact.binding));
+      else store_incoming(*fact.place, pack(item, element));
+    }
     emit_loop_body(*expr.children[expr.loop_body_index()], advance, done);
     b_.SetInsertPoint(advance);
     auto *next = b_.CreateAdd(index, integer(1));

@@ -55,17 +55,65 @@ construction, require the ordinary operand walk and let its text check
 use that same item contract. Keep checking placement and independent
 operands in the declaration walk.
 
-## Implementation in progress
+## Retained selections
 
-The indexed replay covers compact, grouped and saved ranges, a branded
-stop and both CommitNotice registrations. The first booter and trusted
-seed exercise a UInt8 count of 255 and reject construction at 256.
-The literal String loop and both registration branches run on the
-first booter. The seed's direct text loop uses a single-brace body.
-The paper's nested scopes and action declarations are separate limits.
+A regional array of product references stores edges of the backing's
+chosen width. Read the edge at the visit and bind its target under the
+array owner. A later replacement of that slot leaves the current loan
+intact. Re-resolve the offset against the current backing for a field
+read. A zero edge in a nullable array produces an absent item, including
+in the trusted translator where the local absence marker differs from
+the graph encoding. Only the ordinal test ends iteration.
 
-An independently authored product declaring an applied Iterable parent
-stops at the conformance declaration. A procedure returning a cursor
-view also stops independently. Stored links, competing conformances,
-explicit cursors and zip require separate checks. No selection of a
-user method follows from an indexed read alone.
+The [replay](../workloads/level-2/array-size-iteration/README.md)
+covers independent scalar results, static String loans, named regional
+arrays of product references and nullable selections. The explicit
+Rune cursor and zipped Rune inputs use their ordinary library paths.
+These cases leave other text owners, explicit String array cursors,
+arbitrary product values and general borrowed elements unproved.
+
+## Authored iteration remains open
+
+The direct array loop can only implement the builtin cursor. At the
+header the booter checks local and imported receiver methods for an
+applicable niladic `.iter()`. Retain the ordinary receiver identity
+and visibility tests. An unrelated method or one requiring an input
+does not supply that call. Report ambiguity or a located profile limit
+when the indexed implementation would bypass an authored method.
+For example, a procedure on the Quantities cursor prints 40 on each
+advance. Explicit iteration yields `17 40 17 40`. Direct traversal at
+dcaf2db silently printed `17 17`.
+
+The [Notes example](../workloads/level-2/array-size-iteration/Custom.cod)
+needs a nominal application of the published Iterable head to UInt64.
+Its expected trace is `10 20 30 0 40 20 30 1 40 20`. The first 10 is
+acquisition, each 20 tests availability, and 30 and 40 read and
+advance. A break on the first visit ends at the first 0. A function
+cannot use this procedure cursor even when the count is zero.
+
+Three boundaries determine the remaining implementation cost.
+
+1. A fixed product with an applied parent stops at the declaration
+   even after removing all methods and the loop. Extend
+   `resolve_conformance` and trusted declaration translation, carry
+   the applied contract across module interfaces and select the one
+   visible canonical Iterable application, including through aliases.
+   Preserve missing, ambiguous and unsupported evidence separately.
+2. A manual call to an explicit-owner product factory returning a view
+   stops independently. The booter's `prepare_record_read` supports a
+   limited scalar function path. A free factory returning a cursor over
+   a borrowed Tags array runs with the ordinary cursor calls. Use
+   ordinary owner binding and fresh result delivery for the member.
+   The trusted seed also needs the corresponding product borrow in its
+   supported view layouts and procedure member entry.
+3. Each source loop needs four checked call sites with the selected
+   signatures, receiver access, effects, departures and cleanup. The
+   acquisition result stays live for the loop. Reuse the existing
+   advance and exit targets. A generic generator can exercise some
+   selections today, but `read_body_member` restricts procedure results
+   and incoming symbols, and `lower_generic_member` requires a
+   `GenericFrame`. A source loop must keep its actual call context.
+
+These changes span both compilers and ordinary method delivery as well
+as loop checking and lowering. The current replay cannot establish
+general [Iterable traversal](https://github.com/e-wrks/cod-lang/issues/134#issuecomment-7960093696).

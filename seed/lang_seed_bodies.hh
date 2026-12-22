@@ -7400,7 +7400,11 @@ class BodyExtraction {
     }
 
     const CheckedOperation *contextual_numeric_operand(const Expression &expr, const Type &destination) {
-      const auto &literal = ungrouped_expression(expr);
+      if (expr.kind == Kind::grouped) {
+        const auto *inner = contextual_numeric_operand(*expr.children.front(), destination);
+        return inner ? &remember(expr, grouped_result(*inner)) : nullptr;
+      }
+      const auto &literal = expr;
       if (!numeric_literal_type(destination) || (literal.kind != Kind::integer && literal.kind != Kind::real))
         return nullptr;
       if (destination.kind == Type::numeric_brand)
@@ -13172,11 +13176,16 @@ class BodyExtraction {
         const auto &array = declarations().arrays.at(type.identity);
         expect(source.view && source.readiness != PayloadReadiness::raw_elements &&
                    !source.targets.contains(null_target), loop.at, "array traversal requires a readable array");
-        if (array.storage != PlaceKind::value || (!scalar_type(array.element) && !text_type(array.element)))
-          implementation_gap(loop.at, "array traversal with this element contract");
         CheckedOperation op;
         op.operand_type = array.element;
-        if (text_type(array.element)) {
+        if (array.storage != PlaceKind::value) {
+          if (array.element.kind != Type::product || source.owners.size() != 1 ||
+              owner_placement(*source.owners.begin()) != OwnerPlacement::region)
+            implementation_gap(loop.at, "array traversal needs a stored regional product selection");
+          op.regional_storage = true;
+        } else if (!scalar_type(array.element) && !text_type(array.element)) {
+          implementation_gap(loop.at, "array traversal with this element contract");
+        } else if (text_type(array.element)) {
           expect(source.owners.contains(static_literal_owner), loop.at, "seed needs static array text");
         }
         return op;
@@ -13311,7 +13320,14 @@ class BodyExtraction {
       if (outermost) before_iterations_ = after_bounds;
       scopes_.emplace_back();
       if (expr.kind == Kind::range_for) {
-        if (text_type(op.operand_type))
+        if (op.regional_storage) {
+          const auto &source = body_.instance.operations.at(expr.children.front().get());
+          const auto &array = declarations().arrays.at(source.type.identity);
+          op.binding = declare(expr.at, expr.text, op.operand_type, false, true, true, *source.owners.begin()).binding;
+          auto &item = body_.instance.bindings.at(*op.binding);
+          item.nullable = array.storage == PlaceKind::pointer;
+          item.retained_regional_target = true;
+        } else if (text_type(op.operand_type))
           op.binding = declare(expr.at, expr.text, op.operand_type, false, true, true, static_literal_owner).binding;
         else op.place = declare(expr.at, expr.text, op.operand_type, true, true, true, 0).place;
       }

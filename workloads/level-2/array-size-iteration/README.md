@@ -1,0 +1,59 @@
+# Array counts and traversal
+
+Use [CoD v0.7.3](https://github.com/e-wrks/cod-lang/releases/tag/v0.7.3)
+[Collections](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/libraries/Collections.md#array-size-and-index-type)
+and [Iteration](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Iteration.md#direct-iteration-over-an-iterable).
+Run from the root of a matching build.
+
+```sh
+./build.sh
+./build.sh selfcheck
+testdir=workloads/level-2/array-size-iteration
+python3 "$testdir/check.py" build/bin/cod-seed
+python3 "$testdir/check.py" build/bin/cod-booter
+python3 "$testdir/check.py" build/checked/bin/cod-booter
+```
+
+The trusted translator runs the supported valid sources through bitcode
+and an independent link. It uses the ordinary single-brace indexed loop
+in Names. Each booter separately checks declarations, emits providers,
+emits and links bitcode and hosts the client. Rejected sources must
+produce a location and leave both output destinations empty.
+
+Counts checks the UInt8 stop at 255 and bounds failure at that stop.
+Layout checks the UInt32 maximum without allocating a large array.
+Image changes a valid 255 count to 256 in a file with spare capacity
+and repairs its checksum. Opening it must yield the failure marker 92.
+The no-bounds-checks control retains the capacity error.
+
+Moving, Loans and Nullable require a real move observed in the linked
+client. Rebinding the source preserves the initial selection. Replacing
+the current and next slots preserves the old target at this visit and
+changes the next visit. Two nulls take two trips through the body.
+Runes compares direct and explicit iteration. Zip uses ordinary library
+calls. The packing-slip example checks the named cursor and its effects.
+
+## Paper inputs
+
+Supply an optional directory as the second argument to the booter
+runner to check the original registrations, direct loops, duplicate
+names, empty input and rollback. The runner verifies the input hashes.
+Use these versions of `papers/examples/CommitNotice.cod` in cod-effects.
+
+* [Control.cod](https://github.com/e-wrks/cod-effects/blob/61565fe63ad3257947abc0a9c816c441b680ffa6/papers/examples/CommitNotice.cod)
+* [Merged.cod](https://github.com/e-wrks/cod-effects/blob/07a036af0689fd96ecc1b165c8f9bf12b526bb9b/papers/examples/CommitNotice.cod)
+* Rebind.cod is the separately supplied CommitNotice-rebinding-repro.cod.
+
+Removing just the two text assertions from Merged reproduces the
+[9ee3e53 caller](https://github.com/e-wrks/cod-effects/blob/9ee3e53484c3a7d7edc9f9f6d97fc5c046ee55ce/papers/examples/CommitNotice.cod).
+
+## Open traversal cases
+
+Run `build/bin/cod-booter --run` on Custom.cod and TagManual.cod
+separately to locate the two outstanding boundaries. Custom needs
+`10 20 30 0 40 20 30 1 40 20` and stops at the applied parent.
+TagManual needs `17 17` and stops at the explicit owner member call.
+The Begin control replaces only the method with an ordinary free
+factory, keeping the cursor view. Authored and Local check a temporary
+refusal until direct visits produce the same `17 40 17 40` as Explicit.
+See [the implementation note](../../../design/ArrayIteration.md#authored-iteration-remains-open).
