@@ -1,0 +1,94 @@
+# Source grouping, identities and module startup
+
+[Freight](../workloads/level-2/declaration-identities/Freight.cod) explicitly
+shares `ByWeight::cmp`. Reaching it through `FreightOrder::cmp` preserves its
+family UUID. A separate volume comparison with the same short name must
+stay distinct. If a helper already grouped an expression using that family,
+importing the helper cannot give its operators new parentheses.
+
+[CoD v0.7.1 fixity](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Source.md#user-defined-infix-fixity) ·
+[Defining keys](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#stable-uuid-derivation) ·
+[Receiving world](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#a-type-in-the-receiving-module-world) ·
+[Entry and lifetime](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#entry-and-lifetime)
+
+## From text to a selected definition
+
+1. Retain source spans while decoding Unicode scalars. Consume a complete
+   symbolic token. For `甲⊗+乙`, knowing `⊗` and `+` gives no permission to
+   split `⊗+`. Keep comments, reserved spellings and grammar markers
+   distinct from vocabulary lookup. Group expressions with the visible
+   family's declared precedence and associativity before type selection.
+   Preserve that grouping through a re-export.
+2. Establish identities at definitions. Retain the defining key and its
+   UUID through publication. Keep family and method definition identities
+   distinct. Recreating the key restores the UUID. A spelling, table index,
+   file position, checkout path or export route cannot substitute for it.
+3. Resolve names through the current world's selected bindings. Keep that
+   interpretation with the identity. Form a receiving view with the
+   contributions the module actually selected. Importing another helper
+   cannot mutate its source world or register a method globally. A UUID
+   match alone grants neither visibility nor [layout compatibility](StoredGraphs.md).
+4. Preserve the written use and canonical origin even on a failed argument.
+   A [method report](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#method-identities-in-error-reports)
+   needs both namespaces and spellings and the full UUID of the family or
+   definition identified. Keep this evidence available for runtime reports
+   tied to a named use.
+
+[Dedicated worlds](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/ModuleWorlds.md#module-world-inventory)
+(H-240, H-245) can share immutable storage as long as observations stay
+independent. Freeze the admitted inheritance relationships
+and check imported disjoint constraints with their original exemptions.
+Merging worlds cannot grant a new exemption to an invalid descendant.
+The [shared pool proposed in H-533](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/ModuleWorlds.md#type-carried-disjoint-constraints-and-endpoint-ancestry)
+is optional. Adopt a physical sharing scheme only with evidence that it
+preserves those checks and reduces a measured cost.
+
+Use the [released Unicode profile](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Source.md#unicode-names-and-operator-characters)
+on every plane. Find the longest identifier before classifying contextual
+words. Keep the character data independent of the host locale. Both
+[generated tables](../workloads/level-2/unicode-profile/) share a compact
+page encoding. The seed has its [own copy](../seed/lang_character_data.hh).
+The booter shares [non-ASCII predicates](../booter/library/pcl/Characters.cod)
+with pcl and keeps a direct ASCII path. A profile update needs agreement
+between both readers and the library on boundary characters.
+
+## Startup has its own dependencies
+
+Populate static namespaces before running initializers. For a
+[declaration-only cycle](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/ModuleWorlds.md#declaration-only-cycles)
+(H-492), make independently available interfaces visible together.
+A global can have a known identity while its value is still unreadable.
+Track readiness through actual uses, including calls made by initializers.
+
+Incorporate each module once. Retain module scopes through process exit
+while restoring active lookup when initialization returns. See
+[H-140 and H-166](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/SymbolicDynamicScope.md#complex-composition-and-initial-lowering).
+
+Provide host facilities, then select eligible entry procedure defaults
+against fresh default TLS. Capture the required incoming bindings at that
+point. An unavailable capture leaves the previous binding in place. Later
+installation cannot retroactively select the family.
+
+Schedule ready dependency prefixes and `postpon` blocks, including entry
+blocks. Keep each dependency prefix before its own blocks and preserve
+block order within a module. Other ready work may intervene. Run the
+entry's ordinary body only after successful initialization. Drain registered
+module defers on normal shutdown in reverse registration order across
+modules. A depth-first import walk alone cannot express all these orders.
+
+## Implementation and limits
+
+* Follow [seed module selection](../seed/lang_modules.hh) and
+  [definition IDs](../seed/lang_declaration_ids.hh) alongside the booter's
+  [lexer](../booter/cod/syntax/Lexer.cod), [stable keys](../booter/cod/graph/StableKeys.cod),
+  [exports](../booter/cod/graph/ModuleExports.cod) and
+  [readiness checks](../booter/cod/object/InitializationReadiness.cod).
+  Bootstrap uses manually staged [package roots](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#project-roots-and-entry-files).
+* The [identity replay](../workloads/level-2/declaration-identities/) covers
+  shared and independent comparisons, changed spellings and selected error
+  paths. See also [receiver interpretation](https://github.com/e-wrks/cod-seed/commit/b4d6090e4d1ec9d25a45b60d882c12295eb138d9),
+  [Unicode inputs](../workloads/level-2/unicode-profile/) and
+  [entry blocks](../booter/docs/CompilerPipeline.md#entry-module-postpon-blocks).
+  These examples leave arbitrary separately built interfaces, general
+  operator vocabularies and arbitrary cyclic initialization to verify
+  independently.

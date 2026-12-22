@@ -1,0 +1,83 @@
+# From checked bitcode to a production compiler
+
+A [counted range](../workloads/level-1/counted-range.cod) should run once
+when hosted. Emitting the same program for a later launch must never run
+its entry during compilation. A compiler inspecting the emitted LLVM text
+should see the module that was handed to Clang.
+
+[CoD v0.7.1 entry and lifetime](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#entry-and-lifetime) ·
+[Package roots](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#project-roots-and-entry-files) ·
+[Launch and completion](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Concurrency.md#launch-and-completion)
+
+## Current bootstrap
+
+Build the CoD driver as one verified LLVM bitcode module per stage.
+The [Makefile](../Makefile) takes the first driver and C provider pair
+from the trusted C++ seed. The first booter checks its own source and
+emits the successor's bitcode and provider pair. Compare the generated
+headers before linking the successor. Selfcheck also compares the generated
+provider sources. Inspect LLVM text on demand from
+the retained bitcode. Keep standalone object emission available for
+clients needing it.
+
+Use the matching Clang at `-O1` for the drivers and the hosted program.
+[Issue 8](https://github.com/e-wrks/cod-seed/issues/8) records the size
+benefit and the differing costs for small programs and a parser client.
+A smaller successor alone does not predict time to the first user result.
+Check [bootstrap output](../workloads/level-1/bootstrap-output.sh), a
+checked successor and actual hosted output separately. Keep one practical
+bootstrap mode while those trade-offs hold.
+
+[Whole-program expansion](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/SymbolicDynamicScope.md#complex-composition-and-initial-lowering)
+is acceptable for bounded cases. Preserve call-path checks and all
+observable effects whether bodies are shared or expanded. Use deep and
+branching graphs to compare artifact size and compile and run costs when
+deciding whether to change this. Never expand a recursive cycle indefinitely.
+
+## Agreed production direction
+
+The [production roadmap](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#first-production-milestone)
+is planning guidance for `e-wrks/cod`. It includes decisions made after
+the release. None of the following requires a new bootstrap command.
+
+* **Entries.** Build `cod` and `cfe` together on one compiler. `cod` runs
+  the host program immediately. `cfe` saves an executable without running
+  it. Start both with [verified bitcode and Clang at O1](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#two-commands-from-the-first-milestone).
+  Further optimization modes and cross-builds belong to `cfe`.
+* **Source.** Keep the booter's handwritten parser. Adopt
+  [pcl for production](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#the-production-parser)
+  with its own sources initially. Use one session for combinators and
+  ordinary CoD code. Start with a lexical grammar graph. Use owned regional
+  storage when it must outlive that scope. Measure construction and parsing
+  separately before persisting the grammar. Require module-dependent
+  grouping, original byte spans, useful recovery and failed compilation
+  of damaged files. In [the two vocabulary clients](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#one-expression-two-imports),
+  `2 ⊗ 3 + 4` must give 14 or 10 according to the selected fixity. Token
+  recognition alone cannot distinguish these clients.
+* **Reuse.** [Select sources first](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#package-cache).
+  Rebuild active and manual packages from current source without caching
+  them. Both commands can share one current DBMR of intermediates per
+  managed Git package under `~/.cache/cod/`. A local uncommitted billing
+  rate of 44 must override a cached 42. Check revision, dependencies,
+  interpretation, toolchain, grammar and relevant target options before
+  reuse. Treat incompatible or incomplete images as misses. Start with
+  whole-package regeneration and [immutable publication](StoredGraphs.md).
+  The exact contents and eviction policy remain open.
+* **Parallelism.** Plan [multiple LLVM modules and explicit dependencies](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#bootstrap-output-and-production-parallelism)
+  independently of source-file boundaries. Start serially. Parallel
+  self-compilation waits for real swarm support. A go launch requires
+  an actual swarm, a dedicated OS thread and fresh TLS. The main process
+  owns the swarm and children borrow it. Keep swarm resources tied to that
+  live instance. Typed channels carry eligible ordinary regions. Preserve
+  completion through cleanup. The transport implementation remains open.
+
+## Extraction boundary
+
+Use actual production sources to establish that the booter supports the
+required language and library subset. Building a checked booter successor
+alone cannot settle that question. Compare immediate and saved executions,
+a manual dependency edit, two interpretations sharing a definition and
+independent diagnostics after damage. Production self-hosting is another
+result. Keep the [extraction guidance](README.md#starting-the-production-compiler)
+with these examples. Specific representations, production package contents
+and the extraction sequence still need evidence from that compiler.
