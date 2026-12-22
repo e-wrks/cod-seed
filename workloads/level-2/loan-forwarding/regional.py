@@ -292,6 +292,15 @@ def saved_loans(seed):
 
 
 def prepared_inputs(seed):
+    yield 'Guard', (HERE/'Guard.cod').read_text(), [17], 0
+    flags = (HERE/'Flags.cod').read_text()
+    yield 'Flags', flags, [17], 1
+    yield 'FlagsVal', flags.replace('ref readonly = make bool { false }', 'val readonly <- false').replace(
+        'ref loan = make bool { true }', 'val loan <- true'), [17], 1
+    for kind, high in [('UInt8', '255'), ('UInt32', '4294967295')]:
+        cells = flags.replace('bool', kind).replace('false', '0:'+kind).replace('true', high+':'+kind)
+        yield 'Flags'+kind, cells.replace('loan <- !access', 'loan <- 7:'+kind).replace(
+            'readonly && !loan', f'readonly == {high}:{kind} && loan == 7:{kind}'), [17], 1
     live = (HERE/'LentCapture.cod').read_text()
     yield 'LentCapture', live, [17, 41, 41], 1
     frozen = live.replace('    visit(() => {{ behave @print(past)',

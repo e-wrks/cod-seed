@@ -293,6 +293,14 @@ and [deferred registration](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/
   earlier capture of a value lent later in the same body.
   [Split](Split.cod) grows the region before reading the input to
   establish the second component of a view result. Expect 29 and 3.
+* [Flags](Flags.cod) borrows the two Boolean cells of the compiler's
+  `receipt_formal` call shape. After a move check true and false and
+  read the neighboring element as 17. UInt8 and UInt32 variants
+  check their maximum and 7 in separate cells of the same owner.
+* [Guard](Guard.cod) forwards an initialized reference from within
+  the same branch, as when `ModuleGraph` supplies `binding_workspace`.
+  Moving only the invocation outside the branch must leave the
+  initialization diagnostic in executable lowering.
 * The trusted translation of [LaterText](LaterText.cod) passes two
   String loans through [offer](Arms.cod). The first selection survives
   the second call's growth, giving 2 and 3. Checked nested text admission

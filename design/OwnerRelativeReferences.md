@@ -232,12 +232,30 @@ covers the drain. A deferred block consults the live slot when it runs.
 [SupplierCall](../workloads/level-2/loan-forwarding/SupplierCall.cod)
 distinguishes these by rebinding the formal between registration and growth.
 
+When `ModuleGraph` forwards `binding_workspace` through `with_source`,
+the supplying activation checks initialization as it installs the
+captured slot. The outline reads the offset from that slot. Testing
+the enclosing local again in the outline would consult a different
+activation. [Guard](../workloads/level-2/loan-forwarding/Guard.cod)
+keeps the use inside the establishing branch.
+
 For the booter's placed scalar inputs, `LoanOperand` distinguishes an
 existing offset, an inline field displacement from a retained receiver,
 and explicit absence under the argument's owner. A packed field uses
 the owner's layout at selection and its scalar width at access. A later
 argument can move the backing, as can the callee. Both accesses resolve
 from the live controller. See [SmallField](../workloads/level-2/loan-forwarding/SmallField.cod).
+
+`apply_receipt_branch` lends two Boolean cells to `receipt_formal` under
+one owner. A full lexical word holds each cell. Reserve and access that
+extent even when the declared value needs one or four bytes in a region.
+The callee uses the shared incoming backing to locate both cells, and
+the actual layout to select the extent and load or store width.
+The [Flags](../workloads/level-2/loan-forwarding/Flags.cod) control
+writes opposite values after growth. Retaining a loan to an unrelated
+array element in that activation must leave both cells distinct.
+This covers the ordinary word path. A packed array element needs its
+own proved stride and access before it can be passed to such a formal.
 
 **Remaining work.** `OtherOperand` still reaches existing lowering for
 unconverted producers. Retire address preparation and conversion there
