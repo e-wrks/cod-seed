@@ -190,6 +190,20 @@ the incoming word backing once for its role. Continue to use the original
 owner view for allocation and for other storage classes. The fixed record
 route still needs migration to owner-relative storage.
 
+An owner binding can also cross a synchronous callback boundary.
+[BorrowedTrace](../workloads/level-2/container-membership/BorrowedTrace.cod)
+uses the same trace inside the visitor and in the caller's cleanup.
+The outline captures the owner view and selects the backing once on entry.
+A temporary created by the enclosing procedure has no value in the
+outline's own native frame. See CoD v0.7.2
+[Graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Regions.md#graph-edges-and-backing-movement).
+
+In LexicalReturn, the growth array has a known scalar layout and a local
+fill. Place it in the same span as the words even when the caller never
+borrows an element. Check actual movement as well as the three values.
+Allocating this array separately produced all three expected values
+without exercising resolution after a move.
+
 The seed can reuse the region controller in the owner's storage slot
 for references proved to target that region. A construction binder has
 that slot only during construction. The cleanup record carries custody
