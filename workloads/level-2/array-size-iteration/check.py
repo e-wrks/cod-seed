@@ -91,6 +91,7 @@ for name, expected in [("Counts", "1785 41 42"), ("Layout", "4294967311 42 43 25
                        ("Visits", "17 41 2 8"), ("Recipients", "5"), ("Runes", "2 2"), ("Zip", "7")]:
     exercise(name, fixture(name), expected)
 exercise("Moving", fixture("Moving"), "17 41 2 9 99", move=True)
+exercise("NativeRow", fixture("NativeRow"), "7 41", move=not SEED)
 exercise("Image", fixture("Image"), "255", image=True)
 counts = fixture("Counts")
 exercise("BoundsOff", counts[:counts.index("    try { behave")] + counts[counts.index("    try {\n"):],

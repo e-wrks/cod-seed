@@ -47,6 +47,18 @@ the completed schema. This changes neither the encoding nor the layout
 checksum. The small-axis control uses a numeric brand over UInt8 and a
 spare allocation so the larger count still fits the available bytes.
 
+### Reading the image compiler’s command array
+
+The DBMR recipe writer grows a lexical array of C records through a
+writable reference. Reading `schema_commands[row].opcode` exposed an
+existing fault when the compiler built by the booter emitted Image.
+It resolved the header for bounds but passed the row offset directly
+to the field read. Both C records and individual bytes have strides
+expressed in bytes. Use the checked product kind to resolve the whole
+row under its span owner, with the stride as its extent. Keep scalar
+loads at their established widths. The NativeRow control isolates this
+read from image encoding, including a nonzero row and field.
+
 ## Text and current
 
 The declaration walk sees a loop binding before operand checking

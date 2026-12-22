@@ -26,6 +26,12 @@ Image changes a valid 255 count to 256 in a file with spare capacity
 and repairs its checksum. Opening it must yield the failure marker 92.
 The no-bounds-checks control retains the capacity error.
 
+NativeRow exercises the image compiler's own access pattern. A helper
+replaces an initially empty array of C records through a writable slot.
+A lent lexical word places the array in the booter's growing span.
+After growth, read an independent byte, a byte field in row zero and
+a word in row one. The seed checks the same values on fixed storage.
+
 Moving, Loans and Nullable require a real move observed in the linked
 client. Rebinding the source preserves the initial selection. Replacing
 the current and next slots preserves the old target at this visit and
