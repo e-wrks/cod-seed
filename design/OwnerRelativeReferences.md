@@ -202,6 +202,11 @@ regional result, or a checked inline or indexed projection. Reading a
 stored edge is an immediate access. Its decoded target survives the next
 operand. An unrepresented producer for this input gets a translation limit.
 The existing owner arguments carry the controller.
+For a regional name returned from a slot with a proved formal owner,
+the seed carries the position directly into pending completion. In
+`SharedLoan`, `advance` can rebind its formal during cleanup without
+changing the returned target. A cleanup write to that target remains
+visible. `borrow` also preserves an absent input through this return.
 
 `ModuleGraph` passes a captured string table on to `visit_child` in the
 scoped dependency handler. For a retained regional record, the handler
@@ -209,6 +214,39 @@ and the delayed supplier block borrow the original offset slot. Its
 owner association remains live when an earlier call grows that region.
 The captured slot starts after the handler's explicit inputs. This does
 not establish transport for arbitrary dynamic or generated entries.
+
+**Checked supplier and argument coverage.** When `ByteStream` lends
+`past`, the supplier needs the same live cell on every visit, including
+when the loan appears later in the enclosing body. The capture layout uses
+the word position to pair the supplier's slot with its owner anchor.
+For a local UInt64 value materialized for a required reference, reserve
+the value's own cell on reception. A change through either path must
+still reach that cell after growth. A captured reference to a separate
+value sees that value instead.
+
+For a deferred call registered inside a supplier the outline can disappear
+before the registration drains. For a required UInt64 formal in the
+supplying procedure, keep its selected offset in the registration and
+reuse the enclosing incoming owner view at drain. Check that the owner
+covers the drain. A deferred block consults the live slot when it runs.
+[SupplierCall](../workloads/level-2/loan-forwarding/SupplierCall.cod)
+distinguishes these by rebinding the formal between registration and growth.
+
+For the booter's placed scalar inputs, `LoanOperand` distinguishes an
+existing offset, an inline field displacement from a retained receiver,
+and explicit absence under the argument's owner. A packed field uses
+the owner's layout at selection and its scalar width at access. A later
+argument can move the backing, as can the callee. Both accesses resolve
+from the live controller. See [SmallField](../workloads/level-2/loan-forwarding/SmallField.cod).
+
+**Remaining work.** `OtherOperand` still reaches existing lowering for
+unconverted producers. Retire address preparation and conversion there
+as each producer and its receivers acquire checked locator evidence.
+This includes computed and indexed selections, adaptive and generated
+calls, and the remaining fixed lexical paths in both compilers. A
+rebindable local saving a regional field and a scalar initializer that
+moves its own reservation also need independent corrections. Passing
+the argument cases does not verify these destinations.
 
 ### Managed array storage
 

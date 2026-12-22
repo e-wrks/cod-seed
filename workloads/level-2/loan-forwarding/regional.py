@@ -297,7 +297,21 @@ def prepared_inputs(seed):
     frozen = live.replace('    visit(() => {{ behave @print(past)',
                           '    val frozen <- past\n    visit(() => {{ behave @print(frozen)')
     yield 'SnapshotCapture', frozen, [17, 17, 41], 1
-    yield 'SharedLoan', (HERE.parent/'argument-defaults/SharedLoan.cod').read_text(), [3141, 3141, 41, 41], 4
+    prior = (HERE/'Prior.cod').read_text()
+    yield 'Prior', prior, [17, 17], 0
+    yield 'Material', prior.replace('prior = past', 'prior = 37:UInt64'), [37, 37], 0
+    yield 'LiveWrite', prior.replace('behave @print(prior) }}', '(past <- 42:UInt64):void }}'), [42], 0
+    later = prior.replace('    const ref prior = past\n', '').replace('@print(prior) }}', '@print(past) }}')
+    yield 'LaterLoan', later.replace('    behave @print(prior)', '    const ref prior = past\n    behave @print(prior)'), [17, 17], 0
+    yield 'Split', (HERE/'Split.cod').read_text(), [29, 3], 1
+    shared = (HERE.parent/'argument-defaults/SharedLoan.cod').read_text()
+    yield 'SharedLoan', shared, [3141, 3141, 41, 41], 4
+    yield 'SharedNull', shared.replace('if (nullable) return case borrow(first -> a,',
+        'ptr missing:UInt64 in input = null; if (nullable) return case borrow(missing -> a,'), [3141, 3141, 2, 2], 4
+    yield 'SharedSaved', shared.replace('    const ref growth', '    defer { current = other }\n    const ref growth').replace(
+        '    return other', '    return current'), [4141, 4141, 41, 41], 4
+    yield 'SharedEdited', shared.replace('    const ref growth',
+        '    defer { current <- 43:UInt64 }\n    const ref growth'), [3143, 3143, 43, 43], 4
 
     prepared = (HERE/'SupplierCall.cod').read_text()
     for name, client in [('Local', prepared), ('Regional', prepared.replace(
@@ -305,9 +319,16 @@ def prepared_inputs(seed):
             'own region store:Store <- make region {}\n'
             '    ref rank = make UInt64 in store { 17:UInt64 }\n'
             '    ref first = make UInt64 in store { 29:UInt64 }'))]:
+        yield 'Registered'+name, client, [17, 17, 59], 1
+        block = client.replace('defer show(a);', 'defer { show(a) }')
+        yield 'RegisteredBlock'+name, block, [59, 17, 59], 1
+        yield 'BothTargets'+name, client.replace('a = b', 'a = b\n    invoke() { defer show(a); }'), [59, 17, 17, 59], 1
+        yield 'EditedTarget'+name, client.replace('a = b', 'a <- 18:UInt64\n    a = b'), [18, 18, 59], 1
         if seed:
-            yield 'Registered'+name, client, [17, 17, 59], 1
-        yield 'RegisteredBlock'+name, client.replace('defer show(a);', 'defer { show(a) }'), [59, 17, 59], 1
+            local = 'proc invoke(here body() -> void) -> void { body() }'
+            imported = 'using "./Invoke.cod" invoke;'
+            yield 'ImportedCall'+name, client.replace(local, imported), [17, 17, 59], 1
+            yield 'ImportedBlock'+name, block.replace(local, imported), [59, 17, 59], 1
         yield 'Ordinary'+name, client.replace('invoke() { defer show(a); }', 'defer show(a);'), [17, 17, 59], 1
     if seed:
         yield 'LaterText', (HERE/'LaterText.cod').read_text(), [2, 3], 1
@@ -329,6 +350,9 @@ def prepared_inputs(seed):
             write = row.replace('a:const ', 'a:').replace('return a:UInt64 * 10 + b', f'a <- b:{kind}; return a:UInt64')
             yield f'Write{kind}{width}', write.replace(call,
                 'assert read(left.x, grow(anchor.x)) == 3\n    assert left.pad == 11:UInt8\n    behave @print(left.x:UInt64)'), [3], 1
+        forward = 'func relay(a:const UInt8 in X, anchor:UInt64 in O) -> UInt64 ∀[const owner X, owner O] { return read(a, grow(anchor)) }'
+        yield f'Forward{width}', tiny.replace('proc test', forward+'\nproc test').replace(
+            'read(left.x, grow(anchor.x))', 'relay(left.x, anchor.x)'), [23], 1
         labels = tiny.replace('a:const UInt8 in A, b:UInt64', 'b:UInt64, a:const UInt8 in A')
         yield f'Labels{width}', labels.replace('left.x, grow(anchor.x)', 'left.x -> a, grow(anchor.x) -> b'), [23], 1
         flag = tiny.replace('x:UInt8', 'x:bool').replace('a:const UInt8', 'a:const bool').replace(

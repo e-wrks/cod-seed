@@ -285,7 +285,14 @@ and [deferred registration](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/
   cell. A separate value captured before entry reads 17 twice.
   [SupplierCall](SupplierCall.cod) registers before rebinding and reads
   17 at drain. The corresponding block selects the replacement and reads
-  59. Both leave the original cells at 17 and 59.
+  59. Both leave the original cells at 17 and 59. Registering twice on
+  opposite sides of the rebind drains 59 then 17. Editing the first cell
+  after registration makes the prepared call read 18. The imported
+  single-brace variants remain seed-only.
+* [Prior](Prior.cod) checks a captured loan, a materialized 37, and an
+  earlier capture of a value lent later in the same body.
+  [Split](Split.cod) grows the region before reading the input to
+  establish the second component of a view result. Expect 29 and 3.
 * The trusted translation of [LaterText](LaterText.cod) passes two
   String loans through [offer](Arms.cod). The first selection survives
   the second call's growth, giving 2 and 3. Checked nested text admission

@@ -117,7 +117,7 @@ using "./../semantics/OperandChecking.cod" { local_dotted_recipe, generic_member
 using "./../semantics/OperandChecking.cod" borrowed_member_result;
 using "./../semantics/OperandChecking.cod" { storage_locator_operand, region_scalar_bytes, product_loan_result, placed_scalar_loan_bytes };
 using "./../semantics/OperandChecking.cod" caller_storage_result;
-using "./../semantics/OperandChecking.cod" OwnerRequirement { ManagedAllocator, LexicalAllocator };
+using "./../semantics/OperandChecking.cod" OwnerRequirement { ManagedAllocator, LexicalAllocator, OwnerPlacement };
 using "./../semantics/OperandChecking.cod" requires_regional_owner;
 using "./../semantics/OperandChecking.cod" GenericOperand { FactoryInvocation, GenericInvocation, GenericTemporary, GenericStorageInvocation, UnprovedWordInvocation, LocalActionArgument, FirstActionResult, SecondActionResult };
 using "./NativeCommands.cod" { NativeUnitRow, NativeUnitRows };
@@ -1433,7 +1433,7 @@ data LoanOperand =
     ExistingOffset { role:UInt64, source:UInt64, } |
     InlineOffset { role:UInt64, source:UInt64, small:UInt64, wide:UInt64, } |
     AbsentOperand { role:UInt64, } |
-    OtherOperand {}
+    OtherOperand {};
 
 func retains_argument_offset(nodes:const ExprNodes in N, names:const NameBindings in B,
     facts:const OperandFacts in F, state:const LoweringState in R, source:UInt64, role:UInt64)
@@ -6231,6 +6231,20 @@ func lower_binding(nodes:const ExprNodes in N, names:const NameBindings in B, li
         plan.diagnostic <- native_unsupported();
         return
     };
+    if (binding.mode == ReferenceLocal && placed_word_loan(facts, at) &&
+        facts[initializer].reception == independent_value()) {
+        val role <- reference_owner(state.word_positions, at)
+        if (role == no_node() || !local_lexical_span(state.lexical_spans, role)) {
+            plan.node <- at
+            plan.diagnostic <- native_unsupported()
+            return
+        }
+        lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, initializer)
+        if (state.live && plan.diagnostic == 0:UInt8) {
+            place_lent_word(nodes, facts, code, plan, state, role, at, slot(at), slot(initializer))
+        }
+        return
+    }
     val retained_extent <- retained_region_extent(nodes, facts, state, at, binding);
     if (retained_extent == 0:UInt64 && regional_here_slot(state, at)) {
         plan.diagnostic <- native_unsupported();
@@ -15810,9 +15824,9 @@ func drain_native_handle(code:NativeCommands in C, plan:NativePlan in P, state:L
     };
 }
 
-func restore_deferred_arguments(links:const NameWork in L, code:NativeCommands in C, plan:NativePlan in P,
-    state:const LoweringState in R, record:UInt64, invocation:UInt64, first:UInt64) -> void
-    ∀[const owner L, owner C, owner P, const owner R] {
+func restore_deferred_arguments(links:const NameWork in L, facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+    state:const LoweringState in R, record:UInt64, invocation:UInt64, first:UInt64, supplier:bool) -> void
+    ∀[const owner L, const owner F, owner C, owner P, const owner R] {
     val argument <- first;
     val prefix <- deferred_selection_words(state, invocation)
     if (prefix != 0:UInt64) {
@@ -15820,6 +15834,7 @@ func restore_deferred_arguments(links:const NameWork in L, code:NativeCommands i
     }
     val offset <- defer_header_words() + prefix
     val width <- 0:UInt64;
+    val view <- no_node()
     for (unused in 0:UInt64 .. state.syntax_used) {
         if (argument == no_node()) return;
         width <- deferred_argument_words(state, argument);
@@ -15830,6 +15845,19 @@ func restore_deferred_arguments(links:const NameWork in L, code:NativeCommands i
         }))) {
             emit(code, plan, load_target(), slot(argument), slot(argument))
         };
+        if (supplier && facts[argument].reception == borrowed_ref()) {
+            # Only the selected offset survives registration. The enclosing
+            # activation still holds the owner view after the outline retires.
+            if (!placed_word_loan(facts, argument) || facts[argument].owner_requirement != OwnerPlacement ||
+                facts[argument].owner_chain == no_node()) {
+                plan.node <- argument
+                plan.diagnostic <- native_unsupported()
+                return
+            }
+            view <- incoming_storage_view(facts, facts[argument].owner)
+            if (view == no_node()) { plan.node <- argument; plan.diagnostic <- native_unsupported(); return }
+            emit(code, plan, copy_word(), slot(facts[argument].owner_chain), view)
+        }
         offset <- offset + width;
         (argument <- links[argument].next):void
     }
@@ -15923,7 +15951,8 @@ func lower_deferred_action(nodes:const ExprNodes in N, names:const NameBindings 
                     return
                 };
                 if (names[action].repeated_defer) {
-                    restore_deferred_arguments(links, code, plan, state, record, deferred.invocation, argument)
+                    restore_deferred_arguments(links, facts, code, plan, state, record, deferred.invocation, argument,
+                        sites[action].supplied_body != no_node())
                 };
                 protected_view <- observe_protected_return(code, plan, state, pending_category(), pending_target(), returned_word());
                 if (deferred_selection_words(state, deferred.invocation) != 0:UInt64) {

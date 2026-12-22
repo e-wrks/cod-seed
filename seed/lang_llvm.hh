@@ -5546,6 +5546,17 @@ class LLVMEmission {
       if (const auto *offset = std::get_if<Offset>(&target_)) return offset->bytes;
       return emitter.integer(UINT64_MAX);
     }
+    static std::optional<PreparedLoan> returned_formal(LLVMEmission &e, const Expression &source) {
+      const auto &expr = ungrouped_expression(source);
+      if (expr.kind != Expression::Kind::name) return {};
+      const auto &fact = e.checked_.at(&expr);
+      if (!fact.binding) return {};
+      const auto *slot = e.bindings_.at(*fact.binding).reference();
+      if (!slot || slot->may_be_direct || !std::holds_alternative<FormalOwner>(slot->owner)) return {};
+      // Save the current selection (including absence) before cleanup.
+      // A later rebind changes the slot, not this pending return.
+      return select(e, expr);
+    }
     static std::optional<PreparedLoan> select(LLVMEmission &e, const Expression &source) {
       const auto &expr = ungrouped_expression(source);
       const auto &fact = e.checked_.at(&expr);
@@ -7851,6 +7862,10 @@ class LLVMEmission {
         const auto place = capture_array_place(*expr.children.front());
         if (!reachable()) return nullptr;
         value = pack_array_place(place, fact.operand_type);
+      } else if (const auto selected = fact.regional_borrowed_result && !fact.here_exit &&
+                 !(lexical_span_frame_ && lexical_span_frame_->scalar_result) && !expr.children.empty()
+                 ? PreparedLoan::returned_formal(*this, *expr.children.front()) : std::nullopt) {
+        value = b_.CreateInsertValue(empty_scalar(), selected->position(*this), 0);
       } else if (!expr.children.empty()) {
         value = emit_expression(*expr.children.front(), fact.borrowed_result ? Projection::target : Projection::value);
         if (!reachable()) return nullptr;
