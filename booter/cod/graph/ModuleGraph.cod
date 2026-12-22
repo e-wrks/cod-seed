@@ -1,3 +1,4 @@
+using "./ModuleExportStorage.cod" { knowhow_interface, knowhow_operation_interface, InterfacePayload { RecipeCap } }
 using "./DefinitionStorage.cod" { DefinitionBook, DeclarationIdentity, DeclarationIdentities, DefinitionRun, DefinitionRuns }
 using "./RegisterDefinitions.cod" { project_module, register_module, register_catalog, write_layout_key }
 using "./MethodKeys.cod" register_methods
@@ -4610,15 +4611,28 @@ proc brand_methods(source:const SourceBytes in S, nodes:const ExprNodes in N, na
 # stage_fulfillment already checked the head, all arguments and their
 # association with the implementing definitions. Keep that whole block
 # when a local nominal argument participates, including the other terms.
-func local_brand_arguments(rows:const ModuleInterfaces in I, at:InterfaceRow, module:UInt64,
+func private_block_arguments(rows:const ModuleInterfaces in I, at:InterfaceRow, module:UInt64,
     names:const NameBindings in N) -> UInt64 ∀[const owner I, const owner N] {
+    val member <- no_node():InterfaceRow
+    val definition <- no_node()
     case rows[at].payload of {
         KnowhowImplementationHead { val arguments <-, } -> {
+            # Private callable slots below describe ordinary definitions only.
+            # Shared operations, prerequisites and action bodies have their
+            # own evidence and entry layout.
+            for (j in arguments .. rows[at].entry_count) {
+                member <- at + 1:UInt64 + j
+                definition <- rows[member].declaration
+                if (!(case rows[member].payload of { FulfilledFamily -> true; _ -> false }) ||
+                    definition >= names.size || names[definition].kind != callable_binding()) return 0:UInt64
+            }
             for (i in 0:UInt64 .. arguments) {
                 case rows[at + 1:UInt64 + i].payload of {
                     RecipeNominal { val home <- defining_module, val declaration <-, }
-                        | home == module && declaration < names.size && names[declaration].kind == string_brand_type() ->
+                        | home == module && declaration < names.size && (names[declaration].kind == string_brand_type() ||
+                            names[declaration].kind == abstract_type_binding()) ->
                         { return arguments };
+                    RecipeCap { val origin <-, } | origin == module -> { return arguments };
                     _ -> {}
                 }
             }
@@ -4630,22 +4644,27 @@ func local_brand_arguments(rows:const ModuleInterfaces in I, at:InterfaceRow, mo
 
 # Reserve stable graph identities for specialization and emission without
 # contributing names or a second visible header to interface lookup.
-proc stage_brand_contracts(names:const NameBindings in N, rows:const ModuleInterfaces in I, past:UInt64, module:UInt64,
+proc stage_private_contracts(names:const NameBindings in N, rows:const ModuleInterfaces in I, past:UInt64, module:UInt64,
     graph:ModulePublications in G, methods:UInt64, blocks:UInt64 in B, ref var choices:KnowhowContributions in B,
-    incoming:UInt64) -> bool ∀[const owner N, const owner I, owner G, owner B] {
+    incoming:UInt64, families:UInt64 in B) -> bool ∀[const owner N, const owner I, owner G, owner B] {
     val at <- 0:InterfaceRow;
     val arguments <- 0:UInt64;
     val width <- 0:UInt64;
     val count <- methods;
     while (at < past) {
-        arguments <- local_brand_arguments(rows, at, module, names);
+        arguments <- private_block_arguments(rows, at, module, names);
         width <- rows[at].entry_count;
+        if (rows[at].interface_kind == knowhow_interface() || rows[at].interface_kind == knowhow_operation_interface()) {
+            families <- families + 1:UInt64 + width
+        }
         if (arguments != 0:UInt64) {
             blocks <- blocks + 1:UInt64;
             count <- count + 1:UInt64 + width + 3:UInt64 * (width - arguments)
         };
         at <- at + 1:UInt64 + width
     };
+    if (blocks == 0:UInt64) { (families <- 0:UInt64):void }
+    count <- count + families
     if (count == 0:UInt64) return true;
     val first <- graph.interface_used;
     if (count >= no_node() - first) return false;
@@ -4663,13 +4682,20 @@ proc stage_brand_contracts(names:const NameBindings in N, rows:const ModuleInter
     }) in B;
     for (index in 0:UInt64 .. incoming) { expanded[index] <- choices[index] };
     choices = expanded;
-    val next <- first + 1:UInt64 + methods;
+    val cursor <- first + 1:UInt64 + methods;
+    val next <- cursor + families;
     val slot <- incoming;
     val entry <- 0:UInt64;
     at <- 0:InterfaceRow;
     while (at < past) {
-        arguments <- local_brand_arguments(rows, at, module, names);
+        arguments <- private_block_arguments(rows, at, module, names);
         width <- rows[at].entry_count;
+        if (rows[at].interface_kind == knowhow_interface() || rows[at].interface_kind == knowhow_operation_interface()) {
+            for (i in 0:UInt64 .. width + 1:UInt64) {
+                contracts[(cursor + i):InterfaceRow] <- rows[at + i]
+            }
+            cursor <- cursor + 1:UInt64 + width
+        }
         if (arguments != 0:UInt64) {
             choices[slot].implementation <- next:InterfaceRow;
             for (i in 0:UInt64 .. width + 1:UInt64) {
@@ -5205,9 +5231,10 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
         published_interfaces, spellings, interface_count, interface_report,
         used, revision, progress[0:UInt64].identity, 0:UInt64, result.has_closed_application, counted_claim, fixed_claim, result.frontend.tree.root);
     ref local_blocks = make UInt64 { 0:UInt64 };
-    if (result.brand_count != 0:UInt64 && generic_prefix != no_node() &&
-        !stage_brand_contracts(names, staged_interfaces, generic_prefix, module, graph, method_slots, local_blocks,
-            contributions, contribution_count)) return ScratchFailed;
+    ref local_families = make UInt64 { 0:UInt64 }
+    if (generic_prefix != no_node() &&
+        !stage_private_contracts(names, staged_interfaces, generic_prefix, module, graph, method_slots, local_blocks,
+            contributions, contribution_count, local_families)) return ScratchFailed;
     val prior_count <- interface_count;
     published_interfaces = graph.interfaces;
     interface_count <- graph.interface_used;
@@ -5234,6 +5261,7 @@ proc bind_graph_module(source:const SourceBytes in S, lines:const SourceLines in
         cap_heads = caps.heads; cap_members = caps.members; cap_ancestors = caps.ancestors;
         brand_methods = overrides; brand_first <- prior_count + 1:UInt64;
         local_knowhow_first <- contribution_count;
+        local_families <- local_families;
         local_module <- module; local_brands = local_brands;
         continuation_count <- 0:UInt64;
         # One cooperative family per composed order fits the existing

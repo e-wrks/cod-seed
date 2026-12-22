@@ -1,3 +1,7 @@
+using "./../syntax/ParserStorage.cod" ParameterKind { CapParameter }
+using "./NameResolution.cod" expected_type_binding
+using "./NameResolution.cod" cap_binding
+using "./../graph/ModuleExports.cod" cap_export
 using "./../graph/DefinitionStorage.cod" DefinitionBook
 using "./../graph/DefinitionIds.cod" definition_id
 using "./../graph/DefinitionIds.cod" { DefinitionDomains, definition_word, family_role, method_role }
@@ -191,6 +195,12 @@ func append_type_term(nodes:const ExprNodes in N, names:const NameBindings in B,
                 qualification <- qualification; delivered <- names[qualification].declaration
             })
     }
+    if (kind == cap_binding() || (kind == ordinary_selection() &&
+        selected[names[marker].declaration:AstRow].kind == cap_export())) return mode == 0:UInt8 &&
+        append_recipe(interfaces, writer, marker, 0:UInt64, 0:UInt64, make RecipeCap {
+            origin <- type_module(names, selected, marker, writer.module); cap <- type_identity(names, selected, marker)
+            line <- 0:UInt64; column <- 0:UInt64
+        });
     if (kind == cap_parameter_binding()) return mode == 0:UInt8 &&
         append_recipe(interfaces, writer, marker, 0:UInt64, 0:UInt64,
             make RecipeCapParameter { binder <- names[marker].declaration });
@@ -2215,6 +2225,7 @@ func append_recipe_call(source:const SourceBytes in S, nodes:const ExprNodes in 
     val module <- writer.module;
     val identity <- family;
     val generic <- names[family].kind == generic_method_binding();
+    val local_operation <- names[call.callee].kind == knowhow_operation_binding()
     val qualified <- names[call.callee].kind == imported_qualified_use()
     if (qualified) {
         if (work[call.callee].imported_interface >= writer.published ||
@@ -2231,14 +2242,14 @@ func append_recipe_call(source:const SourceBytes in S, nodes:const ExprNodes in 
             !direct_source_using(nodes, selected[family:AstRow].selection_site, writer.used, writer.revision)) return false;
         module <- selected[family:AstRow].origin_module;
         (identity <- selected[family:AstRow].identity):void
-    } else { if (!generic && names[call.callee].kind != callable_binding()) return false } };
+    } else { if (!generic && !local_operation && names[call.callee].kind != callable_binding()) return false } };
     if ((generic && !allow_nested) || (!generic && supplier.formal != no_node())) return false;
     ref argument = make UInt64 { no_node() };
     if (!first_sequence_entry(nodes, writer.revision, writer.used, call.arguments, ArgumentSequence, argument))
         return false;
     # A definition-bound operation may select a private generic body.
     # Count capacity here and add an edge only for such a fulfillment.
-    val operation <- qualified || (names[call.callee].kind == ordinary_selection() &&
+    val operation <- local_operation || qualified || (names[call.callee].kind == ordinary_selection() &&
         selected[family:AstRow].kind == knowhow_operation_export());
     if (operation) {
         if (writer.dependency_sites == no_node() - 1:UInt64) return false;
@@ -3707,7 +3718,7 @@ func append_knowhow_constraint(nodes:const ExprNodes in N, names:const NameBindi
         !first_sequence_entry(nodes, writer.revision, application, head.arguments, TypeSequence, item) ||
         !append_recipe(interfaces, writer, application, syntax_first(nodes, writer.used, head.name),
             syntax_past(nodes, writer.used, application), make RecipeKnowhow {
-                origin <- selected[family:AstRow].origin_module; head <- selected[family:AstRow].identity;
+                origin <- type_module(names, selected, head.name, writer.module); head <- type_identity(names, selected, head.name);
                 terms <- type_list_count(nodes, head.arguments)
             })) return false;
     while (item != no_node()) {
@@ -4370,10 +4381,11 @@ func stage_fulfillment(book:const DefinitionBook in X, domains:const DefinitionD
     val signature <- no_node();
     val mark <- no_node();
     val private_method <- no_node():InterfaceRow
+    val action <- false
     while (item != no_node()) {
         if (inspect_sequence_entry(nodes, writer.revision, site, item, entry) != ModuleSequence ||
             names[entry.item].scope != site ||
-            names[entry.item].kind != (if (conditional || binder != no_node()) { generic_method_binding() } else { callable_binding() }) ||
+            (names[entry.item].kind != callable_binding() && names[entry.item].kind != generic_method_binding()) ||
             inspect_source_callable(nodes, writer.revision, site, entry.item, method) != KnowhowImplementation ||
             !find_signature_clause(nodes, writer.revision, site, method.signature, SignatureHead, signature) ||
             inspect_signature(nodes, writer.revision, site, signature, syntax) != SignatureHead) return false;
@@ -4382,7 +4394,14 @@ func stage_fulfillment(book:const DefinitionBook in X, domains:const DefinitionD
             contract <- find_interface(required, limit, writer.module, work[entry.item].imported_type_identity)
         }
         if (contract:UInt64 >= limit || required[contract].interface_kind != knowhow_operation_interface()) return false;
-        if (binder != no_node()) {
+        action <- binder != no_node() && required[contract].entry_count >= 2:UInt64 &&
+            (case required[contract + 2:UInt64].payload of { RecipeActionType -> true; _ -> false })
+        if ((conditional || action) != (names[entry.item].kind == generic_method_binding())) {
+            report.diagnostic <- 193:UInt8
+            report.node <- syntax.name
+            return false
+        }
+        if (action) {
             # The privately checked method precedes the containing block.
             # Its recipe has its own labels. The required family remains
             # the only source of the public call signature.
@@ -5498,6 +5517,12 @@ export func stage_generic_interfaces(book:const DefinitionBook in X, domains:con
     };
     val last_relation <- no_node();
     val local_obligations <- false
+    val head_count <- no_node()
+    val cap_parameter <- false
+    val cap_actual <- false
+    ref declaration_head = make KnowhowSites { application <- no_node(); constraints <- no_node(); operations <- no_node() }
+    ref declared = make TypeApplicationSites { name <- no_node(); arguments <- no_node() }
+    ref term = make SequenceEntry { previous <- no_node(); item <- no_node() }
     val required_head <- no_node():InterfaceRow;
     ref requirement = make TypeApplicationSites { name <- no_node(); arguments <- no_node() };
     ref symbol_site = make DeclarationSites {
@@ -5511,21 +5536,43 @@ export func stage_generic_interfaces(book:const DefinitionBook in X, domains:con
         if (kind == relation_binding()) { (last_relation <- site):void };
         if (kind == knowhow_operation_binding() && family < used && names[family].kind == knowhow_operation_binding() &&
             names[site].scope < used && names[names[site].scope].kind == knowhow_binding()) { (local_obligations <- true):void }
-        if (kind == applied_knowhow_binding() && family < used && names[family].kind == knowhow_binding()) {
-            (local_obligations <- true):void
-        } else { if (kind == applied_knowhow_binding()) {
+        if (kind == applied_knowhow_binding()) {
             if (family >= used || !inspect_type_application(nodes, revision, used, site, requirement)) return no_node();
-            required_head <- find_interface(imported, published, selected[family:AstRow].origin_module, selected[family:AstRow].identity);
-            if (required_head >= published || imported[required_head].interface_kind != knowhow_interface()) return no_node();
-            if (!(case imported[required_head].payload of {
-                KnowhowHead { val parameters <-, } -> parameters == type_list_count(nodes, requirement.arguments);
-                _ -> false
-            })) {
+            if (names[family].kind == knowhow_binding()) {
+                local_obligations <- true
+                if (!inspect_knowhow(nodes, revision, used, family, declaration_head) ||
+                    !inspect_type_application(nodes, revision, family, declaration_head.application, declared)) return no_node();
+                head_count <- type_list_count(nodes, declared.arguments)
+                cap_parameter <- head_count == 1:UInt64 && parameter_kind(nodes, declared.arguments) == CapParameter
+            } else {
+                required_head <- find_interface(imported, published, selected[family:AstRow].origin_module, selected[family:AstRow].identity);
+                if (required_head >= published || imported[required_head].interface_kind != knowhow_interface()) return no_node();
+                head_count <- case imported[required_head].payload of {
+                    KnowhowHead { val parameters <-, } -> parameters;
+                    _ -> no_node()
+                }
+                cap_parameter <- head_count == 1:UInt64 && required_head + 1:UInt64 < published &&
+                    (case imported[required_head + 1:UInt64].payload of {
+                        RecipeParameter { val parameter <-, } -> parameter == CapParameter;
+                        _ -> false
+                    })
+            }
+            if (head_count != type_list_count(nodes, requirement.arguments)) {
                 report.diagnostic <- wrong_type_argument_count();
                 report.node <- requirement.name;
                 return no_node()
             }
-        } };
+            if (head_count == 1:UInt64) {
+                if (inspect_sequence_entry(nodes, revision, site, requirement.arguments, term) != TypeSequence) return no_node();
+                cap_actual <- names[term.item].kind == cap_parameter_binding() || names[term.item].kind == cap_binding() ||
+                    (names[term.item].kind == ordinary_selection() && selected[names[term.item].declaration:AstRow].kind == cap_export())
+                if (cap_parameter != cap_actual) {
+                    report.diagnostic <- expected_type_binding()
+                    report.node <- term.item
+                    return no_node()
+                }
+            }
+        }
         first <- writer.next;
         ready <- if (work[site].builder_pair_candidate) {
             stage_builder_result(nodes, names, selected, work, interfaces, writer, site)

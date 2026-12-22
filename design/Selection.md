@@ -92,6 +92,35 @@ caller. The [comparison](https://github.com/e-wrks/cod-seed/tree/7bc0ded/workloa
 This leaves general representations open. Compare the
 [composed action callers](ComposedActions.md#where-owner-evidence-comes-from).
 
+### Explicit policy slots
+
+[Parcel policy](../workloads/level-2/parcel-policy/Policy.cod) passes 12 and
+3 twice. Only the policy in the call clause changes.
+[CoD v0.7.3 Calls](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Calls.md#declaration-and-call-clauses)
+gives `forall [P, Score[P]]` one type slot. The cap form has one cap
+slot. The two UInt64 formals supply no evidence for either choice.
+`forall [Score[Weight]]` requires evidence and has no open slot.
+
+Map written arguments once against each candidate's public header. Keep
+the position among type and cap parameters separate from the position
+among all slots, which include owners. Retain the defining identity in
+the substitution through inference and in the specialization key.
+A standalone call needs the same checks even in a file with no locals.
+
+Use the resolved head and operation in the body recipe. Compare the
+completed requirement terms with selected implementation blocks before
+checking the body call. A fixed policy and a substituted policy naming
+the same declaration demand the same evidence. A cap on the head can
+select an ordinary scalar method. An action signature still needs the
+corresponding action proof.
+
+During checking the module's private reservation can hold its own
+defining heads, operations and ordinary two-input contributions.
+Use these entries only for the current interpretation's evidence.
+Public lookup skips the reservation. Retain the selected implementation
+in the request and specialization key so equal data operands can reach
+different definitions.
+
 ### Isolating a change in applicability
 
 Start with the [direct client](https://github.com/e-wrks/cod-seed/blob/67d54f2/workloads/level-2/knowhow/Direct.cod), then vary the [inner clause](https://github.com/e-wrks/cod-seed/blob/7bc0ded/workloads/level-3/scoped-unification/check.py#L199-L218)

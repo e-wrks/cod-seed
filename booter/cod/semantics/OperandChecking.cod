@@ -1,3 +1,8 @@
+using "./GenericTypes.cod" evidence_interface
+using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeCapParameter }
+using "./NameResolution.cod" cap_binding
+using "./../graph/ModuleExports.cod" cap_export
+using "./../syntax/ParserStorage.cod" ParameterKind { CapParameter }
 using "./CaseSchemas.cod" ConstructorCaseFact { SessionPart, SessionRequest, JointPublication }
 using "./CapOperations.cod" { cap_binder, applicable_cap, keep_origin, visible_cap }
 using "./ActionRequirements.cod" { ActionOperation, read_action_operation, returned_action_input }
@@ -11375,8 +11380,10 @@ func matches_knowhow_input(rows:const ModuleInterfaces in I, published:UInt64, t
     return case rows[term].payload of {
         RecipeNominal { val defining_module <-, val declaration <-, } ->
             actual.category == NonBitsNominal && (actual.type_kind == record_type() || actual.type_kind == lexical_record_type() ||
-                actual.type_kind == string_brand_type()) &&
+                actual.type_kind == string_brand_type() || actual.type_kind == abstract_type_binding()) &&
             actual.module == defining_module && actual.identity == declaration;
+        RecipeCap { val origin <-, val cap <-, } ->
+            actual.category == NominalActionCap && actual.module == origin && actual.identity == cap;
         RecipeBuiltin { val kind <-, val mode <-, } ->
             mode == 0:UInt8 && ((native_scalar(declared_scalar(kind)) && actual.category == ScalarType && actual.type_kind == kind) ||
                 (kind == builtin_string() && actual.category == NonBitsNominal &&
@@ -32559,57 +32566,57 @@ func requirement_ordinal(rows:const ModuleInterfaces in I, first:UInt64, past:UI
     return case rows[term:InterfaceRow].payload of {
         RecipeTypeParameter { val binder <-, val mode <-, } | mode == 0:UInt8 ->
             type_argument_ordinal(rows, first, past, binder);
+        RecipeCapParameter { val binder <-, } -> type_argument_ordinal(rows, first, past, binder);
         _ -> no_node()
     }
 }
 
 # Match the ordered head application, independently of which operations
 # the specialized body reaches. The terms here use the method's binders.
-func matches_knowhow_terms(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64,
-    requirement:UInt64, members:const ConcreteMembers in M, begin:UInt64, arity:UInt64,
+func matches_knowhow_terms(keys:const TypeKeys in K, members:const ConcreteMembers in M,
     contracts:const ModuleInterfaces in C, published:UInt64, candidate:InterfaceRow)
-    -> bool ∀[const owner I, const owner M, const owner C] {
-    val count <- case rows[requirement:InterfaceRow].payload of {
-        RecipeKnowhow { val terms <-, } -> terms;
-        _ -> no_node()
-    };
+    -> bool ∀[const owner K, const owner M, const owner C] {
     val supplied <- case contracts[candidate].payload of {
         KnowhowImplementationHead { val arguments <-, } -> arguments;
         _ -> no_node()
     };
-    if (count > 2:UInt64 || count >= past - requirement || supplied == 0:UInt64 ||
-        supplied > count || supplied >= contracts[candidate].entry_count) return false;
-    val previous <- no_node();
-    val ordinal <- no_node();
-    val slot <- no_node();
-    for (i in 0:UInt64 .. count) {
-        ordinal <- requirement_ordinal(rows, first, past, requirement + 1:UInt64 + i);
-        if (ordinal >= arity) return false;
-        slot <- begin + ordinal;
-        if (i >= supplied) return same_type(members.arguments[previous], members.arguments[slot]);
-        if (!matches_block_input(contracts, published, candidate + 1:UInt64 + i, members, members.arguments[slot])) return false;
-        if (i == 1:UInt64 && !consistent_derivation(contracts, candidate, members.arguments[previous], members.arguments[slot])) return false;
-        previous <- slot
+    if (supplied == 0:UInt64 || supplied > keys.size || supplied >= contracts[candidate].entry_count) return false;
+    for (i in 0:UInt64 .. supplied) {
+        if (!matches_block_input(contracts, published, candidate + 1:UInt64 + i, members, keys[i])) return false;
     };
-    return true
+    if (keys.size > supplied) return same_type(keys[0:UInt64], keys[1:UInt64]);
+    return supplied == 1:UInt64 || consistent_derivation(contracts, candidate, keys[0:UInt64], keys[1:UInt64])
 }
 
 func select_required_block(rows:const ModuleInterfaces in I, first:UInt64, past:UInt64,
     signature:GenericCallSignature in S, members:const ConcreteMembers in M, begin:UInt64,
     contracts:const ModuleInterfaces in C, published:UInt64, origin:UInt64, head:UInt64, standards:InterfaceRow) -> UInt8
     ∀[const owner I, owner S, const owner M, const owner C] {
-    val declaration <- find_interface(contracts, published, origin, head);
+    val declaration <- evidence_interface(contracts, published, members, origin, head);
     if (declaration >= published) return unsupported_generic_type();
     val terms <- head_arity(contracts, declaration);
     if (terms > 2:UInt64 || terms >= past - signature.requirement) return unsupported_generic_type();
+    ref keys = make TypeKeys(terms, make TypeKey {
+        category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- 0:UInt64
+    })
     val branded_first <- false;
     val branded_second <- false;
     val ordinal <- no_node();
     val kind <- 0:UInt8;
     for (i in 0:UInt64 .. terms) {
         ordinal <- requirement_ordinal(rows, first, past, signature.requirement + 1:UInt64 + i);
-        if (ordinal >= signature.count) return unsupported_generic_type();
-        kind <- members.arguments[begin + ordinal].type_kind;
+        if (ordinal < signature.count) {
+            (keys[i] <- members.arguments[begin + ordinal]):void
+        } else {
+            case rows[(signature.requirement + 1:UInt64 + i):InterfaceRow].payload of {
+                RecipeNominal { val defining_module <-, val declaration <-, val mode <-, } | mode == 0:UInt8 ->
+                    { store_type_key(keys[i], NonBitsNominal, abstract_type_binding(), mode, defining_module, declaration) };
+                RecipeCap { val origin <-, val cap <-, } ->
+                    { store_type_key(keys[i], NominalActionCap, cap_binding(), 0:UInt8, origin, cap) };
+                _ -> { return unsupported_generic_type() }
+            }
+        }
+        kind <- keys[i].type_kind;
         if (kind == string_brand_type() || kind == numeric_brand_type()) {
             if (i == 0:UInt64) { (branded_first <- true):void } else { (branded_second <- true):void }
         }
@@ -32625,8 +32632,7 @@ func select_required_block(rows:const ModuleInterfaces in I, first:UInt64, past:
             if (candidate != signature.implementation &&
                 (index >= members.knowhow_count || members.knowhow_entries[index].operation == no_node()) &&
                 implements_head(contracts, candidate, origin, head) &&
-                matches_knowhow_terms(rows, first, past, signature.requirement, members,
-                    begin, signature.count, contracts, published, candidate)) {
+                matches_knowhow_terms(keys, members, contracts, published, candidate)) {
                 if (pass == 0:UInt64) {
                     if (signature.implementation >= published ||
                         narrower_knowhow(contracts, candidate, signature.implementation, terms, branded_first, branded_second)) {
@@ -32647,7 +32653,7 @@ func select_knowhow_requirement(rows:const ModuleInterfaces in I, first:UInt64, 
     contracts:const ModuleInterfaces in C, published:UInt64) -> UInt8
     ∀[const owner I, owner S, const owner M, const owner C] {
     val declaration <- case rows[signature.requirement:InterfaceRow].payload of {
-        RecipeKnowhow { val origin <-, val head <-, } -> find_interface(contracts, published, origin, head);
+        RecipeKnowhow { val origin <-, val head <-, } -> evidence_interface(contracts, published, members, origin, head);
         _ -> no_node():InterfaceRow
     };
     if (declaration >= published) return unsupported_generic_type();
@@ -32688,13 +32694,13 @@ func select_helper_evidence(rows:const ModuleInterfaces in I, first:UInt64, past
     contracts:const ModuleInterfaces in C, published:UInt64, facts:OperandFacts in F, at:UInt64, local:bool) -> UInt8
     ∀[const owner I, owner S, const owner M, const owner C, owner F] {
     val family <- signature.family_call
-    if (family >= past || signature.count != 1:UInt64) {
+    if (family >= past || signature.count > 1:UInt64) {
         if (signature.additional != no_node()) return unsupported_generic_type();
         return select_knowhow_requirement(rows, first, past, signature, members, begin, contracts, published)
     }
     val demand <- case rows[family:InterfaceRow].payload of {
         RecipeBodyFamilyCall { val module <-, val operation <- family, } ->
-            find_interface(contracts, published, module, operation);
+            evidence_interface(contracts, published, members, module, operation);
         _ -> no_node():InterfaceRow
     }
     if (demand >= published) return unsupported_generic_type();
@@ -33118,6 +33124,22 @@ func map_recipe_clause(source:const SourceBytes in S, vocabulary:const SourceByt
     return match_call_clause(source, vocabulary, nodes, names, links, tail, used, slots, count)
 }
 
+# The argument to a type or cap slot can be the only evidence for
+# that binder. Keep its original declaration even through a rename.
+func describe_call_key(nodes:const ExprNodes in N, names:const NameBindings in B,
+    selected:const SelectedExports in E, actual:UInt64, module:UInt64, revision:UInt64,
+    used:UInt64, key:DeclaredType in K) -> bool
+    ∀[const owner N, const owner B, const owner E, owner K] {
+    val cap <- names[actual].kind == cap_binding() || (names[actual].kind == ordinary_selection() &&
+        names[actual].declaration < used && selected[names[actual].declaration:AstRow].kind == cap_export())
+    if (!cap && !abstract_type_marker(names, selected, actual))
+        return describe_type(nodes, names, selected, actual, module, revision, used, key);
+    key.kind <- if (cap) { cap_binding() } else { abstract_type_binding() }
+    key.defining_module <- type_module(names, selected, actual, module)
+    key.identity <- type_identity(names, selected, actual)
+    return true
+}
+
 func confirm_recipe_clause(nodes:const ExprNodes in N, names:const NameBindings in B,
     selected:const SelectedExports in E, slots:const BinderSlots in D, first:UInt64, owners:const PreparedGenericOwners in O,
     keys:const TypeKeys in K, key_first:UInt64, arity:UInt64, module:UInt64, used:UInt64, revision:UInt64)
@@ -33136,7 +33158,7 @@ func confirm_recipe_clause(nodes:const ExprNodes in N, names:const NameBindings 
                     owners[slot].site != names[actual].declaration) return unproved_owner()
             } else {
                 if (ordinal >= arity || key_first >= keys.size || ordinal >= keys.size - key_first ||
-                    !describe_type(nodes, names, selected, actual, module, revision, used, proof)) return unsupported_generic_type();
+                    !describe_call_key(nodes, names, selected, actual, module, revision, used, proof)) return unsupported_generic_type();
                 slot <- key_first + ordinal;
                 if (keys[slot].type_kind != proof.kind || keys[slot].module != proof.defining_module ||
                     keys[slot].identity != proof.identity || keys[slot].mode != canonical_element_mode(slots[i].mode))
@@ -33798,12 +33820,24 @@ func try_generic_call(source:const SourceBytes in X, spellings:const SourceBytes
         if (clause < used) {
             ref explicit_type = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() }
             val type_index <- no_node()
+            val is_cap <- false
             for (i in 0:UInt64 .. slots.size) {
                 type_index <- slots[i].type_position
-                if (slots[i].actual < used && type_index < signature.count && canonical_element_mode(slots[i].mode) == 0:UInt8 &&
-                    describe_type(nodes, names, selected, slots[i].actual, work.module, revision, used, explicit_type) &&
-                    native_scalar(declared_scalar(explicit_type.kind))) {
-                    store_type_key(inferred[type_index], ScalarType, explicit_type.kind, 0:UInt8, 0:UInt64, 0:UInt64)
+                if (slots[i].actual < used && type_index < signature.count &&
+                    describe_call_key(nodes, names, selected, slots[i].actual, work.module, revision, used, explicit_type)) {
+                    is_cap <- case interfaces[slots[i].declaration:InterfaceRow].payload of {
+                        RecipeParameter { val parameter <-, } -> parameter == CapParameter
+                        _ -> false
+                    }
+                    if (is_cap != (explicit_type.kind == cap_binding())) return wrong_operand_type();
+                    if (canonical_element_mode(slots[i].mode) == 0:UInt8) {
+                        if (native_scalar(declared_scalar(explicit_type.kind))) {
+                            store_type_key(inferred[type_index], ScalarType, explicit_type.kind, 0:UInt8, 0:UInt64, 0:UInt64)
+                        } else { if (is_cap || explicit_type.kind == abstract_type_binding()) {
+                            store_type_key(inferred[type_index], if (is_cap) { NominalActionCap:TypeCategory } else { NonBitsNominal:TypeCategory },
+                                explicit_type.kind, 0:UInt8, explicit_type.defining_module, explicit_type.identity)
+                        } }
+                    }
                 }
             }
         }
@@ -34571,6 +34605,9 @@ func forwards_requirement(rows:const ModuleInterfaces in I, count:UInt64, member
         })) return false;
     val a <- no_node();
     val b <- no_node();
+    ref keys = make TypeKeys(terms, make TypeKey {
+        category <- UnknownType; type_kind <- 0:UInt8; mode <- 0:UInt8; module <- 0:UInt64; identity <- 0:UInt64
+    })
     for (i in 0:UInt64 .. terms) {
         a <- case rows[(parent.requirement + 1:UInt64 + i):InterfaceRow].payload of {
             RecipeTypeParameter { val binder <-, val mode <-, } | mode == 0:UInt8 ->
@@ -34583,10 +34620,10 @@ func forwards_requirement(rows:const ModuleInterfaces in I, count:UInt64, member
             _ -> no_node()
         };
         if (a >= parent.arity || b >= child.count ||
-            !same_type(members.arguments[parent.argument_first + a], members.arguments[parent.argument_first + b])) return false
+            !same_type(members.arguments[parent.argument_first + a], members.arguments[parent.argument_first + b])) return false;
+        (keys[i] <- members.arguments[parent.argument_first + b]):void
     };
-    return matches_knowhow_terms(rows, first, child.body, child.requirement, members,
-        parent.argument_first, child.count, rows, count, parent.implementation)
+    return matches_knowhow_terms(keys, members, rows, count, parent.implementation)
 }
 
 # A free comparator has no receiver that fixes both type parameters.
