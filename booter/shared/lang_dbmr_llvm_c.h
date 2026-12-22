@@ -92,6 +92,16 @@ static inline bool cod_llvm_dbmr_scalar_is(const cod_llvm_dbmr_shape *shape, con
   return shape->kind == 'S' && shape->name.length == length && !memcmp(shape->name.bytes, name, length);
 }
 
+/* A size is the exclusive stop, so the count itself must fit the axis. */
+static inline uint64_t cod_llvm_dbmr_axis_limit(const cod_llvm_dbmr_shape *axis) {
+  if (axis->kind != 'S' && axis->kind != 'N') return 0;
+  const cod_llvm_dbmr_text type = axis->kind == 'S' ? axis->name : axis->backing;
+  if (type.length == 5 && !memcmp(type.bytes, "UInt8", 5)) return UINT8_MAX;
+  if (type.length == 6 && !memcmp(type.bytes, "UInt32", 6)) return UINT32_MAX;
+  if (type.length == 6 && !memcmp(type.bytes, "UInt64", 6)) return UINT64_MAX;
+  return 0;
+}
+
 static inline bool cod_llvm_dbmr_valid_shapes(const cod_llvm_dbmr_shape *shapes, size_t count,
                                                 size_t identity_count, uint64_t width, bool action_profile) {
   if (shapes[0].kind != 'R' || !shapes[0].backed) return false;
@@ -116,6 +126,7 @@ static inline bool cod_llvm_dbmr_valid_shapes(const cod_llvm_dbmr_shape *shapes,
       if (!shape->backed || shape->count || shape->axis >= target_limit || shape->element >= target_limit ||
           shape->bytes < 2 * sizeof(uint64_t) || shape->alignment < sizeof(uint64_t)) return false;
       const cod_llvm_dbmr_shape *element = &shapes[shape->element];
+      if (!cod_llvm_dbmr_axis_limit(&shapes[shape->axis])) return false;
       if (element->kind != 'S' || !element->bytes || element->alignment > shape->alignment) return false;
     } else if (cod_llvm_dbmr_action(shape->kind)) {
       if (!action_profile || shape->backed || shape->bytes != 16 || shape->alignment != 8 ||
@@ -245,7 +256,8 @@ static inline void cod_llvm_dbmr_visit_enum(LLVMBuilderRef b, LLVMContextRef con
 }
 
 static inline void cod_llvm_dbmr_visit_array(LLVMBuilderRef b, LLVMContextRef context, LLVMValueRef visit,
-    const cod_llvm_dbmr_shape *shape, const cod_llvm_dbmr_shape *element, size_t ordinal, LLVMValueRef check) {
+    const cod_llvm_dbmr_shape *shape, const cod_llvm_dbmr_shape *axis,
+    const cod_llvm_dbmr_shape *element, size_t ordinal, LLVMValueRef check) {
   LLVMTypeRef word = LLVMInt64TypeInContext(context);
   LLVMTypeRef ptr = LLVMPointerTypeInContext(context, 0);
   LLVMValueRef walk = LLVMGetParam(visit, 0), object = LLVMGetParam(visit, 1), base = LLVMGetParam(visit, 2);
@@ -254,7 +266,9 @@ static inline void cod_llvm_dbmr_visit_array(LLVMBuilderRef b, LLVMContextRef co
   LLVMValueRef displacement = cod_llvm_dbmr_read(b, word, inline_address);
   LLVMValueRef count = cod_llvm_dbmr_read(b, word, object);
   LLVMValueRef prefix = LLVMConstInt(word, shape->bytes, false);
-  LLVMValueRef limit = LLVMConstInt(word, (PTRDIFF_MAX - shape->bytes) / element->bytes, false);
+  const uint64_t physical = (PTRDIFF_MAX - shape->bytes) / element->bytes;
+  const uint64_t logical = cod_llvm_dbmr_axis_limit(axis);
+  LLVMValueRef limit = LLVMConstInt(word, logical < physical ? logical : physical, false);
   LLVMValueRef inline_payload = LLVMBuildICmp(b, LLVMIntEQ, displacement, prefix, "");
   LLVMValueRef count_fits = LLVMBuildICmp(b, LLVMIntULE, count, limit, "");
   LLVMBasicBlockRef measure = LLVMAppendBasicBlockInContext(context, visit, "extent");
@@ -371,7 +385,8 @@ static inline LLVMValueRef cod_llvm_emit_dbmr_schema_profile(LLVMModuleRef modul
     LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(context, visits[i], "entry"));
     if (shapes[i].kind == 'E') cod_llvm_dbmr_visit_enum(b, context, visits[i], &shapes[i]);
     else if (shapes[i].kind == 'A')
-      cod_llvm_dbmr_visit_array(b, context, visits[i], &shapes[i], &shapes[shapes[i].element], i, check);
+      cod_llvm_dbmr_visit_array(b, context, visits[i], &shapes[i], &shapes[shapes[i].axis],
+                                &shapes[shapes[i].element], i, check);
     else if (cod_llvm_dbmr_action(shapes[i].kind))
       cod_llvm_dbmr_visit_action(b, context, visits[i], &shapes[i], shapes, visits, check, width);
     else cod_llvm_dbmr_visit_record(b, context, visits[i], &shapes[i], shapes, visits, check, width);

@@ -1023,7 +1023,6 @@ class LLVMEmission {
     auto *reuse_from = b_.GetInsertBlock();
     b_.CreateBr(ready);
     b_.SetInsertPoint(fresh);
-    check_array_size(requested, capability, layout, expr.at);
     auto *miss = allocate_extent(capability, array_storage_bytes(requested, layout), layout.alignment, expr.at);
     auto *fresh_from = b_.GetInsertBlock();
     b_.CreateBr(ready);
@@ -1142,11 +1141,11 @@ class LLVMEmission {
       }
     }
     const auto layout = array_storage_layout(array, reference_owner, expr.at);
+    check_array_size(count, capability, layout, expr.at);
     if (selection) {
       auto *storage = initialize_managed_array(expr, layout, element, capability, selection, count, fill_value);
       return discard ? empty_scalar() : storage;
     }
-    check_array_size(count, capability, layout, expr.at);
     auto *bytes = array_storage_bytes(count, layout);
     llvm::Value *offset = nullptr, *storage = nullptr;
     if (lexical_span_frame_ && lexical_span_frame_->allocations.contains(&expr)) {
@@ -7626,22 +7625,7 @@ class LLVMEmission {
       auto *body = block("while.body"), *done = block("while.done");
       b_.CreateCondBr(unpack(condition, Type::boolean), body, done);
       b_.SetInsertPoint(body);
-      // The body exits through its own cleanup before the loop handles
-      // local transfers. A failure during cleanup replaces the transfer.
-      Control loop{control_, block("while.transfer")};
-      control_ = &loop;
-      iteration(*expr.children[1], true);
-      control_ = loop.parent;
-      if (reachable()) b_.CreateBr(test);
-      b_.SetInsertPoint(loop.exit);
-      auto *kind = load(completion_.kind);
-      auto *resume = block("while.resume");
-      auto *dispatch = b_.CreateSwitch(kind, control_->exit, 2);
-      dispatch->addCase(b_.getInt8(CompletionKind::loop_break), resume);
-      dispatch->addCase(b_.getInt8(CompletionKind::loop_continue), resume);
-      b_.SetInsertPoint(resume);
-      b_.CreateStore(b_.getInt8(0), completion_.kind);
-      b_.CreateCondBr(b_.CreateICmpEQ(kind, b_.getInt8(CompletionKind::loop_continue)), test, done);
+      emit_loop_body(*expr.children[1], test, done);
       b_.SetInsertPoint(done);
       return empty_scalar();
     }
@@ -8136,11 +8120,68 @@ class LLVMEmission {
     default: throw std::logic_error("unchecked expression reached LLVM emission");
     }
   }
+  void emit_loop_body(const Expression &body, llvm::BasicBlock *advance, llvm::BasicBlock *done) {
+    // The body exits through its own cleanup before the loop handles
+    // local transfers. A failure during cleanup replaces the transfer.
+    Control loop{control_, block("loop.transfer")};
+    control_ = &loop;
+    iteration(body, true);
+    control_ = loop.parent;
+    if (reachable()) b_.CreateBr(advance);
+    b_.SetInsertPoint(loop.exit);
+    auto *kind = load(completion_.kind);
+    auto *resume = block("loop.resume");
+    auto *dispatch = b_.CreateSwitch(kind, control_->exit, 2);
+    dispatch->addCase(b_.getInt8(CompletionKind::loop_break), resume);
+    dispatch->addCase(b_.getInt8(CompletionKind::loop_continue), resume);
+    b_.SetInsertPoint(resume);
+    b_.CreateStore(b_.getInt8(0), completion_.kind);
+    b_.CreateCondBr(b_.CreateICmpEQ(kind, b_.getInt8(CompletionKind::loop_continue)), advance, done);
+  }
+
+  llvm::Value *emit_array_loop(const Expression &expr, const CheckedOperation &fact) {
+    const auto &source = *expr.children.front();
+    const auto &element = fact.operand_type;
+    auto *header = span_header(source);
+    auto *span = header ? span_for_array(source) : nullptr;
+    const auto selected = header ? ArrayPlace{load(header), nullptr} : capture_array_place(source);
+    if (!reachable()) return nullptr;
+    auto *layout = text_type(element) ? b_.getPtrTy() : inline_layout(element);
+    const auto view = [&] {
+      if (!span && !selected.region) return b_.CreateIntToPtr(selected.position, b_.getPtrTy());
+      return resolve_indexed({selected.position, span, selected.region, array_prefix(layout), selected.may_be_direct});
+    };
+    auto *count = array_length(view());
+    auto *cursor = slot(b_.getInt64Ty(), "array.cursor");
+    b_.CreateStore(integer(0), cursor);
+    auto *body = block("array.body"), *advance = block("array.advance");
+    auto *empty = block("array.empty"), *done = block("array.done");
+    b_.CreateCondBr(b_.CreateIsNull(count), empty, body);
+    b_.SetInsertPoint(body);
+    auto *index = load(cursor);
+    auto *place = b_.CreateGEP(layout, array_data(view()), index);
+    auto *item = b_.CreateLoad(layout, place);
+    if (text_type(element)) b_.CreateStore(item, binding_slot(*fact.binding));
+    else store_incoming(*fact.place, pack(item, element));
+    emit_loop_body(*expr.children[expr.loop_body_index()], advance, done);
+    b_.SetInsertPoint(advance);
+    auto *next = b_.CreateAdd(index, integer(1));
+    b_.CreateStore(next, cursor);
+    b_.CreateCondBr(b_.CreateICmpULT(next, count), body, done);
+    b_.SetInsertPoint(empty);
+    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1], true);
+    if (reachable()) b_.CreateBr(done);
+    b_.SetInsertPoint(done);
+    if (fact.type == Type::never) { b_.CreateUnreachable(); return nullptr; }
+    return empty_scalar();
+  }
+
   llvm::Value *emit_selector_loop(const Expression &expr, const CheckedOperation &fact) {
     const auto &source = *expr.children.front();
+    const auto &type = checked_.at(&source).type;
+    if (type.kind == Type::array) return emit_array_loop(expr, fact);
     auto *address = emit_aggregate_source(source);
     if (!reachable()) return nullptr;
-    const auto &type = checked_.at(&source).type;
     const auto &fields = program_->schemas.at(type.identity).fields;
     const bool slice = program_->slice_value(type);
     auto *layout = product_layout(type.identity);
@@ -8172,8 +8213,10 @@ class LLVMEmission {
     auto *current = load(cursor);
     auto *bits = b_.CreateIntCast(current, native_type(fact.operand_type), false);
     store_incoming(*fact.place, pack(bits, fact.operand_type));
-    iteration(*expr.children[expr.loop_body_index()], true);
-    if (reachable()) {
+    auto *resume = block("range.resume");
+    emit_loop_body(*expr.children[expr.loop_body_index()], resume, done);
+    b_.SetInsertPoint(resume);
+    {
       auto *left = load(remaining);
       auto *within = b_.CreateSelect(inclusive, b_.CreateICmpULE(magnitude, left),
                                      b_.CreateICmpULT(magnitude, left));

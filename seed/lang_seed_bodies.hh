@@ -13167,6 +13167,20 @@ class BodyExtraction {
 
     CheckedOperation selector_range_header(const Expression &loop, const Type &type) const {
       if (type == Type::never) return abrupt_place();
+      if (type.kind == Type::array) {
+        const auto &source = body_.instance.operations.at(loop.children.front().get());
+        const auto &array = declarations().arrays.at(type.identity);
+        expect(source.view && source.readiness != PayloadReadiness::raw_elements &&
+                   !source.targets.contains(null_target), loop.at, "array traversal requires a readable array");
+        if (array.storage != PlaceKind::value || (!scalar_type(array.element) && !text_type(array.element)))
+          implementation_gap(loop.at, "array traversal with this element contract");
+        CheckedOperation op;
+        op.operand_type = array.element;
+        if (text_type(array.element)) {
+          expect(source.owners.contains(static_literal_owner), loop.at, "seed needs static array text");
+        }
+        return op;
+      }
       expect(declarations().bounded_range(type) || declarations().slice_value(type), loop.children[0]->at,
              "range loop requires a Range or fully bounded Slice");
       const auto &fields = declarations().schemas.at(type.identity).fields;
@@ -13296,8 +13310,11 @@ class BodyExtraction {
           ? range_count(expr, op.operand_type) : std::nullopt;
       if (outermost) before_iterations_ = after_bounds;
       scopes_.emplace_back();
-      if (expr.kind == Kind::range_for)
-        op.place = declare(expr.at, expr.text, op.operand_type, true, true, true, 0).place;
+      if (expr.kind == Kind::range_for) {
+        if (text_type(op.operand_type))
+          op.binding = declare(expr.at, expr.text, op.operand_type, false, true, true, static_literal_owner).binding;
+        else op.place = declare(expr.at, expr.text, op.operand_type, true, true, true, 0).place;
+      }
       const bool completes_repetition = count && *count != 0 && replay_departures_ && tracks_deferred_exit();
       const bool enclosing_replay_repetition = std::exchange(completes_repetition_, completes_repetition);
       const bool enclosing_repetition = std::exchange(repeated_registration_, true);

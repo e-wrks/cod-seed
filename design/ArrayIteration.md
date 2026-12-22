@@ -32,10 +32,40 @@ ordinal. Resolve the current backing at each read. A bits item takes its
 value at that visit. Text borrows remain readonly. The ordinary loop
 cleanup targets distinguish a resume at advance from a break at exit.
 
+## Count checks across modules
+
+A generic layout request retains the substituted index beside its
+element until planning. Reuse the ordinary index maximum for this
+request, a fit and a managed construction. A generic word consumer can
+use a widened unsigned count. A branded count needs its explicit
+ordinal operation. The vector's backing request uses the same operation
+as the comparison with the current count.
+
+The shared image visitor checks the minimum of the axis and physical
+limits before multiplying by the stride. The axis is already part of
+the completed schema. This changes neither the encoding nor the layout
+checksum. The small-axis control uses a numeric brand over UInt8 and a
+spare allocation so the larger count still fits the available bytes.
+
+## Text and current
+
+The declaration walk sees a loop binding before operand checking
+establishes the selected item. When the binding supplies a String
+construction, require the ordinary operand walk and let its text check
+use that same item contract. Keep checking placement and independent
+operands in the declaration walk.
+
 ## Implementation in progress
 
-The first indexed replay covers compact, grouped and saved ranges, a
-branded stop and both CommitNotice registrations. The first booter and trusted seed both exercise a UInt8 count of 255 and reject construction at 256. The first booter runs the literal String loop and both registration branches. Raw layout,
-image validation and traversal are under verification. Independent
-nominal Iterable evidence, stored links, explicit cursors and zip require
-separate checks. A selected indexed read alone proves none of those routes.
+The indexed replay covers compact, grouped and saved ranges, a branded
+stop and both CommitNotice registrations. The first booter and trusted
+seed exercise a UInt8 count of 255 and reject construction at 256.
+The literal String loop and both registration branches run on the
+first booter. The seed's direct text loop uses a single-brace body.
+The paper's nested scopes and action declarations are separate limits.
+
+An independently authored product declaring an applied Iterable parent
+stops at the conformance declaration. A procedure returning a cursor
+view also stops independently. Stored links, competing conformances,
+explicit cursors and zip require separate checks. No selection of a
+user method follows from an indexed read alone.

@@ -3208,7 +3208,9 @@ class Parser {
         expr->children.push_back(std::move(domain));
       }
       expect(")");
+      const bool previous = std::exchange(controls_.parsing_transfer, expr->range_uses_selector);
       expr->children.push_back(block());
+      controls_.parsing_transfer = previous;
       if (take("else")) expr->children.push_back(block());
       return expr;
     }
@@ -4058,7 +4060,7 @@ class Parser {
         expr.kind = K::case_break;
         control_body->case_breaks = true;
       } else if (control_body) {
-        if (!expr.children.empty()) fail(expr.at, "while requires bare 'break' or 'continue'");
+        if (!expr.children.empty()) fail(expr.at, "loop requires bare 'break' or 'continue'");
         expr.kind = expr.kind == K::break_value ? K::loop_break : K::loop_continue;
       } else {
         if (!handoff) fail(expr.at, expr.kind == K::break_value ? "'break' requires an active case or single-brace here body"
@@ -4094,7 +4096,8 @@ class Parser {
       auto &child = *expr.children[i];
       const bool delayed_entry = expr.kind == K::deferred && (i != 0 || deferred_body);
       auto *target = control_body;
-      if (delayed_entry || (loop_body && expr.kind == K::range_for)) target = nullptr;
+      if (delayed_entry || (loop_body && expr.kind == K::range_for &&
+          (!expr.range_uses_selector || i != expr.loop_body_index()))) target = nullptr;
       else if (loop_body || case_item) target = &expr;
       validate_explicit_scopes(child, child_returning, loop_body || iteration, deferred_body || deferred,
           deferred_body ? &expr.at : draining, delayed_entry || loop_body || case_item ? nullptr : handoff,
