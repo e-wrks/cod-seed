@@ -6318,6 +6318,12 @@ class LLVMEmission {
           auto *size = integer(data.getTypeAllocSize(layout).getFixedValue());
           auto *span = loan_controller(*loan);
           auto *offset = reserve_span(span, size, data.getABITypeAlign(layout).value(), declaration.at);
+          if (initializer.kind == Expression::Kind::make_object && !checked_.at(&declaration).place) {
+            emit_scalar_initializer(initializer, false, false, nullptr, span, offset, size);
+            if (!reachable()) return nullptr;
+            b_.CreateStore(offset, loan->offset);
+            return empty_scalar();
+          }
           auto *value = emit_expression(initializer);
           if (!reachable()) return nullptr;
           value = convert_result(declaration, initializer, value);

@@ -30,6 +30,25 @@ def lexical_loans():
     stable = local[:local.index('    const ref growth')] + local[local.index('    output <- 59'):]
     for name, source, moves in [('Local', stable, 0), ('Lexical', local, 1), ('Forward', forward, 1)]:
         yield name, source, [59, 41, 41, 59], moves
+    via = local.replace('    update(rank, first)', '    const ref alias = rank\n    const ref another = alias\n'
+                        '    update(another, first)')
+    yield 'AliasChain', via, [59, 41, 41, 59], 1
+    made = local.replace('val first <- 29:UInt64', 'ref first = make UInt64 { 29:UInt64 }')
+    yield 'MadeWord', made, [59, 41, 41, 59], 1
+    replaced = made.replace('    update(rank, first)', '    const ref held = first\n'
+                            '    ref other = make UInt64 { 83:UInt64 }\n    first = other\n'
+                            '    update(rank, first)\n    behave @print(held)')
+    yield 'MadeRebind', replaced, [59, 41, 29, 41, 59], 1
+    initial = """proc initial(ref x:UInt64 in X) -> UInt64 ∀[owner X] {
+    const ref larger = make Growth(1048576:UInt64, 7:UInt8) in X
+    assert larger[7:UInt64] == 7:UInt8
+    return x + 12:UInt64
+}
+
+"""
+    during = stable.replace('proc demo()', initial+'proc demo()').replace(
+        'val first <- 29:UInt64', 'ref first = make UInt64 { initial(rank) }')
+    yield 'MadeMove', during, [59, 41, 41, 59], 1
     # The caller's local selection precedes the call that needs the span.
     for name, declaration, expected in [
         ('Earlier', 'const ref local = rank', 41),

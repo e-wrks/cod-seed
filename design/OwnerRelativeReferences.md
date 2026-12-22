@@ -153,6 +153,20 @@ Follow the checked initializers and replacement sources, including copies
 of indexed loans. A null pointer keeps the owner association and has no
 address to convert into a locator.
 
+At [e753b3b](https://github.com/e-wrks/cod-seed/commit/e753b3bb3e51cb031656896ccbebf4f7dd71ed59)
+passing a copy of rank made the seed lose its placement evidence while
+a live offset still existed. Follow the initial source through earlier
+copies when choosing transport. Each copy receives its own offset at its
+declaration. A later rebind changes that slot alone.
+
+The booter could also pass one direct word beside an offset in the same
+role when the caller changed `val first <- 29:UInt64` to
+`ref first = make UInt64 { 29:UInt64 }`. Plan the braced construction's
+own target. Reserve the word before evaluating the body. An initializer
+can cause growth, so resolve the offset for the write only after the
+initializer delivers its value. The reference can be rebound once the
+initializer has completed.
+
 The booter can use the span supplied by the ordinary incoming owner view.
 Preserve that association through forwarding and return. In
 [Loans](../workloads/level-2/argument-defaults/Loans.cod), `lend` returns

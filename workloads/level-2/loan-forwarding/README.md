@@ -49,6 +49,19 @@ at the fresh String allocation, separate from refusal to grow an array.
 See CoD v0.4.0 [direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#direct-lexical-access)
 and [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Regions.md#graph-edges-and-backing-movement).
 
+## Copied and constructed words
+
+The [lexical caller](Lexical.cod) keeps an earlier target while rebinding
+a formal. The variants in [regional.py](regional.py) require a real move.
+
+* **AliasChain** passes rank through two successive copies. The result
+  stays **59 41 41 59**.
+* **MadeWord** gives first a fresh target with `make UInt64 { 29:UInt64 }`.
+  **MadeMove** moves the backing in the initializer itself. Both must
+  give the same four observations as AliasChain.
+* **MadeRebind** saves first, binds first to a different word at 83,
+  then calls update. The saved word stays 29, giving **59 41 29 41 59**.
+
 ## Mixed storage in one caller
 
 [WordRecord](WordRecord.cod) reduces the two lends in the compiler's

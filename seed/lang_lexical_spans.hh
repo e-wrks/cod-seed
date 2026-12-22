@@ -382,6 +382,9 @@ class LexicalSpanLayout {
             }
           } else if (caller.operations.contains(&input)) {
             const auto &source = caller.operations.at(&input);
+            if (input.kind == Kind::make_object && input.initializer_block && source.type == Type::uint64 &&
+                source.place && !source.extent_allocator && !source.regional_storage)
+              values.insert(*operation.binding);
             if (source.callee && source.borrowed_result && !source.prepared_reference)
               receipts[program.instances.at(*source.callee).method].emplace_back(caller.method, *operation.binding);
           }
@@ -456,7 +459,14 @@ class LexicalSpanLayout {
           entries[role].emplace_back(caller.method, owner);
           if (owner == 0) {
             const auto frame = frames_.find(caller.method);
-            if (frame != frames_.end() && frame->second.scalar_bindings.contains(*actual.binding)) continue;
+            // A copy takes its target from an earlier binding. Its own
+            // offset slot is assigned after the incoming roles are known.
+            auto origin = *actual.binding;
+            if (const auto found = copies.find(caller.method); found != copies.end()) {
+              const auto &sources = found->second;
+              while (sources.contains(origin)) origin = sources.at(origin);
+            }
+            if (frame != frames_.end() && frame->second.scalar_bindings.contains(origin)) continue;
             if (!ready || !values.contains(*actual.binding)) {
               unsupported.insert(role);
               continue;
