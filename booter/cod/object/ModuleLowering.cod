@@ -166,7 +166,8 @@ using "./../syntax/ParserStorage.cod" {
     reserves_storage, ungrouped, checked_ref_argument, region_holder_access, region_placement_access,
     RegionHolderAccess { NotRegionHolder },
     completion_syntax, CompletionSyntax { ReturnCompletion, ContinueCompletion },
-    WhileSites, inspect_while, local_loop_target, RangeSites, RangeBounds, inspect_range_loop, inspect_range_header, less_words, signed_less_words, signed_at_most_words,
+    WhileSites, inspect_while, local_loop_target, RangeSites, RangeBounds, inspect_range_loop, inspect_range_header,
+    factory_receiver, cursor_factory, cursor_test, cursor_read, cursor_advance, less_words, signed_less_words, signed_at_most_words,
     inspect_logical, LogicalSites, equal_words,
 };
 using "./../syntax/ParserStorage.cod" BinarySyntax { ArithmeticBinary, ComparisonBinary, IdentityBinary, ConcatBinary, InvalidBinary };
@@ -3189,6 +3190,12 @@ func prepare_named_receiver(nodes:const ExprNodes in N, names:const NameBindings
     lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, field.receiver);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     emit(code, plan, copy_word(), slot(receiver), slot(field.receiver));
+    prepare_member_selection(nodes, facts, code, plan, state, receiver)
+}
+
+func prepare_member_selection(nodes:const ExprNodes in N, facts:const OperandFacts in F, code:NativeCommands in C,
+    plan:NativePlan in P, state:LoweringState in R, receiver:UInt64) -> void
+    ∀[const owner N, const owner F, owner C, owner P, owner R] {
     if (facts[receiver].kind == source_array_loan() && storage_locator_operand(facts, receiver)) {
         adapt_array_loan(facts, code, plan, state, facts[receiver].owner, slot(receiver), true)
     };
@@ -5397,6 +5404,67 @@ func lower_array_loop(nodes:const ExprNodes in N, names:const NameBindings in B,
     if (facts[at].kind != never_result()) { position(code, plan, state, done) }
 }
 
+func invoke_cursor_step(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64, receiver:UInt64)
+    -> void ∀[const owner N, const owner L, const owner F, owner C, owner P, owner R] {
+    val words <- if (facts[at].kind == lexical_record_result()) {
+        if (facts[at].identity_module == 0:UInt64) { (facts[facts[at].identity].product_words) }
+        else { (facts[at].product_words) }
+    } else { 0:UInt64 }
+    val result <- invoke(nodes, links, facts, code, plan, state, at, no_node(), no_node(), false, no_node(), words, receiver)
+    propagate_invocation_failure(code, plan, state, slot(at), no_node())
+    if (state.live && result != no_node()) { emit(code, plan, copy_word(), slot(at), result) }
+}
+
+func lower_cursor_loop(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, loop:const RangeSites in Lp,
+    at:UInt64, selector:UInt64) -> void ∀[const owner N, const owner B, const owner L, const owner EC, const owner F,
+        const owner S, owner C, owner P, owner R, const owner Lp] {
+    val factory <- cursor_factory(loop.header)
+    val receiver <- factory_receiver(factory)
+    emit(code, plan, copy_word(), slot(receiver), slot(selector))
+    prepare_member_selection(nodes, facts, code, plan, state, receiver)
+    invoke_cursor_step(nodes, links, facts, code, plan, state, factory, receiver)
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    val test <- new_block(plan)
+    val body <- new_block(plan)
+    val advance <- new_block(plan)
+    val done <- new_block(plan)
+    val empty <- if (loop.empty == no_node()) { done } else { new_block(plan) }
+    val exhausted <- if (empty == done) { done } else { new_block(plan) }
+    val visited <- if (empty == done) { no_node() } else { new_slot(plan) }
+    if (empty != done) { emit(code, plan, word_constant(), visited, 0:UInt64) }
+    finish_block(code, plan, state, test)
+    position(code, plan, state, test)
+    invoke_cursor_step(nodes, links, facts, code, plan, state, cursor_test(loop.header), factory)
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    command(code, plan, branch_equal(), slot(cursor_test(loop.header)), 0:UInt64, exhausted, body)
+    position(code, plan, state, body)
+    invoke_cursor_step(nodes, links, facts, code, plan, state, cursor_read(loop.header), factory)
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    emit(code, plan, copy_word(), slot(loop.header), slot(cursor_read(loop.header)))
+    if (empty != done) { emit(code, plan, word_constant(), visited, 1:UInt64) }
+    val repeated <- lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state,
+        at, loop.body, advance, done)
+    if (plan.diagnostic != 0:UInt8) return;
+    if (state.live) { finish_block(code, plan, state, advance) }
+    if (repeated) {
+        position(code, plan, state, advance)
+        invoke_cursor_step(nodes, links, facts, code, plan, state, cursor_advance(loop.header), factory)
+        if (!state.live || plan.diagnostic != 0:UInt8) return;
+        finish_block(code, plan, state, test)
+    }
+    if (empty != done) {
+        position(code, plan, state, exhausted)
+        command(code, plan, branch_equal(), visited, 0:UInt64, empty, done)
+        position(code, plan, state, empty)
+        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, loop.empty)
+        if (state.live) { finish_block(code, plan, state, done) }
+    }
+    if (facts[at].kind != never_result()) { position(code, plan, state, done) }
+}
+
 func lower_selector_loop(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, loop:const RangeSites in Lp,
@@ -5404,6 +5472,10 @@ func lower_selector_loop(nodes:const ExprNodes in N, names:const NameBindings in
         const owner S, owner C, owner P, owner R, const owner Lp] {
     lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, selector);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
+    if (facts[cursor_factory(loop.header)].kind == lexical_record_result()) {
+        lower_cursor_loop(nodes, names, links, interfaces, facts, sites, code, plan, state, loop, at, selector)
+        return
+    }
     if (facts[selector].kind == source_array_loan()) {
         lower_array_loop(nodes, names, links, interfaces, facts, sites, code, plan, state, loop, at, selector)
         return
