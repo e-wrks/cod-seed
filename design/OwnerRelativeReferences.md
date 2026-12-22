@@ -109,14 +109,49 @@ owners. Its private carrier need not have the width or null encoding of a
 stored edge. Respect [native borrowed locations](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/NativeInterop.md#borrowed-locations)
 when crossing a C boundary.
 
-**Defer the direct-address optimization.** Keep offsets even for a retained
-reference to a lexical local whose address might be proved stable.
-This keeps one interpretation across calls and cleanup.
-Independent scalar values need no such locator. The language
-[permits native optimization](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/RegionalAndLexicalStorageRefactor.md#physical-allocation-and-optimization).
-Revisit it in the longer term if a production workload shows a material cost
-and the alternative preserves selection, relocation and lifetime through
-every use.
+### Managed targets before CoD 2.0
+
+In [ByteStream](../booter/library/pcl/ByteStream.cod), a parser lends
+`past` to a helper and a synchronous body reads the resulting byte limit.
+Even a loan written after the body exposed the same problem in this
+reduction.
+
+```cod
+using symbol "std:io" @print
+proc invoke(here body() -> void) -> void { body() }
+proc test() -> void {
+    val past <- 17:UInt64
+    invoke() {{ behave @print(past) }}
+    const ref prior = past
+    behave @print(past)
+}
+test();
+```
+
+Both reads must give 17 with or without `prior`. At [3c5ff6c](https://github.com/e-wrks/cod-seed/commit/3c5ff6c3cccfe1e04d28e2dd7e812cba966c7e09)
+the seed gave both values. Adding the unused loan made both booters
+reject the earlier read during lowering. The loan placed the word in
+backing and capture could no longer read it. Copying 17 into the callback
+would miss a write between two visits. CoD v0.7.3 requires
+[live lexical access](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Calls.md#direct-lexical-access).
+
+**Adopted for all managed targets.** Place addressable lexical and regional
+targets in their actual owner's backing. Independent values can stay in
+registers or on the stack. Apply the [same location rules](#how-to-interpret-a-location)
+to scalar cells, products, sums, text and arrays. Keep an owner association
+and relative offset for each retained selection. Resolve an address only
+for the immediate access. A synchronous body reads its supplier's live
+slot each time. A prepared argument retains its original selection.
+Neither operation extends the target's lifetime.
+
+**Remove every escape-based shortcut** under the [pre-2.0 rule](README.md#correctness-during-bootstrap).
+An unrelated loan, the number of arguments or the absence of visible
+growth cannot justify retaining a direct address. Convert each producer
+and its callers, views, returns, captures and cleanup together. Delete
+the old branch and any flag used only to select it. Preserve the checks
+for matching owners, valid loans, layout and safe publication. Keep a
+located refusal until the replacement can preserve the operation.
+The [implementation map](#implementation-map) records incomplete paths.
 
 ### Managed array storage
 
@@ -558,7 +593,7 @@ frame changes only when the suppliers all have a compatible placement.
 A separate incoming array need not participate. Keep the agreement
 checks at emission for both the whole argument and the projected word.
 Mixed uses outside the supported plan still require separate migration.
-The seed can retain direct storage there. In particular the
+The seed still retains direct storage in some of those cases. In particular the
 multi-owner predicate `optional_syntax_link` is outside the scoped
 scalar entry plan. Inspect unoptimized output before claiming backed
 transport for a particular caller.
@@ -628,7 +663,7 @@ only.
 Retained direct addresses on these paths are temporary. The target
 representation remains a byte locator relative to the checked owner for
 ordinary lexical and regional references. Resolve from the current base
-at access. Direct-address optimization is deferred.
+at access. Apply the [pre-2.0 rule](#managed-targets-before-cod-20).
 
 * Connect generic product allocation and initialization to all readers
   of stored edges and returned fields. Before inheriting a nested result

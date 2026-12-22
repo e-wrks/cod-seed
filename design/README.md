@@ -66,12 +66,14 @@ establish or failures harder to diagnose. Revisit it when a workload shows
 a material cost and the alternative preserves the same observable results,
 diagnostics and cleanup.
 
-**Do not use escape analysis to choose storage or reference representation
-during bootstrap.** Remove branches that depend on inferring that a reference
-cannot escape. Keep the checks that enforce owner, access and lifetime rules.
-The [array storage decision](OwnerRelativeReferences.md#managed-array-storage)
-shows why even an apparently local array needs a consistent representation
-across calls.
+**Before CoD 2.0, do not develop or enable any optimization that depends
+on escape analysis.** This applies to the seed, the booter and the planned
+production compiler, including optimized builds. A measured speedup does
+not override this rule. Prefer one implementation whose correctness is
+clear from the source operation. Remove existing branches that rely on
+inferred non-escape. Keep required owner, access and lifetime checks.
+See [managed targets](OwnerRelativeReferences.md#managed-targets-before-cod-20)
+and [arrays](OwnerRelativeReferences.md#managed-array-storage).
 
 For [thread-local bindings](CallEntry.md#thread-local-slots-and-variable-length-state),
 fix each slot's size and alignment at compile time and prefer static native
@@ -112,6 +114,8 @@ progress and run details. Routine helper changes need no separate note.
 
 When work on `e-wrks/cod` begins, start its `design/` directory with the
 decisions from this collection that still apply to production callers.
+Carry the [pre-2.0 restriction](#correctness-during-bootstrap) into both
+`cod` and `cfe` from their first milestone.
 Prefer designs supported by a working implementation and a counterexample
 that distinguishes it from a plausible mistake. Carry over the reasoning
 and relevant examples, link the source revision and check the contract

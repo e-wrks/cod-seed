@@ -61,6 +61,10 @@ the release. None of the following requires a new bootstrap command.
   the host program immediately. `cfe` saves an executable without running
   it. Start both with [verified bitcode and Clang at O1](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#two-commands-from-the-first-milestone).
   Further optimization modes and cross-builds belong to `cfe`.
+* **Correctness before CoD 2.0.** Do not develop or enable optimizations
+  based on escape analysis for either command. Carry the [engineering rule](README.md#correctness-during-bootstrap)
+  and the [live slot example](OwnerRelativeReferences.md#managed-targets-before-cod-20)
+  into `e-wrks/cod/design/`. Keep one reference convention across build modes.
 * **Source.** Keep the booter's handwritten parser. Adopt
   [pcl for production](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#the-production-parser)
   with its own sources initially. Use one session for combinators and
