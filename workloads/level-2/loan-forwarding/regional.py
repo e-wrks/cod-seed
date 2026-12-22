@@ -145,13 +145,43 @@ def lexical_loans():
     yield 'SeparateOwners', separate, [59, 41, 41, 59], 1
 
 
-def cases(seed):
-    if seed:
-        yield "SavedRoot", (HERE/"SavedRoot.cod").read_text(), [73, 41, 41, 53], 0
+def indexed_rows(seed):
     # NameResolution passes an indexed row and later the whole array.
     # The seed still uses a fixed array in this mixed scope.
     rows = (HERE/'IndexedRow.cod').read_text()
-    yield 'IndexedRow', rows, [41, 83, 3, 11, 31], 0 if seed else 1
+    # GenericBodyChecking lends a product inside an indexed operand.
+    # Put a sentinel before it so that using the row start cannot work.
+    nested = rows.replace('array Edges[UInt64]:Edge',
+                          'data Operand { prefix:UInt64, key:Edge }\narray Edges[UInt64]:Operand')
+    nested = nested.replace('make Edge {', 'make Operand { prefix <- 91:UInt64; key <- make Edge {')
+    nested = nested.replace('    })', '    } })').replace('].', '].key.')
+    nested = nested.replace('edges[select(calls)])', 'edges[select(calls)].key)\n    assert edges[1:UInt64].prefix == 91:UInt64')
+    for name, client, field in [('IndexedRow', rows, ''), ('NestedRow', nested, '.key')]:
+        trace = [41, 83, 3, 11, 31]
+        yield name, client, trace, 0 if seed else 1
+        # Select the row inside the relay. The other arrays and the
+        # separate failure word remain lexical in the packed controls.
+        helper = f"""func relay(edges:Edges in E, i:UInt64) -> void ∀[owner E] {{
+    bind(41:UInt64, edges[i]{field})
+}}
+"""
+        via = client.replace('proc main()', helper+'proc main()').replace(
+            f'bind(41:UInt64, edges[select(calls)]{field})', 'relay((edges), select(calls))')
+        yield name+'Relay', via, trace, 0 if seed else 1
+        fixed = via[:via.index('    ref done')] + f"""    relay(edges, 1:UInt64)
+    behave @print(edges[1:UInt64]{field}.target)
+    behave @print(edges[1:UInt64]{field}.declaration)
+}}
+main();
+"""
+        yield name+'Fixed', fixed, [41, 83], 0
+        for width in (32, 64):
+            prefix = ('region Store {}\nproc main() -> void {\n'
+                      f'    own region r:Store <- make region({width}:UInt64 -> ptr_bits) {{}}')
+            for suffix, form in [('', client), ('Relay', via)]:
+                packed = form.replace('proc main() -> void {', prefix).replace(
+                    '})\n    ref done', '}) in r\n    ref done', 1)
+                yield f'{name}{suffix}{width}', packed, trace, 1
     bounds = 'using "std:exceptions" IndexOutOfBoundsError;\n' + rows[:rows.index('    val calls')] + """    val calls <- 2:UInt64
     try {
         bind(41:UInt64, edges[select(calls)])
@@ -163,6 +193,12 @@ def cases(seed):
 main();
 """
     yield 'IndexedBounds', bounds, [3, 11], 0
+
+
+def cases(seed):
+    if seed:
+        yield "SavedRoot", (HERE/"SavedRoot.cod").read_text(), [73, 41, 41, 53], 0
+    yield from indexed_rows(seed)
     yield from lexical_loans()
     move = (HERE/'Move.cod').read_text()
     yield 'Move', move, [41, 41, 17, 17], 2

@@ -242,6 +242,21 @@ the earlier row, including its boolean field. The seed still uses
 direct storage for this mixed caller. A standalone `val saved <- edges[i]`
 stops in checked transfer analysis before this path.
 
+In `GenericBodyChecking`, the selected loan can also be
+`operands[formal].target`. Derive the inline product's position from
+the placed row and the field's checked displacement. A stored reference
+has a separate target. If a relay receives the array first, select the
+backing from the incoming role once. The layout still follows the
+regional selector. In the seed the call needs the proved regional
+placement for a declared value array of bits products so the relay can
+lend a row across growth. No lexical or unknown placement is inferred.
+
+The [relay controls](../workloads/level-2/loan-forwarding/regional.py)
+group the whole array argument and lend the selected row or an inline
+key after a leading sentinel. They include a fixed lexical array
+and both regional widths. Grouping the indexed expression itself
+still stops during checked operand analysis.
+
 The guard in `ParserStorage.caller_default_return` borrows a pattern
 variable named `body`. It is a copy of a NodeId in the arm's lexical
 storage. The surrounding `body` receives an independent UInt64. See

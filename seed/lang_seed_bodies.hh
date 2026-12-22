@@ -5215,6 +5215,11 @@ class BodyExtraction {
             loans.placements.emplace(input_owner(loan.role), OwnerPlacement::lexical);
           else if (const auto placement = facts.owner_placement(owner))
             loans.placements.emplace(input_owner(loan.role), *placement);
+        } else if (placement == OwnerPlacement::region && array.element.kind == Type::product &&
+                   program.bits_payload(array.element)) {
+          // A relay can lend an indexed product into a call that grows
+          // this backing. Preserve the supplying array's regional role.
+          loans.placements.emplace(input_owner(loan.role), *placement);
         }
       }
       const bool bits_product = argument.type.kind == Type::product && program.bits_payload(argument.type);
