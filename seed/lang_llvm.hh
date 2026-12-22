@@ -8190,7 +8190,30 @@ class LLVMEmission {
     return empty_scalar();
   }
 
+  llvm::Value *emit_cursor_loop(const Expression &expr, const CheckedOperation &fact, const CursorCalls &sites) {
+    auto *cursor = emit_call_value(sites.acquire, checked_.at(&sites.acquire), false, false);
+    if (!reachable()) return nullptr;
+    auto *receiver = pack_address(cursor);
+    const auto step = [&](const Expression &site) { return propagate(invoke(site, {receiver})); };
+    auto *body = block("cursor.body"), *advance = block("cursor.advance");
+    auto *empty = block("cursor.empty"), *done = block("cursor.done");
+    b_.CreateCondBr(unpack(step(sites.test), Type::boolean), body, empty);
+    b_.SetInsertPoint(body);
+    store_incoming(*fact.place, step(sites.read));
+    emit_loop_body(*expr.children[expr.loop_body_index()], advance, done);
+    b_.SetInsertPoint(advance);
+    step(sites.advance);
+    b_.CreateCondBr(unpack(step(sites.test), Type::boolean), body, done);
+    b_.SetInsertPoint(empty);
+    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1], true);
+    if (reachable()) b_.CreateBr(done);
+    b_.SetInsertPoint(done);
+    if (fact.type == Type::never) { b_.CreateUnreachable(); return nullptr; }
+    return empty_scalar();
+  }
+
   llvm::Value *emit_selector_loop(const Expression &expr, const CheckedOperation &fact) {
+    if (fact.cursor_calls) return emit_cursor_loop(expr, fact, *fact.cursor_calls);
     const auto &source = *expr.children.front();
     const auto &type = checked_.at(&source).type;
     if (type.kind == Type::array) return emit_array_loop(expr, fact);

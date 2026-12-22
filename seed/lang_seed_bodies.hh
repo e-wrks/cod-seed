@@ -2700,6 +2700,16 @@ class BodyExtraction {
            (result.mode == ResultMode::borrowed_ref && result.type->kind == Type::sum));
     }
 
+    // A readonly whole product can supply a loan to a lexical view.
+    // Preserve this parameter's placement at both ends of the call.
+    static bool transports_view_input(const CheckedProgram &program, const CheckedMethod &method,
+                                      const Parameter &parameter, const Type &type) {
+      return method.result.lexical_record() && ordinary_loan_callable(method) && program.view_word_product(type) &&
+             parameter.read_only && !parameter.selects_caller_place() &&
+             argument_mode(parameter) == ArgumentMode::borrowed_ref &&
+             program.supported_view_layout(*method.result.type);
+    }
+
     static bool transports_ordinary_loan(const CheckedProgram &program, const CheckedMethod &method) {
       return ordinary_loan_callable(method) && method.result.type &&
           (method.operation == "[]" || regional_place_result(program, method) ||
@@ -2899,7 +2909,9 @@ class BodyExtraction {
       body_.instance.bindings.at(local.binding).retained_abstract_target = abstract_loan;
       const bool ordinary_borrow = method_ && !parameter.owner.empty() &&
           (mode == ArgumentMode::borrowed_read || mode == ArgumentMode::borrowed_ref);
-      const bool ordinary_loan_transport = ordinary_borrow && transports_ordinary_loan(declarations(), *method_);
+      const bool ordinary_loan_transport = ordinary_borrow &&
+          (transports_ordinary_loan(declarations(), *method_) ||
+           transports_view_input(declarations(), *method_, parameter, type));
       const bool fitted_result_transport = ordinary_borrow && ordinary_loan_callable(*method_) &&
           method_->result.fitted_extent();
       const bool initializer_record = ordinary_borrow && method_->product_initializer && reference_product(declarations(), type);
@@ -4926,7 +4938,8 @@ class BodyExtraction {
         const auto &actual = written_argument(*argument);
         if (actual.kind == Kind::here_body) fail(actual.at, "a here literal requires a here parameter");
       }
-      expect(!expr.has_here_body() && method.input_parameters().size() == expr.children.size(),
+      const auto count = operation.argument_sources ? operation.argument_sources->size() : expr.children.size();
+      expect(!expr.has_here_body() && method.input_parameters().size() == count,
              expr.at, "ordinary call arguments do not match the selected declaration");
       return {};
     }
@@ -5243,6 +5256,7 @@ class BodyExtraction {
       } else if (bits_loan &&
                  (argument.mode == ArgumentMode::borrowed_read || argument.mode == ArgumentMode::borrowed_ref) &&
                  (transports_ordinary_loan(program, target) ||
+                  transports_view_input(program, target, target.input_parameters()[loan.operand], argument.type) ||
                   (scalar_type(argument.type) && target.here_word_loan())) && placement == OwnerPlacement::region) {
         // Save a controller and locator at selection, even for a bits field.
         // Later arguments, deferred execution and the callee can all move it.
@@ -13175,7 +13189,43 @@ class BodyExtraction {
       return op;
     }
 
-    CheckedOperation selector_range_header(const Expression &loop, const Type &type) const {
+    CheckedOperation product_iteration(const Expression &loop, const Type &type) {
+      const auto &program = declarations();
+      std::optional<Type> item;
+      for (auto parent : program.schemas.at(type.identity).abstract_parents) {
+        const auto &application = program.abstract_types.at(parent).application;
+        if (!application || application->identity != program.iterable_template) continue;
+        if (item && *item != application->parameters.front())
+          implementation_gap(loop.at, "multiple applicable Iterable contracts");
+        item = application->parameters.front();
+      }
+      const auto &source = *loop.children.front();
+      if (!item || !scalar_type(*item)) implementation_gap(source.at, "expected an Iterable with a scalar item");
+      auto sites = std::make_shared<CursorCalls>();
+      const auto bind = [&](Expression &site, const char *name, const Expression &receiver) -> const CheckedOperation & {
+        const auto &actual = body_.instance.operations.at(&receiver);
+        const auto *member = actual.type.kind == Type::lexical_record ? view_member(actual.type, name)
+                                                                    : product_member(actual.type, name);
+        if (!member || member->methods.size() != 1) implementation_gap(source.at, "expected one cursor method");
+        site.kind = Kind::call;
+        site.at = source.at;
+        site.text = name;
+        auto operation = call(site, CallSite::value, &actual, &receiver, member);
+        if (!operation) implementation_gap(source.at, "cursor method needs a declared result");
+        return remember(site, std::move(*operation));
+      };
+      const auto &cursor = bind(sites->acquire, "iter", source);
+      if (!cursor.fresh_view || bind(sites->test, "has_current", sites->acquire).type != Type::boolean ||
+          bind(sites->read, "current", sites->acquire).type != *item ||
+          bind(sites->advance, "advance", sites->acquire).type != Type::void_type)
+        implementation_gap(source.at, "cursor methods outside the scalar iteration profile");
+      CheckedOperation op;
+      op.operand_type = *item;
+      op.cursor_calls = std::move(sites);
+      return op;
+    }
+
+    CheckedOperation selector_range_header(const Expression &loop, const Type &type) {
       if (type == Type::never) return abrupt_place();
       if (type.kind == Type::array) {
         const auto &source = body_.instance.operations.at(loop.children.front().get());
@@ -13196,6 +13246,8 @@ class BodyExtraction {
         }
         return op;
       }
+      if (type.kind == Type::product && !declarations().bounded_range(type) && !declarations().slice_value(type))
+        return product_iteration(loop, type);
       expect(declarations().bounded_range(type) || declarations().slice_value(type), loop.children[0]->at,
              "range loop requires a Range or fully bounded Slice");
       const auto &fields = declarations().schemas.at(type.identity).fields;

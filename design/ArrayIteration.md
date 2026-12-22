@@ -163,3 +163,29 @@ requirements.
 The manual controls cover mutation of a lexical product and replacement
 of a regional binding before growth. Rebinding the lexical product itself
 still encounters a writable-place diagnostic in the first booter.
+
+### Checked sites for the four calls
+
+For [direct iteration](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Iteration.md#direct-iteration-over-an-iterable)
+the selected Iterable application determines the item before checking
+the body. A free function cannot satisfy the request for a member.
+Keep one source operand. The result of acquisition is the fresh
+cursor and supplies all three later methods.
+
+The seed retains four call expressions per selected traversal. Pass
+the checked receiver through ordinary argument preparation, which
+uses the recorded argument sources even when no receiver token was
+written. Each method retains its own call edge and completion. Use
+the supplied regional owner on entry for a whole readonly word
+product returning a supported view. Both ends check the parameter.
+The earlier raw input lost the backing on a move after returning the
+view. The moved saved cursor and replacement during the first visit
+both now observe the increased count on the original target.
+
+In the booter reserve four source-located rows immediately before each
+selector header. Keep the compact two-bound header unchanged. Give
+each selected call ordinary facts so the call consumers can check
+effects and departures separately. Keep the extra sites inert for
+bounded selectors and intrinsic visits. Ordinary completion of the
+test can take the empty path without invoking current or advance.
+Preserve the loop body's original break, continue and outward exits.

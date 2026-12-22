@@ -155,6 +155,10 @@ struct CasePattern {
 
 enum class PayloadReadiness { ready, raw_elements, raw_slot };
 
+struct CursorCalls {
+  Expression acquire, test, read, advance;
+};
+
 struct CheckedOperation {
   Type type;
   Type operand_type;
@@ -179,6 +183,7 @@ struct CheckedOperation {
     size_t slice_callee;
   };
   std::shared_ptr<const SelectorDispatch> selector_dispatch;
+  std::shared_ptr<const CursorCalls> cursor_calls;
   std::vector<size_t> mirrored_selector_entries;
   struct SelectorFieldMethod {
     Type selector;
@@ -1048,6 +1053,7 @@ struct CheckedProgram {
   std::deque<CheckedSum> sums;
   std::vector<CheckedAbstractType> abstract_types;
   std::vector<AbstractTemplate> abstract_templates;
+  std::optional<size_t> iterable_template;
   SelectorAbstractions selector_abstractions{};
   bool selector_abstraction(const Type &type) const {
     return type.kind == Type::abstract_type &&

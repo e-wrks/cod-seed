@@ -1583,6 +1583,9 @@ class ModuleBinder {
       program_.nominal_ids.emplace(std::pair{type.kind, type.identity}, defining_id(form->at, DeclarationRole::nominal, form->name));
       if (!module_names().types.emplace(form->name, type).second)
         fail(form->at, "duplicate type binding '" + form->name + "'");
+      if (generic && form->type_parameters.size() == 1 && form->name == "Iterable" &&
+          source.defining_namespace == module_namespace(1, "containers/interfaces/__modu__.cod"))
+        program_.iterable_template = id;
       if (generic) program_.abstract_templates.push_back({form.get()});
       else program_.abstract_types.push_back({form.get()});
     }
