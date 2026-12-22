@@ -340,7 +340,9 @@ with_source. [HereSpan](../workloads/level-2/loan-forwarding/HereSpan.cod)
 puts a Box beside an independently lent word. Without the word the
 reduced caller could pass on fixed storage. With it, the booter must
 forward the Box to a callee which grows the same backing before
-accessing the array field. The seed still has fixed lexical storage
+accessing the array field. The argument uses the checked capture's
+slot when the name in the supplied body has no placement of its own.
+Reading the tag in that body alone misses this forwarding step. The seed still has fixed lexical storage
 in this case.
 
 In LexicalReturn, the growth array has a known scalar layout and a local
@@ -527,6 +529,13 @@ at access. Direct-address optimization is deferred.
   changing the return in `finish_pop` to `lend(item.value)` with the
   generic helper from Detached stops at the pop during instantiation.
   That result covers refusal only.
+* Saving a **field** of the input is separate from saving the Box.
+  In the ab0f689 design review a Box with two UInt64 fields, lead
+  and tag, loses the seed's saved tag reference after growth with
+  lexical storage and both regional widths. The direct tag access
+  works. In the first booter the direct saved read works but the
+  captured saved field stops in lowering, even without a move.
+  Preserve 17 and the subsequent write of 42 through that selection.
 * The seed still uses fixed lexical storage for some case receipts,
   product arrays and mixed supplier sets. Keep the actual supplier
   component together when converting these. An observed move elsewhere
