@@ -294,6 +294,10 @@ managed locator to accept only an owner association and relative offset
 for its location. Resolve to a `ResolvedAddress` only for immediate access.
 This requires no per-element owner record.
 
+Apply the [index type rule](ArrayIteration.md#index-types-and-element-representation)
+at initial binding, rebinding and forwarding. Changing the index domain
+alone must preserve the element layout, access and target selection.
+
 **Migration is open.** Remove placement and forwarding branches based on
 inferred non-escape, sibling allocations or predicted stability. Convert
 construction, calls, replacement, indexed operations, views and captures

@@ -81,6 +81,11 @@ or the live binding slot required by the operation. Resolve an address
 only for immediate access. Enforce this through the compiler types at
 each preparation and forwarding boundary.
 
+**Keep the array index type out of element storage and reference decisions.**
+Enforce the [separation through compiler types](ArrayIteration.md#index-types-and-element-representation).
+Pass the checked ordinal to the displacement calculation and derive
+stride from the element layout.
+
 For [thread-local bindings](CallEntry.md#thread-local-slots-and-variable-length-state),
 fix each slot's size and alignment at compile time and prefer static native
 TLS allocation. A platform fallback changes how the thread gets the slot.
@@ -120,8 +125,9 @@ progress and run details. Routine helper changes need no separate note.
 
 When work on `e-wrks/cod` begins, start its `design/` directory with the
 decisions from this collection that still apply to production callers.
-Carry the [pre-2.0 restriction](#correctness-during-bootstrap) and the
+Carry the [pre-2.0 restriction](#correctness-during-bootstrap), the
 [managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation)
+and the [index type rule](ArrayIteration.md#index-types-and-element-representation)
 into both `cod` and `cfe` from their first milestone.
 Prefer designs supported by a working implementation and a counterexample
 that distinguishes it from a plausible mistake. Carry over the reasoning

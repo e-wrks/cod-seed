@@ -22,6 +22,55 @@ A compact header shares the bounded range's coordinate check. One bare
 bound borrows the established builtin type of its peer. A strict brand
 requires a written typed bound. Two bare bounds retain their defaults.
 
+## Index types and element representation
+
+[Counts](../workloads/level-2/array-element-loan/Counts.cod) binds
+`ref cell = counts[i]` and saves an independent value with
+`val saved <- counts[i]`. Writing 9 through the array must change what
+cell reads. Writing 41 through cell must change what the array reads.
+The saved value stays 17. Changing only the declared index type and
+the type of `i` must preserve **9 41 17**.
+
+**Adopted for the seed and booter.** Enforce this separation through
+the compiler types. The code choosing element storage or reference
+representation must have no access to the array's index type, its
+width or brand. Apply the same rule to named, intrinsic, imported and
+generic arrays, from construction through traversal and delivery.
+
+* Keep the full array type for declaration identity, method selection,
+  schema and count checks. Check an index against its declared domain once.
+  Share that decision across declaration checking and emission, including
+  indexed reads, writes and case subjects. Evaluate the index once and
+  perform the required [bounds check](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/libraries/Collections.md#bounds-and-indexed-destinations)
+  before the right operand of a builtin write.
+* Give the layout operation only the element type, storage mode and
+  applicable backing layout. Pass the checked ordinal to the operation
+  computing the displacement. Keep the index type and full array
+  descriptor out of both interfaces. The backing pointer width can
+  determine a stored edge's width independently of the axis.
+* Choose the result from the requested operation, element description,
+  access and actual owner. A bits read delivers an independent value.
+  A managed loan requires a [typed locator](OwnerRelativeReferences.md#managed-array-storage)
+  preserving the selected target and its access. An [indexed reference binding](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/libraries/Collections.md#indexed-storage-and-traversal)
+  selects a slot. If an admitted loan cannot be represented, diagnose
+  the use. Never substitute an independent value.
+
+Reuse the booter's [ArrayIndexDomain and ArraySlotElement](../booter/cod/semantics/NativeDeclarations.cod)
+and the seed's [IndexedPlace](../seed/lang_seed_bodies.hh). Pass only the
+needed fields at the existing selection boundary. A helper that can still
+look up the original axis through a syntax row or the full operand table
+leaves the same mistake possible. No extra pass or runtime tag is needed.
+
+**Migration remains open.** At [053dbcc](https://github.com/e-wrks/cod-seed/commit/053dbcc7f5cab6cf05d3f868bcfabc9193c93b90)
+both booters gave **17 9 17** for Counts with UInt8, UInt32 or even
+`type Axis64 =: UInt64`. That trace belongs to the [independent value controls](../workloads/level-2/array-element-loan/README.md).
+The [booter's local loan test](https://github.com/e-wrks/cod-seed/blob/aa12c02c4b859d9fa1c12199841d13c4b0f03bbc/booter/cod/semantics/OperandChecking.cod#L24433-L24434)
+and the [seed's regional retention test](https://github.com/e-wrks/cod-seed/blob/aa12c02c4b859d9fa1c12199841d13c4b0f03bbc/seed/lang_seed_bodies.hh#L8893-L8898)
+both depend on a UInt64 element and a UInt64 index. Remove the index
+conditions as each path adopts the typed interface. Preserve readonly
+access, a saved selection across backing movement and the independent
+result of a user-defined value-returning read.
+
 ## Builtin cursor
 
 [Direct iteration](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Iteration.md#direct-iteration-over-an-iterable)
