@@ -64,6 +64,10 @@ calls. The movement observer needs Linux mremap.
   original target and lends 31 to `a`. The result must be 3141.
   Supplying two owners for the same role fails. With a nullable input
   the earlier loan must still see the write of 41 after growth.
+* [LexicalReturn](LexicalReturn.cod) lends two variables to the same
+  imported function in both argument orders and through a relay.
+  [The forwarding driver](../loan-forwarding/regional.py) forces a move
+  before the caller changes the first word. All three loans read 41.
 * [ReturnedLoans](ReturnedLoans.cod) borrows the first word directly,
   through reversed labels and through a forwarding function. A second
   function returns nullable loans. After movement each live loan sees

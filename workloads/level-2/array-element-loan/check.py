@@ -83,7 +83,11 @@ def lexical_growth():
     for name, text, expected, _ in cases():
         if name in ('Counts', 'Cleanup'):
             source = text.replace('proc demo', 'array Growth[UInt64]:UInt8;\nproc demo')
-            yield 'Lexical'+name, source.replace(WRITE, GROW.replace(' in r;', ';') + WRITE), expected, 1
+            moved = source.replace(WRITE, GROW.replace(' in r;', ';') + WRITE)
+            yield 'Lexical'+name, moved, expected, 1
+            if name == 'Counts':
+                copied = moved.replace(RECEIVE, RECEIVE + '\n    const ref other = cell')
+                yield 'LexicalCopy', copied.replace('print(cell)', 'print(other)'), expected, 1
 
 
 def rejected():
@@ -122,7 +126,7 @@ def verify(driver):
         source = home / '__main__.cod'
         observer = ROOT / 'workloads/level-3/fixity-expressions/observe_move.c'
         run([CLANG, '-DTRACE_MOVES', '-c', observer, '-o', 'move.o'], cwd=tmp, check=True)
-        for name, text, expected, moves in [*cases(), *(lexical_growth() if seed else ())]:
+        for name, text, expected, moves in [*cases(), *lexical_growth()]:
             if seed and name == 'IndexedValue':  # Instance ([]) is outside trusted translation.
                 continue
             out = home / name

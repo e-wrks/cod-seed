@@ -11,6 +11,7 @@ RUNTIME = ROOT / 'build/lib/libcod-runtime.a'
 
 
 def lexical_loans():
+    yield 'LexicalReturn', (HERE.parent/'argument-defaults/LexicalReturn.cod').read_text(), [41, 41, 41], 1
     local = (HERE/'Lexical.cod').read_text()
     relay = ('proc relay(ref a:UInt64 in X, ref b:UInt64 in X) -> void ∀[owner X] {\n'
              '    update(a, b)\n}\n\n')
@@ -18,11 +19,38 @@ def lexical_loans():
     stable = local[:local.index('    const ref growth')] + local[local.index('    output <- 59'):]
     for name, source, moves in [('Local', stable, 0), ('Lexical', local, 1), ('Forward', forward, 1)]:
         yield name, source, [59, 41, 41, 59], moves
+    # The caller's local selection precedes the call that needs the span.
+    for name, declaration, expected in [
+        ('Earlier', 'const ref local = rank', 41),
+        ('Changed', 'ref local = rank; local = first', 59),
+        ('Present', 'ptr local:UInt64 = rank', 41),
+        ('Absent', 'ptr local:UInt64 = rank; (local = null):void', 0),
+    ]:
+        selection = ('case local of { null -> 0:UInt64; ref x:const UInt64 -> x }'
+                     if declaration.startswith('ptr') else 'local')
+        retained = local.replace('    update(rank', f'    {declaration}\n    update(rank').replace(
+            '    behave @print(rank)', f'    behave @print({selection})\n    behave @print(rank)')
+        yield name, retained, [59, 41, expected, 41, 59], 1
+    independent = local.replace('    update(rank', '    val other <- 83:UInt64\n    ref local = rank\n'
+                                '    local = other\n    update(rank').replace(
+        '    behave @print(rank)', '    behave @print(local)\n    behave @print(rank)')
+    yield 'OtherWord', independent, [59, 41, 83, 41, 59], 1
+    # Select rank before the rebind. Growth moves it before the write.
+    rhs = local[local.index('    output ='):local.index('    output <-')]
+    pending = local.replace('= output\n' + rhs, '= output;\n    (output <- {\n' +
+                            rhs.rstrip().replace('    ', '        ') + ';\n        41:UInt64\n    }):void\n'
+                            '    behave @print(saved)\n    behave @print(output)\n')
+    yield 'PendingLexical', pending, [41, 29, 59, 41, 41, 59], 1
+    separate = local.replace('spare:UInt64 in O', 'spare:UInt64 in P').replace('owner O]', 'owner O, owner P]')
+    separate = separate.replace('    output = spare\n', '').replace('    output <-', '    spare <-').replace(
+        'print(output)', 'print(spare)').replace('proc demo', 'region Store {}\nproc demo')
+    separate = separate.replace('    val first <- 29:UInt64',
+                                '    own region r:Store <- make region {}\n    const ref first = make UInt64 in r { 29:UInt64 }')
+    yield 'SeparateOwners', separate, [59, 41, 41, 59], 1
 
 
 def cases(seed):
-    if seed:
-        yield from lexical_loans()
+    yield from lexical_loans()
     move = (HERE/'Move.cod').read_text()
     yield 'Move', move, [41, 41, 17, 17], 2
     relay = ('proc relay(ref a:UInt64 in X, ref b:UInt64 in Y) -> void forall[const owner X, owner Y] {\n'
@@ -119,6 +147,7 @@ def verify(tool):
         home = Path(tmp)
         (home/'.cod/packages').mkdir(parents=True)
         source = home/'__main__.cod'
+        (home/'Loans.cod').write_bytes((HERE.parent/'argument-defaults/Loans.cod').read_bytes())
         observer = ROOT/'workloads/level-3/fixity-expressions/observe_move.c'
         run([CLANG, '-DTRACE_MOVES', '-c', observer, '-o', 'move.o'], cwd=tmp, check=True)
         for name, client, expected, moves in cases(seed):

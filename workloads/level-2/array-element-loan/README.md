@@ -24,9 +24,9 @@ cases force growth between reception and use at both regional widths.
 Changing the index preserves the selected second element. Replacing the
 array binding leaves the loan with the original array and the replacement
 at 53. Deferred reads observe the writes in cleanup order.
-The Linux seed replay also grows an ordinary lexical span between
+The Linux replay also grows an ordinary lexical span between
 selection and use. Expect 9, 41, 17 on the straight path and 17, 9, 41
-with deferred reads and writes.
+with deferred reads and writes. A copy made before growth also sees 9.
 
 The scope is an inline UInt64 element with a UInt64 index. A grouped
 scalar, an ordinary value result and a user-defined value-returning

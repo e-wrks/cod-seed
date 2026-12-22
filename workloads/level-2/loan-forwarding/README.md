@@ -16,11 +16,18 @@ unused product in the provider can change the result.
 
 [Lexical](Lexical.cod) lends two variables in one activation to a
 procedure with its own binding slots. A retained selection keeps the
-first variable while rebinding selects the second. The seed cases in
+first variable while rebinding selects the second. The cases in
 [regional.py](regional.py) compare no growth, forced movement and a
 forwarding procedure on Linux. Expect **59 41 41 59**. Inspect the
 unoptimized translation for the separate offsets of `output`, `spare`
-and `saved` and the single incoming owner of their targets.
+and `saved` and the single incoming owner of their targets. A caller
+saving `rank` before the call reads 41 after movement. Rebinding that
+selection to `first` gives 59. A pointer to `rank` stays present or,
+if cleared, remains absent. In the pending transfer, the source rebinds
+`output` and grows the caller's span before delivery. The callee reads
+41 through the saved selection and 29 through the rebound one. Supplying
+a separate regional target instead of the second lexical word needs two
+incoming owner contexts.
 
 [Move](Move.cod) passes two fields of one row under independent roles.
 Allocation through V moves the backing before the write through A.

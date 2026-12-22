@@ -2,7 +2,7 @@ using "./AggregateObjectPlan.cod" { ObjectAggregateSites, ObjectAggregateOperati
 using "./../semantics/NameResolution.cod" { NameBindings, NameWork, array_receiver_use, function_value_reference, record_type };
 using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { PreparedNativeOperand, PreparedObjectNativeHere } };
 using "./../semantics/OperandChecking.cod" {
-    discarded_result_mode,
+    discarded_result_mode, placed_word_loan, ordinary_argument_value,
     OperandFacts, is_statement_operand, scalar_kind, source_array_loan, source_product_loan, product_kind, borrowed_ref, independent_value,
     present_target, absent_target, never_result, local_place, scalar_u8, array_slot_alias, array_slot_loan, outbound_array_loan,
     OwnerRequirement { ManagedAllocator, LexicalAllocator }, native_callback_lexical_owner,
@@ -14,8 +14,8 @@ using "./../syntax/ParserStorage.cod" {
     inspect_callable, CallableSites, CallableSyntax { CEntry, ModuleCallable },
     inspect_invocation, DirectCallSites, InvocationSyntax { OrdinaryInvocation },
     inspect_sequence_entry, SequenceEntry, SequenceSyntax { ArgumentSequence }, first_sequence_entry,
-    signature_formals, inspect_local_binding, LocalBindingSites, LocalMode { ReferenceLocal, ValueLocal },
-    inspect_assignment, AssignmentSites, AssignmentSyntax { PlaceTransfer },
+    signature_formals, inspect_local_binding, reserves_storage, LocalBindingSites, LocalMode { ReferenceLocal, ValueLocal },
+    inspect_assignment, AssignmentSites, AssignmentSyntax { PlaceTransfer, PlaceRebind },
     inspect_construction, ConstructionSites, ConstructionSyntax { BracedConstruction },
 };
 using "./../syntax/ParserInput.cod" ParseResult;
@@ -28,6 +28,82 @@ export data LexicalSpanSite {
     record:UInt64, record_owner:UInt64, first_record:UInt64, next_record:UInt64,
 }
 export array LexicalSpanSites[UInt64]:LexicalSpanSite;
+# A local value owns its word. A reference slot retains an offset into
+# the target owner's storage. Its own activation can be a different one.
+export data WordPosition =
+    NoWordPosition {} |
+    LocalWord { owner_site:UInt64, } |
+    WordReference { target_owner:UInt64, } |
+    IncomingWordOwner {};
+export array WordPositions[UInt64]:WordPosition;
+
+export func stored_word_owner(words:const WordPositions in W, at:UInt64) -> UInt64 ∀[const owner W] {
+    if (at >= words.size) return no_node();
+    return case words[at] of { LocalWord { val owner_site <-, } -> owner_site; _ -> no_node() }
+}
+
+export func reference_owner(words:const WordPositions in W, at:UInt64) -> UInt64 ∀[const owner W] {
+    if (at >= words.size) return no_node();
+    return case words[at] of { WordReference { val target_owner <-, } -> target_owner; _ -> no_node() }
+}
+
+export func incoming_word_owner(words:const WordPositions in W, at:UInt64) -> bool ∀[const owner W] {
+    return at < words.size && case words[at] of { IncomingWordOwner -> true; _ -> false }
+}
+
+export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseResult in T,
+    names:const NameBindings in B, facts:const OperandFacts in F, places:const ObjectAggregateSites in A,
+    spans:LexicalSpanSites in P, words:WordPositions in W, commands:UInt64 in D)
+    -> void ∀[const owner N, const owner T, const owner B, const owner F, const owner A, owner P, owner W, owner D] {
+    ref binding = make LocalBindingSites {
+        binding <- no_node(); initializer <- no_node(); mode <- ValueLocal; declaration_const <- false
+    }
+    ref replacement = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- 0:UInt64 }
+    val role <- no_node()
+    val input <- no_node()
+    val definition <- no_node()
+    for (at in 0:UInt64 .. words.size) {
+        role <- facts[at].owner
+        if (placed_word_loan(facts, at) && role < spans.size && facts[role].owner_chain != no_node()) {
+            words[at] <- make WordReference { target_owner <- role }
+            if (facts[role].passes_owner != 0:UInt8 || facts[role].borrowed_view_owner) {
+                words[role] <- make IncomingWordOwner {};
+                (commands <- commands + 16:UInt64):void
+            } else { if (names[at].scope == role) {
+                if (at < places.size && case places[at] of { IndexArray -> true; _ -> false }) {
+                    (spans[role].local <- true):void
+                } else {
+                    # A named word can first be lent in a declaration, a
+                    # rebind or a call. Public argument order is independent.
+                    input <- ordinary_argument_value(nodes, tree.used, tree.revision, at)
+                    if (input == no_node()) {
+                        if (inspect_local_binding(nodes, tree.revision, tree.used, at, binding)) {
+                            (input <- binding.initializer):void
+                        } else { if (inspect_assignment(nodes, tree.revision, tree.used, at, replacement) ==
+                            (PlaceRebind:AssignmentSyntax)) { (input <- replacement.input):void } }
+                    }
+                    if (input < at && facts[input].reception == local_place()) {
+                        definition <- names[input].declaration
+                        if (definition < input && names[definition].scope == role &&
+                            inspect_local_binding(nodes, tree.revision, tree.used, definition, binding) &&
+                            binding.mode == (ValueLocal:LocalMode) &&
+                            !reserves_storage(nodes, tree.revision, tree.used, binding.initializer)) {
+                            spans[role].local <- true
+                            words[definition] <- make LocalWord { owner_site <- role };
+                            (commands <- commands + 48:UInt64):void
+                        }
+                    }
+                }
+            } }
+        }
+    }
+    for (at in 0:UInt64 .. words.size) {
+        if (spans[at].local || local_lexical_span(spans, facts[at].owner)) {
+            (commands <- commands + 24:UInt64):void
+        }
+    }
+}
+
 
 export func local_lexical_span(spans:const LexicalSpanSites in P, at:UInt64) -> bool ∀[const owner P] {
     return at < spans.size && spans[at].local

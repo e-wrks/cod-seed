@@ -123,6 +123,7 @@ using "./../semantics/OperandChecking.cod" GenericOperand { FactoryInvocation, G
 using "./NativeCommands.cod" { NativeUnitRow, NativeUnitRows };
 using "./LexicalSpanPlan.cod" {
     LexicalSpanSites, LexicalSpanSite, prepare_lexical_span, place_lexical_records,
+    WordPositions, WordPosition { NoWordPosition }, stored_word_owner, reference_owner, incoming_word_owner, prepare_word_positions,
     local_lexical_span, moving_lexical_owner, callback_span_owner, prepare_callback_spans,
 };
 using "./../graph/ModuleExportStorage.cod" { RecipeExtentPart, RecipeExtentPart { NoExtentPart, ExtentBytes, PrefixBytes, LeftoverBytes } };
@@ -433,6 +434,7 @@ array QualifiedEntries[UInt64]:UInt64;
 data LoweringState {
     foreign_base:UInt64,
     const ref lexical_spans:const LexicalSpanSites,
+    const ref word_positions:const WordPositions,
     const ref adapters:const ObjectNativeSites,
     const ref here:const HereObjectSites,
     const ref here_owners:const HereOwnerCaptures,
@@ -1598,7 +1600,9 @@ func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     if (storage_locator_operand(facts, argument) && facts[argument].array_slot == no_node()) {
         val owner_site <- facts[argument].owner;
-        if (facts[argument].kind != generic_member_loan() &&
+        val word_owner <- stored_word_owner(state.word_positions, names[actual].declaration)
+        if (word_owner == no_node()) { (word_owner <- reference_owner(state.word_positions, actual)):void }
+        if (facts[argument].kind != generic_member_loan() && word_owner != owner_site &&
             facts[argument].kind != source_array_loan() && moving_array_owner(state, owner_site)) {
             plan.node <- actual;
             plan.diagnostic <- native_unsupported();
@@ -1609,7 +1613,10 @@ func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
         } else { if (facts[argument].reception == nullable_ptr() &&
             (facts[argument].kind == source_product_loan() || placed_word_loan(facts, argument))) {
             nullable_storage_address(facts, code, plan, state, owner_site, slot(argument), true)
-        } else { retain_storage_address(facts, code, plan, state, owner_site, slot(argument)) } }
+        } else { if (word_owner == owner_site && local_lexical_span(state.lexical_spans, word_owner)) {
+            retain_storage_address_from(facts, code, plan, state, owner_site,
+                word_controller(facts, code, plan, state, word_owner), slot(argument))
+        } else { retain_storage_address(facts, code, plan, state, owner_site, slot(argument)) } } }
     };
     if (facts[argument].owner_chain != no_node()) {
         prepare_call_owner(nodes, facts, code, plan, state, argument)
@@ -1620,7 +1627,7 @@ func borrowed_backing_from_view(facts:const OperandFacts in F, code:NativeComman
     state:LoweringState in R, owner_site:UInt64, view:UInt64) -> UInt64
     ∀[const owner F, owner C, owner P, owner R] {
     val controller <- descriptor_load(code, plan, view, 0:UInt64);
-    if (!facts[owner_site].lexical_record_view) return controller;
+    if (!facts[owner_site].lexical_record_view && !incoming_word_owner(state.word_positions, owner_site)) return controller;
     val lexical <- new_block(plan);
     val ready <- new_block(plan);
     command(code, plan, branch_equal(), controller, 0:UInt64, lexical, ready);
@@ -3907,13 +3914,18 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
                 _ -> {}
             }
         };
-        retain_storage_address(facts, code, plan, state, target_owner, prepared_place);
+        val local_owner <- stored_word_owner(state.word_positions, declaration)
+        if (local_owner != no_node()) { (target_owner <- local_owner):void }
+        val selected <- if (index_owner == no_node() && (local_owner != no_node() || placed_word_loan(facts, place))) {
+            word_controller(facts, code, plan, state, target_owner)
+        } else { region_controller(state, target_owner) }
+        retain_storage_address_from(facts, code, plan, state, target_owner, selected, prepared_place);
         lower_assignment_input(nodes, names, links, interfaces, facts, sites, code, plan, state, place, input, augmented);
         if (!state.live || plan.diagnostic != 0:UInt8) return;
         val destination <- prepared_place;
         if (moving_array_owner(state, index_owner)) {
             (destination <- resolve_span_place(code, plan, state, facts, index_owner, prepared_place, target_width)):void
-        } else { resolve_storage_address(facts, code, plan, state, target_owner, destination, target_width) };
+        } else { resolve_storage_range_from(facts, code, plan, state, target_owner, selected, destination, target_width, target_width) };
         val stored <- extend_arithmetic_operand(facts, code, plan, input, facts[place].kind);
         if (has_byte_place(facts, place)) { emit(code, plan, store_byte(), destination, stored) }
         else { if (region_scalar_bytes(facts, place) == 4:UInt64) {
@@ -5851,6 +5863,19 @@ func lower_binding(nodes:const ExprNodes in N, names:const NameBindings in B, li
         };
         return
     };
+    val word_owner <- stored_word_owner(state.word_positions, at)
+    if (word_owner != no_node()) {
+        val extent <- new_slot(plan)
+        emit(code, plan, word_constant(), extent, 8:UInt64)
+        reserve_span_extent(code, plan, state, slot(at), span_anchor(code, plan, state, facts, word_owner),
+            extent, 8:UInt64, syntax_first(nodes, state.syntax_used, at))
+        lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, initializer)
+        if (state.live) {
+            val address <- resolve_span_place(code, plan, state, facts, word_owner, slot(at), 8:UInt64)
+            emit(code, plan, store_target(), address, extend_arithmetic_operand(facts, code, plan, initializer, facts[at].kind))
+        }
+        return
+    }
     if (binding.mode == ValueLocal) {
         if (reserves_storage(nodes, state.syntax_revision, state.syntax_used, initializer)) {
             storage_operation(code, plan, place_address(), slot(initializer), slot(at), initializer, initializer);
@@ -6389,11 +6414,22 @@ func lexical_record_controller(facts:const OperandFacts in F, code:NativeCommand
     return descriptor_word(code, plan, span_anchor(code, plan, state, facts, owner_site), 1:UInt64)
 }
 
+func word_controller(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+    state:const LoweringState in R, owner_site:UInt64) -> UInt64
+    ∀[const owner F, owner C, owner P, const owner R] {
+    if (local_lexical_span(state.lexical_spans, owner_site)) {
+        return descriptor_word(code, plan, span_anchor(code, plan, state, facts, owner_site), 1:UInt64)
+    }
+    return region_controller(state, owner_site)
+}
+
 func direct_record_controller(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:const LoweringState in R, at:UInt64) -> UInt64
     ∀[const owner F, owner C, owner P, const owner R] {
     val span <- lexical_record_controller(facts, code, plan, state, at);
     if (span != no_node()) return span;
+    val role <- reference_owner(state.word_positions, at)
+    if (role != no_node()) return word_controller(facts, code, plan, state, role);
     return region_controller(state, facts[at].owner)
 }
 
@@ -8075,10 +8111,13 @@ func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B
         command(code, plan, checked_multiply(), displacement, slot(index), displacement, arithmetic_fault());
         command(code, plan, checked_add(), displacement, header, displacement, arithmetic_fault());
         command(code, plan, checked_add(), slot(at), slot(array), displacement, arithmetic_fault());
-        if (facts[at].reception == independent_value()) {
+        if (reference_owner(state.word_positions, at) != no_node()) {
+            val target <- resolve_span_place(code, plan, state, facts, owner_site, slot(at), width)
+            emit(code, plan, copy_word(), slot(at), target)
+        } else { if (facts[at].reception == independent_value()) {
             val address <- resolve_span_place(code, plan, state, facts, owner_site, slot(at), width);
             emit(code, plan, if (byte_stride) { scalar_load(stride) } else { load_target() }, slot(at), address)
-        };
+        } };
         return
     };
     val data <- new_slot(plan);
@@ -12450,6 +12489,13 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
         plan.diagnostic <- native_unsupported();
         return
     };
+    val local_owner <- stored_word_owner(state.word_positions, declaration)
+    if (local_owner != no_node()) {
+        if (captured != no_node()) { plan.node <- at; plan.diagnostic <- native_unsupported(); return }
+        val address <- resolve_span_place(code, plan, state, facts, local_owner, slot(declaration), 8:UInt64)
+        emit(code, plan, copy_word(), slot(at), address)
+        return
+    }
     # Resolve incoming scalar and String loans at each use. The String
     # header has the same eight-byte extent in both regional widths.
     if (declaration < facts.size) {
@@ -15400,7 +15446,8 @@ func begin_lexical_owner(nodes:const ExprNodes in N, facts:const OperandFacts in
     state:const LoweringState in R, scope:UInt64) -> void ∀[const owner N, const owner F, owner C, owner P, const owner R] {
     val chain <- facts[scope].owner_chain;
     if (chain != no_node() &&
-        (facts[scope].owner_requirement == ManagedAllocator || facts[scope].owner_requirement == LexicalAllocator)) {
+        (local_lexical_span(state.lexical_spans, scope) || facts[scope].owner_requirement == ManagedAllocator ||
+         facts[scope].owner_requirement == LexicalAllocator)) {
         if (facts[scope].stateless_span || local_lexical_span(state.lexical_spans, scope) || callback_span_owner(state.lexical_spans, scope)) {
             # The head and span record are outside the movable backing.
             val zero <- new_slot(plan);
@@ -15421,7 +15468,8 @@ func release_lexical_owner(facts:const OperandFacts in F, code:NativeCommands in
     state:const LoweringState in R, scope:UInt64) -> void ∀[const owner F, owner C, owner P, const owner R] {
     val chain <- facts[scope].owner_chain;
     if (chain != no_node() &&
-        (facts[scope].owner_requirement == ManagedAllocator || facts[scope].owner_requirement == LexicalAllocator)) {
+        (local_lexical_span(state.lexical_spans, scope) || facts[scope].owner_requirement == ManagedAllocator ||
+         facts[scope].owner_requirement == LexicalAllocator)) {
         if (facts[scope].stateless_span || local_lexical_span(state.lexical_spans, scope) || callback_span_owner(state.lexical_spans, scope)) {
             val head <- new_slot(plan);
             emit(code, plan, lexical_span_release(), slot(chain), 0:UInt64);
@@ -17291,16 +17339,20 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
     # A direct C entry has its own activation even when the module has
     # no synthesized program activation.
     ref lexical_spans = make LexicalSpanSites(
-        if (object_sites != 0:UInt64 && lexical_span_host() && (plan.here_outcomes || object_has_c_entry(local_types, type_prefix))) {
+        if (lexical_span_host()) {
             tree.used
         } else { 0:UInt64 },
         make LexicalSpanSite {
             local <- false; forwarded <- false; callback <- false; callback_argument <- false;
             record <- no_node(); record_owner <- no_node(); first_record <- no_node(); next_record <- no_node()
         });
+    ref word_positions = make WordPositions(lexical_spans.size, make NoWordPosition {})
     if (lexical_spans.size != 0:UInt64) {
-        prepare_lexical_span(nodes, tree, names, links, facts, aggregates, lexical_spans, span_commands)
-    };
+        if (object_sites != 0:UInt64 && (plan.here_outcomes || object_has_c_entry(local_types, type_prefix))) {
+            prepare_lexical_span(nodes, tree, names, links, facts, aggregates, lexical_spans, span_commands)
+        }
+        prepare_word_positions(nodes, tree, names, facts, aggregates, lexical_spans, word_positions, span_commands)
+    }
     if (plan.here_outcomes) {
         val span_problem <- prepare_callback_spans(nodes, tree, names, links, facts, views, aggregates, lexical_spans, span_commands);
         if (span_problem != no_node()) {
@@ -17442,7 +17494,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
     const ref state = make LoweringState {
         foreign_base <- foreign_base;
         call_targets = targets; sends = inputs; input_slots = input_slots; input_steps = instructions; input_stack = input_stack;
-        lexical_spans = lexical_spans;
+        lexical_spans = lexical_spans; word_positions = word_positions;
         adapters = adapters;
         here = here;
         here_owners = here_owners;

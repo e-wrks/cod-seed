@@ -4303,6 +4303,8 @@ class LLVMEmission {
         if (aggregate) {
           if (reads_view) value = checked_address(value, *tail, tail->at);
           save_return(snapshot_return_bits(result, value));
+        } else if (borrowed && lexical_span_frame_ && lexical_span_frame_->scalar_result) {
+          b_.CreateStore(pack_lexical_result(value), completion_.value);
         } else b_.CreateStore(borrowed ? pack_view(value, result) :
                               convert_value(value, checked_.at(root).type, result), completion_.value);
       }
@@ -4626,6 +4628,10 @@ class LLVMEmission {
     auto *offset = b_.CreateSub(b_.CreatePtrToInt(address, b_.getInt64Ty()),
                                b_.CreatePtrToInt(base, b_.getInt64Ty()));
     return b_.CreateSelect(b_.CreateIsNull(address), integer(absent), offset);
+  }
+  llvm::Value *pack_lexical_result(llvm::Value *target) {
+    auto *owner = lexical_span(owner_identities_.at(*lexical_span_frame_->scalar_result));
+    return b_.CreateInsertValue(empty_scalar(), regional_locator(owner, target), 0);
   }
   llvm::Value *load_graph_edge(llvm::Value *field, llvm::Value *owner) {
     auto *short_edge = block("graph.edge.i32"), *long_edge = block("graph.edge.i64");
@@ -5546,7 +5552,8 @@ class LLVMEmission {
       return argument.reference == Preparation::checked
           ? checked_address(target, true, child.checked_ref_argument.value()) : target;
     };
-    if (formal && scalar_type(argument.type) && formal->mode == ArgumentMode::borrowed_ref) {
+    if (formal && scalar_type(argument.type) &&
+        (formal->mode == ArgumentMode::borrowed_ref || formal->mode == ArgumentMode::borrowed_read)) {
       const auto &target = program_->instances.at(*call.callee);
       const auto *span = lexical_span_layouts_.frame(target.method);
       if (span && span->scalar_bindings.contains(target.storage.at(formal->place).binding)) {
@@ -5787,6 +5794,13 @@ class LLVMEmission {
       if (fact.lexical_array_result) {
         const auto place = receive_lexical_array(expr, value);
         return resolve_array_place(place, module_.getDataLayout().getTypeAllocSize(array_header_).getFixedValue());
+      }
+      if (fact.callee) {
+        const auto *callee = lexical_span_layouts_.frame(program_->instances.at(*fact.callee).method);
+        if (callee && callee->scalar_result) {
+          auto *owner = lexical_span(selected_owner(expr));
+          return region_address(owner, b_.CreateExtractValue(value, 0), integer(8));
+        }
       }
       if (!fact.regional_borrowed_result) return view_address(value);
       auto *owner = selected_owner(expr);
@@ -6212,9 +6226,11 @@ class LLVMEmission {
       store_abstract_edge(destination, owner, target, checked_.at(&assignment.argument(expr, 1)).type);
     else if (graph != nullptr)
       store_graph_edge(destination, owner, regional_locator(owner, target, 0));
-    else if (owner)
-      b_.CreateStore(regional_locator(owner, target), destination);
-    else b_.CreateStore(target, destination);
+    else if (owner) {
+      const auto &operand = checked_.at(&assignment.argument(expr, 1));
+      auto *position = operand.type == Type::null_ref ? integer(UINT64_MAX) : regional_locator(owner, target);
+      b_.CreateStore(position, destination);
+    } else b_.CreateStore(target, destination);
     return target;
   }
   llvm::Value *emit_here_reception(const Expression &expr, const CheckedOperation &plan) {
@@ -6313,6 +6329,15 @@ class LLVMEmission {
           if (!source || !std::holds_alternative<LexicalOwner>(source->owner))
             implementation_gap(initializer.at, "lexical loan without a planned target");
           b_.CreateStore(loan_position(*source), loan->offset);
+          return empty_scalar();
+        }
+        if (const auto &call = checked_.at(&initializer); call.callee && call.borrowed_result) {
+          const auto *callee = lexical_span_layouts_.frame(program_->instances.at(*call.callee).method);
+          if (!callee || !callee->scalar_result) implementation_gap(initializer.at, "unproved lexical loan result");
+          std::vector<llvm::Value *> owners;
+          auto *result = emit_ordinary_call(initializer, owners);
+          if (!reachable()) return nullptr;
+          b_.CreateStore(b_.CreateExtractValue(result, 0), loan->offset);
           return empty_scalar();
         }
         if (initializer.kind != Expression::Kind::index)
@@ -7693,7 +7718,9 @@ class LLVMEmission {
           }
           if (fact.operand_type.kind == Type::raw_extent)
             value = snapshot_fitted_return(value);
-          if (fact.regional_borrowed_result) {
+          if (lexical_span_frame_ && lexical_span_frame_->scalar_result && !fact.here_exit && expr.kind == K::return_value) {
+            value = pack_lexical_result(value);
+          } else if (fact.regional_borrowed_result) {
             auto *owner = selected_owner(*expr.children.front());
             value = b_.CreateInsertValue(empty_scalar(), regional_locator(owner, value), 0);
           } else value = pack_view(value, expr, true);

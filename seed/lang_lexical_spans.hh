@@ -15,6 +15,7 @@ struct LexicalSpanFrame {
   // be in the lexical span supplied for an incoming owner.
   std::map<size_t, size_t> scalar_bindings;
   std::set<size_t> scalar_storage;
+  std::optional<size_t> scalar_result;
   std::map<const Expression *, size_t> allocations;
   std::set<size_t> record_types;
   std::set<size_t> record_bindings;
@@ -362,10 +363,37 @@ class LexicalSpanLayout {
     IncomingOwners entries;
     std::map<OwnerSite, std::set<std::pair<size_t, size_t>>> locals;
     std::set<OwnerSite> unsupported, roots;
+    // Declaration order places a local name before any copy of it.
+    // The lending call may occur after either declaration.
+    std::map<size_t, std::map<size_t, size_t>> copies;
+    std::map<size_t, std::vector<std::pair<size_t, size_t>>> receipts;
     for (const auto &caller : program.instances) {
-      std::set<size_t> values;
+      std::set<size_t> values, selected;
       bool needs_arrays = false, indexed = false;
       for (const auto &[expression, operation] : caller.operations) {
+        if (expression->kind == Kind::pointer && operation.binding && scalar_type(operation.type) &&
+            caller.bindings.at(*operation.binding).target_owner == 0 && !expression->children.empty()) {
+          const auto &input = *expression->children.front();
+          if (input.kind == Kind::name && caller.operations.contains(&input)) {
+            const auto &source = caller.operations.at(&input);
+            if (source.binding) {
+              copies[caller.method].emplace(*operation.binding, *source.binding);
+              selected.insert(*source.binding);
+            }
+          } else if (caller.operations.contains(&input)) {
+            const auto &source = caller.operations.at(&input);
+            if (source.callee && source.borrowed_result && !source.prepared_reference)
+              receipts[program.instances.at(*source.callee).method].emplace_back(caller.method, *operation.binding);
+          }
+        }
+        if (expression->kind == Kind::rebind && scalar_type(operation.operand_type) &&
+            operation.owners.size() == 1 && *operation.owners.begin() == 0) {
+          const auto &replacement = ungrouped_expression(*expression->children.back());
+          if (replacement.kind == Kind::name && caller.operations.contains(&replacement)) {
+            const auto &source = caller.operations.at(&replacement);
+            if (source.binding) selected.insert(*source.binding);
+          }
+        }
         if (expression->kind == Kind::pointer && operation.binding && operation.place &&
             !operation.view && scalar_type(operation.type) && !operation.extent_allocator &&
             caller.storage.at(*operation.place).scope == 0 &&
@@ -389,20 +417,31 @@ class LexicalSpanLayout {
         if (ready && !arrays.scalar_bindings.empty())
           frames_.emplace(caller.method, std::move(arrays));
       }
-      if (ready) roots.emplace(caller.method, 0);
+      if (ready) {
+        roots.emplace(caller.method, 0);
+        for (const auto source : selected) {
+          if (!values.contains(source)) continue;
+          auto &frame = frames_.try_emplace(caller.method, std::move(arrays)).first->second;
+          frame.owns_span = true;
+          frame.scalar_storage.insert(source);
+          frame.scalar_bindings.emplace(source, 0);
+        }
+      }
       for (const auto &[expression, operation] : caller.operations) {
         if (!operation.callee || other_entries.contains(*operation.callee)) continue;
         const auto &target = program.instances.at(*operation.callee);
         const auto &method = program.methods.at(target.method);
-        if (!method.source->ordinary_procedure() || method.scope_inputs || method.source->c_linkage ||
-            method.here_inputs() || method.source->operation || target.result.borrowed()) continue;
+        const bool word_result = target.result.mode == ResultMode::borrowed_ref && target.result.type == Type::uint64;
+        if ((!method.source->ordinary_procedure() && !word_result) || method.scope_inputs || method.source->c_linkage ||
+            method.here_inputs() || method.source->operation || (target.result.borrowed() && !word_result)) continue;
         for (size_t i = 0; i < target.frame.inputs.size(); ++i) {
           const auto &input = target.frame.inputs[i];
           const auto &place = target.storage.at(input.place);
           if (!scalar_type(place.type) || !target.frame.owners.contains(place.scope) ||
               input.mode == ArgumentMode::value || input.regional_loan_owner) continue;
           const OwnerSite role{target.method, place.scope};
-          if (input.mode != ArgumentMode::borrowed_ref || input.binding_slot ||
+          if ((input.mode != ArgumentMode::borrowed_ref && input.mode != ArgumentMode::borrowed_read) ||
+              input.binding_slot ||
               i >= operation.arguments.size() || operation.arguments[i].prepares_reference_owner) {
             unsupported.insert(role);
             continue;
@@ -438,12 +477,28 @@ class LexicalSpanLayout {
         frame.scalar_storage.insert(binding);
         frame.scalar_bindings.emplace(binding, 0);
       }
-      const auto &target = program.instances.at(*program.methods.at(site.first).instance);
+      const auto &method = program.methods.at(site.first);
+      const auto &target = program.instances.at(*method.instance);
+      const auto role = null_target - 1 - site.second;
+      if (target.result.mode == ResultMode::borrowed_ref && role < method.input_owners().size() &&
+          target.result.owner == method.input_owners()[role].name) {
+        frames_[site.first].scalar_result = site.second;
+        for (const auto &[caller, binding] : receipts[site.first])
+          frames_[caller].scalar_bindings.emplace(binding, 0);
+      }
       for (size_t i = 0; i < target.bindings.size(); ++i) {
         const auto &binding = target.bindings[i];
         if (binding.target_owner == site.second && scalar_type(binding.type))
           frames_[site.first].scalar_bindings.emplace(i, site.second);
       }
+    }
+    for (const auto &[method, selections] : copies) {
+      const auto frame = frames_.find(method);
+      if (frame == frames_.end()) continue;
+      auto &bindings = frame->second.scalar_bindings;
+      for (const auto &[slot, source] : selections)
+        if (const auto target = bindings.find(source); target != bindings.end())
+          bindings.emplace(slot, target->second);
     }
   }
 

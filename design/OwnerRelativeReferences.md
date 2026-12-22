@@ -142,6 +142,26 @@ A change of representation has to cover the receiving entry and the calls
 that prepare its arguments together. Keep unsupported routes visible at
 the point where this proof ends.
 
+### Copies and returned selections
+
+Choose the representation for all affected bindings of the actual owner.
+In the lexical caller, insert `const ref local = rank` before
+`update(rank, first)`. The call can move the backing while writing 41.
+The retained `local` must then read **41**. Planning only the arguments
+left the earlier selection pointing into the old backing in both compilers.
+Follow the checked initializers and replacement sources, including copies
+of indexed loans. A null pointer keeps the owner association and has no
+address to convert into a locator.
+
+The booter can use the span supplied by the ordinary incoming owner view.
+Preserve that association through forwarding and return. In
+[Loans](../workloads/level-2/argument-defaults/Loans.cod), `lend` returns
+a target under L even when the caller writes the argument for R first.
+Use the formal correspondence. Keep the means of resolving a locator
+separate from the controller that selects regional layout or authorizes
+allocation in a generic body. A missing regional controller alone cannot
+prove lexical placement.
+
 ## From selection to use
 
 1. **Establish the operation.** The booter checks the binding, target owner,
@@ -180,6 +200,7 @@ handles this case and where the broader change remains open.
 | Seed lexical placement | [Span planning](../seed/lang_lexical_spans.hh) and [argument preparation](../seed/lang_llvm.hh) | `prepare_scalar_frames` follows the incoming owner roles for ordinary named scalar loans. A local indexed loan uses the offset from `select_indexed_place`. Each local value selected for backing reserves its own aligned extent when its declaration runs. |
 | Seed delivery | [Assignment emission](../seed/lang_llvm.hh) | `AssignmentDestination` distinguishes a saved target locator, an index selection, a graph field and a binding slot. Resolving a backed scalar consults its current owner. This also distinguishes a prepared destination from a receiving item that still needs evaluation. |
 | Booter operand checking | [Builtin array indexing](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/semantics/OperandChecking.cod#L24177-L24209) | The direct UInt64 case carries the array owner, selection and readonly facts. Its width check leaves UInt8 and UInt32 elements outside this path. |
+| Booter lexical placement | [Word positions](../booter/cod/object/LexicalSpanPlan.cod) and [argument preparation](../booter/cod/object/ModuleLowering.cod) | `LocalWord` reserves the value in the caller's span. `WordReference` records a slot's target owner. `IncomingWordOwner` identifies the formal whose ordinary view supplies the backing. The call forwards that view, including the anchor, independently of the offsets. |
 | Booter lowering | [Formal owner lookup](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L9094-L9119) and [scalar access](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L12453-L12468) | A formal can supply shared resolution state. Trace the saved word through the controller lookup at its next use. |
 
 For this change the seed passed the three rebinding cases below, including
@@ -194,7 +215,18 @@ a third offset for the saved selection. After a forced move the rebound and
 saved targets read 59 and 41. The caller reads 41 and 59. Forwarding through
 a second procedure preserves the same result. [Counts](../workloads/level-2/array-element-loan/Counts.cod)
 uses a span in an ordinary local procedure. The growth variant still gives
-9, 41 and 17. These are trusted translation results.
+9, 41 and 17. [LexicalReturn](../workloads/level-2/argument-defaults/LexicalReturn.cod)
+observes 41 through the direct, reordered and forwarded loans after movement.
+The caller can also retain a reference before the lending call, change that
+selection to a third local at 83 or clear a pointer. Keep the third value
+in the same backing even when the call never takes that word as an argument.
+The trusted links and first booter cover these ordinary word cases.
+
+The checked lowering of `update` has three inputs. The first and last
+carry the word locators and the middle input supplies the shared view.
+Supplying the second word from a distinct regional owner instead gives four
+inputs. The lexical caller reserves two 8-byte aligned words. On both paths
+the callee's local slots are private to that activation.
 
 The seed's ordinary scalar path covers named lexical values lent to
 procedures and corresponding forwards. Its array path needs a complete
@@ -205,10 +237,10 @@ The seed still has a [direct address alternative](https://github.com/e-wrks/cod-
 for some inputs. The booter's generic path still admits direct lexical
 addresses. Sharing A in this example settles only the regional formal case.
 The [seed’s lexical span planner](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_lexical_spans.hh#L390-L447)
-restricts the call shapes it handles. The [booter’s span planning](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L17290-L17303)
-depends on host support and the presence of here outcomes or a C entry.
-A passing native callback alone cannot establish coverage for an ordinary
-CoD caller.
+restricts the call shapes it handles. The [booter’s original span planning](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L17290-L17303)
+required here outcomes or a C entry. Ordinary word loans now use their
+own checked placement facts. Keep the separate [native checks](NativeBoundary.md)
+for C entries and callback lifetimes.
 
 ## Reviewing a change
 
