@@ -79,6 +79,13 @@ demo();
         yield f'Cleanup{width}', regional(cleanup, width).replace(WRITE, GROW + WRITE), '17 9 41', 1
 
 
+def lexical_growth():
+    for name, text, expected, _ in cases():
+        if name in ('Counts', 'Cleanup'):
+            source = text.replace('proc demo', 'array Growth[UInt64]:UInt8;\nproc demo')
+            yield 'Lexical'+name, source.replace(WRITE, GROW.replace(' in r;', ';') + WRITE), expected, 1
+
+
 def rejected():
     readonly = BASE.replace('ref counts =', 'ref counts:const Counts =')
     yield 'DirectWrite', readonly, 'counts[i] <-'
@@ -115,7 +122,7 @@ def verify(driver):
         source = home / '__main__.cod'
         observer = ROOT / 'workloads/level-3/fixity-expressions/observe_move.c'
         run([CLANG, '-DTRACE_MOVES', '-c', observer, '-o', 'move.o'], cwd=tmp, check=True)
-        for name, text, expected, moves in cases():
+        for name, text, expected, moves in [*cases(), *(lexical_growth() if seed else ())]:
             if seed and name == 'IndexedValue':  # Instance ([]) is outside trusted translation.
                 continue
             out = home / name

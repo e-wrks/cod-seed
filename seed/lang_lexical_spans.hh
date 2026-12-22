@@ -11,6 +11,10 @@ struct LexicalSpanFrame {
   bool owns_span = false;
   std::optional<size_t> incoming_owner;
   std::map<size_t, size_t> array_bindings;
+  // The binding belongs to this activation. Its target may instead
+  // be in the lexical span supplied for an incoming owner.
+  std::map<size_t, size_t> scalar_bindings;
+  std::set<size_t> scalar_storage;
   std::map<const Expression *, size_t> allocations;
   std::set<size_t> record_types;
   std::set<size_t> record_bindings;
@@ -39,15 +43,16 @@ class LexicalSpanLayout {
         instance.result.mode == ResultMode::value && instance.result.type && scalar_type(*instance.result.type);
   }
 
-  // An indexed view can be used as a scalar read or as the direct builtin
-  // transfer's destination. It cannot escape into a reference slot or loan.
+  // These uses consume a scalar before another allocation. A retained
+  // selection instead needs its own locator in the array's owner.
   static bool consumes_element(const Expression &use, const CheckedOperation &operation,
                                const Expression &element, bool transfer) {
     if (use.kind == Kind::typed_expression && operation.type == Type::void_type) return true;
     if (use.kind == Kind::block)
       return transfer && use.children.back().get() != &element;
     if (transfer) return false;
-    if (use.kind == Kind::return_value || operation.builtin == BuiltinOperation::unary ||
+    if (operation.builtin == BuiltinOperation::print || (use.kind == Kind::pointer && !operation.view) ||
+        use.kind == Kind::return_value || operation.builtin == BuiltinOperation::unary ||
         operation.builtin == BuiltinOperation::binary) return true;
     // Admitted span arrays have scalar elements. Ordinary construction
     // reads both operands before reserving storage in their owner's span.
@@ -132,8 +137,19 @@ class LexicalSpanLayout {
         element = consumer;
         consumer = parent(consumer);
       }
-      if (!consumer || !body.operations.contains(consumer) ||
-          !consumes_element(*consumer, body.operations.at(consumer), *element, transfer)) return false;
+      if (!consumer || !body.operations.contains(consumer)) return false;
+      const auto &consumption = body.operations.at(consumer);
+      if (!transfer && consumer->kind == Kind::pointer && consumption.binding) {
+        const auto id = *consumption.binding;
+        const auto &binding = body.bindings.at(id);
+        if (binding.value_binding || !consumption.view) continue;
+        const auto owner = frame.array_bindings.at(*operation.binding);
+        if (element != use || !selection.indexed_target || binding.target_owner != owner ||
+            binding.native_reference_slot || !scalar_type(binding.type)) return false;
+        frame.scalar_bindings.emplace(id, owner);
+        continue;
+      }
+      if (!consumes_element(*consumer, consumption, *element, transfer)) return false;
     }
     if (frame.owns_span) prepare_graph_records(program, body, parents, frame);
     return true;
@@ -339,6 +355,98 @@ class LexicalSpanLayout {
     }
   }
 
+  // Establish one incoming convention for each checked lexical role.
+  // A forwarding edge needs the same proof all the way back to each
+  // allocating activation. Other entries cannot supply it by accident.
+  void prepare_scalar_frames(const CheckedProgram &program, const std::set<size_t> &other_entries) {
+    IncomingOwners entries;
+    std::map<OwnerSite, std::set<std::pair<size_t, size_t>>> locals;
+    std::set<OwnerSite> unsupported, roots;
+    for (const auto &caller : program.instances) {
+      std::set<size_t> values;
+      bool needs_arrays = false, indexed = false;
+      for (const auto &[expression, operation] : caller.operations) {
+        if (expression->kind == Kind::pointer && operation.binding && operation.place &&
+            !operation.view && scalar_type(operation.type) && !operation.extent_allocator &&
+            caller.storage.at(*operation.place).scope == 0 &&
+            !expression->children.empty() && caller.operations.contains(expression->children.front().get()) &&
+            caller.operations.at(expression->children.front().get()).place != operation.place)
+          values.insert(*operation.binding);
+        if (expression->kind == Kind::make_object && operation.type.kind == Type::array &&
+            operation.extent_allocator && operation.extent_allocator->kind == Allocator::lexical)
+          needs_arrays = true;
+        if (expression->kind == Kind::index && operation.indexed_target && !operation.regional_storage)
+          indexed = true;
+      }
+      // One backing serves the local words and arrays. Confirm the array
+      // layout once, including on a caller without any native entry.
+      const auto previous = frames_.find(caller.method);
+      bool ready = !needs_arrays || (previous != frames_.end() && previous->second.owns_span);
+      LexicalSpanFrame arrays;
+      if (!ready && previous == frames_.end() && (indexed || !values.empty())) {
+        arrays.owns_span = true;
+        ready = complete_frame(program, caller, arrays, nullptr);
+        if (ready && !arrays.scalar_bindings.empty())
+          frames_.emplace(caller.method, std::move(arrays));
+      }
+      if (ready) roots.emplace(caller.method, 0);
+      for (const auto &[expression, operation] : caller.operations) {
+        if (!operation.callee || other_entries.contains(*operation.callee)) continue;
+        const auto &target = program.instances.at(*operation.callee);
+        const auto &method = program.methods.at(target.method);
+        if (!method.source->ordinary_procedure() || method.scope_inputs || method.source->c_linkage ||
+            method.here_inputs() || method.source->operation || target.result.borrowed()) continue;
+        for (size_t i = 0; i < target.frame.inputs.size(); ++i) {
+          const auto &input = target.frame.inputs[i];
+          const auto &place = target.storage.at(input.place);
+          if (!scalar_type(place.type) || !target.frame.owners.contains(place.scope) ||
+              input.mode == ArgumentMode::value || input.regional_loan_owner) continue;
+          const OwnerSite role{target.method, place.scope};
+          if (input.mode != ArgumentMode::borrowed_ref || input.binding_slot ||
+              i >= operation.arguments.size() || operation.arguments[i].prepares_reference_owner) {
+            unsupported.insert(role);
+            continue;
+          }
+          const auto &source = operation.argument(*expression, i);
+          const auto &actual = caller.operations.at(&source);
+          if (source.kind != Kind::name || !actual.binding || actual.owners.size() != 1 || actual.nullable_view) {
+            unsupported.insert(role);
+            continue;
+          }
+          const auto owner = *actual.owners.begin();
+          entries[role].emplace_back(caller.method, owner);
+          if (owner == 0) {
+            const auto frame = frames_.find(caller.method);
+            if (frame != frames_.end() && frame->second.scalar_bindings.contains(*actual.binding)) continue;
+            if (!ready || !values.contains(*actual.binding)) {
+              unsupported.insert(role);
+              continue;
+            }
+            if (needs_arrays && frame == frames_.end()) frames_.emplace(caller.method, std::move(arrays));
+            locals[role].emplace(caller.method, *actual.binding);
+          }
+        }
+      }
+    }
+    for (const auto &site : unsupported) entries.erase(site);
+    std::map<OwnerSite, bool> completed;
+    for (const auto &[site, edges] : entries) {
+      if (!receives_span(entries, roots, site, completed)) continue;
+      for (const auto &[method, binding] : locals[site]) {
+        auto &frame = frames_[method];
+        frame.owns_span = true;
+        frame.scalar_storage.insert(binding);
+        frame.scalar_bindings.emplace(binding, 0);
+      }
+      const auto &target = program.instances.at(*program.methods.at(site.first).instance);
+      for (size_t i = 0; i < target.bindings.size(); ++i) {
+        const auto &binding = target.bindings[i];
+        if (binding.target_owner == site.second && scalar_type(binding.type))
+          frames_[site.first].scalar_bindings.emplace(i, site.second);
+      }
+    }
+  }
+
   void prepare_record_call_frames(const CheckedProgram &program, const std::set<size_t> &other_entries) {
     IncomingOwners entries;
     std::map<OwnerSite, std::set<size_t>> loans;
@@ -464,6 +572,7 @@ public:
         break;
       }
     }
+    prepare_scalar_frames(program, other_entries);
     prepare_record_call_frames(program, other_entries);
   }
 

@@ -134,6 +134,14 @@ Keep the anchor outside the movable span. When forwarding a loan, preserve
 the owner association along every incoming call path. A match between
 native addresses cannot establish a shared owner.
 
+Use checked call edges to establish the incoming convention. For each
+role, follow its actuals to the owners that provide the backing. A relay
+can forward an offset when every admitted entry supplies the corresponding
+anchor. An unknown entry or a forwarding cycle by itself proves nothing.
+A change of representation has to cover the receiving entry and the calls
+that prepare its arguments together. Keep unsupported routes visible at
+the point where this proof ends.
+
 ## From selection to use
 
 1. **Establish the operation.** The booter checks the binding, target owner,
@@ -169,6 +177,8 @@ handles this case and where the broader change remains open.
 | --- | --- | --- |
 | Seed binding analysis | [Target owner](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_checked_program.hh#L581-L603) and [scalar formals](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_seed_bodies.hh#L2897-L2908) | A rebindable scalar formal keeps its regional owner. Exposing a caller's slot is a separate operation. |
 | Seed LLVM emission | [Binding alternatives](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L170-L208), [slot creation](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L8510-L8517) and [owner lookup](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L331-L370) | `FormalOwner` selects a common entry in `owner_identities_`. Each formal keeps its own offset. `shared_slot` concerns an alias of a binding slot. |
+| Seed lexical placement | [Span planning](../seed/lang_lexical_spans.hh) and [argument preparation](../seed/lang_llvm.hh) | `prepare_scalar_frames` follows the incoming owner roles for ordinary named scalar loans. A local indexed loan uses the offset from `select_indexed_place`. Each local value selected for backing reserves its own aligned extent when its declaration runs. |
+| Seed delivery | [Assignment emission](../seed/lang_llvm.hh) | `AssignmentDestination` distinguishes a saved target locator, an index selection, a graph field and a binding slot. Resolving a backed scalar consults its current owner. This also distinguishes a prepared destination from a receiving item that still needs evaluation. |
 | Booter operand checking | [Builtin array indexing](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/semantics/OperandChecking.cod#L24177-L24209) | The direct UInt64 case carries the array owner, selection and readonly facts. Its width check leaves UInt8 and UInt32 elements outside this path. |
 | Booter lowering | [Formal owner lookup](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L9094-L9119) and [scalar access](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L12453-L12468) | A formal can supply shared resolution state. Trace the saved word through the controller lookup at its next use. |
 
@@ -178,6 +188,19 @@ incoming A for `output`, `spare` and the saved binding, with independent
 offsets. These results cover the seed’s regional scalar path. The checked
 examples on the baseline booters provide separate controls.
 
+On Linux, [Lexical](../workloads/level-2/loan-forwarding/Lexical.cod)
+gives the callee two offsets and a common caller anchor. The callee keeps
+a third offset for the saved selection. After a forced move the rebound and
+saved targets read 59 and 41. The caller reads 41 and 59. Forwarding through
+a second procedure preserves the same result. [Counts](../workloads/level-2/array-element-loan/Counts.cod)
+uses a span in an ordinary local procedure. The growth variant still gives
+9, 41 and 17. These are trusted translation results.
+
+The seed's ordinary scalar path covers named lexical values lent to
+procedures and corresponding forwards. Its array path needs a complete
+placement plan for the scope. Mixed or unresolved incoming conventions,
+dynamic owner receptions and addressable captures still need separate
+coverage. Host support for growing lexical spans is Linux only.
 The seed still has a [direct address alternative](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L8549-L8568)
 for some inputs. The booter's generic path still admits direct lexical
 addresses. Sharing A in this example settles only the regional formal case.

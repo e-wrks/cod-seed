@@ -14,6 +14,14 @@ For both owner permissions it compares imported, local and lexical
 cases with a direct store and a relay. Neither an unused region nor an
 unused product in the provider can change the result.
 
+[Lexical](Lexical.cod) lends two variables in one activation to a
+procedure with its own binding slots. A retained selection keeps the
+first variable while rebinding selects the second. The seed cases in
+[regional.py](regional.py) compare no growth, forced movement and a
+forwarding procedure on Linux. Expect **59 41 41 59**. Inspect the
+unoptimized translation for the separate offsets of `output`, `spare`
+and `saved` and the single incoming owner of their targets.
+
 [Move](Move.cod) passes two fields of one row under independent roles.
 Allocation through V moves the backing before the write through A.
 The observer must announce movement before each 41. When allocation

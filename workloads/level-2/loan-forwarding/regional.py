@@ -10,7 +10,19 @@ CLANG = ROOT / '.deps/llvm/bin/clang'
 RUNTIME = ROOT / 'build/lib/libcod-runtime.a'
 
 
+def lexical_loans():
+    local = (HERE/'Lexical.cod').read_text()
+    relay = ('proc relay(ref a:UInt64 in X, ref b:UInt64 in X) -> void ∀[owner X] {\n'
+             '    update(a, b)\n}\n\n')
+    forward = local.replace('proc demo', relay+'proc demo').replace('update(rank', 'relay(rank')
+    stable = local[:local.index('    const ref growth')] + local[local.index('    output <- 59'):]
+    for name, source, moves in [('Local', stable, 0), ('Lexical', local, 1), ('Forward', forward, 1)]:
+        yield name, source, [59, 41, 41, 59], moves
+
+
 def cases(seed):
+    if seed:
+        yield from lexical_loans()
     move = (HERE/'Move.cod').read_text()
     yield 'Move', move, [41, 41, 17, 17], 2
     relay = ('proc relay(ref a:UInt64 in X, ref b:UInt64 in Y) -> void forall[const owner X, owner Y] {\n'
