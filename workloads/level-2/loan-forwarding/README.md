@@ -49,6 +49,20 @@ at the fresh String allocation, separate from refusal to grow an array.
 See CoD v0.4.0 [direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Calls.md#direct-lexical-access)
 and [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.4.0/spec/Regions.md#graph-edges-and-backing-movement).
 
+## A loan of a field
+
+[WordRecord](WordRecord.cod) lends the whole record and a separate word.
+It must print **41 17**. In FieldLoan, first instead selects `kind.x`.
+After `inspect(kind)` it already reads 41. Force a move before calling
+`next(first)`. Both paths to the field then read 17. The preceding word
+in kind and the other instance retain 83, 31 and 89. FieldDirect passes
+`kind.x` directly and FieldAlias selects through a copy of the record
+reference. FieldRebind changes first to select the other field after
+the move. It gives **41 17 83 17 89**.
+
+See the [placement decision](../../../design/OwnerRelativeReferences.md#one-owner-with-several-kinds-of-storage)
+and CoD v0.7.2 [Graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Regions.md#graph-edges-and-backing-movement).
+
 ## Copied and constructed words
 
 The [lexical caller](Lexical.cod) keeps an earlier target while rebinding

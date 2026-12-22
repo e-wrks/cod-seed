@@ -187,8 +187,26 @@ an array. Passing the two operands to one helper under a shared owner
 must also preserve both targets. Treating a fixed record address as a word
 offset broke that call. Keep each target's placement in the plan. Select
 the incoming word backing once for its role. Continue to use the original
-owner view for allocation and for other storage classes. The fixed record
-route still needs migration to owner-relative storage.
+owner view for allocation and for other storage classes. The unrelated fixed
+record route still needs migration to owner-relative storage.
+
+A loan of `kind.x` changes what the record itself needs. If
+`inspect(kind)` writes 41, the loan must immediately see 41. Calling
+`next` on the loan after growth writes 17 into that same field. Keep
+the placement decision consistent for the braced products, the whole
+record argument and the projected word. Each reservation has its own
+offset. A shared nominal layout can establish a calling convention
+but cannot identify a target or supply evidence of reservation.
+The ordinary word layout of a lexical product stays independent of
+the packed field offsets of regional storage.
+
+The FieldLoan and FieldDirect cases in
+[regional.py](../workloads/level-2/loan-forwarding/regional.py)
+exercise a nonzero field offset beside an independent word, a sentinel
+and a second instance. Check the write through the record before the
+write through the word. Also check that the backing moved. A raw address
+and an allocation outside the span can produce all five values without
+exercising that requirement.
 
 An owner binding can also cross a synchronous callback boundary.
 [BorrowedTrace](../workloads/level-2/container-membership/BorrowedTrace.cod)
@@ -206,8 +224,8 @@ can carry just its locator. Both use the captured owner to resolve each
 access. A second entry after the first rebinds output must observe the
 replacement. The earlier saved selection keeps its original target.
 See CoD v0.7.2 [Direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Calls.md#direct-lexical-access)
-and the two-entry control in [regional.py](../workloads/level-2/loan-forwarding/regional.py). See CoD v0.7.2
-[Graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Regions.md#graph-edges-and-backing-movement).
+and [Graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.2/spec/Regions.md#graph-edges-and-backing-movement)
+for the two-entry control in [regional.py](../workloads/level-2/loan-forwarding/regional.py).
 
 A regional scalar constructed with `make UInt64 in r { … }` uses the
 extent allocator. The checked placement of r establishes which owner
@@ -302,6 +320,17 @@ carry the word locators and the middle input supplies the shared view.
 Supplying the second word from a distinct regional owner instead gives four
 inputs. The lexical caller reserves two 8-byte aligned words. On both paths
 the callee's local slots are private to that activation.
+
+For a local braced product, the booter tracks the actual construction
+through reference copies before applying the common `WordRecord`
+convention. The checked word offset identifies the field within that
+instance. The seed uses the lexical record layout and resolves each field
+against the same span. Its additional field demand covers local roots
+with no incoming owners, scalar fields and a complete span plan.
+`CaseSchemas.prepare_reference_record` also passes a projected word, but
+its incoming roles and other storage do not establish that local plan.
+Keep that coverage separate. A role without a proved incoming backing
+cannot adopt a lexical locator on the strength of its name or type.
 
 The seed's ordinary scalar path covers named lexical values lent to
 procedures and corresponding forwards. Its array path needs a complete

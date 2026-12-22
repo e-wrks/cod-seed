@@ -5570,6 +5570,15 @@ class LLVMEmission {
       const auto &target = program_->instances.at(*call.callee);
       const auto *span = lexical_span_layouts_.frame(target.method);
       if (span && span->scalar_bindings.contains(target.storage.at(formal->place).binding)) {
+        if (child.kind == Expression::Kind::field && operand.product_field && current_owners) {
+          auto *backing = lexical_graph_owner(*child.children.front());
+          if (!backing) implementation_gap(child.at, "a projected argument without lexical placement");
+          auto *target = emit_expression(child, Projection::target);
+          if (!reachable()) return nullptr;
+          if (current_owners->empty()) current_owners->resize(call.argument_count(expr));
+          (*current_owners)[index] = owner_identity(*operand.owners.begin(), child.at);
+          return b_.CreateInsertValue(empty_scalar(), regional_locator(backing, target), 0);
+        }
         const auto *slot = operand.binding ? bindings_.at(*operand.binding).reference() : nullptr;
         if (!slot || !std::holds_alternative<LexicalOwner>(slot->owner) || !current_owners)
           implementation_gap(child.at, "this scalar argument without a lexical target locator");
@@ -6322,7 +6331,7 @@ class LLVMEmission {
         return empty_scalar();
       }
       const auto &initializer = *declaration.children.front();
-      if (std::holds_alternative<LexicalOwner>(loan->owner)) {
+      if (scalar_type(loan->type) && std::holds_alternative<LexicalOwner>(loan->owner)) {
         if (lexical_span_frame_->scalar_storage.contains(*binding.binding)) {
           auto *layout = native_type(loan->type);
           const auto &data = module_.getDataLayout();
@@ -6357,6 +6366,13 @@ class LLVMEmission {
           auto *result = emit_ordinary_call(initializer, owners);
           if (!reachable()) return nullptr;
           b_.CreateStore(b_.CreateExtractValue(result, 0), loan->offset);
+          return empty_scalar();
+        }
+        if (initializer.kind == Expression::Kind::field && checked_.at(&initializer).product_field) {
+          auto *backing = lexical_graph_owner(*initializer.children.front());
+          if (!backing) implementation_gap(initializer.at, "a projected binding without lexical placement");
+          auto *target = emit_expression(initializer, Projection::target);
+          if (reachable()) b_.CreateStore(regional_locator(backing, target), loan->offset);
           return empty_scalar();
         }
         if (initializer.kind != Expression::Kind::index)
@@ -8668,7 +8684,9 @@ class LLVMEmission {
       }
       if (!input.lexical_array_view && span_frame && span_frame->callback_bindings.contains(place.binding)) {
         const auto owner = span_frame->callback_bindings.at(place.binding);
-        auto loan = make_regional_loan(declaration, true);
+        auto loan = input.lexical_record_owner
+            ? ReferenceSlot{LexicalOwner{owner}, slot(b_.getInt64Ty(), "span.record.offset"), place.type}
+            : make_regional_loan(declaration, true);
         receive_owner(loan, lexical_span(owner_identities_.at(owner)));
         b_.CreateStore(b_.CreateExtractValue(arguments_[i], 0), loan.offset);
         binding.place = loan;
@@ -8731,7 +8749,13 @@ class LLVMEmission {
         binding.place = loan;
         continue;
       }
-      if ((span_frame && span_frame->record_bindings.contains(i)) || declaration.regional_case_target ||
+      if (span_frame && span_frame->record_bindings.contains(i) && declaration.target_owner &&
+          span_frame->backs_record(*declaration.target_owner, declaration.type.identity)) {
+        binding.place = ReferenceSlot{LexicalOwner{*declaration.target_owner},
+                                      slot(b_.getInt64Ty(), "span.record.offset"), declaration.type};
+        continue;
+      }
+      if (declaration.regional_case_target ||
           (declaration.retained_regional_target && !declaration.native_reference_slot)) {
         binding.place = make_regional_loan(declaration);
         continue;

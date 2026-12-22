@@ -2912,8 +2912,13 @@ class BodyExtraction {
         if (!slot && scalar_type(type))
           body_.instance.bindings.at(local.binding).retained_regional_target = true;
       }
-      if (ordinary_loan_transport && !slot && parameter.read_only && const_input_owner(owner) &&
-          owner_placement(owner) == OwnerPlacement::lexical && declarations().lexical_self_record(type))
+      // Fixed products can take the lexical route only after all
+      // incoming edges prove a backed construction in that owner.
+      if (ordinary_loan_transport && !slot &&
+          ((owner_placement(owner) == OwnerPlacement::lexical && parameter.read_only &&
+            const_input_owner(owner) && declarations().lexical_self_record(type)) ||
+           (type.kind == Type::product && declarations().bits_payload(type) &&
+            !body_.instance.frame.inputs.back().regional_loan_owner && owner_placement(owner) != OwnerPlacement::native)))
         body_.instance.frame.inputs.back().lexical_record_owner = owner;
       const bool ordinary_bits_sum = type.kind == Type::sum && declarations().bits_payload(type) && !slot;
       const bool here_loan = body_.outline && body_.outline->here && !body_.native_here_body() &&

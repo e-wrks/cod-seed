@@ -116,7 +116,7 @@ class LexicalSpanLayout {
       frame.array_bindings.emplace(*binding.binding, owner);
       frame.allocations.emplace(expression, owner);
     }
-    if (frame.allocations.empty()) return false;
+    if (frame.allocations.empty() && frame.record_types.empty()) return false;
     for (const auto &[expression, operation] : body.operations) {
       if (operation.type.kind != Type::array) continue;
       if (frame.allocations.contains(expression) ||
@@ -159,6 +159,18 @@ class LexicalSpanLayout {
   static bool local_record(const CheckedOperation &operation) {
     return operation.type.kind == Type::product && operation.view &&
         operation.owners.size() == 1 && *operation.owners.begin() == 0;
+  }
+
+  // Only a borrowed field demands persistent placement. An ordinary
+  // scalar read of the same field need not retain any address.
+  static bool lends_word(const Expression &use, const CheckedOperation &consumer, const Expression &operand) {
+    if (use.kind == Kind::pointer) return consumer.view && consumer.binding;
+    if (consumer.callee)
+      for (size_t i = 0; i < consumer.arguments.size(); ++i)
+        if (&consumer.argument(use, i) == &operand)
+          return consumer.arguments[i].mode == ArgumentMode::borrowed_ref ||
+              consumer.arguments[i].mode == ArgumentMode::borrowed_read;
+    return false;
   }
 
   static void prepare_graph_records(const CheckedProgram &program, const CheckedInstance &body,
@@ -219,6 +231,10 @@ class LexicalSpanLayout {
       }
       if (operand && use && body.operations.contains(use)) {
         const auto &consumer = body.operations.at(use);
+        if (operation.type == Type::uint64 && lends_word(*use, consumer, *operand)) {
+          if (use->kind == Kind::pointer) frame.scalar_bindings.emplace(*consumer.binding, 0);
+          continue;
+        }
         if (consumes_element(*use, consumer, *operand, false) ||
             (use->kind == Kind::transfer && !consumer.callee &&
              (use->children.back().get() == operand || &ungrouped_expression(*operand) == expression))) continue;
@@ -368,12 +384,32 @@ class LexicalSpanLayout {
     std::map<size_t, std::map<size_t, size_t>> copies;
     std::map<size_t, std::vector<std::pair<size_t, size_t>>> receipts;
     for (const auto &caller : program.instances) {
-      std::set<size_t> values, selected;
+      std::set<size_t> values, selected, projected;
+      // Close field placement for a local root. A helper with incoming
+      // owners can also forward products from outside this local graph.
+      const bool local_root = caller.frame.owners.empty();
+      const auto demand_field = [&](const Expression &input) {
+        if (!local_root || input.kind != Kind::field || !caller.operations.contains(&input)) return;
+        const auto &field = caller.operations.at(&input);
+        if (!field.product_field || field.type != Type::uint64 || !field.view) return;
+        const auto &parent = caller.operations.at(input.children.front().get());
+        if (!local_record(parent)) return;
+        const auto &schema = program.schemas.at(parent.type.identity);
+        if (schema.bits && !schema.application && std::ranges::all_of(schema.fields,
+            [](const auto &member) { return scalar_type(member.type); }))
+          projected.insert(parent.type.identity);
+      };
       bool needs_arrays = false, indexed = false;
       for (const auto &[expression, operation] : caller.operations) {
+        if (operation.callee)
+          for (size_t i = 0; i < operation.arguments.size(); ++i)
+            if (operation.arguments[i].mode == ArgumentMode::borrowed_ref ||
+                operation.arguments[i].mode == ArgumentMode::borrowed_read)
+              demand_field(operation.argument(*expression, i));
         if (expression->kind == Kind::pointer && operation.binding && scalar_type(operation.type) &&
             caller.bindings.at(*operation.binding).target_owner == 0 && !expression->children.empty()) {
           const auto &input = *expression->children.front();
+          if (operation.view) demand_field(input);
           if (input.kind == Kind::name && caller.operations.contains(&input)) {
             const auto &source = caller.operations.at(&input);
             if (source.binding) {
@@ -414,7 +450,14 @@ class LexicalSpanLayout {
       const auto previous = frames_.find(caller.method);
       bool ready = !needs_arrays || (previous != frames_.end() && previous->second.owns_span);
       LexicalSpanFrame arrays;
-      if (!ready && previous == frames_.end() && (indexed || !values.empty())) {
+      if (!projected.empty()) {
+        auto &frame = frames_[caller.method];
+        frame.owns_span = true;
+        frame.record_types.insert(projected.begin(), projected.end());
+        if (!complete_frame(program, caller, frame, nullptr))
+          implementation_gap(program.methods.at(caller.method).source->at, "a projected word without lexical placement");
+        ready = true;
+      } else if (!ready && previous == frames_.end() && (indexed || !values.empty())) {
         arrays.owns_span = true;
         ready = complete_frame(program, caller, arrays, nullptr);
         if (ready && !arrays.scalar_bindings.empty())
@@ -435,7 +478,9 @@ class LexicalSpanLayout {
         const auto &target = program.instances.at(*operation.callee);
         const auto &method = program.methods.at(target.method);
         const bool word_result = target.result.mode == ResultMode::borrowed_ref && target.result.type == Type::uint64;
-        if ((!method.source->ordinary_procedure() && !word_result) || method.scope_inputs || method.source->c_linkage ||
+        const bool predicate = method.source->kind == Form::Kind::function && !method.source->symbolic &&
+            target.frame.owners.size() == 1 && target.result.mode == ResultMode::value && target.result.type == Type::boolean;
+        if ((!method.source->ordinary_procedure() && !word_result && !predicate) || method.scope_inputs || method.source->c_linkage ||
             (method.here_inputs() && !method.here_word_loan()) || method.source->operation ||
             (target.result.borrowed() && !word_result)) continue;
         for (size_t i = 0; i < target.frame.inputs.size(); ++i) {
@@ -452,6 +497,12 @@ class LexicalSpanLayout {
           }
           const auto &source = operation.argument(*expression, i);
           const auto &actual = caller.operations.at(&source);
+          if (source.kind == Kind::field && actual.product_field && actual.type == Type::uint64 &&
+              actual.owners == std::set<size_t>{0} && frames_.contains(caller.method) &&
+              frames_.at(caller.method).backs_record(0, actual.operand_type.identity)) {
+            entries[role].emplace_back(caller.method, 0);
+            continue;
+          }
           if (source.kind != Kind::name || !actual.binding || actual.owners.size() != 1 || actual.nullable_view) {
             unsupported.insert(role);
             continue;

@@ -14,6 +14,30 @@ def lexical_loans():
     # ParserStorage.read_procedure_symbol lends a record and a separate word.
     mixed = (HERE/'WordRecord.cod').read_text()
     yield 'WordRecord', mixed, [41, 17], 0
+    # Both ways of selecting the same field must follow the live record.
+    # The other instance has the same layout and independent storage.
+    field = mixed.replace('data Kind {', 'array Growth[UInt64]:UInt8\ndata Kind { before:UInt64,').replace(
+        'make Kind {', 'make Kind { before <- 83:UInt64;').replace(
+        'val first <- 0:UInt64', '''ref other = make Kind { before <- 89:UInt64; x <- 31:UInt64; y <- true }
+    ref first = kind.x
+    val second <- 1:UInt64
+    assert next(second)''').replace(
+        'if (!inspect(kind) || !next(first)) { return }', '''assert inspect(kind)
+    assert first == 41:UInt64
+    const ref growth = make Growth(1048576:UInt64, 7:UInt8)
+    assert growth[1048575:UInt64] == 7:UInt8
+    assert next(first)''').replace(
+        'behave @print(first)', '''behave @print(first)
+    behave @print(kind.before)
+    behave @print(other.x)
+    behave @print(other.before)''')
+    yield 'FieldLoan', field, [17, 17, 83, 31, 89], 1
+    yield 'FieldDirect', field.replace('next(first)', 'next(kind.x)'), [17, 17, 83, 31, 89], 1
+    alias = field.replace('ref first = kind.x', 'ref same = kind\n    ref first = (same).x')
+    yield 'FieldAlias', alias, [17, 17, 83, 31, 89], 1
+    rebound = field.replace('    assert next(second)', '    ref spare = other.x\n    assert next(second)').replace(
+        '    assert next(first)', '    first = spare\n    assert next(first)')
+    yield 'FieldRebind', rebound, [41, 17, 83, 17, 89], 1
     indexed = mixed.replace('data Kind', 'array Counts[UInt64]:UInt64\ndata Kind').replace(
         'val first <- 0:UInt64', 'ref counts = make Counts(2:UInt64, 0:UInt64)\n    ref first = counts[0:UInt64]')
     yield 'IndexRecord', indexed, [41, 17], 0
