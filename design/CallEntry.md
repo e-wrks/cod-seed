@@ -95,6 +95,82 @@ on every departure. Ordinary writes through those bindings survive
 restoration. [Entry defaults](ModuleWorlds.md#startup-has-its-own-dependencies)
 are a separate startup decision.
 
+## Thread-local slots and variable-length state
+
+**Engineering decision for both bootstrap compilers.** Determine every
+TLS slot's size and alignment at compile time. Variable-sized TLS slots
+are unsupported. Prefer static allocation in native TLS. If the target
+platform or loading model cannot supply it, a fallback can allocate the
+fixed layout per thread. Preserve fresh thread entry, isolation, nested
+callbacks and restoration on every exit. Keep this choice internal to
+the implementation.
+
+For two threads installing the same symbol, plan one typed slot per used
+declaration in the compiled program. Each thread gets its own instance.
+A nested installation changes the contents and preserves the previous
+binding for restoration. Re-entering CoD through C on the same thread
+must still see that thread's active installation.
+
+Size the slot for the [symbol's own storage category](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#symbolic-storage-categories).
+A `UInt64` payload is independent of the supplying place. A borrowed
+selection needs its target and owner evidence. If one symbol admits
+several bounded representations, a tagged union sized and aligned for
+all its alternatives is one option. Include any required presence state.
+The largest alternative for an unrelated symbol has no bearing on this
+slot. A fixed reference to a separately retained environment can also
+keep the slot size independent of the environment size.
+
+Consider recursive calls installing `@quote`. One slot locates the
+current installation. Each still-live activation must preserve its own
+predecessor and any release obligation. A union only accommodates one
+alternative at a time. Restore each predecessor on return and on failure.
+Check a callback inside the innermost call and another after unwinding
+one level. Neither a particular union layout nor a maximum nesting depth
+follows from the language contract.
+
+The [seed](https://github.com/e-wrks/cod-seed/blob/04c7a869a1a572a20978f5f64d703dfe12e652f6/seed/lang_llvm.hh#L9173-L9186)
+declares typed TLS globals for used symbols. The [booter's LLVM provider](https://github.com/e-wrks/cod-seed/blob/04c7a869a1a572a20978f5f64d703dfe12e652f6/booter/shared/native/llvm/cod_llvm_commands.c#L2217-L2233)
+looks up a reference cell by module and declaration while emitting code.
+Both examples specify a fixed cell with LLVM's general dynamic TLS model.
+That model describes how to find the instance. It does not imply a CoD
+dictionary lookup or a fresh heap allocation for each installation.
+
+To verify static allocation on a target, check the linked image and the
+loader's behavior. The IR alone establishes only the declared layout and
+access model. A compiled offset cannot serve as persistent symbol identity.
+
+Keep growing data outside TLS slots. For example, the
+[cause history](Cleanup.md#cause-history-and-reporting-under-allocation-failure)
+uses a fixed TLS header referring to a separately growing record array.
+Its length places no additional demand on the thread's TLS layout.
+
+## Stored selections and live slots
+
+Suppose two activations install different bindings for the same symbol.
+A stored selection prepared under the first must replay that selection
+when required. A synchronous `here` operation can instead be required to
+observe a later change to its supplier's slot. Encoding both with a raw
+pointer into the supplier's frame would lose the first distinction and
+could outlive that frame. Copying both would hide a later rebind.
+
+For a stored image the [shared runtime](https://github.com/e-wrks/cod-seed/blob/04c7a869a1a572a20978f5f64d703dfe12e652f6/booter/shared/runtime/cod_lang_runtime.c#L98-L130)
+computes the total size before allocation, appends nested images and
+records their relative positions. That representation carries no proof
+of a captured target's lifetime. For live access follow the supplying
+activation and checked slot. Carry writes and invalidations through
+defaults, nested calls, delayed work and each control destination.
+A type-only query must still check the operation without executing it.
+
+A reference symbol needs the actual owner supplied at installation or
+capture even if no formal supplies it at invocation. Track that evidence
+through saved `perform` bindings and through restoration after shadowing.
+Reject consumption while a hidden or replayable selection still needs
+the owner. Removing an unavailable-owner diagnostic or copying an image
+cannot supply that proof. Review the [seed lookup](../seed/lang_llvm.hh),
+[booter binding checks](../booter/cod/semantics/SymbolicBindingChecking.cod)
+and [selection through an action](ComposedActions.md) together. This
+remains a review boundary for escaping or unresolved uses.
+
 ## Implementation and limits
 
 [Issue 4](https://github.com/e-wrks/cod-seed/issues/4) and the

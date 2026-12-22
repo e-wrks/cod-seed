@@ -88,6 +88,35 @@ readers skip the quoted fragments and retain the ordinary check. A vector
 with one live element and two backing slots must still reject index 1
 before lending it. This path supplies no general type evaluation engine.
 
+## Sharing native bodies
+
+H-143 selects direct LLVM lowering for the bootstrap implementation.
+Preserve checked source facts independently of derived text and bitcode.
+H-144 and H-145 keep implementation and verification focused.
+Use the standard pipeline. A second backend or a custom optimizer would
+add another path to reconcile before a caller needs it.
+
+Form the complete dependency view before preparing entry-driven execution.
+Keep recursive calls as edges to existing bodies. Share a body only when
+the relevant world, signature, representation and completion agree or
+the body takes the necessary distinctions as inputs. Keep aliases, actual
+owner grants, callable selections and cleanup visible where they matter.
+A cancelled installation can still have an effectful operand. Removing
+the write alone cannot establish that the operand or its code is dead.
+Use actual entry and callback roots to assess emitted reachability.
+
+H-141 permits initial procedure expansion while code size stays reasonable.
+Keep whole-program call checks even when inlining removes a native call.
+Defer extra machine-code sharing machinery until a workload justifies it.
+Compare deep and branching workloads before changing the sharing policy.
+Separate receiver construction and copying from repeated invocation.
+Measure compilation, IR and native artifact sizes and execution on the
+same inputs. For the numerical gather, compare named numeric boundaries
+and an independent calculation over separate arrays. Repeating the same
+path with more spellings does not check different arithmetic.
+[Build organization](BootstrapAndProduction.md) can change independently
+of which source bodies a caller selects.
+
 ## Implementation and limits
 
 The [seed](../seed/lang_seed_bodies.hh) prepares the trusted calls it

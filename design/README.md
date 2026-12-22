@@ -15,10 +15,12 @@ to generated code.
 | [Scalar values](ScalarValues.md) | Where does a numeral acquire its type, and when can conversion fail? |
 | [Execution preparation](ExecutionPreparation.md) | Which body can implement the selected operation, and what evidence must reach it? |
 | [Call entry](CallEntry.md) | What does a prepared call retain across rebinding and cleanup? |
+| [Checking composed actions](ComposedActions.md) | How can a correct scalar answer hide selection of the wrong receiver or owner? |
 | [Result destinations](Results.md) | Which activation receives a return, a transfer or feedback? |
 | [Cleanup and failures](Cleanup.md) | Which result, body exception and deferred failures survive the drain? |
 | [Owner-relative references](OwnerRelativeReferences.md) | How can a pending write and a later read share one owner yet reach different targets after growth? |
 | [Backing and construction](BackingAndConstruction.md) | When is reserved storage ready, and what can a manager recycle? |
+| [Backing growth](BackingGrowth.md) | How can a suspended caller find its row after growth or a failed reservation? |
 | [Graph transfer](GraphTransfer.md) | Which operation writes through a binding, and which one maps a cycle? |
 | [Stored graphs](StoredGraphs.md) | What must a new build verify before lending a saved root? |
 | [Native providers](NativeBoundary.md) | What crosses a C call, and who disposes of the resource? |
@@ -34,6 +36,26 @@ For stage-specific details, see the [compiler pipeline](../booter/docs/CompilerP
 [module graph](../booter/docs/ModuleGraph.md) and [native interfaces](../booter/docs/LLVMInterop.md).
 The [workloads](../workloads/) carry the executable examples and replay instructions.
 
+## Where to maintain a decision
+
+* [CoD language design](https://github.com/e-wrks/cod-lang/tree/main/design) explains why a program means what it does.
+  Cite the released specification for the required behavior. Keep source
+  examples, counterexamples and unresolved language alternatives there.
+* Maintain the bootstrap implementation choice here. Explain what the
+  checker records, how lowering uses it and what would justify a different
+  design. Use stage documentation for detailed interfaces. Keep replay
+  commands and results with their workloads. Link to the relevant section
+  from a language discussion instead of maintaining two accounts.
+* For an observation about a particular build, link the revision that
+  produced it. For current engineering guidance, link the maintained topic.
+  Before retiring an older account, check that the decision, evidence,
+  limits and open questions can still be found. Preserve published versions.
+* [Production plans](BootstrapAndProduction.md#agreed-production-direction)
+  describe a future compiler. Keep its roadmap in the language project
+  until the production repository exists. At that point
+  [reassess each applicable choice](#starting-the-production-compiler)
+  and maintain the production design in `e-wrks/cod/design/`.
+
 ## Correctness during bootstrap
 
 **Correctness comes first in the seed and booter.** Prefer one clear path
@@ -47,6 +69,11 @@ For example, the [owner-relative design](OwnerRelativeReferences.md#how-to-inter
 requires an offset even for a lexical target whose address appears stable.
 This lets a reviewer follow one selection through calls and growth without
 having to prove when a cached address remains valid.
+
+For [thread-local bindings](CallEntry.md#thread-local-slots-and-variable-length-state),
+fix each slot's size and alignment at compile time and prefer static native
+TLS allocation. A platform fallback changes how the thread gets the slot.
+The slot still has a fixed layout. Keep growing data outside it.
 
 Review what justifies the result. In the [parcel example](ModuleWorlds.md#what-a-shared-lookup-can-lose),
 even correct prices can hide a lookup in the wrong module world.

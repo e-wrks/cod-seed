@@ -8,6 +8,8 @@ The C++20 translator in `seed/` accepts trusted, valid CoD and emits the IR, bit
 
 Use the [released language specification](https://github.com/e-wrks/cod-lang/releases), its [charter](https://github.com/e-wrks/cod-lang/blob/main/design/Manifesto.md) and the [glossary](https://github.com/e-wrks/cod-lang/blob/main/docs/Glossary.md). Cite the governing version and section. Track language changes with the design mainline. Use this repository’s issues for implementation questions and its PRs for changes. Confirm with the human user before opening a new issue. Associate each PR with an issue unless the user requests the PR. Summarize decisions in your own words. Use versioned GitHub release notes for milestones and identify what that version delivers.
 
+Keep compiler data structures, algorithms, lowering choices and platform details in this repository's [engineering collection](design/README.md#where-to-maintain-a-decision). Link to the stage notes and workload evidence. Keep public guarantees, language rationale and open language questions in `cod-lang`. When moving a decision, carry over the rationale, counterexample and limits first. Leave a link at the former location. The future production compiler maintains its own engineering decisions in `e-wrks/cod/design/`.
+
 ## Working with development and design
 
 Start with the actual caller, a domain rule, the written operation and an observable result. Choose the simplest maintainable implementation, including a coherent refactor when it helps. Add an abstraction, pass, fixture or workflow rule only when a real caller or confirmed contract needs it. Fictional workloads are welcome. Challenge an unclear or contradictory business assumption with a concrete input and suggested correction. Development and design agree on what the example demonstrates and record that agreement in the active package before implementing against it. Revisit the agreement if new evidence changes the example. Keep the development backlog current when starting or switching work, when a material dependency changes and at merge. Keep progress and run details in the worklog and move completed milestones into recent delivery.
@@ -21,6 +23,8 @@ During autonomous development under an active goal, commit coherent changes with
 ## Compiler implementation
 
 **Correctness comes first during bootstrap.** Choose the simplest implementation that preserves the caller’s guarantees and makes failures easy to diagnose. Defer optimizations that complicate reasoning or debugging. Follow the [current engineering guidance](design/README.md#correctness-during-bootstrap) when weighing a faster path.
+
+Use [fixed-size TLS slots](design/CallEntry.md#thread-local-slots-and-variable-length-state) and prefer static allocation in native TLS. A platform fallback must preserve each slot's compiled size and alignment. Keep variable-length storage outside the slot.
 
 - Prioritize correctness, compile speed, runtime performance and maintainability through 2.0. Fix defects affecting supported operations and implement specified invalid-input behavior, including default bounds exceptions. Reserve dedicated security analysis for its planned workstream.
 - Establish declared callable signatures independently of body shape and checking demand. Resolve calls against every visible candidate under the language rules. Demand may schedule work such as result inference and effect analysis. Missing evidence must remain explicit and must never silently change applicability, resolve an ambiguity or select a fallback.
