@@ -58,15 +58,28 @@ python3 -B workloads/level-2/loan-forwarding/regional.py
   field to 23, preparing the value first gives **17 23 12 9**. Writing
   the labelled growth argument first gives **23 23 12 9**. Failed
   argument preparation leaves the field at 17 and registers no call.
-* The original Move and a forwarding helper give **41 41 17 17**.
-  Growing on the right of a write through a borrowed record field also
-  preserves the destination. The additional scalar `output <- grow(last)`
-  test runs on the trusted seed alone. Checked code generation for this
-  particular destination has a separate movement defect.
+* The original Move, a forwarding helper and `output <- grow(last)`
+  give **41 41 17 17** on all three drivers. The two successes each
+  move the row once. Failed growth leaves 17. Writing through the
+  record field and computing the input in a local first agree.
+* When the input writes 23 before trying to grow, failure preserves
+  that write. The two booters also check the augmented form, which
+  saves 17 before the input runs and stores 58 on success. In PickOnce
+  the destination prints 1 once before the input prints 2, including
+  on failure.
+* On the booters, `const ref viewed = output <- grow(last)` retains
+  the [readonly result](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Transfer.md#selecting-the-operation)
+  and sees a later 45. Parenthesizing the transfer saves 41 instead.
+* RebindInput redirects the formal to the first field during input
+  evaluation. The pending write still reaches rank and the next read
+  sees 29. This control runs on the booters. A separate trusted seed
+  translation faults on that next read after movement. Omitting the
+  read leaves the expected 41 in rank.
 * The whole-row deferred call runs through both booters' bitcode commands.
   Their declaration and provider checks still report incomplete completion
   coverage for this form. The scalar case also runs declaration checking.
 
-The governing CoD v0.7.1 rules are [argument binding and defaults](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#argument-binding-and-defaults),
+The governing CoD v0.7.1 rules are [binding, access and placement](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Storage.md#binding-access-and-placement),
+[argument binding and defaults](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#argument-binding-and-defaults),
 [deferred registration and execution](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#deferred-registration-and-execution)
 and [graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Regions.md#graph-edges-and-backing-movement).
