@@ -84,51 +84,38 @@ Rune cursor and zipped Rune inputs use their ordinary library paths.
 These cases leave other text owners, explicit String array cursors,
 arbitrary product values and general borrowed elements unproved.
 
-## Authored iteration remains open
-
-The direct array loop can only implement the builtin cursor. At the
-header the booter checks local and imported receiver methods for an
-applicable niladic `.iter()`. Retain the ordinary receiver identity
-and visibility tests. An unrelated method or one requiring an input
-does not supply that call. Report ambiguity or a located profile limit
-when the indexed implementation would bypass an authored method.
-For example, a procedure on the Quantities cursor prints 40 on each
-advance. Explicit iteration yields `17 40 17 40`. Direct traversal at
-dcaf2db silently printed `17 17`.
+## Authored iteration
 
 The [Notes example](../workloads/level-2/array-size-iteration/Custom.cod)
-needs a nominal application of the published Iterable head to UInt64.
-Its expected trace is `10 20 30 0 40 20 30 1 40 20`. The first 10 is
-acquisition, each 20 tests availability, and 30 and 40 read and
-advance. A break on the first visit ends at the first 0. A function
-cannot use this procedure cursor even when the count is zero.
+has its own implementation of the bundled `Iterable[UInt64]` contract.
+The expected trace is `10 20 30 0 40 20 30 1 40 20`. Acquisition
+prints 10, each test prints 20, and reading and advancing print 30
+and 40 respectively. A break on the first visit ends at the first 0.
+A function cannot use the procedure cursor even with zero items.
 
-Three boundaries determine the remaining implementation cost.
+Use the unary header declared in `containers/interfaces`. In the
+booter, retain its defining interface row when the package module
+publishes its declarations. Use the caller's actual view to find the
+application. This lets a renamed or relayed selection work and keeps
+an unrelated declaration named Iterable distinct. For String the
+application and cursor come from the visible `string` contribution.
+The separate Hashable contribution grants no traversal.
 
-1. A fixed product with an applied parent stops at the declaration
-   even after removing all methods and the loop. Extend
-   `resolve_conformance` and trusted declaration translation, carry
-   the applied contract across module interfaces and select the one
-   visible canonical Iterable application, including through aliases.
-   Preserve missing, ambiguous and unsupported evidence separately.
-2. A manual call to an explicit-owner product factory returning a view
-   stops independently. The booter's `prepare_record_read` supports a
-   limited scalar function path. A free factory returning a cursor over
-   a borrowed Tags array runs with the ordinary cursor calls. Use
-   ordinary owner binding and fresh result delivery for the member.
-   The trusted seed also needs the corresponding product borrow in its
-   supported view layouts and procedure member entry.
-3. Each source loop needs four checked call sites with the selected
-   signatures, receiver access, effects, departures and cleanup. The
-   acquisition result stays live for the loop. Reuse the existing
-   advance and exit targets. A generic generator can exercise some
-   selections today, but `read_body_member` restricts procedure results
-   and incoming symbols, and `lower_generic_member` requires a
-   `GenericFrame`. A source loop must keep its actual call context.
+Before using the indexed implementation, distinguish absence of an
+applicable niladic method from ambiguity or a method beyond current
+coverage. The latter two require diagnostics. An unrelated receiver
+or a required argument leaves ordinary arrays alone. A procedure on
+the named Quantities cursor prints 40 on each advance. Both explicit
+and direct visits must give `17 40 17 40`. Using indices instead
+silently gave `17 17` at dcaf2db. The trusted translator retains the
+applied parent beside the named array and publishes its selected
+receiver methods with the type so an import preserves both advances.
 
-These changes span both compilers and ordinary method delivery as well
-as loop checking and lowering. The current replay cannot establish
-general [Iterable traversal](https://github.com/e-wrks/cod-lang/issues/134#issuecomment-7960093696).
+The [original comparison](https://github.com/e-wrks/cod-lang/issues/134#issuecomment-7960093696)
+separates the conformance, explicit method delivery and loop calls.
+A generator can exercise some selections but needs its own generic
+frame and has narrower procedure support. Keep the calls in the
+source loop's context.
 
 ### Delivering the explicit cursor
 
@@ -182,10 +169,39 @@ The earlier raw input lost the backing on a move after returning the
 view. The moved saved cursor and replacement during the first visit
 both now observe the increased count on the original target.
 
-In the booter reserve four source-located rows immediately before each
-selector header. Keep the compact two-bound header unchanged. Give
+In the booter reserve a receiver row and four source-located call
+rows immediately before each selector header. Use the existing syntax
+capacity. The compact two-bound header stays unchanged. Give
 each selected call ordinary facts so the call consumers can check
 effects and departures separately. Keep the extra sites inert for
 bounded selectors and intrinsic visits. Ordinary completion of the
 test can take the empty path without invoking current or advance.
 Preserve the loop body's original break, continue and outward exits.
+
+A source like `choose(list)` can already have its own arguments and
+owner associations. Keep the receiver separate, just as for a written
+member call. Copy the successfully evaluated selection once and prepare
+the factory input there. Attaching the input owner to the source row
+made grouping the source change the outcome. Failure in choose leaves
+the factory uncalled.
+
+All four calls inherit the scope, installation prefix, handlers and
+cleanup context. The receiver introduces no call. Keep the checked
+exits at their respective sites. In the manual spelling a view
+binding passes its context to its initializer. Lower the loop through
+ordinary invocation and failure propagation, retaining the acquisition
+result as the receiver for all three remaining calls. A bare continue
+targets advance after cleanup. An empty traversal reaches the optional
+else arm via a false test.
+
+### Coverage boundary
+
+This path handles a separate applied declaration for a local Notes
+product, visible named array methods and the String view, with an
+independent scalar current. General imported product factories,
+inline product parents and user-defined cursors delivering borrowed
+items remain outside this slice. A String source yielding Rune
+also differs from an array of String loans. The explicit `array[String]`
+cursor and zipped String arrays remain open. Preserve the existing
+direct builtin loan paths and the independent Rune and Quantities
+zip controls.

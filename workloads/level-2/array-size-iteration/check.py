@@ -109,6 +109,101 @@ proc test() -> void {
     assert more[0] == 7:UInt8""")
 exercise("SavedReceiver", moved, trace, move=True)
 exercise("TagManual", fixture("TagManual"), "17 17")
+exercise("Custom", custom, trace)
+empty = custom.replace("count <- 2", "count <- 0")
+exercise("EmptyCursor", empty.replace("@print(item) }", "@print(item) } else { behave @print(42) }"), "10 20 42")
+exercise("Relay", custom.replace('"containers/interfaces" Iterable', '"./Quantities.cod" Walk as Guide').replace(
+    "<: Iterable", "<: Guide"), trace, quantities='using "containers/interfaces" Iterable as Walk\nexport Walk;')
+text = fixture("Runes").replace('Rune["A界A"]', '"a界"').replace('"A":Rune', '"界":Rune')
+exercise("Text", 'using "string" String\n' + text, "1 1")
+exercise("TextRelay", 'using "./Quantities.cod" String\n' + text, "1 1",
+         quantities='using "string" String\nexport String;')
+exercise("ZipString", 'using "string" String\n' + fixture("Zip").replace('Rune["AB"], Rune["CB"]', '"a界", "b界"'), "7")
+exercise("Grouped", custom.replace("item in list", "item in (list)"), trace)
+exercise("Walk", custom.replace('interfaces" Iterable', 'interfaces" Iterable as Walk').replace(
+    "<: Iterable", "<: Walk"), trace)
+body = "behave @print(item)"
+functional = "\n".join(line for line in custom.splitlines() if not line.startswith("    behave @print("))
+functional = functional.replace("proc", "func").replace(body, "assert item < 2") + "\nbehave @print(42);"
+exercise("Functional", functional, "42")
+need = custom.replace("data Notes {", "val symbol @fee:UInt64;\ndata Notes {").replace("@print(40)", "@print(@fee)")
+exercise("Supply", need.replace("    for (item", "    effect @fee <- 40:UInt64\n    for (item"), trace)
+for name, transfer, expected in [
+    ("Break", "break", "10 20 30 0"), ("Return", "return", "10 20 30 0"), ("Continue", "continue", trace)
+]:
+    exercise(name, custom.replace(body, body + "; " + transfer), expected)
+exercise("CalledCleanup", custom.replace(body, "deliver(item); continue").replace("proc test()", """
+proc deliver(n:UInt64) -> void { defer { behave @print(51) }; behave @print(n) }
+proc test()"""), "10 20 30 0 51 40 20 30 1 51 40 20")
+exercise("Replaced", custom.replace("proc test()", """array Growth[UInt64]:UInt8
+region Store {}
+proc grow(list:Notes in G) -> void ∀[owner G] {
+    ref more = make Growth(1048576, 7:UInt8) in G
+    assert more[0] == 7:UInt8
+}
+proc test()""").replace("const ref list = make Notes { count <- 2 }", """own region g:Store <- make region {}
+    ref list:Notes in g = make Notes in g { count <- 1 }
+    const ref blank = make Notes in g { count <- 0 }""").replace(body, """
+        if (item == 0) {
+            list.count <- 2
+            list = blank
+            grow(list)
+        }
+        behave @print(item)
+   """), trace, move=True)
+iteration = "for (item in list) { " + body + " }"
+failing = custom.replace("data Notes {", """using "std:exceptions" Exception
+data Stop <: Exception { marker:UInt64 }
+data Notes {""")
+caught = "try { " + iteration + " } catch (e:const Stop) { behave @print(e.marker) }"
+failure = "throw Stop { marker <- 91 }"
+source = """proc choose(ref n:const Notes in O) -> ref const Notes in O ∀[const owner O] {
+    behave @print(7)
+    return n
+}
+"""
+for label, code in [("Once", custom), ("OnceGrouped", custom.replace("in list", "in (list)")),
+                    ("OnceManual", manual)]:
+    call = code.replace("proc test()", source + "proc test()").replace(
+        "in list", "in choose(list)").replace("in (list)", "in (choose(list))").replace("list.iter()", "choose(list).iter()")
+    exercise(label, call, "7 " + trace)
+abrupt = source.replace(" ∀", " throws Stop ∀").replace("return n", failure)
+exercise("SourceFailure", failing.replace("proc test()", abrupt + "proc test()").replace(
+    iteration, caught.replace("in list", "in choose(list)")), "7 91")
+exercise("BodyFailure", failing.replace(iteration, caught).replace(body, failure), "10 20 30 91")
+for name, method, normal, expected in [
+    ("Acquire", "iter", "return { 0 -> pos, self -> notes }", "10 91"),
+    ("Test", "has_current", "return self.pos < self.notes.count", "10 20 91"),
+    ("Read", "current", "return self.pos\n", "10 20 30 91"),
+    ("Advance", "advance", "self.pos <-:+ 1; return", "10 20 30 0 40 91"),
+]:
+    at = failing.index("." + method + "()")
+    variant = failing[:at] + failing[at:].replace(" ∀[", " throws Stop ∀[", 1).replace(normal, failure + "\n", 1)
+    exercise(name, variant.replace(iteration, caught), expected)
+    if name in ("Read", "Advance"):
+        exercise(name + "Empty", variant.replace(iteration, caught).replace("count <- 2", "count <- 0"), "10 20")
+    exercise(name + "Manual", variant.replace(iteration, caught.replace(iteration,
+        "view c := list.iter(); while (c.has_current()) { behave @print(c.current()); c.advance() }")), expected)
+    if not SEED:
+        exercise(name + "Unhandled", variant.replace("count <- 2", "count <- 0"), None)
+if not SEED:
+    exercise("NoStringView", 'using "containers/interfaces" Iterable\n' + text.split("func explicit_cursor")[0] +
+             "behave @print(walk());", None)
+    exercise("NoSupply", need.replace("count <- 2", "count <- 0"), None, diagnostic="scalar symbol supply")
+    exercise("ProcedureAdvance", functional.replace("count <- 2", "count <- 0").replace(
+        "func Cursor[O].advance", "proc Cursor[O].advance"), None, diagnostic="a function cannot invoke a procedure")
+    free = custom.replace("(const Notes in O).iter()", "iter(n:const Notes in O)").replace("self -> notes", "n -> notes")
+    exercise("FreeOnly", free, None)
+    exercise("FreeExplicit", free.replace(iteration,
+        "view c := iter(list); while (c.has_current()) { behave @print(c.current()); c.advance() }"), trace)
+    exercise("Missing", custom.replace("data Notes <: Iterable[UInt64];", ""), None)
+    exercise("BadItem", custom.replace("Iterable[UInt64]", "Iterable[UInt32]"), None)
+    exercise("BadTest", custom.replace("has_current", "other"), None)
+    exercise("Homonym", custom.replace('"containers/interfaces"', '"./Quantities.cod"'), None,
+             quantities="export type Iterable[T];")
+    exercise("BadEffects", custom.replace("count <- 2", "count <- 0").replace(
+        "proc test()", "func test()").replace(body, "assert item == 0"), None)
+    exercise("NoFeedback", custom.replace(body, "continue 3;"), None)
 
 for name, expected in [("Counts", "1785 41 42"), ("Layout", "4294967311 42 43 255"),
                        ("Imported", "51"), ("Brand", "36"),
@@ -185,35 +280,37 @@ test();
     begin = fixture("TagManual").replace("(const Notes in O).iter()", "begin(list:const Notes in O)").replace(
         "self.tags", "list.tags").replace("list.iter()", "begin(list)")
     exercise("Begin", begin, "17 17")
-    packing = HERE.parent / "packing-slip"
-    quantities = (packing / "Quantities.cod").read_text().replace("forall[", "∀[")
+
+packing = HERE.parent / "packing-slip"
+quantities = (packing / "Quantities.cod").read_text().replace("forall[", "∀[")
+if not SEED:
     exercise("PackingZip", (packing / "CheckZip.cod").read_text().replace("forall[", "∀["),
              "41 41", quantities=quantities)
-    observed = quantities.replace('default {}', 'default {}\nusing symbol "std:io" @print;').replace(
-        'export func QuantityCursor[O].advance', 'export proc QuantityCursor[O].advance').replace(
-        '    self.index <-:+', '    behave @print(40:UInt64);\n    self.index <-:+')
-    program = """using symbol "std:io" @print
+observed = quantities.replace('default {}', 'default {}\nusing symbol "std:io" @print;').replace(
+    'export func QuantityCursor[O].advance', 'export proc QuantityCursor[O].advance').replace(
+    '    self.index <-:+', '    behave @print(40:UInt64);\n    self.index <-:+')
+program = """using symbol "std:io" @print
 proc test() -> void {
     const ref counts = make Quantities(2:UInt64, 17:UInt64)
     for (count in counts) { behave @print(count) }
 }
 test();
 """
-    direct = 'using "./Quantities.cod" Quantities\n' + program
-    explicit = direct.replace("for (count in counts) { behave @print(count) }", """view cursor := counts.iter()
+direct = 'using "./Quantities.cod" Quantities\n' + program
+explicit = direct.replace("for (count in counts) { behave @print(count) }", """view cursor := counts.iter()
     while (cursor.has_current()) {
         behave @print(cursor.current())
         cursor.advance()
     }""")
-    exercise("Explicit", explicit, "17 40 17 40", quantities=observed)
-    # Unsupported today. Never substitute the builtin visits (17 17).
-    exercise("Authored", direct, None, quantities=observed, diagnostic="__main__.cod:5:10:")
+exercise("Explicit", explicit, "17 40 17 40", quantities=observed)
+exercise("Authored", direct, "17 40 17 40", quantities=observed)
+exercise("Local", observed.replace("export ", "") + program[program.index("proc test"):], "17 40 17 40")
+if not SEED:
     competing = direct.replace("proc test()", """func (const Quantities in O).iter() -> UInt64 ∀[const owner O] {
     return 2:UInt64
 }
 proc test()""")
     exercise("Competing", competing, None, quantities=observed, diagnostic="ambiguous ordinary method selection")
-    exercise("Local", observed.replace("export ", "") + program[program.index("proc test"):], None)
     declaration = "array Quantities[UInt64]:UInt64\n"
     other = """array Other[UInt64]:UInt64
 func (const Other in O).iter() -> UInt64 ∀[const owner O] { return 2:UInt64 }

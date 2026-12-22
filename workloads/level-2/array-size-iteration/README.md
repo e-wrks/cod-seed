@@ -53,13 +53,20 @@ Use these versions of `papers/examples/CommitNotice.cod` in cod-effects.
 Removing just the two text assertions from Merged reproduces the
 [9ee3e53 caller](https://github.com/e-wrks/cod-effects/blob/9ee3e53484c3a7d7edc9f9f6d97fc5c046ee55ce/papers/examples/CommitNotice.cod).
 
-## Open traversal cases
+## Authored cursors
 
-Run `build/bin/cod-booter --run` on Custom.cod and TagManual.cod
-separately to locate the two outstanding boundaries. Custom needs
-`10 20 30 0 40 20 30 1 40 20` and stops at the applied parent.
-TagManual needs `17 17` and stops at the explicit owner member call.
-The Begin control replaces only the method with an ordinary free
-factory, keeping the cursor view. Authored and Local check a temporary
-refusal until direct visits produce the same `17 40 17 40` as Explicit.
-See [the implementation note](../../../design/ArrayIteration.md#authored-iteration-remains-open).
+[Custom](Custom.cod) uses a separate product conformance and a fresh
+view borrowing the receiver. Direct and explicit loops must produce
+`10 20 30 0 40 20 30 1 40 20`. The runner checks the source call
+prefix 7, mutation, rebinding, observed growth, early completion, a
+local supply and a failure in each method. The handler marker 91 must
+terminate the trace at the failing call. The booters also reject
+missing coverage, including an advance in an empty loop.
+
+[TagManual](TagManual.cod) reads two 17s through an array field.
+With the packing-slip cursor's observable advance, Explicit, Authored
+and Local must all give `17 40 17 40`. Text and TextRelay compare
+direct and explicit Rune visits on `"a界"`. ZipString pairs the
+Runes from two String inputs. Explicit iteration over
+arrays of String and zip of those loans are still separate limits.
+See [the implementation note](../../../design/ArrayIteration.md#authored-iteration).
