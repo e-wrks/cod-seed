@@ -1,0 +1,214 @@
+# Owner-relative references
+
+In [RebindInput](../workloads/level-2/loan-forwarding/regional.py), a procedure
+updates the rank of a [row](../workloads/level-2/loan-forwarding/Move.cod).
+The caller passes `row.rank` (17) as `output`, `row.first` (29) as `spare` and
+`row.last` (73) as `last`.
+The first two references share the owner role A.
+The owner role V of `last` lets `grow` allocate in that region.
+
+```cod
+(output <- {
+    output = spare
+    grow(last)
+}):void
+assert output == 29:UInt64
+```
+
+**The write must reach `rank` and the next read must reach `first`.**
+CoD v0.7.1 [selects the destination before the source](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Transfer.md#selecting-the-operation).
+The source changes the binding of `output` and can move the backing before it
+delivers 41. One owner context serves two different selections.
+
+| Point in the call | Current target of `output` | Pending destination | What to observe |
+| --- | --- | --- | --- |
+| Select the left operand | rank | rank | Capture rank once. |
+| Execute `output = spare` | first | rank | Only the binding changes. |
+| Growth succeeds | first | rank | Resolve rank in the current backing and write 41. |
+| Read `output` | first | None | Read 29. The caller sees rank at 41 and last at 73. |
+| Growth fails instead | first before unwinding | Cancelled | No transfer occurs. The caller catches the failure and sees rank at 17. |
+
+Saving the address of `rank` across growth can leave a stale address.
+Reloading `output` after growth would write 41 to `first`. Either mistake
+loses a selection the caller needs.
+
+## Representation decision
+
+**Adopted for the seed and booter.** See the [implementation map](#implementation-map)
+for coverage and open work. The names below describe responsibilities.
+Concrete type names, frame layouts and calling conventions can differ.
+
+[H-436](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/RegionalAndLexicalStorageRefactor.md#locating-storage-and-interpreting-contents)
+distinguishes the owner S of a binding slot from the owner O of its target.
+[H-437](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/RegionalAndLexicalStorageRefactor.md#shared-owner-information-from-checked-declarations)
+requires references proved to share an actual owner to share the information
+needed to identify it and find its current backing.
+
+| Responsibility | What the compiler must preserve |
+| --- | --- |
+| `OwnerBinding` | The checked association with an actual owner and the means to resolve targets there. A caller can supply this context once for several parameters. |
+| `ReferenceSlot` | The location of a binding in S and the rule for interpreting its contents under O. A slot can be rebound only as its contract allows. |
+| `TargetLocator` | One selected target under O, independent of any later change to the source slot. Retain the required layout, extent, access, initialization and lifetime evidence for each view. |
+| `ResolvedAddress` | A native address for the current access. Resolve a retained locator again after an operation that can move the backing. |
+
+Use `std::variant` in the C++ seed and sum types in the CoD booter to
+express mutually exclusive alternatives. For example, a retained target in
+movable backing admits only an owner association and a byte offset as its
+location. Its constructor cannot accept a `ResolvedAddress`. A rebind
+requires a `ReferenceSlot`. Permission to rebind a formal alone does not
+expose its slot to another caller.
+
+The following sketch shows the types crossing each operation in the
+successful call. The brackets show owner associations. S owns the
+formal slot and A owns the row. These facts can be implicit in generated code.
+
+```text
+saved = select(output)           → TargetLocator[A] for rank
+rebind(output, select(spare))    → update ReferenceSlot[S, A] to first
+grow(last)                       → 41, possibly with a new base for A
+resolve(saved)                   → ResolvedAddress for the write of 41
+resolve(select(output))          → ResolvedAddress for the read of 29
+```
+
+### What can be shared
+
+Associate an ordinary `ref` or `ptr` with its target owner binding during
+checking or trusted translation. Follow inferred owners, field projections,
+formal substitutions, returns and captures. Reuse one runtime context for every
+proven use of O that needs it. Each selection still has its own location.
+In the example, sharing A leaves the saved rank locator independent of
+the current contents of `output`. Allocation through V may move A's backing
+even when the body has no proof that A and V coincide.
+
+A successful [existential reception](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#receiving-and-testing-an-owner)
+establishes a virtual owner once. Components under that binder share the
+same actual owner. Two independent receptions with the same bound can
+choose different owners. Recursive invocations can also bind the same formal
+name to different owners. Share on proof of equality within its scope.
+Equal spellings, bounds or base addresses alone supply no proof.
+
+Preserve [slot and target permissions](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Storage.md#binding-access-and-placement)
+separately. Sharing a context grants no allocation authority, stronger access
+or longer lifetime. A null `ptr` retains its owner and selects no target.
+
+### How to interpret a location
+
+| Target owner | Retained representation |
+| --- | --- |
+| Lexical scope or intrinsic region | Byte offset from the actual owner's backing base. Use the current base for each access. |
+| `handle` | Native absolute pointer under the particular lender and its loan duration. |
+| `crt` | Native absolute pointer under the allocation's lifetime. An interior loan confers no release authority. |
+| `static` | Stable read-only program image location with its declared layout. |
+
+The owner of a materialized slot determines how to find that slot. Its
+contents follow the target owner in the table. Even if S equals O, the slot
+offset and target offset have different meanings. A [stored graph edge](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Regions.md#graph-edges-and-backing-movement)
+stays within its backing and uses that backing's 32- or 64-bit format.
+A nullable graph edge uses zero for absence. A nongraph loan can cross
+owners. Its private carrier need not have the width or null encoding of a
+stored edge. Respect [native borrowed locations](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/NativeInterop.md#borrowed-locations)
+when crossing a C boundary.
+
+**Defer the direct-address optimization.** Keep offsets even for a retained
+reference to a lexical local whose address might be proved stable.
+This keeps one interpretation across calls and cleanup.
+Independent scalar values need no such locator. The language
+[permits native optimization](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/RegionalAndLexicalStorageRefactor.md#physical-allocation-and-optimization).
+Revisit it in the longer term if a production workload shows a material cost
+and the alternative preserves selection, relocation and lifetime through
+every use.
+
+### Lexical slots and caller storage
+
+When a callee binds a local reference to a caller’s lexical target, the
+callee owns the slot and the caller still owns the target. Suppose a callee saves
+the first selection before rebinding its formal to another variable in
+the same caller. Locate the formal slot in the callee’s storage. Resolve
+both target offsets against the caller’s current backing.
+
+Use the activation’s [growable span](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/RegionalAndLexicalStorageRefactor.md#physical-allocation-and-optimization)
+for addressable lexical targets. A fixed group can have a known layout
+within that span. Placing it in a separate allocation with a different base
+would leave the owner and offset insufficient to locate a target.
+Keep the anchor outside the movable span. When forwarding a loan, preserve
+the owner association along every incoming call path. A match between
+native addresses cannot establish a shared owner.
+
+## From selection to use
+
+1. **Establish the operation.** The booter checks the binding, target owner,
+   access and result mode. The seed retains the facts it needs to translate
+   trusted inputs. A [builtin indexed read](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/libraries/Collections.md#indexed-storage-and-traversal)
+   can lend an element. A method returning an independent value supplies
+   no loan into its receiver.
+2. **Select once.** Evaluate a field receiver or array and index in the
+   specified order. Keep earlier selections live across later operands and
+   perform the required bounds check. For an indexed borrow, derive the
+   element locator using the actual layout. A bits transfer to a value
+   binding takes a snapshot instead.
+3. **Retain a slot or a target.** A [declared place alias](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Storage.md#declared-place-aliases)
+   follows rebinding of its slot. A prepared target preserves the original
+   selection. Pass a borrowed argument or result with its owner association
+   intact. For captures, preserve whichever slot or selection the operation
+   promises. Keep a [borrowed result](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#scalar-result-reception)
+   live through cleanup and publish only on successful delivery.
+4. **Resolve at access.** Obtain the current base through the owner and
+   resolve the saved locator with the required layout and extent. Keep the
+   owner's anchor outside movable storage. Growth can change the base while
+   preserving offsets. Consuming replacement requires a separate ownership
+   check and cannot redirect a loan into the replacement.
+
+## Implementation map
+
+The [47b5362 baseline](https://github.com/e-wrks/cod-seed/blob/47b5362961be71025755dbc3dc0d28f429e4940a/workloads/level-2/loan-forwarding/README.md#prepared-loans-across-growth)
+exposed a seed failure on the later read of `output` even when the pending
+write succeeded. The paths below show how [256bf8a](https://github.com/e-wrks/cod-seed/commit/256bf8a55fca7c6700eb4980c76acac509d315c6)
+handles this case and where the broader change remains open.
+
+| Stage | Where to look | Review point |
+| --- | --- | --- |
+| Seed binding analysis | [Target owner](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_checked_program.hh#L581-L603) and [scalar formals](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_seed_bodies.hh#L2897-L2908) | A rebindable scalar formal keeps its regional owner. Exposing a caller's slot is a separate operation. |
+| Seed LLVM emission | [Binding alternatives](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L170-L208), [slot creation](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L8510-L8517) and [owner lookup](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L331-L370) | `FormalOwner` selects a common entry in `owner_identities_`. Each formal keeps its own offset. `shared_slot` concerns an alias of a binding slot. |
+| Booter operand checking | [Builtin array indexing](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/semantics/OperandChecking.cod#L24177-L24209) | The direct UInt64 case carries the array owner, selection and readonly facts. Its width check leaves UInt8 and UInt32 elements outside this path. |
+| Booter lowering | [Formal owner lookup](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L9094-L9119) and [scalar access](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L12453-L12468) | A formal can supply shared resolution state. Trace the saved word through the controller lookup at its next use. |
+
+For this change the seed passed the three rebinding cases below, including
+forced moves. In the unoptimized output for RebindSaved, the seed uses one
+incoming A for `output`, `spare` and the saved binding, with independent
+offsets. These results cover the seed’s regional scalar path. The checked
+examples on the baseline booters provide separate controls.
+
+The seed still has a [direct address alternative](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_llvm.hh#L8549-L8568)
+for some inputs. The booter's generic path still admits direct lexical
+addresses. Sharing A in this example settles only the regional formal case.
+The [seed’s lexical span planner](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/seed/lang_lexical_spans.hh#L390-L447)
+restricts the call shapes it handles. The [booter’s span planning](https://github.com/e-wrks/cod-seed/blob/256bf8a55fca7c6700eb4980c76acac509d315c6/booter/cod/object/ModuleLowering.cod#L17290-L17303)
+depends on host support and the presence of here outcomes or a C entry.
+A passing native callback alone cannot establish coverage for an ordinary
+CoD caller.
+
+## Reviewing a change
+
+Start with the existing results from the [array](../workloads/level-2/array-element-loan/README.md) and
+[forwarding](../workloads/level-2/loan-forwarding/README.md#prepared-loans-across-growth)
+drivers for the revision and compiler stage being reviewed. Their movement
+observer distinguishes relocation from growth that leaves the base unchanged.
+If a specific question remains, run the smallest case that can settle it.
+
+| Caller | Distinguishing observation |
+| --- | --- |
+| [Counts](../workloads/level-2/array-element-loan/Counts.cod) | A write through the array gives the loan 9. A write through the loan gives the array 41. The snapshot stays 17. Changing the index or replacing the array binding must preserve the selection. A readonly target must remain readonly. |
+| [RebindInput, RebindRead and RebindSaved](../workloads/level-2/loan-forwarding/regional.py) | RebindInput writes 41 to rank and reads 29 through the new binding. RebindRead removes the pending write, so rank stays 17 and the read still yields 29. RebindSaved retains the original rank separately and reads 41 through that loan after success. |
+| [Prepared](../workloads/level-2/loan-forwarding/Prepared.cod) | The [deferred call](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#deferred-registration-and-execution) saves 17 and borrows a field later set to 47. Expect **9 17 47**. A block preparing both arguments at exit gives **9 47 47**. |
+| [ReturnedLoans](../workloads/level-2/argument-defaults/ReturnedLoans.cod) | Forwarding and argument reordering preserve the first input's owner. The live targets observe 41 after growth and the absent pointer remains null. |
+
+Inspect the lowering or unoptimized IR as well. For `output` and `spare`,
+trace both locators to the same A and verify that changing one slot leaves
+the earlier selection intact. Compare with a caller supplying distinct
+owners and with a caller lending a lexical target through a callee's slot.
+The [native callback example](../workloads/level-2/native-lexical-word-roundtrip.cod)
+exercises lexical allocation across a C call. Check ordinary CoD forwarding
+separately.
+
+Correct output alone cannot show whether the compiler allocated redundant
+owner state or relied on a later optimizer to remove it.
