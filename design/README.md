@@ -8,7 +8,27 @@ to generated code.
 
 | Topic | Review question |
 | --- | --- |
+| [Shared semantic graph](SemanticGraph.md) | What can checking add without changing the call a different command executes? |
+| [Compiler storage](CompilerStorage.md) | Which IDs and loans survive a nested visit or a table replacement? |
+| [Module worlds](ModuleWorlds.md) | Which definition did the caller select, and when is its value ready? |
+| [Method selection](Selection.md) | Which binders can be solved, and what proves a requirement stronger? |
+| [Scalar values](ScalarValues.md) | Where does a numeral acquire its type, and when can conversion fail? |
+| [Execution preparation](ExecutionPreparation.md) | Which body can implement the selected operation, and what evidence must reach it? |
+| [Call entry](CallEntry.md) | What does a prepared call retain across rebinding and cleanup? |
+| [Result destinations](Results.md) | Which activation receives a return, a transfer or feedback? |
+| [Cleanup and failures](Cleanup.md) | Which result, body exception and deferred failures survive the drain? |
 | [Owner-relative references](OwnerRelativeReferences.md) | How can a pending write and a later read share one owner yet reach different targets after growth? |
+| [Backing and construction](BackingAndConstruction.md) | When is reserved storage ready, and what can a manager recycle? |
+| [Graph transfer](GraphTransfer.md) | Which operation writes through a binding, and which one maps a cycle? |
+| [Stored graphs](StoredGraphs.md) | What must a new build verify before lending a saved root? |
+| [Native providers](NativeBoundary.md) | What crosses a C call, and who disposes of the resource? |
+| [Bootstrap and production](BootstrapAndProduction.md) | Which build choices carry over to the first production compiler? |
+
+The linked [CoD v0.7.1 specification](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/README.md) governs the
+examples. The notes collect implementation choices by caller, including
+decisions recorded without an H number. Coverage describes the particular
+paths or revisions cited. Proposals, deferred optimizations and production
+plans do not extend what either bootstrap compiler accepts.
 
 For stage-specific details, see the [compiler pipeline](../booter/docs/CompilerPipeline.md),
 [module graph](../booter/docs/ModuleGraph.md) and [native interfaces](../booter/docs/LLVMInterop.md).
@@ -27,6 +47,14 @@ For example, the [owner-relative design](OwnerRelativeReferences.md#how-to-inter
 requires an offset even for a lexical target whose address appears stable.
 This lets a reviewer follow one selection through calls and growth without
 having to prove when a cached address remains valid.
+
+Review what justifies the result. In the [parcel example](ModuleWorlds.md#what-a-shared-lookup-can-lose),
+even correct prices can hide a lookup in the wrong module world.
+[Using tests to guard a mental model](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/README.md#when-tests-cannot-settle-a-design-question)
+is a serious engineering anti-pattern. Review the rule and the assumptions
+in the code and explanation directly. Reuse existing evidence. Add a test
+when it exposes an observable fault that existing checks miss and the
+expected result follows independently from the contract.
 
 ## Keeping a decision useful
 

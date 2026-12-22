@@ -1,0 +1,84 @@
+# Matching declarations and choosing a method
+
+[Chain](../workloads/level-2/borrowed-result-owners/Chain.cod) calls `score`.
+One method requires a shared owner and returns 1. Another allows independent
+owners and returns 2. Inside `X is Z && Z is Y` the two inputs share an
+owner, even when they point to different trees. The client prints `1 3 1`,
+with 3 from the branch that skips the call.
+
+[CoD v0.7.1 declaration and call clauses](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#declaration-and-call-clauses) ·
+[Owner equalities](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#specificity-of-input-owner-equalities) ·
+[Knowhow relations](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#knowhow-relations) ·
+[Producer bounds](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#collecting-producer-bounds)
+
+## Keep the questions separate
+
+* **Does an implementation fulfill a promise?** Open the required binders
+  as fresh rigid parameters. Solve the implementation's flexible roles by
+  their uses under the matching scopes. For a parcel in L and a limit in R,
+  an implementation declaring T then S but using S then T needs S = L and
+  T = R. Positional renaming misses that correspondence. Requiring one owner
+  for both would reject a pair the promise allows. Preserve public labels
+  from the invoked contract. See [Both](../workloads/level-3/scoped-unification/Both.cod)
+  and the [worked correspondence](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ParameterUnification.md#what-may-the-checker-solve).
+* **Is a candidate applicable here?** Project written operands onto that
+  declaration's parameters. Apply explicit arguments and solve eligible
+  binders from the inputs. Account for placement, kind, access, constraints,
+  [open numerals](ScalarValues.md) and established branch facts. A call may
+  supply one owner for two independent roles. A repeated role needs proof
+  that the actual owners agree. Keep unavailable evidence pending or
+  diagnose the missing proof at its consumer.
+* **Which applicable requirement is stronger?** Align declared roles and
+  compare requirements under mandatory consequences. Strict implication
+  gives a stronger requirement. Equivalence adds no distinction. Preserve
+  ambiguity among incomparable best candidates. Counts of clauses, proof
+  paths, source order, expected results and private bodies supply no rank.
+  Apply the specified fewer-defaults preference only after ordinary
+  specificity, where the matches otherwise tie.
+* **How is a knowhow demand fulfilled?** Follow mandatory reductions,
+  then resolve ordinary implementations in the selected world. Use
+  `defaults via` only as the specified fallback. An ambiguity or a pending
+  proof cannot be repaired by switching to a fallback. Preserve the
+  identity of an operation shared by `using` through this process.
+
+## Where owner evidence applies
+
+Carry facts on reached edges. Retain what holds on every incoming path
+at a join. For `(X is Z || X is Y) && Z is Y`, the final equality makes
+both alternatives imply `X is Y`. The disjunction alone cannot justify that
+conclusion. Splitting the second test into a nested branch must preserve
+the result without changing calls before the second test. The obligation
+does not prescribe a general theorem prover.
+
+For a set parameter, collect the least union of the published bounds at
+its designated producer inputs after mapping the operands. Do not shrink
+a reader's promise to the owner observed in one implementation. Opening a
+[bounded result](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#bounded-existential-owners)
+introduces the actual owner for this delivery. Its bound proves membership.
+[Binder position](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#opening-an-owner-on-a-returned-reader)
+matters. A reader returned with an outer owner binder fixes that owner
+once for the selection. A binder inside the invocation result can select
+a different owner on each success. Carry the evidence needed for
+[owner resolution](OwnerRelativeReferences.md).
+
+## Implementation and limits
+
+The [seed](../seed/lang_seed_bodies.hh) needs the choices that affect
+translation. The booter checks [operands](../booter/cod/semantics/OperandChecking.cod),
+[generic interfaces](../booter/cod/semantics/GenericInterfaces.cod) and
+[knowhow relations](../booter/cod/semantics/KnowhowRelations.cod).
+Compare [call clauses](../workloads/level-2/call-clauses/),
+[shared comparisons](../workloads/level-2/declaration-identities/) and
+[borrowed results](../workloads/level-2/borrowed-result-owners/).
+
+[Propagation within a guard](https://github.com/e-wrks/cod-seed/commit/52770b950b1e9233452b198813c7f016b14d638b) covers one join. At
+[3860d6e](https://github.com/e-wrks/cod-seed/blob/3860d6eab9ebbe3239fb8dfa6030a4f3e19103da/booter/cod/semantics/OperandChecking.cod#L4460-L4518),
+nesting `if (Z is Y)` inside `if (X is Z || X is Y)` still gave `2 3 2`
+in both booters. The combined guard gave `1 3 1`. The disjunction alone
+correctly gave `2 2 2`. A call before the second test cannot rely on it.
+
+Prefer a checked producer promise when a client needs a stronger guarantee.
+[Defer stronger analysis](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/README.md#when-to-defer-stronger-analysis)
+when one explicit step preserves the caller's promised inference,
+diagnostics and outcomes at little cost. Reconsider it when a caller
+cannot express the operation or recurring branches impose substantial cost.

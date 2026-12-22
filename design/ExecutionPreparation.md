@@ -1,0 +1,101 @@
+# Preparing executable paths
+
+A generic reader can accept two different parser receivers under one public
+action contract. The factory must check every normal delivery, even if
+the caller invokes only one reader. Replacing one return with an unrelated
+predicate must fail at the producer. Conversely, two valid receivers may
+need different native bodies. One code address cannot describe that promise.
+
+[CoD v0.7.1 action contracts](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#capability-contracts-for-actions) ·
+[Named instance dispatch](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#named-instance-dispatch) ·
+[Factory example](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/ActionReceiverConstraints.md#what-an-interface-must-retain)
+
+## Separate the semantic choice from its implementation
+
+The [ahead-of-time design](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/AheadOfTimeExecutionPreparation.md#local-micro-dispatch-points)
+covers family views (H-375), generic coverage (H-407) and selection inside
+a body. These are preparation goals for the supported language. A bootstrap
+profile can handle a smaller set of inputs.
+
+* Establish the family, selected world, public contract and available
+  evidence. Keep storage shape independent of the method bodies contributed
+  for that type. Resolve the family according to the written call form
+  and [selected module world](ModuleWorlds.md).
+* Resolve what follows from static facts. Where a choice legitimately
+  depends on runtime data, prepare its alternatives and checks before
+  execution. Carry the actual type discriminator through abstract values,
+  fields, calls and results. A compact code must resolve unambiguously to
+  the intended identity. Preserve equality of actual types even when both
+  fall outside a static catalog. An unknown interpretation matters at the
+  operation that needs it, which may be later than forwarding a loan.
+  A missing interpretation on the [outside-catalog path](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/AheadOfTimeExecutionPreparation.md#type-interpretation-and-generic-contracts)
+  requires `StaticallyUnknownTypeException` there. H-396 leaves the
+  physical discriminator and calling convention open.
+* Emit a direct call when established. Otherwise execute the prepared
+  selector at the point that has the evidence. A later read of a mutable
+  field needs evidence for the value actually read. Independent field
+  operations can share a body with local selections. A joint conversion
+  still needs the joint check. Runtime calls and effect installations
+  cannot register new methods or request compilation.
+* Check recursive components with established interfaces and explicit back
+  edges. A seen node alone proves neither body validity nor termination of
+  analysis. Establish finite native coverage for admitted operations and
+  exits, including [cleanup](Cleanup.md). Recursing at runtime can reuse an
+  existing body. Growing type descriptions alone do not require a native
+  copy per substitution. Specialize only when required for coverage or
+  justified by the workload.
+
+## Which family can supply a body?
+
+[Dotted selection](../workloads/level-2/dotted-selection/) gives 93 via
+the defining module. Looking for a helper on the route of a re-export
+could give 54. An explicit selection gives 97. Retain enough information
+to distinguish these cases before lowering any receiver.
+
+* For an instance call, check the abstract promise and nominal conformance.
+  The actual receiver supplies the implementation family. Use receiver
+  and argument specificity, trying fixed methods before variadic methods
+  and concrete implementations before abstract defaults in each group.
+  Check the winner against every applicable requirement. One body can
+  fulfill distinct promises. Incomparable defaults remain ambiguous.
+* For a [named dotted call](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#named-dotted-calls),
+  try the caller's free family only if no member applies. If that tier
+  has no applicable method either, try the public free family in the
+  receiver's defining module. Keep the receiver as the first prepared
+  operand. Stop at an ambiguity or failed check. A bare free call has
+  no such receiver lookup.
+* For [type-qualified calls](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#c3-for-type-qualified-calls),
+  select the signature on explicit arguments first. Compute C3 using the
+  final parent lists in the receiving world with the direct storage parent
+  first where present. Merge ancestor orders and the direct list by taking
+  the first head absent from every tail. Reject cycles, duplicate parents
+  and a blocked merge. Use the first body for the selected signature and
+  keep the position for cooperative `super::`. C3 cannot settle an overload
+  ambiguity or order ordinary instance defaults. See the
+  [tariff callers](../workloads/level-2/type-qualified/).
+
+## Boundaries of a successful build
+
+Distinguish a proved source error, an exhausted analysis resource and a
+specific unsupported construct. Report the active obligation and its site.
+A limit on analysis cannot decide that a program is invalid or that a
+recursive call never terminates. See [coverage and diagnostics](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/AheadOfTimeExecutionPreparation.md#analysis-limits-and-concrete-diagnostics).
+
+Compiler analysis, explicitly requested compile-time evaluation and execution
+of the emitted program have different effects. The [statement guard](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/TypeLevelProgramming.md#bootstrap-and-production-compilers)
+around the vector bounds check illustrates the bootstrap boundary. Both
+readers skip the quoted fragments and retain the ordinary check. A vector
+with one live element and two backing slots must still reject index 1
+before lending it. This path supplies no general type evaluation engine.
+
+## Implementation and limits
+
+The [seed](../seed/lang_seed_bodies.hh) prepares the trusted calls it
+translates. The booter has [generic body checks](../booter/cod/semantics/GenericBodyChecking.cod),
+[action requirements](../booter/cod/semantics/ActionRequirements.cod) and
+[stable selections](../booter/cod/graph/StableActionSelections.cod).
+Compare [action invocation and limits](../workloads/level-3/action-invocation-and-dispatch/),
+[factory results](../workloads/level-3/action-factory-results/) and
+[quoted guards](../booter/docs/CompilerPipeline.md#quoted-statement-guards-in-bootstrap).
+These are specific paths. General outside-catalog interpretation, all
+recursive substitutions and automatic specialization remain unverified.
