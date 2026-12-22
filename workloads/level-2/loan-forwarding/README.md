@@ -193,6 +193,29 @@ supplier and bounds failures during preparation, in the supplier and
 after it returns. Each batch must be released once. The observer delegates
 every release to the runtime. The seed does not translate this owning call.
 
+## Rebinding an array field or a String formal
+
+The [callback registration example](https://github.com/e-wrks/cod-effects/blob/61565fe63ad3257947abc0a9c816c441b680ffa6/papers/examples/CommitNotice.cod)
+uses a new recipient each time. A variant rebinds a local formal to
+each new String. Both programs must deliver Jo then Lin for factory
+and inline registration. The shared selection delivers Lin twice.
+Rolling back the last entry leaves one delivery. The second commit
+delivers nothing. Expect **2 2 2 1 1 1** in either program.
+
+Two smaller tests in [regional.py](regional.py) separate checking
+the cap from executing the callback registration.
+
+* [ReplaceRows](ReplaceRows.cod) replaces the array inside an
+  [imported table](Table.cod), as the compiler does when checking
+  `cap Mail {}`. A write through the field must reach the new array
+  and the assignment result while the old array keeps 17. Expect
+  **41 41 17**. The checked lexical case moves. The seed uses fixed
+  lexical storage. Both exercise movement at both regional widths.
+* [StringSlot](StringSlot.cod) checks the recipient, assignment result,
+  earlier selection and caller's blank after movement at both regional
+  widths. It prints **41** after checking the logged name. This is a
+  booter test. The seed does not translate this String field initializer.
+
 ## Prepared loans across growth
 
 [Prepared.cod](Prepared.cod) passes one field twice. The deferred call

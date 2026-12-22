@@ -3737,6 +3737,14 @@ func prepare_array_slot_address(names:const NameBindings in B, facts:const Opera
         destination, slot(declaration))
 }
 
+# A String formal received as a locator keeps that convention when its
+# local binding changes. A writable text place has its own installation.
+func incoming_string_locator(names:const NameBindings in B, facts:const OperandFacts in F,
+    use:UInt64, declaration:UInt64) -> bool ∀[const owner B, const owner F] {
+    return names[use].kind == formal_binding() && facts[declaration].kind == string_kind() &&
+        storage_locator_operand(facts, declaration)
+}
+
 func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
                       facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
                       plan:NativePlan in P, state:LoweringState in R, at:UInt64,
@@ -3822,9 +3830,13 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
                 lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input);
                 if (!state.live || plan.diagnostic != 0:UInt8) return;
                 resolve_storage_range_from(facts, code, plan, state, owner_site, stored_controller, slot(place), 0:UInt64, 0:UInt64);
-                access_record_reference(code, plan, state, slot(place), slot(place), slot(input),
-                    record_place_controller(facts, code, plan, state, receiver), offset, offset32, offset64,
-                    extent, extent32, extent64, nullable);
+                {{
+                    val layout <- record_place_controller(facts, code, plan, state, receiver)
+                    val replacement <- adapt_array_field(facts, code, plan, state, place, receiver, owner_site,
+                        layout, nullable, slot(input), true)
+                    access_record_reference(code, plan, state, slot(place), slot(place), replacement,
+                        layout, offset, offset32, offset64, extent, extent32, extent64, nullable)
+                }};
                 emit(code, plan, copy_word(), slot(at), slot(input));
                 return
             };
@@ -3853,7 +3865,8 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
     # Rebinding a local changes its saved locator. A text field has its
     # own cell, retained below while the replacement is evaluated.
     val regional_text <- rebind && declaration < place && !has_writable_text_place(facts, place) &&
-        immutable_text_kind(facts[place].kind) && region_controller(state, facts[place].owner) != no_node();
+        immutable_text_kind(facts[place].kind) && (region_controller(state, facts[place].owner) != no_node() ||
+            incoming_string_locator(names, facts, place, declaration));
     val retained_local <- false;
     if (rebind && declaration < place && (facts[place].kind == source_sum_target() ||
         (facts[place].kind == source_product_loan() &&
@@ -6641,6 +6654,34 @@ func access_text_place(code:NativeCommands in C, plan:NativePlan in P, state:Low
         finish_block(code, plan, state, ready);
         position(code, plan, state, ready)
     }
+}
+
+# A received word record holds the array header's offset in its span.
+# Only adapt the ordinary layout here. The graph path encodes or decodes
+# its own edge. Keep the replacement expression's result as a selection.
+func adapt_array_field(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+    state:LoweringState in R, field:UInt64, receiver:UInt64, owner_site:UInt64, layout:UInt64,
+    nullable:bool, value:UInt64, writing:bool) -> UInt64 ∀[const owner F, owner C, owner P, owner R] {
+    val backing <- received_word_controller(state.word_positions, owner_site)
+    if (backing == no_node() || layout == no_node() || nullable ||
+        facts[field].kind != source_array_loan() || !word_record(state.word_positions, receiver)) return value;
+    val selected <- value
+    if (writing) {
+        selected <- new_slot(plan)
+        emit(code, plan, copy_word(), selected, value)
+    }
+    val lexical <- new_block(plan)
+    val ready <- new_block(plan)
+    command(code, plan, branch_equal(), layout, 0:UInt64, lexical, ready)
+    position(code, plan, state, lexical)
+    if (writing) {
+        retain_storage_address_from(facts, code, plan, state, owner_site, backing, selected)
+    } else {
+        resolve_storage_range_from(facts, code, plan, state, owner_site, backing, selected, 16:UInt64, 16:UInt64)
+    }
+    finish_block(code, plan, state, ready)
+    position(code, plan, state, ready)
+    return selected
 }
 
 func access_record_reference(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
@@ -12664,8 +12705,8 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
     # Resolve incoming scalar and String loans at each use. The String
     # header has the same eight-byte extent in both regional widths.
     if (declaration < facts.size) {
-        val loan_bytes <- if (names[at].kind == formal_binding() && facts[declaration].kind == string_kind() &&
-            storage_locator_operand(facts, declaration)) { 8:UInt64 } else { scalar_loan_bytes(facts, state.word_positions, declaration) };
+        val loan_bytes <- if (incoming_string_locator(names, facts, at, declaration)) { 8:UInt64 }
+            else { scalar_loan_bytes(facts, state.word_positions, declaration) };
         if (loan_bytes != 0:UInt64) {
             if (captured == no_node()) { emit(code, plan, copy_word(), slot(at), slot(declaration)) }
             else { emit(code, plan, load_target(), slot(at), captured) };
@@ -14086,19 +14127,8 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                     access_record_reference(code, plan, state, slot(receiver), slot(at), no_node(),
                         layout, offset, offset32, offset64,
                         extent, extent32, extent64, nullable);
-                    # The packed branch has already decoded its graph edge.
-                    # A borrowed word record instead holds the array offset.
-                    val backing <- received_word_controller(state.word_positions, owner_site)
-                    if (backing != no_node() && layout != no_node() && !nullable &&
-                        facts[at].kind == source_array_loan() && word_record(state.word_positions, receiver)) {
-                        val lexical <- new_block(plan)
-                        val ready <- new_block(plan)
-                        command(code, plan, branch_equal(), layout, 0:UInt64, lexical, ready)
-                        position(code, plan, state, lexical)
-                        resolve_storage_range_from(facts, code, plan, state, owner_site, backing, slot(at), 16:UInt64, 16:UInt64)
-                        finish_block(code, plan, state, ready)
-                        position(code, plan, state, ready)
-                    }
+                    adapt_array_field(facts, code, plan, state, at, receiver, owner_site,
+                        layout, nullable, slot(at), false):void
                 }};
                 return
             };

@@ -308,6 +308,33 @@ references under the same owner. Nullable fields, managed construction
 and arbitrary references need their own placement evidence.
 The trusted seed uses fixed lexical storage for this caller.
 
+### Replacing a selected target
+
+[CommitNotice](https://github.com/e-wrks/cod-effects/blob/61565fe63ad3257947abc0a9c816c441b680ffa6/papers/examples/CommitNotice.cod)
+exercises two replacements when compiled with the variant that rebinds
+the recipient. The compiler itself replaces an array while checking
+`cap Mail {}`. The program replaces a String while registering callbacks.
+Both follow [CoD v0.7.3 binding, access and placement](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Storage.md#binding-access-and-placement)
+and [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Regions.md#graph-edges-and-backing-movement).
+
+In `NameResolution.bind_caps`, `caps.heads = heads` must leave the array
+header locator that `complete_cap` will read. With a received word record,
+save the selected record before preparing the replacement. Resolve it
+again after preparation. In the lexical span, convert a copy of the new
+selection to an offset for the field. The expression still delivers
+the selected array. The booter uses `adapt_array_field` on both sides
+of this boundary for required arrays. A zero backing preserves fixed
+storage. The packed path already translates its own graph edge.
+
+For `ref recipient:const String in G`, the procedure can rebind its
+own slot and can only read the target. When entry supplies a locator,
+use the same convention on the next assignment and on every read.
+Writing through the incoming offset would neither rebind the formal
+nor preserve the caller's blank. A saved selection keeps the earlier
+target. Installation into a writable text field is a separate operation.
+
+### Other lexical suppliers
+
 The guard in `ParserStorage.caller_default_return` borrows a pattern
 variable named `body`. It is a copy of a NodeId in the arm's lexical
 storage. The surrounding `body` receives an independent UInt64. See

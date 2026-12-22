@@ -37,6 +37,20 @@ def lexical_loans(seed):
     yield 'CaseBody', (HERE/'CaseBody.cod').read_text(), [41], 0
     yield "CaseNested", (HERE/"CaseNested.cod").read_text(), [41], 1
     yield "ArrayFields", (HERE/"ArrayFields.cod").read_text(), [41, 31, 73], 0 if seed else 1
+    # The checked compiler replaces CapTable.heads through an imported
+    # record. Keep the result, read the field and observe the old array.
+    rows = (HERE/'ReplaceRows.cod').read_text()
+    yield 'ReplaceRows', rows, [41, 41, 17], 0 if seed else 1
+    packed = rows.replace('proc demo', 'region Store {}\nproc demo').replace(
+        '    const ref prior', '    own region store:Store <- make region {}\n    const ref prior').replace(
+        '17:UInt64)', '17:UInt64) in store').replace('make Table {', 'make Table in store {').replace(
+        'make UInt64 {', 'make UInt64 in store {')
+    for width in (32, 64):
+        region = f'make region({width}:UInt64 -> ptr_bits) {{}}'
+        yield f'ReplaceRows{width}', packed.replace('make region {}', region), [41, 41, 17], 1
+        if not seed:
+            text = (HERE/'StringSlot.cod').read_text()
+            yield f'StringSlot{width}', text.replace('make region {}', region), [41], 1
     # Both ways of selecting the same field must follow the live record.
     # The other instance has the same layout and independent storage.
     field = mixed.replace('data Kind {', 'array Growth[UInt64]:UInt8\ndata Kind { before:UInt64,').replace(
@@ -380,6 +394,7 @@ def verify(tool):
         (home/'.cod/packages').mkdir(parents=True)
         source = home/'__main__.cod'
         (home/'Invoke.cod').write_bytes((HERE/'Invoke.cod').read_bytes())
+        (home/'Table.cod').write_bytes((HERE/'Table.cod').read_bytes())
         kind = (HERE/'Kind.cod').read_text()
         (home/'Kind.cod').write_text(kind)
         (home/'Growing.cod').write_text(kind.replace('func fill', 'array Growth[UInt64]:UInt8\nfunc fill').replace(
