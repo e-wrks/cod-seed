@@ -15,21 +15,27 @@ could pass that check and call the wrong predicate.
 Use the same semantic graph for a given source revision, module interpretation
 and target. Each invocation can build its own instance. A command requests
 work, adds evidence and can prevent delivery. It cannot reinterpret an
-established call. This matters when a provider needs only a signature and an
+established use. This matters when a provider needs only a signature and an
 executable needs the body too.
 
 | Producer | Evidence for the next consumer | Mistake to avoid |
 | --- | --- | --- |
 | Source and module visit | Retained spelling, site, syntax role, [definition and selected view](ModuleWorlds.md) | Leaving a borrowed token in a completed visit |
-| Interface formation | All visible declared signatures, including callable kind, modes, owners and constraints, through [one module-world interface](ModuleWorlds.md#no-cross-module-semantics) | Dropping a candidate because its body has no lowering yet |
+| Module world formation | [Selected declarations](ModuleWorlds.md#inputs-to-semantic-checks), interpretations and effective permissions, including all visible signatures with their modes, owners and constraints | Dropping a candidate because its body has no lowering yet |
 | Call checking | [Selected identity and substitutions](Selection.md), [sending and receiving](CallEntry.md), dependencies on outstanding proofs | Choosing a fallback because an inferred result is pending |
 | Body and flow checks | Required result, effect, lifetime and cleanup evidence at the use | Treating an in-progress recursive visit as proof |
 | Emission | The checked operation, representation, control edges and native entry needed here | Repeating resolution from source or requiring an LLVM session for a source check |
 
 Keep provenance with the records used to form worlds and report
-diagnostics. Give semantic consumers only the selected view and the
-facts needed for this judgment. A signature, schema or body proof can
-be pending for any declaration. Record that dependency explicitly.
+diagnostics. At the use, supply an opaque identity for equality and
+the facts the judgment needs from its selected view. For example,
+give pattern lookup and coverage the same enum domain. Passing either
+checker a choice of syntax or published rows still exposes origin,
+even if a helper makes the choice. Keep that choice inside world
+formation, including when completing a deferred binding.
+
+A signature, schema or body proof can be pending for any declaration.
+Record that dependency explicitly and complete it through the same view.
 Never infer availability from the route to a binding, the command
 being run or the existence of generated code.
 

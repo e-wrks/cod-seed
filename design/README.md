@@ -67,9 +67,11 @@ a material cost and the alternative preserves the same observable results,
 diagnostics and cleanup.
 
 **Forbid [cross-module semantics](ModuleWorlds.md#no-cross-module-semantics).**
-Check every use in its module world. Enforce the boundary through compiler
-types so semantic checks cannot distinguish imported and local definitions.
-Preserve the selected interpretations in the fused world.
+Only module world formation may distinguish imported and local declarations.
+Restrict [the types available to each check](ModuleWorlds.md#inputs-to-semantic-checks)
+to the selected facts and permissions. Remove access to origin through
+tables and helpers as each consumer migrates. Preserve the selected
+interpretations in the fused world.
 
 **Before CoD 2.0, do not develop or enable any optimization that depends
 on escape analysis.** This applies to the seed, the booter and the planned

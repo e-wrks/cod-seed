@@ -36,8 +36,8 @@ importing the helper cannot give its operators new parentheses.
 
 [Dedicated worlds](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/ModuleWorlds.md#module-world-inventory)
 (H-240, H-245) can share immutable storage as long as observations stay
-independent. Freeze the admitted inheritance relationships
-and check imported disjoint constraints with their original exemptions.
+independent. Freeze the admitted inheritance relationships and carry
+each disjoint constraint with its original exemptions into the selected view.
 Merging worlds cannot grant a new exemption to an invalid descendant.
 The [shared pool proposed in H-533](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/ModuleWorlds.md#type-carried-disjoint-constraints-and-endpoint-ancestry)
 is optional. Adopt a physical sharing scheme only with evidence that it
@@ -55,10 +55,10 @@ between both readers and the library on boundary characters.
 ## No cross-module semantics
 
 **Adopted for the seed, the booter and the planned `e-wrks/cod` compiler.**
-Every use is checked in one module world. There is no cross-module call,
-construction, transfer or other semantic operation. The types available
-to semantic checking must make it impossible to distinguish a local
-declaration from an imported one.
+Only the code forming a module world may distinguish imported and local
+declarations. Check every use in its module world. The types available to
+semantic checks must make declaration origin unobservable. This applies
+to declarations and bodies, including generic instantiations.
 
 Consider a caller that selects the same function twice. `Types.cod`
 exports the sum `Source` and a function `read` that borrows a readonly
@@ -109,8 +109,50 @@ Only the direct selection emitted and ran. Swapping aliases moved the
 failure with the route. Naming the argument first worked for both.
 The trusted seed translated both fresh forms. Start with the reader's
 signature and share the constructor check with [nested fields and
-bits transfers](BackingAndConstruction.md#nested-construction). Apply
-the same boundary to all remaining checks in both compilers.
+bits transfers](BackingAndConstruction.md#nested-construction).
+
+### Inputs to semantic checks
+
+In `Types.cod`, a procedure branches on a borrowed [CoD v0.8.0 enum](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Source.md#typed-enum-domains).
+
+```cod
+default UInt64
+using symbol "std:io" @print
+export enum Tone:UInt8 { Quiet = 1, Soft = Quiet, Loud = 2 }
+export proc before() -> void {
+    const ref t = Quiet:Tone
+    val n <- case t of { Soft -> 41 Loud -> 59 }
+    behave @print(n)
+}
+```
+
+Repeat the body in a client selecting `Tone {..}` directly or through
+a re-export, with the same numeric default and output symbol. Both
+procedures must print **41**.
+
+Give the case checker one selected enum domain with its nominal identity,
+backing, canonical member codes and distinct value count. Check borrowing
+and presence on the subject. `Soft` and `Quiet` cover one value together.
+Replacing `Loud` by `Quiet` leaves a possible value uncovered. Grouping
+`(t)` requests a value read and changes the operation being checked.
+
+Apply the same boundary to every consumer, including brand backing,
+exception fields, sum patterns, cap ancestry and generic array layout.
+
+| Use | Facts the checker needs |
+| --- | --- |
+| Indexed value transfer `rows[0] <- prior` | Nominal element identity, [bits classification](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#bits-payloads) and layout, a ready source and a writable destination. Check bounds before evaluating the source and retain the destination owner and position. |
+| Reading `it.offset` on a [lexical record](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#lexical-records) | Selected component, mode, type, access and layout. A `val` component needs no loan role. A borrowed component needs its actual owner. |
+| Implementing [knowhow](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Modules.md#selecting-knowhow-implementations) `Bounds[Parcel]` | The selected head, all required operations and permission to implement them. World formation interprets `import` and `using`. The checker requires the grant and checks both `low` and `high`. |
+
+**Remaining limits at ab0cf0e.** Both booters accepted the first
+procedure and refused the second [borrowed case](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/booter/cod/semantics/OperandChecking.cod#L21493-L21500)
+with either selection. The seed printed **41 41**. The booters also
+refused the [named row write](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/booter/cod/semantics/OperandChecking.cod#L26323-L26349)
+and [value component read](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/booter/cod/semantics/OperandChecking.cod#L40559-L40564)
+when the types were selected. The seed refused the [two-operation implementation](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/seed/lang_declarations.hh#L2572-L2583)
+even with the grant. Both booters accepted it and correctly rejected
+the same block with only `using`.
 
 ## What a shared lookup can lose
 
