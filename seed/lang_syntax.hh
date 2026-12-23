@@ -4029,10 +4029,11 @@ class Parser {
   static void validate_explicit_scopes(Expression &expr, ReturnContext returning,
                                        bool iteration = false, bool deferred = false,
                                        const Location *draining = nullptr, const ReceivingHeader *handoff = nullptr,
-                                       Expression *control_body = nullptr, Expression *arm_body = nullptr, bool attached_arm = false) {
+                                       Expression *control_body = nullptr, Expression *arm_body = nullptr, bool attached_arm = false,
+                                       bool here_group = false) {
     using K = Expression::Kind;
     if ((expr.kind == K::block || expr.kind == K::here_body) && expr.scoped) {
-      iteration = deferred = false;
+      iteration = deferred = here_group = false;
       draining = nullptr;
       handoff = nullptr;
       control_body = nullptr;
@@ -4044,6 +4045,8 @@ class Parser {
     if (expr.kind == K::return_test && !expr.binding.empty() && expr.declaration_kind.empty() && !expr.annotation)
       fail(expr.at, "a return pattern binding requires val, ref, ptr or a complete type annotation");
     if (expr.kind == K::here_body && !expr.scoped) {
+      // A case can redirect break without changing the installation scope.
+      here_group = true;
       handoff = expr.receiving.get();
       control_body = nullptr;
       arm_body = nullptr;
@@ -4079,8 +4082,12 @@ class Parser {
         expr.kind == K::alias || (expr.kind == K::callable && !expr.definition->name.empty());
     if (deferred && declaration)
       fail(expr.at, "a deferred-block variable declaration requires a nested explicit {{ ... }} scope");
-    if (deferred && (expr.kind == K::effect || expr.kind == K::effect_group || expr.kind == K::procedure_effect))
-      fail(expr.at, "effect installation in a deferred block requires a nested explicit {{ ... }} scope");
+    if (expr.kind == K::effect || expr.kind == K::effect_group || expr.kind == K::procedure_effect) {
+      if (deferred)
+        fail(expr.at, "effect installation in a deferred block requires a nested explicit {{ ... }} scope");
+      if (iteration || here_group)
+        fail(expr.at, "effect installation in a loop or here body requires a nested explicit {{ ... }} scope");
+    }
     if (iteration && declaration)
       fail(expr.at, "a loop-body variable declaration requires a nested per-iteration {{ ... }} scope");
     if (arm_body && !arm_body->scoped && declaration)
@@ -4099,9 +4106,9 @@ class Parser {
       if (delayed_entry || (loop_body && expr.kind == K::range_for &&
           (!expr.range_uses_selector || i != expr.loop_body_index()))) target = nullptr;
       else if (loop_body || case_item) target = &expr;
-      validate_explicit_scopes(child, child_returning, loop_body || iteration, deferred_body || deferred,
+      validate_explicit_scopes(child, child_returning, loop_body || iteration, delayed_entry || deferred,
           deferred_body ? &expr.at : draining, delayed_entry || loop_body || case_item ? nullptr : handoff,
-          target, delayed_entry || case_item ? nullptr : selected_arm ? &child : arm_body, selected_arm);
+          target, delayed_entry || case_item ? nullptr : selected_arm ? &child : arm_body, selected_arm, here_group);
       if (selected_arm) expr.case_resumes = child.case_resumes;
       if (case_item && child.case_resumes) expr.case_resumes = true;
     }

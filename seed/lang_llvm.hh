@@ -327,7 +327,6 @@ class LLVMEmission {
   static constexpr uint32_t no_deferred_clause = std::numeric_limits<uint32_t>::max();
   llvm::StructType *cleanup_header_ = llvm::StructType::get(context_, {b_.getPtrTy(), b_.getInt64Ty()});
   Scope *scope_ = nullptr;
-  Scope *resource_effect_scope_ = nullptr;
   struct EagerOperation {
     std::vector<Type> inputs;
     const CheckedOperation *operation;
@@ -3213,13 +3212,10 @@ class LLVMEmission {
     }
     return b_.CreateExtractValue(result, 0);
   }
-  void collect_cleanup(const Expression &expr, Scope &scope, bool only_resource_effects = false,
-                       bool nested_iteration = false) {
+  void collect_cleanup(const Expression &expr, Scope &scope) {
     using K = Expression::Kind;
-    for (size_t i = 0; i < expr.children.size(); ++i)
-      collect_cleanup(*expr.children[i], scope, only_resource_effects,
-                      nested_iteration || (expr.loop() && i >= expr.loop_body_index()));
-    if (expr.kind == K::effect && !nested_iteration) {
+    for (const auto &child : expr.children) collect_cleanup(*child, scope);
+    if (expr.kind == K::effect) {
       const auto effect = checked_.operations->find(&expr);
       if (effect != checked_.operations->end()) {
         const auto &op = effect->second;
@@ -3234,7 +3230,6 @@ class LLVMEmission {
         }
       }
     }
-    if (only_resource_effects) return;
     if (expr.kind == K::deferred && checked_.operations->contains(&expr)) {
       if (here_destination_ || checked_.at(&expr).type == Type::never) return;
       if (expr.children.front()->kind == K::block)
@@ -4255,35 +4250,6 @@ class LLVMEmission {
     for (const auto &[operation, value] : prepared) finish_effect(*operation, value);
     return empty_scalar();
   }
-  void iteration(const Expression &expr) {
-    Scope resources{nullptr, nullptr, nullptr, {}};
-    collect_cleanup(expr, resources, true);
-    const auto saved = save_effects({&expr});
-    if (saved.empty() && resources.actions.empty()) {
-      emit_expression(expr, Discard{});
-      return;
-    }
-    Control control{control_, block("iteration.restore")};
-    control_ = &control;
-    auto *outer_resources = resource_effect_scope_;
-    if (!resources.actions.empty()) {
-      resources.cleanup = control.exit;
-      resources.head = slot(b_.getPtrTy(), "iteration.resource.head");
-      b_.CreateStore(null_pointer(), resources.head);
-      resource_effect_scope_ = &resources;
-    }
-    emit_expression(expr, Discard{});
-    if (reachable()) b_.CreateBr(control.exit);
-    b_.SetInsertPoint(control.exit);
-    if (!resources.actions.empty()) drain(resources, expr.at);
-    resource_effect_scope_ = outer_resources;
-    restore_effects(saved);
-    control_ = control.parent;
-    auto *continuation = block("iteration.continue");
-    b_.CreateCondBr(b_.CreateICmpEQ(load(completion_.kind), b_.getInt8(0)), continuation, control_->exit);
-    b_.SetInsertPoint(continuation);
-    if (checked_.at(&expr).type == Type::never) b_.CreateUnreachable();
-  }
   void call_scope(const CheckedMethod &method, const CheckedInstance &instance) {
     const auto *delayed = method.delayed_defer;
     const auto *root = delayed ? (delayed->children.size() == 1 ? delayed->children.front().get() : delayed)
@@ -4292,12 +4258,10 @@ class LLVMEmission {
     const auto &result = *instance.result.type;
     const bool ordinary_completion = !delayed;
     const bool supplies_value = method.here_group && result != Type::void_type;
-    auto *outer_resources = resource_effect_scope_;
     Scope scope{scope_, block("scope.cleanup"), slot(b_.getPtrTy(), "defer.head"), {}};
     Control control{control_, scope.cleanup};
     control_ = &control;
     scope_ = &scope;
-    resource_effect_scope_ = &scope;
     b_.CreateStore(null_pointer(), scope.head);
     if (instance.receives_group_defers) {
       scope.receives_delayed_group_defers = instance.receives_delayed_group_defers;
@@ -4365,7 +4329,7 @@ class LLVMEmission {
       b_.CreateBr(done);
       b_.SetInsertPoint(done);
     }
-    scope_ = scope.parent; resource_effect_scope_ = outer_resources; control_ = control.parent;
+    scope_ = scope.parent; control_ = control.parent;
     if (ordinary_completion && method.source->completion_requires_return(result)) {
       auto *missing = block("return.missing");
       auto *unprepared = b_.CreateICmpEQ(load(completion_.kind), b_.getInt8(0));
@@ -5082,14 +5046,14 @@ class LLVMEmission {
     return empty_scalar();
   }
   auto resource_effect_cleanup(const Expression &effect) {
-    auto &actions = resource_effect_scope_->actions;
+    auto &actions = scope_->actions;
     const auto action = std::ranges::find(actions, &effect, &CleanupAction::action);
     if (action == actions.end()) throw std::logic_error("uncollected resource effect release");
     return action;
   }
   llvm::Value *publish_resource_effect(std::vector<CleanupAction>::iterator action,
                                       llvm::Value *selected) {
-    auto &scope = *resource_effect_scope_;
+    auto &scope = *scope_;
     auto *record = action->activation_record;
     auto *binding = symbols_.at(*action->effect_symbol);
     // Preparation may itself call into a scope with a shadow. Save the
@@ -7966,7 +7930,7 @@ class LLVMEmission {
       auto *body = block("range.body"), *empty = block("range.empty"), *done = block("range.done");
       b_.CreateCondBr(test(), body, empty);
       b_.SetInsertPoint(body);
-      iteration(*expr.children[2]);
+      emit_expression(*expr.children[2], Discard{});
       if (reachable()) {
         auto *current = load_place(index, expr, &CheckedOperation::operand_type);
         auto *value = unpack(current, type);
@@ -7976,7 +7940,7 @@ class LLVMEmission {
         b_.CreateCondBr(test(), body, done);
       }
       b_.SetInsertPoint(empty);
-      if (expr.children.size() == 4) iteration(*expr.children[3]);
+      if (expr.children.size() == 4) emit_expression(*expr.children[3], Discard{});
       if (reachable()) b_.CreateBr(done);
       b_.SetInsertPoint(done);
       if (fact.type == Type::never) { b_.CreateUnreachable(); return nullptr; }
@@ -8493,7 +8457,7 @@ class LLVMEmission {
     // local transfers. A failure during cleanup replaces the transfer.
     Control loop{control_, block("loop.transfer")};
     control_ = &loop;
-    iteration(body);
+    emit_expression(body, Discard{});
     control_ = loop.parent;
     if (reachable()) b_.CreateBr(advance);
     b_.SetInsertPoint(loop.exit);
@@ -8551,7 +8515,7 @@ class LLVMEmission {
     b_.CreateStore(next, cursor);
     b_.CreateCondBr(b_.CreateICmpULT(next, count), body, done);
     b_.SetInsertPoint(empty);
-    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1]);
+    if (expr.range_has_empty_arm()) emit_expression(*expr.children[expr.loop_body_index() + 1], Discard{});
     if (reachable()) b_.CreateBr(done);
     b_.SetInsertPoint(done);
     if (fact.type == Type::never) { b_.CreateUnreachable(); return nullptr; }
@@ -8573,7 +8537,7 @@ class LLVMEmission {
     step(sites.advance);
     b_.CreateCondBr(unpack(step(sites.test), Type::boolean), body, done);
     b_.SetInsertPoint(empty);
-    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1]);
+    if (expr.range_has_empty_arm()) emit_expression(*expr.children[expr.loop_body_index() + 1], Discard{});
     if (reachable()) b_.CreateBr(done);
     b_.SetInsertPoint(done);
     if (fact.type == Type::never) { b_.CreateUnreachable(); return nullptr; }
@@ -8633,7 +8597,7 @@ class LLVMEmission {
       b_.CreateBr(body);
     }
     b_.SetInsertPoint(empty);
-    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1]);
+    if (expr.range_has_empty_arm()) emit_expression(*expr.children[expr.loop_body_index() + 1], Discard{});
     if (reachable()) b_.CreateBr(done);
     b_.SetInsertPoint(done);
     if (fact.type == Type::never) { b_.CreateUnreachable(); return nullptr; }

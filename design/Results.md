@@ -107,9 +107,9 @@ See [required accesses when discarding](OwnerRelativeReferences.md#required-acce
 or `Receive` with the requested projection. Only a receiving use can
 choose the source of a projected value. Sequences discard intermediate
 expressions and pass the request to the final expression. The reached
-`if`, `case` or protected tail inherits that use. The iteration helper
-runs the body for its effects and restores the iteration's bindings
-without saving a body result. A discarded name finishes any required
+`if`, `case` or protected tail inherits that use. A loop receives no
+body result. The [installation scope](CallEntry.md#installation-scope)
+governs restoration. A discarded name finishes any required
 custody operation before stopping at the binding. This covers
 [nullable names](../workloads/level-2/array-element-loan/README.md#discarding-a-nullable-name)
 in the seed. The checked compilers already omit the intermediate

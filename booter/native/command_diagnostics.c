@@ -548,6 +548,8 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: a negative enum code requires an unsuffixed signed 64-bit operand\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 47)
         fputs(": error: a delayed action cannot use a loop index after its iteration ends\n", stderr);
+    else if (diagnostic->stage == 3 && diagnostic->code == 147)
+        fputs(": error: effect installation here requires a nested explicit {{ ... }} scope\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 49)
         fputs(": error: a declaration in a loop body or else requires an explicit {{ ... }} scope\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 50)

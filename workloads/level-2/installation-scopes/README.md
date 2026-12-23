@@ -1,0 +1,36 @@
+# Installation scopes
+
+[Invoice.cod](Invoice.cod) follows the [CoD v0.8.2 callback example](https://github.com/e-wrks/cod-lang/blob/v0.8.2/docs/IdiomaticCoD.md#install-a-temporary-binding-inside-a-callback).
+The callback prepares its deferred print under 81. The nested scope
+prints 78. The receiver returns 81, the caller prints 73 and the deferred
+print runs last with its saved 81.
+
+Run from the bootstrap root after selfcheck.
+
+```sh
+python3 -B workloads/level-2/installation-scopes/check_scopes.py
+```
+
+The script also accepts individual driver paths. It links and executes
+bitcode from each driver. Both booters additionally check declarations,
+publish the C provider, write an object and execute the hosted program.
+Invalid cases must diagnose the installation line without publishing output.
+
+* [Loop body scope](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Iteration.md#loop-body-scope)
+  applies even to an unvisited body or empty alternative. A nested full
+  scope restores 73 after printing 78 on each visit. Ordinary mutations
+  survive, and deferred prints registered by the loop give `73 1 0`.
+* [Here callbacks](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#effect-installations-in-here-callbacks)
+  follow the written braces, including when forwarded or never invoked.
+  The two-visit control prints `78 81 78 82 73 82 81` through either a
+  nested scope or a helper. The supplier drains the two saved arguments.
+  A separately invoked delayed block with an inner scope gives `91 78 73`.
+* A free group can install a binding that survives the group. Calling a
+  procedure from a restricted group permits installations in the procedure's
+  own scope. The checked drivers also exercise effect return and installed
+  bottom callbacks. Their positive executions are outside this seed suite.
+  All three drivers check the invalid installation forms.
+
+See the [compiler decision](../../../design/CallEntry.md#installation-scope).
+The seed also diagnoses the unsupported view symbol declaration before
+reporting the invalid installation in that example.

@@ -13362,8 +13362,8 @@ class BodyExtraction {
       for (auto &path : paths) {
         const auto &entry = state.inputs.at(path.iteration_inputs.back());
         path.iteration_inputs.pop_back();
-        // Iteration cleanup restores TLS on every exit. Keep the reached
-        // completion guard and successful registrations on this path.
+        // The arm cannot install directly. A nested full scope restores its
+        // own bindings. Keep the reached guard and successful registrations.
         path.supplied = entry.supplied;
         path.local = entry.local;
         path.complete_selectors = entry.complete_selectors;
@@ -15579,7 +15579,7 @@ class BodyExtraction {
 
   const SymbolBindings &supplier_drain_supplies(const Outline &outline) const {
     const auto &site = *outline.here;
-    // The supplier's iteration effects end before its full-scope drain.
+    // The loop shares the supplier's drain. Nested scopes restore their own bindings.
     if (site.before_supplier_iteration) return *site.before_supplier_iteration;
     return site.supplier_supplies;
   }

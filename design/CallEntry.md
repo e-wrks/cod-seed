@@ -124,6 +124,38 @@ on every departure. Ordinary writes through those bindings survive
 restoration. [Entry defaults](ModuleWorlds.md#startup-has-its-own-dependencies)
 are a separate startup decision.
 
+### Installation scope
+
+[Invoice](../workloads/level-2/installation-scopes/Invoice.cod) prints
+**78 81 73 81**. Its single-brace callback runs under the receiver's 81
+and prepares a deferred print with that value. The inner full scope
+installs 78 and restores 81. The receiver returns 81 and restores the
+supplier's 73. The supplier observes 73 before draining the prepared print.
+
+Apply CoD v0.8.2 [loop body scope](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Iteration.md#loop-body-scope)
+and the [here installation rule](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#effect-installations-in-here-callbacks).
+The ordinary loop body, its empty alternative and every single-brace
+here body prohibit direct installations. A skipped arm still needs
+checking. An unattached ordinary group inherits its enclosing context.
+
+* The [seed](../seed/lang_syntax.hh) checks the written scope before
+  normalizing callbacks. Preserve the single-brace restriction through
+  a case even when the control destination changes. The
+  [emitter](../seed/lang_llvm.hh) uses the existing activation for
+  effect restoration and resource release. A loop adds no cleanup frame.
+* [Name resolution](../booter/cod/semantics/NameResolution.cod) checks
+  the installation before entering any body it supplies. Use the loop
+  arm, callback form and delayed execution context. An enclosing full
+  scope or callable resets those restrictions. A deferred call prepares
+  its arguments at registration.
+* [Lowering](../booter/cod/object/ModuleLowering.cod) uses the checked
+  full scope to group installations by symbol and restore them on exit.
+  An outline or delayed action can execute that scope. Keep the original
+  invocation and [defer destination](Cleanup.md#three-independent-pieces-of-state)
+  when a callback or a loop registers work with the supplier.
+
+See the [controls and limits](../workloads/level-2/installation-scopes/README.md).
+
 ## Thread-local slots and variable-length state
 
 **Engineering decision for both bootstrap compilers.** Determine every

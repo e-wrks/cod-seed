@@ -26,7 +26,7 @@ def cases():
 
     effects = 'val symbol @units:UInt64;\n' + BASE
     loop = '''effect @units <- 73:UInt64
-    for (i in 0 .. 1) { effect @units <- 78:UInt64; behave @print(@units); p };'''
+    for (i in 0 .. 1) { {{ effect @units <- 78:UInt64; behave @print(@units) }}; p };'''
     yield 'Iteration', use(effects, loop), '78 91', 0
 
     cleared = 'data Cell { item:UInt64 }\narray Rows[UInt64]:Cell\n' + BASE.replace(
