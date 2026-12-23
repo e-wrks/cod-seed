@@ -73,6 +73,8 @@ applies to the following callers.
   first binding preserves the tag, tail and next row, giving 59 7 23 19 41.
   Repeat with a growing input, with and without an unrelated borrowed
   word, and with UInt8, UInt32 and UInt64 in CoD and C layouts.
+  Replacing the array after selection keeps the update on the original
+  row and leaves 53 in the replacement.
 * [ReadonlyField.cod](ReadonlyField.cod) observes a write made through
   the original array. The readonly reference sees 59. A grouped scalar
   or independent value keeps 41. Reject a stronger annotation at the
@@ -81,6 +83,8 @@ applies to the following callers.
   preparing the input. Under [CoD v0.7.3 Transfer](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Transfer.md#selecting-the-operation)
   the write still goes to the original row. Expect 17 17 23 for ordinary
   transfer, 17 17 64 for augmented transfer, and 91 17 17 41 on departure.
+  When growth happens after receipt instead, a transfer result and its
+  alias both see 89. The grouped transfer and its copy still read 23.
 
 The trusted seed uses fixed storage in these tests and does not translate
 the augmented variant. Whole C row reception is seed-only. The checked

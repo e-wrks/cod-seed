@@ -29,6 +29,16 @@ def retained_result(source, kind, destination):
     behave @print(result:UInt64)''')
 
 
+def replace_array(source, kind):
+    select, rest = source.split('    const ref more')
+    replacement = f'''    const ref original = rows
+    const ref next = make Commands(1, make Cell {{ tag <- 9:UInt8; item <- 53:{kind}; tail <- 11:UInt8 }})
+    rows = next
+'''
+    return select + replacement + '    const ref more' + rest.replace('rows[', 'original[').replace(
+        '}\ndemo();', '    behave @print(rows[0].item:UInt64)\n}\ndemo();')
+
+
 def transfers(layout, declaration, seed):
     source = DESTINATION.replace('data Cell', declaration)
     moves = int(not seed)
@@ -68,6 +78,16 @@ def variants(seed):
             for tag, text in [(name, source), (name+'Sibling', sibling)]:
                 yield tag, text, '59 7 23 19 41', int(not seed)
             yield name+'Input', growing_input(source, kind), '59 7 23 19 41', int(not seed)
+            replaced = replace_array(source, kind)
+            yield name+'Replaced', replaced, '59 7 23 19 41 53', int(not seed)
+            if layout == 'CoD':
+                via = replaced.replace('ref chosen = rows[1].item',
+                                       'const ref held = rows[1]\n    ref chosen = held.item')
+                yield name+'ViaRow', via, '59 7 23 19 41 53', int(not seed)
+                whole = replaced.replace('ref chosen = rows[1].item\n    const ref alias = chosen',
+                                         'const ref held = rows[1]').replace(
+                    'alias:UInt64', 'held.item:UInt64').replace('chosen <- 23', 'held.item <- 23')
+                yield name+'HeldRow', whole, '59 7 23 19 41 53', int(not seed)
             for tag, place in [('Named', 'chosen'), ('Direct', 'rows[1].item')]:
                 yield name+tag, retained_result(source, kind, place), '23 59 59 7 59 19 41', int(not seed)
             if kind == 'UInt64' and (layout == 'CoD' or seed):

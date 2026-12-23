@@ -873,8 +873,10 @@ keep the selected position in the binding and the physical extent under
 the row's owner in the word plan. Reuse the checked position request
 before taking a field displacement. A CoD lexical field starts at a word
 offset and occupies a word. Convert the displacement to bytes once. A C
-field uses its ABI byte displacement and scalar width, without imposing
-the CoD row convention on a C record. Copies retain the earlier selection.
+field uses its ABI byte displacement and scalar width. The planner
+checks the owner of the receiver. Only the scalar kind and field layout
+reach the field extent calculation. A whole CoD row uses its checked
+word stride. Neither calculation can inspect the index type.
 
 [SavedField](../workloads/level-2/array-element-loan/SavedField.cod)
 reads the alias after a write through the original row. The reverse write
@@ -883,6 +885,10 @@ the saved name selects the offset before its input and resolves it for
 the store after successful evaluation. An augmented transfer also needs
 the immediate earlier read. Under [CoD v0.7.3, selecting the operation](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Transfer.md#selecting-the-operation)
 the transfer result observes the original destination.
+[SavedDestination](../workloads/level-2/array-element-loan/SavedDestination.cod)
+rebinds the name while preparing the input. A directly borrowed result
+and a copy of that loan retain the pre-input position even when the next
+allocation moves the backing again. A grouped read keeps the value.
 
 [ReadonlyField](../workloads/level-2/array-element-loan/ReadonlyField.cod)
 expects 59 twice. A direct reference keeps the field's readonly access
@@ -891,8 +897,9 @@ receiving a value keeps the independent 41.
 
 **Still open.** The seed uses fixed storage in these lexical controls.
 Keep the remaining placement and forwarding migration in both compilers
-separate from the local booter path. The checked whole C row remains
-outside this profile.
+separate from the local booter path. The checked drivers still refuse whole
+C rows at emission and a second whole CoD row binding from a saved row
+at checking.
 
 ## Reviewing a change
 
