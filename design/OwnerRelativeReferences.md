@@ -235,6 +235,43 @@ cover initialized CoD and C rows at both regional widths. Standalone
 regional C construction, scoped capture of a present arm and broader
 nullable result delivery remain separate.
 
+### Pointer copies, captures and forwarding
+
+In the [regional pointer caller](../workloads/level-2/array-element-loan/regional_pointers.py),
+`show` prints 91 for absence and otherwise reads the selected field.
+Start with `opt` bound to row 1. Register `defer show(opt)` followed by
+`defer { show(opt) }`. Clear `opt`, grow the region and write 59 to row 1.
+At scope exit expect **91 59**. Start instead with `opt` null and bind it
+to row 2 after registration. Row 2 still holds 41. Expect **41 91**.
+CoD v0.8.0 [deferred execution](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/ResultsAndCleanup.md#deferred-registration-and-execution)
+fixes when each call selects its argument.
+
+**Adopted for the seed and booter.** Reuse the
+[managed pointer selection](#pointer-initialization-and-rebinding)
+at every boundary. Require the actual `OwnerBinding` and physical target
+layout in the enclosing type. Making the entire `TargetLocator` optional
+would discard both facts on the absent path.
+
+* **Copy or forward.** Select once when preparing a copy, ordinary
+  pointer argument, relay or result. Pass the checked selection intact,
+  including through cleanup. A copy gets its own binding. Clearing either
+  slot leaves the other selection intact. Later writes to a shared target
+  remain visible through each present selection.
+* **Capture.** Pass the [live slot](CallEntry.md#capturing-a-nullable-binding)
+  when the body designates the supplying binding. Even an initially
+  empty slot needs the actual owner and layout for a later selection.
+* **Receive.** Require compatible owner, access, lifetime and layout
+  even for absence. Two [typed nulls](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#owner-qualified-construction)
+  from different owners cannot satisfy one shared owner role, even at equal
+  widths. A cleared slot and an initially empty slot with the same
+  contract must admit the same calls. Only a present position can supply
+  a target for [immediate access](#no-early-address-preparation).
+
+Carry the proof through the booter's `WordPosition` and the seed's
+`PreparedLoan`. Remove paths that accept a bare offset or infer layout
+from presence. Diagnose missing evidence at the use. This needs no
+extra pass, descriptor word or runtime tag.
+
 ### How to interpret a location
 
 | Target owner | Retained representation |

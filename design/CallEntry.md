@@ -192,7 +192,7 @@ The same body can use both bindings above.
 | Operation | Required input | When to select |
 | --- | --- | --- |
 | Capture a live binding | `ReferenceSlot` identifying the supplier's slot under owner S, the target owner O and the target layout | Load the slot's current position at each use. Only a permitted rebind can change the slot. |
-| Save the current reference | `TargetLocator` carrying O, the selected relative byte offset and target layout | Select once when preparing the reference. Later writes to the target remain visible. |
+| Save the current reference | `TargetLocator` for a required target or a [managed pointer selection](OwnerRelativeReferences.md#pointer-copies-captures-and-forwarding) for a nullable one. Both require O and the target layout. | Save the relative position or permitted absence once at preparation. Later writes to a selected target remain visible. |
 
 Give each helper the type it consumes. Use a sum only where both forms
 are legal. Unpack to descriptor words only at emission. Rebinding
@@ -245,6 +245,37 @@ already carries the owner identity. In [the moved lexical caller](../workloads/l
 the fixed selection reads 17 then 41 after the original name changes.
 A helper reading the same field must agree with the direct read.
 An array in fixed seed storage remains a separate control.
+
+### Capturing a nullable binding
+
+In the [regional field caller](../workloads/level-2/array-element-loan/regional_fields.py),
+let the present arm of `case opt` bind `seen` to the UInt32 field in
+row 1. Clear `opt` inside that arm. A local `effect proc` or synchronous
+`here` body reading `seen` must still see the 59 written to that field.
+A body inspecting `opt` now takes the null arm. Each use follows its own
+supplying slot under CoD v0.8.0 [direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Calls.md#direct-lexical-access).
+
+**Adopted for both compilers.** Pass each live capture through every
+relay as a `ReferenceSlot`. It identifies the supplier's slot under S and carries
+the actual target owner O and physical layout even while empty. Read
+the current position on each use and check presence before resolution.
+The present arm establishes its own selection under O. Reading `seen`
+must never reload `opt`.
+
+At [a11b07f](https://github.com/e-wrks/cod-seed/commit/a11b07f1c5dc340d33bdd56b2e7dfdded577753e)
+both booters emitted a scoped handler that received the offset and
+requested four bytes but read an uninitialized local region controller.
+The linked program failed even without movement. The null arm skipped
+the handler. Capturing the field directly reproduced the same failure.
+
+Reuse the [here owner alternatives](../booter/cod/object/HereObjectPlan.cod)
+for the [scoped supplier](../booter/cod/object/ScopedObjectPlan.cod).
+Choose `CapturedRegionController` or `CapturedOwnerWord` once from the
+proved placement. Use that choice to populate the descriptor and, on
+entry, bind the slot that [resolution](../booter/cod/object/ModuleLowering.cod)
+will read at access. In the seed use the existing slot and owner binding
+for that activation. Share one context per proved owner within each
+activation while keeping the captured slots distinct.
 
 ### Dynamic symbol replay
 

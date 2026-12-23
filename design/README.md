@@ -93,15 +93,18 @@ even when the assignment result is discarded.
 **Keep [rebinding permission](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot)
 on the destination slot.** Exclude it from the types used to decide
 target storage and reference representation. Fixed and rebindable slots
-use the same owner, offset and layout mechanism. For [`ptr` initialization
-and rebinding](OwnerRelativeReferences.md#pointer-initialization-and-rebinding),
-require the target owner and physical layout even when the pointer is
-null. Only the relative position can be absent.
+use the same owner, offset and layout mechanism.
+
+**Keep the owner and layout through null.** Use the same typed selection
+for [`ptr` initialization and rebinding](OwnerRelativeReferences.md#pointer-initialization-and-rebinding)
+and for [copies, captures and forwarding](OwnerRelativeReferences.md#pointer-copies-captures-and-forwarding).
+Only the relative position can be absent.
 
 **Distinguish live bindings from saved references by type.** For
 [managed captures](CallEntry.md#stored-selections-and-live-slots) use a
-`ReferenceSlot` to follow the supplying binding and a `TargetLocator`
-to keep a selection. Both require the target owner and physical layout.
+`ReferenceSlot` to follow the supplying binding, including a
+[nullable slot](CallEntry.md#capturing-a-nullable-binding). Use a
+`TargetLocator` for a saved present target.
 
 **Keep the array index type out of element storage and reference decisions.**
 Enforce the [separation through compiler types](ArrayIteration.md#index-types-and-element-representation).
