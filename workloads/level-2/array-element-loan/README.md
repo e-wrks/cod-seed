@@ -153,3 +153,17 @@ at both pointer widths. The lexical seed controls stay fixed.
 ```sh
 python3 workloads/level-2/array-element-loan/expressions.py
 ```
+
+[case_results.py](case_results.py) compares the same direct and
+borrowed case selections. The C byte field must give `59 7 23 19 7 41`
+after a small allocation and after a move. On the second arm the
+write belongs to the next row. Grouping the result keeps an
+independent 41. The subject prints 71 once. Only a true pattern
+runs the declining guard, which prints another 71. Only the reached
+coordinate prints 1 or 2. In the booter a break saves its position
+before the finalizer changes the source slot and prints 83.
+See [CoD v0.7.3 case heads and control](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Source.md#case-heads-and-control).
+
+```sh
+python3 workloads/level-2/array-element-loan/case_results.py
+```

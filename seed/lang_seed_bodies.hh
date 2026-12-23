@@ -11246,6 +11246,36 @@ class BodyExtraction {
       return {&arm, pattern, std::move(payload_fields), first_local};
     }
 
+    bool prior_case_selection(const Expression &tail, size_t first_local) const {
+      if (tail.kind != Kind::name && tail.kind != Kind::field) return false;
+      const auto &ops = body_.instance.operations;
+      const auto &target = ops.at(&tail);
+      if (target.nullable_view || target.mixed_view || target.readiness != PayloadReadiness::ready ||
+          target.case_place_requires_read) return false;
+      // The supplying binding must outlive this arm. A loan can change
+      // its selection, but its target owner is already established.
+      const auto prior = [&](const CheckedOperation &source) {
+        if (!source.binding || *source.binding >= first_local) return false;
+        const auto &binding = body_.instance.bindings.at(*source.binding);
+        return !binding.nullable && binding.target_owner && target.owners.size() == 1 &&
+            target.owners.contains(*binding.target_owner);
+      };
+      if (tail.kind == Kind::name && target.binding && *target.binding < first_local)
+        return body_.instance.bindings.at(*target.binding).value_binding ||
+            (scalar_type(target.type) && prior(target));
+
+      // An inline field shares the lifetime of its indexed row. The
+      // coordinate is evaluated only when the selected arm executes.
+      if (tail.kind != Kind::field || !target.product_field || !scalar_type(target.type)) return false;
+      const auto &row = *tail.children.front();
+      if (row.kind != Kind::index || row.children.front()->kind != Kind::name) return false;
+      const auto &item = ops.at(&row);
+      return item.indexed_target && !item.callee && !item.argument_sources &&
+          (!item.regional_storage || item.regional_inline_element) &&
+          item.type.kind == Type::product && declarations().bits_payload(item.type) &&
+          item.owners == target.owners && prior(ops.at(row.children.front().get()));
+    }
+
     void finish_case_body(CaseScan &scan, CaseArm arm, const CheckedOperation *result = nullptr) {
       const auto &site = *arm.header.site;
       if (site.case_resumes && arm.header.has_continuing_input) {
@@ -11260,18 +11290,8 @@ class BodyExtraction {
       if (auto *known = std::get_if<ArmValue>(&arm.result); known && result && result->view) {
         known->place = result;
         const auto &body = *arm.header.site->children.back();
-        if (ordinary_block(body) && !body.children.empty()) {
-          const auto &tail = *body.children.back();
-          // A direct value binding from before the arm denotes its own
-          // stable slot. An alias or a fresh slot needs a lifetime proof.
-          if (tail.kind == Kind::name) {
-            const auto &target = body_.instance.operations.at(&tail);
-            known->place_survives = target.binding && *target.binding < arm.header.first_local &&
-                body_.instance.bindings.at(*target.binding).value_binding &&
-                !target.nullable_view && !target.mixed_view &&
-                target.readiness == PayloadReadiness::ready && !target.case_place_requires_read;
-          }
-        }
+        if (ordinary_block(body) && !body.children.empty())
+          known->place_survives = prior_case_selection(*body.children.back(), arm.header.first_local);
       }
       if (scan.replay && result && result->type != Type::never) {
         // A scalar returned as a nullable view can still need a checked load

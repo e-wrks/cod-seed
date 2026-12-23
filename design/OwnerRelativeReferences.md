@@ -1080,7 +1080,30 @@ in either arm use the same placement proof. One arm can return
 without producing a position. The receiving expression never reads
 the other arm to reconstruct the chosen field.
 
-Keep case-expression results, live captures, place aliases and
+For a borrowed [case result](../workloads/level-2/array-element-loan/case_results.py),
+apply [CoD v0.7.3 case heads and control](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Source.md#case-heads-and-control).
+On the eight-row C example, packing a byte through a word store
+changed the next three observations from 19, 7 and 41 to zeros.
+Movement is a separate test of whether the offset survived.
+
+In the booter, the arm's checked link names the case. A continuing
+body uses the same tail proof as a conditional. A value-producing
+break names its target through the existing exit chain. A return
+supplies no position. Require each emitted producer to agree with
+the borrowed result's owner and physical layout. A direct indexed
+field still needs its displacement when it supplies a break operand.
+Evaluate only the reached selection and keep that offset through
+cleanup, even if a finalizer changes the original reference slot.
+
+In the trusted translator an arm can supply a present scalar loan
+bound before the arm, or an inline field of an indexed bits row
+under a previously bound array. Check readiness and the common
+owner. Join the regional positions on the existing case edges.
+The fixed lexical controls establish only the observed selection
+and layout. The seed still excludes a break carrying a value and
+refuses a retained field without the required lifetime evidence.
+
+Keep live captures, place aliases and
 general combinations with unproved suppliers separate. They still
 need their own [layout migration](#layout-belongs-to-the-selected-target).
 

@@ -5637,7 +5637,7 @@ class LLVMEmission {
       b_.CreateStore(selected->offset, slot.offset);
       return selected;
     }
-    if (expr.kind == K::conditional || expr.kind == K::block) {
+    if (expr.kind == K::conditional || expr.kind == K::block || expr.kind == K::case_expression) {
       auto *position = emit_expression(expr, Projection::regional_position);
       if (!reachable()) return {};
       auto *owner = selected_owner(expr);
@@ -6914,7 +6914,10 @@ class LLVMEmission {
     using K = Expression::Kind;
     const auto &subject = *expr.children.front();
     const bool select_place = result_view && projection == Projection::target && !discard;
-    if (select_place && checked_.at(&expr).case_place_requires_read)
+    const bool position = projection == Projection::regional_position && !discard;
+    if (position && (!result_view || reaches_end || expr.case_breaks))
+      implementation_gap(expr.at, "a regional case position without a continuing selection");
+    if ((select_place || position) && checked_.at(&expr).case_place_requires_read)
       implementation_gap(expr.at, "the selected case place has no proved lifetime beyond its arm");
     const auto array_place = borrowed && subject_type.kind == Type::array
         ? std::optional{capture_array_place(subject)} : std::nullopt;
@@ -7094,6 +7097,7 @@ class LLVMEmission {
                 if (reachable()) b_.CreateUnreachable();
                 return nullptr;
               }
+              if (position) return emit_expression(body, projection);
               if (!select_place) return emit_joined_bits(expr, body, discard);
               auto *address = emit_expression(body, Projection::target, discard);
               return reachable() ? pack_address(address) : nullptr;
@@ -7126,7 +7130,10 @@ class LLVMEmission {
     b_.SetInsertPoint(join);
     if (incoming.empty()) { b_.CreateUnreachable(); return nullptr; }
     if (discard) return carries_value(projection) ? empty_scalar() : null_pointer();
-    auto *result = b_.CreatePHI(scalar_, incoming.size(), "case.value");
+    // All continuing positions share the checked target owner and layout.
+    llvm::Type *layout = scalar_;
+    if (position) layout = b_.getInt64Ty();
+    auto *result = b_.CreatePHI(layout, incoming.size(), "case.value");
     for (const auto &[value, predecessor] : incoming) result->addIncoming(value, predecessor);
     return select_place ? view_address(result) : result;
   }
@@ -7381,10 +7388,10 @@ class LLVMEmission {
     const bool read = carries_value(projection);
     using K = Expression::Kind;
     const auto &fact = checked_.at(&expr);
-    // The normal conditional and sequence paths propagate this request
+    // The normal branch and sequence paths propagate this request
     // only to the reached tail. A departing arm has no position.
     if (projection == Projection::regional_position && fact.type != Type::never &&
-        expr.kind != K::conditional && expr.kind != K::block) {
+        expr.kind != K::conditional && expr.kind != K::block && expr.kind != K::case_expression) {
       const auto target = select_regional_scalar(expr);
       return target ? target->offset : nullptr;
     }

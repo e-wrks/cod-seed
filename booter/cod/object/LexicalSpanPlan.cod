@@ -15,7 +15,7 @@ using "./../syntax/ParserStorage.cod" {
     inspect_invocation, DirectCallSites, InvocationSyntax { OrdinaryInvocation },
     inspect_sequence_entry, SequenceEntry, SequenceSyntax { ArgumentSequence, BlockSequence }, first_sequence_entry,
     ConditionalSites, inspect_conditional, block_tail,
-    CaseSites, inspect_case, case_pattern, CasePatternSyntax { ReferenceCaseTarget },
+    CaseSites, inspect_case, CaseArmSites, inspect_case_arm, completion_operand, case_pattern, CasePatternSyntax { ReferenceCaseTarget },
     signature_formals, inspect_local_binding, reserves_storage, LocalBindingSites, LocalMode { ReferenceLocal, PointerLocal, ValueLocal },
     inspect_assignment, AssignmentSites, AssignmentSyntax { PlaceTransfer, PlaceRebind, AugmentedPlaceTransfer },
     ungrouped, inspect_field_selection, FieldSelectionSites, inspect_construction, ConstructionSites, ConstructionSyntax { BracedConstruction },
@@ -258,6 +258,38 @@ func plan_word_arm(names:const NameBindings in B, facts:const OperandFacts in F,
     }
 }
 
+# A continuing body or value break can supply the borrowed case result.
+# Keep each producer's own proof. prepare_result_arm checks the selected
+# layout against every emitted exit, including a break before cleanup.
+func plan_case_position(nodes:const ExprNodes in N, tree:const ParseResult in T, names:const NameBindings in B,
+    facts:const OperandFacts in F, places:const ObjectAggregateSites in A, words:WordPositions in W,
+    body:UInt64, target:UInt64) -> void
+    ∀[const owner N, const owner T, const owner B, const owner F, const owner A, owner W] {
+    val site <- arm_position_site(nodes, tree, facts, body, facts[target].owner)
+    if (site >= words.size) return;
+    if (!plan_saved_position(facts, places, words, site, body, true)) {
+        plan_word_arm(names, facts, words, body, site)
+    }
+    if (!has_saved_position(words, target) && has_saved_position(words, body)) {
+        (copy_saved_position(words, body, target)):void
+    }
+}
+
+func plan_case_exits(nodes:const ExprNodes in N, tree:const ParseResult in T, names:const NameBindings in B,
+    facts:const OperandFacts in F, places:const ObjectAggregateSites in A, words:WordPositions in W, at:UInt64) -> void
+    ∀[const owner N, const owner T, const owner B, const owner F, const owner A, owner W] {
+    ref payload = make UInt64 { no_node() }
+    val exit <- facts[at].case_exit_link
+    for (unused in 0:UInt64 .. tree.used) {
+        if (exit >= at) return;
+        if (names[exit].declaration == at && completion_operand(nodes, tree.revision, tree.used, exit, payload) &&
+            payload < exit) {
+            plan_case_position(nodes, tree, names, facts, places, words, payload, at)
+        }
+        exit <- facts[exit].case_exit_link
+    }
+}
+
 export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseResult in T, links:const NameWork in L,
     names:const NameBindings in B, facts:const OperandFacts in F, places:const ObjectAggregateSites in A,
     cases:const ConstructorCaseFacts in C, spans:LexicalSpanSites in P, words:WordPositions in W, commands:UInt64 in D)
@@ -273,6 +305,7 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
         initializer <- no_node(); contents <- no_node()
     }
     val role <- no_node()
+    ref selected_arm = make CaseArmSites { pattern <- no_node(); guard <- no_node(); body <- no_node(); arrow <- 0:UInt64 }
     val yes_site <- no_node()
     val no_site <- no_node()
     val yes_saved <- false
@@ -485,6 +518,13 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
                 (words[at] <- make FixedProductWord {}):void
             }
         }
+        # Arm rows follow their body and already name the enclosing case.
+        arm <- links[at].arm_case
+        if (arm < words.size && local_reference_input(links, arm) && scalar_kind(facts[arm].kind) &&
+            borrowed_reception(facts[arm].reception) && moving_lexical_owner(spans, facts[arm].owner) &&
+            inspect_case_arm(nodes, tree.revision, tree.used, at, selected_arm)) {
+            plan_case_position(nodes, tree, names, facts, places, words, selected_arm.body, arm)
+        }
         # The binding borrows a position. It allocates no row or field.
         if (role < spans.size && spans[role].local && borrowed_reception(facts[at].reception)) {
             definition <- names[at].declaration
@@ -523,7 +563,11 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
                         if (!no_saved) { plan_word_arm(names, facts, words, branch.alternative, no_site) };
                         (definition <- if (yes_saved) { branch.consequent } else { branch.alternative }):void
                     }
-                } }
+                } else { if (inspect_case(nodes, tree.revision, tree.used, at, choice)) {
+                    plan_case_exits(nodes, tree, names, facts, places, words, at)
+                    definition <- no_node()
+                    if (has_saved_position(words, at)) { (commands <- commands + 16:UInt64):void }
+                } } }
             } } }
             if (definition < at && plan_saved_position(facts, places, words, definition, at, names[at].scope == role)) {
                 (commands <- commands + 16:UInt64):void
