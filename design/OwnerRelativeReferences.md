@@ -484,8 +484,9 @@ lend a row across growth. No lexical or unknown placement is inferred.
 
 The [relay controls](../workloads/level-2/loan-forwarding/regional.py)
 group the whole array argument and lend the selected row or an inline
-key after a leading sentinel. They include a fixed lexical array
-and both regional widths. Grouping the indexed expression itself
+key after a leading sentinel. They include both regional widths and a
+lexical array alone. The latter now moves on the booters even without
+a sibling allocation. It remains fixed in the seed. Grouping the indexed expression itself
 still stops during checked operand analysis.
 
 `GenericBodyChecking` lends a `BodyCursor` containing scalar fields and
@@ -895,11 +896,26 @@ expects 59 twice. A direct reference keeps the field's readonly access
 and observes writes through another spelling. Grouping the scalar or
 receiving a value keeps the independent 41.
 
+**Forwarding a field.** An ordinary lexical scalar formal operates on a
+whole word. Passing the saved four-byte C field to it let a write of 73
+erase the following byte, 19. A read could include that byte too. Keep
+the declared C layout alongside the array's element identity through
+construction, formals, supplied bodies and field projections. Recording
+it only during native emission left declaration and provider checks
+unable to recognize the narrow field. Check the projected layout at
+loan binding and check the saved extent before
+forwarding an existing offset. Reject an incompatible loan at the use.
+The ordinary CoD word, a full-width C field and an independent value
+keep their existing call routes. A regional formal uses the regional
+layout at access.
+
 **Still open.** The seed uses fixed storage in these lexical controls.
 Keep the remaining placement and forwarding migration in both compilers
 separate from the local booter path. The checked drivers still refuse whole
 C rows at emission and a second whole CoD row binding from a saved row
-at checking.
+at checking. Forwarding a saved whole row remains incomplete. A nullable
+receipt of a narrow field in the booter and a regional indexed row or
+field retained across growth in the seed can still lose the target.
 
 ## Reviewing a change
 

@@ -204,13 +204,15 @@ def indexed_rows(seed):
         via = client.replace('proc main()', helper+'proc main()').replace(
             f'bind(41:UInt64, edges[select(calls)]{field})', 'relay((edges), select(calls))')
         yield name+'Relay', via, trace, 0 if seed else 1
-        fixed = via[:via.index('    ref done')] + f"""    relay(edges, 1:UInt64)
+        alone = via[:via.index('    ref done')] + f"""    relay(edges, 1:UInt64)
     behave @print(edges[1:UInt64]{field}.target)
     behave @print(edges[1:UInt64]{field}.declaration)
 }}
 main();
 """
-        yield name+'Fixed', fixed, [41, 83], 0
+        # The booter places the initialized array in its owner's span
+        # even when there is no sibling array or lent scalar.
+        yield name+'Alone', alone, [41, 83], 0 if seed else 1
         for width in (32, 64):
             prefix = ('region Store {}\nproc main() -> void {\n'
                       f'    own region r:Store <- make region({width}:UInt64 -> ptr_bits) {{}}')

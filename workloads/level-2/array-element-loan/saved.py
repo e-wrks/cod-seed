@@ -68,12 +68,39 @@ def transfers(layout, declaration, seed):
         yield layout+tag+'Later', later, expected+' '+expected.split()[1]+' 17 17 89', moves
 
 
+def forwarded(source, kind, mode, argument):
+    if mode == 'Value':
+        act = f'func act(x:{kind}) -> UInt64 {{ return x:UInt64 }}'
+    elif mode == 'Read':
+        act = f'func act(x:const {kind} in O) -> UInt64 forall [const owner O] {{ return x:UInt64 }}'
+    elif mode == 'Defer':
+        act = f'proc act(x:{kind} in O) -> void forall [owner O] {{ x <- 73:{kind} }}'
+    else:
+        act = f'func act(x:{kind} in O) -> UInt64 forall [owner O] {{ x <- 73:{kind}; return x:UInt64 }}'
+    body = source[:source.index('    behave @print(alias')]
+    if argument == 'result':
+        body += f'    const ref result = chosen <- 23:{kind}\n'
+    call = f'defer act({argument});' if mode == 'Defer' else f'behave @print(act({argument}))'
+    return body.replace('proc demo', act+'\nproc demo') + f"""    {call}
+    behave @print(rows[1].item:UInt64)
+    behave @print(rows[1].tail:UInt64)
+    behave @print(rows[2].tag:UInt64)
+    behave @print(rows[2].item:UInt64)
+}}
+demo();
+"""
+
+
 def variants(seed):
     for layout in ('CoD', 'C'):
         declaration = 'data Cell' if layout == 'CoD' else 'data "C" Cell'
         for kind in ('UInt8', 'UInt32', 'UInt64'):
             name = layout + kind
             source = FIELD.replace('data Cell', declaration).replace('UInt32', kind)
+            yield name+'Value', forwarded(source, kind, 'Value', 'alias'), '59 59 19 7 41', int(not seed)
+            if seed or layout == 'CoD' or kind == 'UInt64':
+                yield name+'Write', forwarded(source, kind, 'Write', 'chosen'), '73 73 19 7 41', int(not seed)
+                yield name+'Read', forwarded(source, kind, 'Read', 'alias'), '59 59 19 7 41', int(not seed)
             sibling = source.replace('    ref rows =', '    val n <- 0\n    const ref live = n\n    ref rows =')
             for tag, text in [(name, source), (name+'Sibling', sibling)]:
                 yield tag, text, '59 7 23 19 41', int(not seed)
@@ -110,6 +137,11 @@ demo();
 
 
 def refusals():
+    for kind in ('UInt8', 'UInt32'):
+        source = FIELD.replace('data Cell', 'data "C" Cell').replace('UInt32', kind)
+        for mode, actual in [('Write', 'chosen'), ('Write', 'alias'), ('Read', 'alias'), ('Read', 'result')]:
+            yield 'Packed'+kind+mode+actual, forwarded(source, kind, mode, actual), 'print(act('
+        yield 'Packed'+kind+'Defer', forwarded(source, kind, 'Defer', 'chosen'), 'defer act('
     for name, source in [('CoD', READONLY), ('C', READONLY.replace('data Cell', 'data "C" Cell')),
                          ('Saved', through_row(READONLY))]:
         yield name+'ReadOnly', source.replace('rows[1].value <- 59', 'chosen <- 59'), 'chosen <- 59'

@@ -85,6 +85,11 @@ applies to the following callers.
   transfer, 17 17 64 for augmented transfer, and 91 17 17 41 on departure.
   When growth happens after receipt instead, a transfer result and its
   alias both see 89. The grouped transfer and its copy still read 23.
+* Pass the saved field to an ordinary lexical formal. A compatible
+  write gives `73 73 19 7 41`. Passing independent bits gives
+  `59 59 19 7 41`. The booters must refuse a loan of a packed
+  one- or four-byte C field to a word formal, including through
+  an alias or a borrowed transfer result.
 
 The trusted seed uses fixed storage in these tests and does not translate
 the augmented variant. Whole C row reception is seed-only. The checked
