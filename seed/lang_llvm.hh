@@ -286,7 +286,7 @@ class LLVMEmission {
   };
   std::vector<FailureSite> sites_;
   llvm::Function *named_exception_site_ = nullptr;
-  enum class Projection { value, target, slot, receiver };
+  enum class Projection { value, target, slot, receiver, regional_position };
   static bool carries_value(Projection projection) { return projection == Projection::value || projection == Projection::receiver; }
   struct CleanupAction {
     const Expression *action;
@@ -5546,6 +5546,11 @@ class LLVMEmission {
       if (const auto *offset = std::get_if<Offset>(&target_)) return offset->bytes;
       return emitter.integer(UINT64_MAX);
     }
+    static std::optional<PreparedLoan> expression_result(LLVMEmission &e, const Expression &source) {
+      auto *position = e.emit_expression(source, Projection::regional_position);
+      if (!e.reachable()) return {};
+      return PreparedLoan(e.selected_owner(source), Offset{position});
+    }
     static std::optional<PreparedLoan> returned_formal(LLVMEmission &e, const Expression &source) {
       const auto &expr = ungrouped_expression(source);
       if (expr.kind != Expression::Kind::name) return {};
@@ -6510,9 +6515,11 @@ class LLVMEmission {
           ? bindings_.at(*input.binding).reference() : nullptr;
       // An indexed selection and each copy keep the supplying region's
       // offset. The destination slot's checked type supplies its extent.
-      if (input.regional_inline_element || (prior && !prior->may_be_direct &&
+      const bool selected_result = !loan->may_be_direct && input.scalar_selection_result(origin.kind);
+      if (selected_result || input.regional_inline_element || (prior && !prior->may_be_direct &&
           !std::holds_alternative<LexicalOwner>(prior->owner) && program_->bits_payload(loan->type))) {
-        const auto selected = PreparedLoan::select(*this, origin);
+        const auto selected = selected_result ? PreparedLoan::expression_result(*this, origin)
+                                              : PreparedLoan::select(*this, origin);
         if (!selected) return nullptr;
         if (const auto saved = saved_reference_owner_slots_.find(*binding.binding + 1);
             saved != saved_reference_owner_slots_.end())
@@ -7334,6 +7341,28 @@ class LLVMEmission {
     const bool read = carries_value(projection);
     using K = Expression::Kind;
     const auto &fact = checked_.at(&expr);
+    // The normal conditional and sequence paths propagate this request
+    // only to the reached tail. A departing arm has no position.
+    if (projection == Projection::regional_position && fact.type != Type::never &&
+        expr.kind != K::conditional && expr.kind != K::block) {
+      if (expr.kind == K::rebind) {
+        const auto destination = prepare_assignment_destination(expr);
+        if (!reachable()) return nullptr;
+        const auto *slot = std::get_if<OffsetSlot>(&destination);
+        if (!slot) implementation_gap(expr.at, "a regional rebind without an offset slot");
+        auto *position = emit_expression(fact.argument(expr, 1), projection);
+        if (!reachable()) return nullptr;
+        b_.CreateStore(position, slot->slot);
+        return position;
+      }
+      if (expr.kind == K::name && fact.binding) {
+        const auto *slot = bindings_.at(*fact.binding).reference();
+        if (!slot || slot->may_be_direct || std::holds_alternative<LexicalOwner>(slot->owner))
+          implementation_gap(expr.at, "a conditional input without a regional position");
+      }
+      const auto selected = PreparedLoan::select(*this, expr);
+      return selected ? selected->position(*this) : nullptr;
+    }
     if (fact.builtin == BuiltinOperation::host_argument_count)
       return discard ? empty_scalar() : pack(host_argument_count(), Type::uint64);
     if (fact.builtin == BuiltinOperation::host_argument_item) return emit_host_argument(expr, discard);
@@ -7738,7 +7767,9 @@ class LLVMEmission {
       b_.SetInsertPoint(join);
       if (incoming.empty()) { b_.CreateUnreachable(); return nullptr; }
       if (discard) return read ? empty_scalar() : null_pointer();
-      auto *result = b_.CreatePHI(read ? scalar_ : static_cast<llvm::Type *>(b_.getPtrTy()), incoming.size(), "if.value");
+      auto *result_type = read ? scalar_ : static_cast<llvm::Type *>(b_.getPtrTy());
+      if (projection == Projection::regional_position) result_type = b_.getInt64Ty();
+      auto *result = b_.CreatePHI(result_type, incoming.size(), "if.value");
       for (const auto &[value, predecessor] : incoming) result->addIncoming(value, predecessor);
       return result;
     }

@@ -8895,6 +8895,7 @@ class BodyExtraction {
         }();
         binding.retained_regional_target = text_type(type) || regional_array || retained_call_result ||
             retained_selection || regional_reference_field || selected.regional_inline_element ||
+            selected.scalar_selection_result(selection.kind) ||
             (selection.kind == Kind::make_object &&
              ((type.kind == Type::product && selected.regional_storage) ||
               (scalar_type(type) && (selected.regional_storage || selected.extent_allocator))));

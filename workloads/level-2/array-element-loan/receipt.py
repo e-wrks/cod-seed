@@ -12,7 +12,7 @@ GROW = '''    const ref more = make Growth(1048576, 7:UInt8)
 
 
 def regional(source, width):
-    return source.replace('proc demo()', 'region Store {}\nproc demo()').replace('    ref rows =',
+    return source.replace('proc demo(', 'region Store {}\nproc demo(').replace('    ref rows =',
         f'    own region r:Store <- make region({width} -> ptr_bits) {{}}\n    ref rows =').replace(
         'tail <- 19:UInt8 })', 'tail <- 19:UInt8 }) in r').replace('7:UInt8)\n    assert', '7:UInt8) in r\n    assert')
 

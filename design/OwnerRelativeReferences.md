@@ -954,6 +954,29 @@ path does not establish general optional regional receipt, capture,
 or selection through a conditional or a rebind expression. Rebinding
 from a separate lexical value cell can still stop in lowering.
 
+### Saved field expressions
+
+In [SavedField](../workloads/level-2/array-element-loan/expressions.py),
+`const ref alias = spare = chosen` receives the position installed in
+`spare`. It still selects that field when both names later change.
+A conditional returning either name takes the position from the
+reached arm. A grouped value keeps its independent contents. Follow
+[CoD v0.7.3 binding, access and placement](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Storage.md#binding-access-and-placement).
+
+For trusted regional scalar receipt, request a position for the
+checked selection with one actual owner. The existing block and
+conditional code evaluates preceding statements and joins the offsets
+of continuing arms. The rebind stores and returns the same offset.
+Keep independent values on the ordinary projection. Resolve the loan
+on use through its owner's current backing. At both regional widths,
+the reached field observes 59 or 41 and receives 23 after a move.
+The lexical seed evidence uses fixed storage.
+
+The checked plan must also keep the actual physical extent. In the
+C UInt8 control, a word store of 23 used to clear the following 19,
+7 and 41 even without growth. Carry the proved layout with the common
+owner through receipt. A departing arm supplies no position.
+
 ## Reviewing a change
 
 Start with the existing results from the [array](../workloads/level-2/array-element-loan/README.md) and

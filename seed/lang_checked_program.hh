@@ -240,6 +240,12 @@ struct CheckedOperation {
     const auto *projection = std::get_if<ProjectReference>(&*prepared_reference);
     return projection && projection->regional;
   }
+  // A local receipt requests the selected position only after establishing
+  // regional placement for the common target owner.
+  bool scalar_selection_result(Expression::Kind kind) const {
+    return (kind == Expression::Kind::conditional || kind == Expression::Kind::rebind) &&
+        scalar_type(type) && view && !mixed_view && !nullable_view && owners.size() == 1;
+  }
   // Retain this prepared operand's actual owner when the call returns normally.
   struct BorrowedCallOwner { size_t operand; };
   std::optional<std::variant<ProjectReference, BorrowedCallOwner>> prepared_reference;
