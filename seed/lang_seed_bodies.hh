@@ -1036,6 +1036,8 @@ class BodyExtraction {
       view.read_only |= place.read_only;
       view.nullable_view |= place.nullable_view;
       view.case_place_requires_read |= !known->place_survives;
+      if (view.case_place_requires_read) view.selection_sources.clear();
+      else view.selection_sources.insert(place.selection_sources.begin(), place.selection_sources.end());
     }
     if (!only_places) output.place.reset();
     else if (output.place)
@@ -2655,6 +2657,7 @@ class BodyExtraction {
       result.nullable_view = source.nullable_view;
       result.mixed_view = source.mixed_view;
       result.case_place_requires_read = source.case_place_requires_read;
+      result.selection_sources = source.selection_sources;
       result.indexed_target = source.indexed_target;
       result.readiness = source.readiness;
       result.owns_exception_result = source.owns_exception_result;
@@ -11246,34 +11249,34 @@ class BodyExtraction {
       return {&arm, pattern, std::move(payload_fields), first_local};
     }
 
-    bool prior_case_selection(const Expression &tail, size_t first_local) const {
-      if (tail.kind != Kind::name && tail.kind != Kind::field) return false;
+    // Record a proved leaf while checking the expression. Neither a
+    // completed inner join nor a common owner proves outer survival.
+    void record_selection_source(const Expression &expr, CheckedOperation &target) const {
+      if (!target.view || !scalar_type(target.type) || target.nullable_view || target.mixed_view ||
+          target.readiness != PayloadReadiness::ready || target.case_place_requires_read) return;
       const auto &ops = body_.instance.operations;
-      const auto &target = ops.at(&tail);
-      if (target.nullable_view || target.mixed_view || target.readiness != PayloadReadiness::ready ||
-          target.case_place_requires_read) return false;
-      // The supplying binding must outlive this arm. A loan can change
-      // its selection, but its target owner is already established.
-      const auto prior = [&](const CheckedOperation &source) {
-        if (!source.binding || *source.binding >= first_local) return false;
+      const auto record = [&](const CheckedOperation &source) {
+        if (!source.binding) return;
         const auto &binding = body_.instance.bindings.at(*source.binding);
-        return !binding.nullable && binding.target_owner && target.owners.size() == 1 &&
-            target.owners.contains(*binding.target_owner);
+        if (binding.value_binding || (!binding.nullable && binding.target_owner && target.owners.size() == 1 &&
+            target.owners.contains(*binding.target_owner)))
+          target.selection_sources.insert(*source.binding);
       };
-      if (tail.kind == Kind::name && target.binding && *target.binding < first_local)
-        return body_.instance.bindings.at(*target.binding).value_binding ||
-            (scalar_type(target.type) && prior(target));
-
-      // An inline field shares the lifetime of its indexed row. The
-      // coordinate is evaluated only when the selected arm executes.
-      if (tail.kind != Kind::field || !target.product_field || !scalar_type(target.type)) return false;
-      const auto &row = *tail.children.front();
-      if (row.kind != Kind::index || row.children.front()->kind != Kind::name) return false;
+      if (expr.kind == Kind::name) return record(target);
+      if (expr.kind == Kind::rebind) {
+        const auto &input = ops.at(&target.argument(expr, 1));
+        target.selection_sources = input.selection_sources;
+        target.case_place_requires_read |= input.case_place_requires_read;
+        return;
+      }
+      if (expr.kind != Kind::field || !target.product_field) return;
+      const auto &row = *expr.children.front();
+      if (row.kind != Kind::index || row.children.front()->kind != Kind::name) return;
       const auto &item = ops.at(&row);
-      return item.indexed_target && !item.callee && !item.argument_sources &&
+      if (item.indexed_target && !item.callee && !item.argument_sources &&
           (!item.regional_storage || item.regional_inline_element) &&
-          item.type.kind == Type::product && declarations().bits_payload(item.type) &&
-          item.owners == target.owners && prior(ops.at(row.children.front().get()));
+          item.type.kind == Type::product && declarations().bits_payload(item.type) && item.owners == target.owners)
+        record(ops.at(row.children.front().get()));
     }
 
     void finish_case_body(CaseScan &scan, CaseArm arm, const CheckedOperation *result = nullptr) {
@@ -11290,8 +11293,9 @@ class BodyExtraction {
       if (auto *known = std::get_if<ArmValue>(&arm.result); known && result && result->view) {
         known->place = result;
         const auto &body = *arm.header.site->children.back();
-        if (ordinary_block(body) && !body.children.empty())
-          known->place_survives = prior_case_selection(*body.children.back(), arm.header.first_local);
+        known->place_survives = ordinary_block(body) && !body.children.empty() &&
+            !result->case_place_requires_read && !result->selection_sources.empty() &&
+            *result->selection_sources.rbegin() < arm.header.first_local;
       }
       if (scan.replay && result && result->type != Type::never) {
         // A scalar returned as a nullable view can still need a checked load
@@ -11604,6 +11608,7 @@ class BodyExtraction {
       result.nullable_view = view.nullable_view;
       result.mixed_view = view.mixed_view;
       result.case_place_requires_read = view.case_place_requires_read;
+      result.selection_sources = view.selection_sources;
     }
 
     bool instance_bound_view(const CheckedOperation &op) const {
@@ -11635,6 +11640,9 @@ class BodyExtraction {
         result.nullable_view |= other.nullable_view;
         result.targets.insert(other.targets.begin(), other.targets.end());
         result.case_place_requires_read |= other.case_place_requires_read;
+        if (other.selection_sources.empty()) result.selection_sources.clear();
+        else if (!result.selection_sources.empty())
+          result.selection_sources.insert(other.selection_sources.begin(), other.selection_sources.end());
       } else if (inline_aggregate_type(result.type)) bind_bits_result(result.type, result);
       else result.scalar_value_join = typed.view || other.view;
       return result;
@@ -14301,6 +14309,7 @@ class BodyExtraction {
     const CheckedOperation &remember(const Expression &expr, CheckedOperation op, bool prepared_defer = false,
                                      OperandUse use = OperandUse::expression) {
       require_readiness(op, use, expr.at);
+      record_selection_source(expr, op);
       // A call or value write may change a borrowed discriminator through
       // another alias. A lexical rebind leaves the selected address intact.
       if (!prepared_defer && (op.callee || op.native_call || op.native_acquisition || op.invokes_here ||

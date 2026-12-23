@@ -31,6 +31,17 @@ struct LexicalSpanFrame {
   const Expression *unrepresented_record_use = nullptr;
 };
 
+// Share the completed allocation choice with the legacy fixed-array
+// proof. Only ordinary lexical constructions are eligible for that proof.
+enum class ArrayAllocation { span, callback, extent };
+inline ArrayAllocation array_allocation(const LexicalSpanFrame *frame, const Expression &site,
+                                        const CheckedOperation &operation) {
+  if (frame && frame->allocations.contains(&site)) return ArrayAllocation::span;
+  if (frame && operation.owners.size() == 1 && frame->callback_owners.contains(*operation.owners.begin()))
+    return ArrayAllocation::callback;
+  return ArrayAllocation::extent;
+}
+
 class LexicalSpanLayout {
   using Kind = Expression::Kind;
   using Allocator = CheckedOperation::OwnerAllocator;
@@ -421,9 +432,22 @@ class LexicalSpanLayout {
     std::set<OwnerSite> unsupported, roots;
     // Declaration order places a local name before any copy of it.
     // The lending call may occur after either declaration.
-    std::map<size_t, std::map<size_t, size_t>> copies;
+    struct ScalarCopy {
+      const Expression *site;
+      std::set<size_t> sources;
+      bool joined = false;
+    };
+    // A missing offset slot does not prove fixed storage. Keep explicit
+    // local cells and the actual array construction until placement closes.
+    struct LocalStorage {
+      std::set<size_t> cells;
+      std::map<size_t, const Expression *> arrays;
+    };
+    std::map<size_t, LocalStorage> local_storage;
+    std::map<size_t, std::map<size_t, ScalarCopy>> copies;
     std::map<size_t, std::vector<std::pair<size_t, size_t>>> receipts;
     for (const auto &caller : program.instances) {
+      auto &storage = local_storage[caller.method];
       std::set<size_t> values, selected;
       bool needs_arrays = false, indexed = false;
       for (const auto &[expression, operation] : caller.operations) {
@@ -451,7 +475,7 @@ class LexicalSpanLayout {
                     caller.operations.at(arm.get()).case_pattern.kind != CasePattern::Kind::present) continue;
                 const auto &receiver = caller.operations.at(arm->case_bindings.front().get());
                 if (receiver.binding && receiver.view)
-                  copies[caller.method].emplace(*receiver.binding, *source.binding);
+                  copies[caller.method].emplace(*receiver.binding, ScalarCopy{expression, {*source.binding}});
               }
             }
           }
@@ -462,11 +486,25 @@ class LexicalSpanLayout {
           if (input.kind == Kind::name && caller.operations.contains(&input)) {
             const auto &source = caller.operations.at(&input);
             if (source.binding) {
-              copies[caller.method].emplace(*operation.binding, *source.binding);
+              copies[caller.method].emplace(*operation.binding, ScalarCopy{expression, {*source.binding}});
               selected.insert(*source.binding);
             }
           } else if (caller.operations.contains(&input)) {
             const auto &source = caller.operations.at(&input);
+            if (source.scalar_selection_result(input.kind)) {
+              if (source.selection_sources.empty())
+                implementation_gap(input.at, "a lexical scalar selection without all supplying bindings");
+              copies[caller.method].emplace(*operation.binding, ScalarCopy{&input, source.selection_sources, true});
+              selected.insert(source.selection_sources.begin(), source.selection_sources.end());
+            } else if (input.kind == Kind::field && !source.selection_sources.empty()) {
+              copies[caller.method].emplace(*operation.binding, ScalarCopy{&input, source.selection_sources});
+            } else if (input.kind == Kind::index && source.indexed_target && !source.callee &&
+                       !source.argument_sources && !source.regional_storage && operation.view &&
+                       input.children.front()->kind == Kind::name) {
+              const auto &base = caller.operations.at(input.children.front().get());
+              if (base.binding && base.type.kind == Type::array)
+                copies[caller.method].emplace(*operation.binding, ScalarCopy{&input, {*base.binding}});
+            }
             if (input.kind == Kind::make_object && input.initializer_block && source.type == Type::uint64 &&
                 source.place && !source.extent_allocator && !source.regional_storage)
               values.insert(*operation.binding);
@@ -491,9 +529,33 @@ class LexicalSpanLayout {
         if (expression->kind == Kind::make_object && operation.type.kind == Type::array &&
             operation.extent_allocator && operation.extent_allocator->kind == Allocator::lexical)
           needs_arrays = true;
+        if (expression->kind == Kind::pointer && operation.binding && !expression->children.empty()) {
+          const auto *init = expression->children.front().get();
+          if (init->kind == Kind::make_object && caller.operations.contains(init)) {
+            const auto &made = caller.operations.at(init);
+            const auto &slot = caller.bindings.at(*operation.binding);
+            if (made.type.kind == Type::array && made.extent_allocator &&
+                made.extent_allocator->kind == Allocator::lexical && !made.managed_claim_dispatch &&
+                !init->construction_reuser && made.readiness == PayloadReadiness::ready &&
+                !slot.array_selection_slot && !slot.adaptive_array_target)
+              storage.arrays.emplace(*operation.binding, init);
+          }
+        }
+        // A replacement requires its own origin proof. Invalidate only
+        // the fixed-origin evidence, leaving the placement unchanged.
+        if (expression->kind == Kind::rebind && operation.operand_type.kind == Type::array &&
+            operation.owners.size() == 1 && *operation.owners.begin() == 0) {
+          const auto &slot = ungrouped_expression(*expression->children.front());
+          // A construction field label has no destination binding.
+          if (slot.kind == Kind::name && caller.operations.contains(&slot)) {
+            const auto &target = caller.operations.at(&slot);
+            if (target.binding) storage.arrays[*target.binding] = nullptr;
+          }
+        }
         if (expression->kind == Kind::index && operation.indexed_target && !operation.regional_storage)
           indexed = true;
       }
+      storage.cells.insert(values.begin(), values.end());
       // One backing serves the local words and arrays. Confirm the array
       // layout once, including on a caller without any native entry.
       const auto previous = frames_.find(caller.method);
@@ -576,7 +638,9 @@ class LexicalSpanLayout {
             auto origin = *actual.binding;
             if (const auto found = copies.find(caller.method); found != copies.end()) {
               const auto &sources = found->second;
-              while (sources.contains(origin)) origin = sources.at(origin);
+              while (sources.contains(origin) && sources.at(origin).sources.size() == 1 &&
+                     sources.at(origin).site->kind != Kind::index && sources.at(origin).site->kind != Kind::field)
+                origin = *sources.at(origin).sources.begin();
             }
             if (frame != frames_.end() && frame->second.scalar_bindings.contains(origin)) continue;
             if (!ready || !values.contains(*actual.binding)) {
@@ -616,11 +680,33 @@ class LexicalSpanLayout {
     }
     for (const auto &[method, selections] : copies) {
       const auto frame = frames_.find(method);
-      if (frame == frames_.end()) continue;
-      auto &bindings = frame->second.scalar_bindings;
-      for (const auto &[slot, source] : selections)
-        if (const auto target = bindings.find(source); target != bindings.end())
-          bindings.emplace(slot, target->second);
+      auto &storage = local_storage.at(method);
+      const auto *placement = frame == frames_.end() ? nullptr : &frame->second;
+      const auto &operations = program.instances.at(*program.methods.at(method).instance).operations;
+      for (const auto &[slot, copy] : selections) {
+        if (placement && placement->scalar_bindings.contains(slot)) continue;
+        std::optional<size_t> role;
+        size_t fixed = 0;
+        for (const auto source : copy.sources) {
+          if (placement && placement->scalar_bindings.contains(source)) {
+            const auto target = placement->scalar_bindings.at(source);
+            if (role && *role != target)
+              implementation_gap(copy.site->at, "a join of different scalar backings");
+            role = target;
+          } else if (storage.cells.contains(source)) {
+            ++fixed;
+          } else if (auto it = storage.arrays.find(source); it != storage.arrays.end() && it->second &&
+                     array_allocation(placement, *it->second, operations.at(it->second)) == ArrayAllocation::extent) {
+            ++fixed;
+          } else if (copy.joined) {
+            implementation_gap(copy.site->at, "a lexical selection without a proved placement");
+          }
+        }
+        if (role && fixed)
+          implementation_gap(copy.site->at, "a join of fixed and backed scalars");
+        if (role) frame->second.scalar_bindings.emplace(slot, *role);
+        else if (fixed) storage.cells.insert(slot);
+      }
     }
     // Each literal has its own outline. The supplying method precedes
     // that outline, including when a capture is forwarded to another one.

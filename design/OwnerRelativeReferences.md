@@ -1160,29 +1160,38 @@ need their own [layout migration](#layout-belongs-to-the-selected-target).
 
 ### Nested branch results
 
-**Adopted, migration open.** Enforce [borrowed branch results](Results.md#borrowed-branch-results)
-with the same typed selection used for a single [saved field](#saved-field-expressions).
-The receiving use determines when a managed position is required.
-Whether a sibling happens to supply one cannot decide that requirement.
+**Implemented for the [nested scalar clients](../workloads/level-2/array-element-loan/nested.py).**
+The receiving use requests a [borrowed branch result](Results.md#borrowed-branch-results).
+Each continuing producer must supply its own proof even when no sibling
+has a saved position. Grouping still requests an independent read.
 
-* **Booter.** Carry the request in the existing [result-use walk](../booter/cod/semantics/OperandChecking.cod).
-  The direct ref initializer marker alone misses nested producers.
-  In [position planning](../booter/cod/object/LexicalSpanPlan.cod), use
-  the completed child selection as an input to the enclosing arm.
-  For a saved indexed scalar, pass the site and its `SavedIndexed`
-  evidence as one checked selection to [arm delivery](../booter/cod/object/ModuleLowering.cod).
-  The site supplies the offset source. Carry the owner and layout
-  unchanged to the new site. Remove the path from missing evidence
-  to ordinary address delivery, including when every producer is nested.
-* **Trusted seed.** Extend the [existing arm lifetime proof](../seed/lang_seed_bodies.hh)
-  through `complete_case` and `join_bits_arms`. For the supported local
-  sources in one activation, retain the latest required binding ordinal.
-  Use the supplying array binding for an inline indexed field. Combine
-  proved continuing inputs and check that the latest binding precedes
-  each enclosing arm's `first_local`. Reject retention if the lifetime
-  remains unproved. Keep the [TargetLocator](../seed/lang_llvm.hh) through the
-  existing regional position join. Only the emitted offset needs a PHI
-  when owner and layout agree.
+* **Booter.** The existing [reverse result-use walk](../booter/cod/semantics/OperandChecking.cod)
+  marks retained delivery separately from the direct reference input
+  used in indexed selection. It follows continuing block tails, both
+  conditional arms, case bodies, matching value breaks, protected bodies
+  and handlers. Guards and cleanup do not supply normal results.
+  [Position planning](../booter/cod/object/LexicalSpanPlan.cod) uses the
+  completed child selection as an input to its enclosing arm. The site
+  and its `SavedIndexed` evidence provide the selected offset source,
+  actual owner and layout. [Arm delivery](../booter/cod/object/ModuleLowering.cod)
+  checks compatibility at each contributing exit. A missing proof for
+  a requested backed scalar stops lowering at that producer.
+* **Trusted seed.** [Case completion and scalar joins](../seed/lang_seed_bodies.hh)
+  keep the contributing bindings in the current activation, including
+  the supplying array for an inline indexed field. The latest ordinal
+  bounds lifetime against each enclosing arm's `first_local`. An inner
+  selection of an outer pattern local cannot outlive the outer arm.
+  [Frame completion](../seed/lang_lexical_spans.hh) needs every supplier
+  to agree on placement. An incomplete set, a mix of backed and fixed
+  targets or distinct backing roles cannot establish a shared slot
+  convention. Existing fixed lexical row clients require evidence of
+  their array construction. The planner and emitter share the completed
+  allocation choice. An existing span position takes precedence. A
+  replacement without proved placement invalidates the original fixed
+  evidence. The fixed lexical array controls remain in the [migration
+  inventory](#unfinished-migration). A [TargetLocator](../seed/lang_llvm.hh)
+  carries the selection through receipt. Only the reached offset
+  enters the position join under the proved owner and scalar layout.
 
 **Evidence at [6d2deaf](https://github.com/e-wrks/cod-seed/commit/6d2deaff102799f012151fb810360336eb9b9a2c).**
 Use [sample and the two branch forms](../workloads/level-2/array-element-loan/case_results.py)
@@ -1201,7 +1210,7 @@ owner widths. Keep a value break in the seed outside this coverage.
 
 ### Receiving a branch into a reference
 
-**Adopted, migration open.** For [initialization and rebinding](Results.md#reference-initialization-and-rebinding),
+**Implemented for the proved scalar slots.** For [initialization and rebinding](Results.md#reference-initialization-and-rebinding),
 use the same [branch result](#nested-branch-results) to supply a managed
 target. The destination is a `ReferenceSlot`. Its input must be a
 `TargetLocator` carrying the actual owner binding, relative byte offset
@@ -1216,6 +1225,23 @@ later changes to the supplying slot.
   statement rebind as well as a received rebind result. Join the offsets
   directly under the proved owner and layout. In both compilers, use the
   actual placement of a lexical word even when no array shares its scope.
+
+[CleanupJoin](../workloads/level-2/array-element-loan/CleanupJoin.cod)
+checks the old destination during cleanup and the new selection on
+success. The protected body or reached handler saves its position before
+cleanup can move the backing or rebind the supplying name. A superseding
+departure skips the update. A retained assignment result still denotes
+the target just stored, with the destination's access. This applies to
+both a discarded rebind and one whose result is received separately.
+
+An incoming `UInt64` needs a proved `WordReference` for the same role.
+Its lexical and regional alternatives share an extent. Resolution uses
+the owner view selected on entry. Width alone cannot establish backing.
+The [tests](../workloads/level-2/array-element-loan/nested.py) distinguish
+lexical word cells, lexical C byte fields, incoming roles and moved
+regional seed fields. The seed still requires a payload-free case break.
+General regional mutable field receipt and other incoming widths remain
+separate migration work.
 
 **Evidence at [6d2deaf](https://github.com/e-wrks/cod-seed/commit/6d2deaff102799f012151fb810360336eb9b9a2c).**
 In the C byte sample above, use either `SELECT` or `CHOICE` directly.

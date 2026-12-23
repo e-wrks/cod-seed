@@ -217,7 +217,7 @@ using "./../SourceAccess.cod" same_bytes;
 using "./../syntax/ParserStorage.cod" AstSlot { Vacant, Occupied };
 using "./../syntax/ParserStorage.cod" ExprPayload {
     IntegerLiteral, TypedIntegerLiteral, DecimalLiteral, CheckedTypeAssertion, NameReference, Call, EmptyCall, ExplicitArgument, ReturnValue, ReturnVoid, RangeHeader, CursorOperation, SelectorRangeHeader, WhileLoop, RangeLoop, BoundedRangeExpression, SliceExpression, Parenthesized,
-    BooleanLiteral, TextLiteral, NullLiteral, DiscardedExpression, BreakValue, BreakVoid, CaseFallthrough,
+    BooleanLiteral, TextLiteral, NullLiteral, DiscardedExpression, Rebind, BreakValue, BreakVoid, CaseFallthrough,
     CaseFailure, RaiseValue, RaisePending, NamedThrow, PredicateAssertion, ReturningCondition,
     ScopedProcedureDefinition, BindSymbolEffect, BlockItem, LabelledResult, LexicalRecordBinding,
 };
@@ -41700,8 +41700,22 @@ func discard_result(facts:OperandFacts in F, at:UInt64, mode:UInt64) -> void ∀
     return;
 }
 
-func inherit_result_use(facts:OperandFacts in F, parent:UInt64, child:UInt64) -> void ∀[owner F] {
+# This request concerns delivery only. In particular it cannot make an
+# indexed value a loan, and grouping still requests an independent read.
+export func retained_result_use(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
+    return at < facts.size && facts[at].operation_checks >= 9223372036854775808:UInt64
+}
+
+func request_selection(facts:OperandFacts in F, child:UInt64) -> void ∀[owner F] {
+    if (child < facts.size) {
+        (facts[child].operation_checks <- with_operand_flag(facts[child].operation_checks,
+            9223372036854775808:UInt64, true)):void
+    }
+}
+
+func inherit_result_use(facts:OperandFacts in F, parent:UInt64, child:UInt64, retain:bool) -> void ∀[owner F] {
     if (child == no_node()) return;
+    if (retain) { request_selection(facts, child) };
     set_arm_result(facts, child, arm_result_mode(facts, parent));
     discard_result(facts, child, discarded_result_mode(facts, parent));
     return;
@@ -41748,8 +41762,11 @@ func is_braced_statement_guard(nodes:const ExprNodes in N, branch:const Conditio
 # Carry discard through parentheses, a grouping block's tail and the
 # normal arms of a guard. Argument and arithmetic operands and independent
 # invocations still establish results required by their own operations.
-func prepare_result_use(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64, used:UInt64, revision:UInt64) -> void
-    ∀[const owner N, owner F] {
+func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    facts:OperandFacts in F, at:UInt64, used:UInt64, revision:UInt64) -> void
+    ∀[const owner N, const owner B, const owner L, owner F] {
+    if (local_reference_input(links, at)) { request_selection(facts, at) }
+    val retain <- retained_result_use(facts, at);
     ref test_loop = make WhileSites { condition <- no_node(); body <- no_node() };
     if (inspect_while(nodes, revision, used, at, test_loop)) {
         discard_result(facts, test_loop.body, loop_discard());
@@ -41763,11 +41780,16 @@ func prepare_result_use(nodes:const ExprNodes in N, facts:OperandFacts in F, at:
     };
     ref arm = make CaseArmSites { pattern <- no_node(); guard <- no_node(); body <- no_node(); arrow <- 0:UInt64; };
     if (inspect_case_arm(nodes, revision, used, at, arm)) {
+        if (retained_result_use(facts, links[at].arm_case)) { request_selection(facts, arm.body) };
         set_arm_result(facts, arm.body, 1:UInt8);
         return;
     };
     ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node(); };
     if (inspect_conditional(nodes, revision, used, at, branch)) {
+        if (retain) {
+            request_selection(facts, branch.consequent)
+            request_selection(facts, branch.alternative)
+        };
         set_arm_result(facts, branch.consequent, conditional_arm_result());
         set_arm_result(facts, branch.alternative, conditional_arm_result());
         if (is_statement_operand(facts, at) && is_braced_statement_guard(nodes, branch, used, revision)) {
@@ -41781,11 +41803,27 @@ func prepare_result_use(nodes:const ExprNodes in N, facts:OperandFacts in F, at:
         discard_result(facts, branch.alternative, discarded_result_mode(facts, at));
         return;
     };
+    ref replacement = make AssignmentSites { destination <- no_node(); input <- no_node(); operator_at <- 0:UInt64 }
+    ref payload = make UInt64 { no_node() }
     # An explicit discard still requires its operand to establish its type.
     case nodes[at:AstRow] of {
         (Vacant) -> { return; };
         (Occupied { val syntax <- node, }) -> {
             case syntax.payload of {
+                Rebind -> {
+                    # The slot receives a selection even in a discarded statement.
+                    if (inspect_assignment(nodes, revision, used, at, replacement) == PlaceRebind &&
+                        (names[replacement.destination].kind == local_binding() ||
+                         names[replacement.destination].kind == formal_binding())) {
+                        request_selection(facts, replacement.input)
+                    }
+                    return
+                }
+                BreakValue -> {
+                    if (retained_result_use(facts, names[at].declaration) &&
+                        completion_operand(nodes, revision, used, at, payload)) { request_selection(facts, payload) }
+                    return
+                }
                 (DiscardedExpression { val operand <- operand, }) -> {
                     if (published_syntax_id(nodes, revision, at, operand))
                         { discard_result(facts, operand.index, explicit_discard()); } else {};
@@ -41795,33 +41833,33 @@ func prepare_result_use(nodes:const ExprNodes in N, facts:OperandFacts in F, at:
             };
         };
     };
-    if (discarded_result_mode(facts, at) == 0:UInt64 && arm_result_mode(facts, at) == 0:UInt8) return;
+    if (!retain && discarded_result_mode(facts, at) == 0:UInt64 && arm_result_mode(facts, at) == 0:UInt8) return;
     ref child = make UInt64 { no_node() };
-    if (inspect_group(nodes, revision, used, at, child) == ParenthesizedExpression ||
-        (!is_scope_block(nodes, at) && block_tail(nodes, revision, used, at, child))) {
-        inherit_result_use(facts, at, child);
+    val grouped <- inspect_group(nodes, revision, used, at, child) == ParenthesizedExpression;
+    if (grouped || (!is_scope_block(nodes, at) && block_tail(nodes, revision, used, at, child))) {
+        inherit_result_use(facts, at, child, retain && !grouped);
         return;
     };
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node(); };
     if (inspect_sequence_entry(nodes, revision, used, at, entry) == BlockSequence) {
-        inherit_result_use(facts, at, entry.item);
+        inherit_result_use(facts, at, entry.item, retain);
         return;
     };
     ref protected = make ProtectedSites { body <- no_node(); clauses <- no_node(); discarded <- false; };
     if (inspect_protected(nodes, revision, used, at, protected)) {
-        inherit_result_use(facts, at, protected.body);
-        inherit_result_use(facts, at, protected.clauses);
+        inherit_result_use(facts, at, protected.body, retain);
+        inherit_result_use(facts, at, protected.clauses, retain);
         return;
     };
     ref clause = make GuardClauseSites { target <- no_node(); previous <- no_node(); };
     val mode <- inspect_guard_clause(nodes, revision, used, at, clause);
     if (mode == HandlerClause || mode == CleanupClause) {
-        inherit_result_use(facts, at, clause.previous);
-        if (mode == HandlerClause) { inherit_result_use(facts, at, clause.target); } else {};
+        inherit_result_use(facts, at, clause.previous, retain);
+        if (mode == HandlerClause) { inherit_result_use(facts, at, clause.target, retain); } else {};
         return;
     };
     ref handler = make HandlerSites { binding <- no_node(); body <- no_node(); };
-    if (inspect_handler(nodes, revision, used, at, handler)) { inherit_result_use(facts, at, handler.body); } else {};
+    if (inspect_handler(nodes, revision, used, at, handler)) { inherit_result_use(facts, at, handler.body, retain); } else {};
     return;
 }
 
@@ -43027,7 +43065,7 @@ export proc check_module_operands(source:const SourceBytes in S,
                 discard_aggregate_statement(nodes, cases, facts, entry.item, tree.used, tree.revision)
             }
         };
-        prepare_result_use(nodes, facts, at, tree.used, tree.revision);
+        prepare_result_use(nodes, names, links, facts, at, tree.used, tree.revision);
         prepare_text_receiver(nodes, names, facts, at, tree.used, tree.revision);
         if (needs_body_check(demand, at) && inspect_case(nodes, tree.revision, tree.used, at,
             selection) && names[at].scope != no_node()) {

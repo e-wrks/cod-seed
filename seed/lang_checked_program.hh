@@ -241,10 +241,10 @@ struct CheckedOperation {
     return projection && projection->regional;
   }
   // A local receipt requests the selected position only after establishing
-  // regional placement for the common target owner.
+  // the common target owner and its placement.
   bool scalar_selection_result(Expression::Kind kind) const {
     return (kind == Expression::Kind::conditional || kind == Expression::Kind::rebind ||
-            kind == Expression::Kind::case_expression) &&
+            kind == Expression::Kind::case_expression || kind == Expression::Kind::try_scope) &&
         scalar_type(type) && view && !mixed_view && !nullable_view && owners.size() == 1;
   }
   // Retain this prepared operand's actual owner when the call returns normally.
@@ -327,6 +327,9 @@ struct CheckedOperation {
   bool case_subject_may_be_null = false;
   bool case_reaches_end = false;
   bool case_place_requires_read = false;
+  // Binding ordinals in this activation only. A retained join needs
+  // every continuing supplier. The last ordinal bounds lifetime alone.
+  std::set<size_t> selection_sources;
   bool case_scope_resumes = false;
   bool case_arm_completes = false;
   bool mixed_view = false;

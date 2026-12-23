@@ -286,7 +286,10 @@ class LLVMEmission {
   };
   std::vector<FailureSite> sites_;
   llvm::Function *named_exception_site_ = nullptr;
-  enum class Projection { value, target, slot, receiver, regional_position };
+  enum class Projection { value, target, slot, receiver, regional_position, lexical_position };
+  static bool selects_position(Projection p) {
+    return p == Projection::regional_position || p == Projection::lexical_position;
+  }
   static bool carries_value(Projection projection) { return projection == Projection::value || projection == Projection::receiver; }
   struct CleanupAction {
     const Expression *action;
@@ -1150,11 +1153,13 @@ class LLVMEmission {
     }
     auto *bytes = array_storage_bytes(count, layout);
     llvm::Value *offset = nullptr, *storage = nullptr;
-    if (lexical_span_frame_ && lexical_span_frame_->allocations.contains(&expr)) {
+    const auto allocation = array_allocation(lexical_span_frame_, expr, fact);
+    if (allocation == ArrayAllocation::span) {
       auto *span = lexical_span(b_.CreateExtractValue(capability, 1));
       offset = reserve_span(span, bytes, layout.alignment, expr.at);
       storage = span_address(span, offset, bytes);
-    } else if (auto *span = callback_span(expr)) {
+    } else if (allocation == ArrayAllocation::callback) {
+      auto *span = callback_span(expr);
       if (array.storage != PlaceKind::value || !scalar_type(element) ||
           fact.readiness != PayloadReadiness::ready)
         implementation_gap(expr.at, "this array layout in a lexical C loan's backing");
@@ -5190,7 +5195,8 @@ class LLVMEmission {
     auto *native = keeps_result && result.type.kind == Type::native_handle
         ? slot(native_handle_pair(), "try.native") : nullptr;
     auto *saved = keeps_result && !bits && !region && !native
-        ? slot(read && !aggregate ? scalar_ : static_cast<llvm::Type *>(b_.getPtrTy()), "try.value") : nullptr;
+        ? slot(selects_position(projection) ? static_cast<llvm::Type *>(b_.getInt64Ty())
+             : read && !aggregate ? scalar_ : static_cast<llvm::Type *>(b_.getPtrTy()), "try.value") : nullptr;
     Control guarded{control_, block("try.completed")};
     control_ = &guarded;
     const auto save_arm = [&](const Expression &arm) {
@@ -5612,38 +5618,42 @@ class LLVMEmission {
       implementation_gap(expr.at, "a managed argument without a checked target locator for " + type_name(fact.type));
     }
   };
-  const ReferenceSlot &regional_scalar_slot(const Expression &expr) {
+  const ReferenceSlot &managed_scalar_slot(const Expression &expr, Projection projection) {
     const auto &input = ungrouped_expression(expr);
     const auto &fact = checked_.at(&input);
     if (input.kind == Expression::Kind::name && fact.binding) {
       const auto *slot = bindings_.at(*fact.binding).reference();
-      if (slot && !slot->may_be_direct && !std::holds_alternative<LexicalOwner>(slot->owner) &&
-          scalar_type(slot->type) && slot->type == fact.type) return *slot;
+      if (slot && !slot->may_be_direct && scalar_type(slot->type) && slot->type == fact.type &&
+          std::holds_alternative<LexicalOwner>(slot->owner) == (projection == Projection::lexical_position)) return *slot;
     }
-    implementation_gap(input.at, "a scalar selection without a regional slot");
+    implementation_gap(input.at, "a scalar selection without a compatible offset slot");
   }
-  // All continuing arms select the same regional scalar layout. Only
+  // All continuing arms select the same checked scalar layout. Only
   // the position varies at the IR join. Keep its owner and extent with
   // it at each delivery, including the result of updating a live slot.
-  std::optional<TargetLocator> select_regional_scalar(const Expression &expr) {
+  std::optional<TargetLocator> select_managed_scalar(const Expression &expr, Projection projection) {
     using K = Expression::Kind;
     const auto &fact = checked_.at(&expr);
     if (!scalar_type(fact.type) || !fact.view || fact.nullable_view || fact.owners.size() != 1)
-      implementation_gap(expr.at, "a regional expression without a required scalar target");
-    if (expr.kind == K::name) return select_target(regional_scalar_slot(expr));
+      implementation_gap(expr.at, "a managed expression without a required scalar target");
+    if (expr.kind == K::name) return select_target(managed_scalar_slot(expr, projection));
     if (expr.kind == K::rebind) {
-      const auto &slot = regional_scalar_slot(fact.argument(expr, 0));
-      const auto selected = select_regional_scalar(fact.argument(expr, 1));
+      const auto &slot = managed_scalar_slot(fact.argument(expr, 0), projection);
+      const auto selected = select_managed_scalar(fact.argument(expr, 1), projection);
       if (!selected) return {};
       b_.CreateStore(selected->offset, slot.offset);
       return selected;
     }
-    if (expr.kind == K::conditional || expr.kind == K::block || expr.kind == K::case_expression) {
-      auto *position = emit_expression(expr, Projection::regional_position);
+    if (expr.kind == K::conditional || expr.kind == K::block || expr.kind == K::case_expression ||
+        expr.kind == K::try_scope) {
+      auto *position = emit_expression(expr, projection);
       if (!reachable()) return {};
       auto *owner = selected_owner(expr);
+      if (projection == Projection::lexical_position) owner = lexical_span(owner);
       return TargetLocator{owner, position, graph_size(graph_target_layout(fact.type), owner)};
     }
+    if (projection == Projection::lexical_position)
+      implementation_gap(expr.at, "a lexical selection without a proved scalar slot");
     const auto selected = PreparedLoan::select(*this, expr);
     if (!selected) return {};
     return TargetLocator{selected->owner(), selected->position(*this),
@@ -6506,6 +6516,12 @@ class LLVMEmission {
           b_.CreateStore(offset, loan->offset);
           return empty_scalar();
         }
+        if (checked_.at(&initializer).scalar_selection_result(initializer.kind)) {
+          const auto selected = select_managed_scalar(initializer, Projection::lexical_position);
+          if (!selected) return nullptr;
+          b_.CreateStore(selected->offset, loan->offset);
+          return empty_scalar();
+        }
         if (checked_.at(&initializer).type == Type::null_ref) {
           b_.CreateStore(integer(UINT64_MAX), loan->offset);
           return empty_scalar();
@@ -6549,7 +6565,7 @@ class LLVMEmission {
       // An indexed selection and each copy keep the supplying region's
       // offset. The destination slot's checked type supplies its extent.
       if (!loan->may_be_direct && input.scalar_selection_result(origin.kind)) {
-        const auto target = select_regional_scalar(origin);
+        const auto target = select_managed_scalar(origin, Projection::regional_position);
         if (!target) return nullptr;
         if (const auto saved = saved_reference_owner_slots_.find(*binding.binding + 1);
             saved != saved_reference_owner_slots_.end())
@@ -6915,9 +6931,9 @@ class LLVMEmission {
     using K = Expression::Kind;
     const auto &subject = *expr.children.front();
     const bool select_place = result_view && projection == Projection::target && !discard;
-    const bool position = projection == Projection::regional_position && !discard;
+    const bool position = selects_position(projection) && !discard;
     if (position && (!result_view || reaches_end || expr.case_breaks))
-      implementation_gap(expr.at, "a regional case position without a continuing selection");
+      implementation_gap(expr.at, "a case position without a continuing selection");
     if ((select_place || position) && checked_.at(&expr).case_place_requires_read)
       implementation_gap(expr.at, "the selected case place has no proved lifetime beyond its arm");
     const auto array_place = borrowed && subject_type.kind == Type::array
@@ -7391,9 +7407,9 @@ class LLVMEmission {
     const auto &fact = checked_.at(&expr);
     // The normal branch and sequence paths propagate this request
     // only to the reached tail. A departing arm has no position.
-    if (projection == Projection::regional_position && fact.type != Type::never &&
-        expr.kind != K::conditional && expr.kind != K::block && expr.kind != K::case_expression) {
-      const auto target = select_regional_scalar(expr);
+    if (selects_position(projection) && fact.type != Type::never &&
+        expr.kind != K::conditional && expr.kind != K::block && expr.kind != K::case_expression && expr.kind != K::try_scope) {
+      const auto target = select_managed_scalar(expr, projection);
       return target ? target->offset : nullptr;
     }
     if (fact.builtin == BuiltinOperation::host_argument_count)
@@ -7801,7 +7817,7 @@ class LLVMEmission {
       if (incoming.empty()) { b_.CreateUnreachable(); return nullptr; }
       if (discard) return read ? empty_scalar() : null_pointer();
       auto *result_type = read ? scalar_ : static_cast<llvm::Type *>(b_.getPtrTy());
-      if (projection == Projection::regional_position) result_type = b_.getInt64Ty();
+      if (selects_position(projection)) result_type = b_.getInt64Ty();
       auto *result = b_.CreatePHI(result_type, incoming.size(), "if.value");
       for (const auto &[value, predecessor] : incoming) result->addIncoming(value, predecessor);
       return result;
@@ -7893,6 +7909,27 @@ class LLVMEmission {
       return empty_scalar();
     }
     case K::transfer: case K::rebind: {
+      // The destination consumes the retained selection even when the
+      // statement discards its own result. Publish only after cleanup.
+      if (expr.kind == K::rebind && scalar_type(fact.operand_type)) {
+        const auto &destination = ungrouped_expression(fact.argument(expr, 0));
+        const auto &input = fact.argument(expr, 1);
+        const auto &source = checked_.at(&input);
+        const auto &place = checked_.at(&destination);
+        if (destination.kind == K::name && place.binding && source.scalar_selection_result(input.kind)) {
+          const auto *slot = bindings_.at(*place.binding).reference();
+          if (slot && !slot->may_be_direct && slot->type == source.type) {
+            const auto mode = std::holds_alternative<LexicalOwner>(slot->owner)
+                ? Projection::lexical_position : Projection::regional_position;
+            const auto selected = select_managed_scalar(input, mode);
+            if (!selected) return nullptr;
+            b_.CreateStore(selected->offset, slot->offset);
+            if (discard) return empty_scalar();
+            auto *address = resolve_target(*selected).address;
+            return read ? load_place(address, expr) : address;
+          }
+        }
+      }
       if (fact.rebind_native_handle) {
         auto *destination = emit_expression(*expr.children.front(), Projection::slot);
         auto *source = emit_expression(*expr.children[1], Projection::target);

@@ -167,3 +167,27 @@ See [CoD v0.7.3 case heads and control](https://github.com/e-wrks/cod-lang/blob/
 ```sh
 python3 workloads/level-2/array-element-loan/case_results.py
 ```
+
+[nested.py](nested.py) combines both orders of nested `if` and `case`
+with fresh references, existing slots and retained rebind results.
+The first C byte field must give `59 7 23 19 7 41`, including when
+the other arm returns. A grouped value stays at 41. The coordinate
+prints 1 once. A catch can supply the selected field. Neither arm
+can grant stronger access or extend an enclosing pattern's lifetime.
+
+In [CleanupJoin.cod](CleanupJoin.cod) cleanup moves the backing and
+changes the source slot. It prints the old destination and 83 before
+delivery. The later write must still reach row one, giving the full
+trace `11 83 59 11 23 73`. A return during cleanup gives only `11`.
+The formal controls compare lexical and regional storage at both
+regional widths. The trusted seed exercises protected tails and
+moved regional fields separately from its fixed lexical row storage.
+For protected tails the seed moves the lexical word cells and keeps
+the lexical `Numbers` array fixed. Both must preserve the same writes.
+Its case breaks cannot carry a value.
+See [CoD v0.7.3 case control](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Source.md#case-heads-and-control)
+and [reference delivery](../../../design/Results.md#reference-initialization-and-rebinding).
+
+```sh
+python3 workloads/level-2/array-element-loan/nested.py
+```

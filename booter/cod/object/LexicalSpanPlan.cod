@@ -1,8 +1,8 @@
 using "./AggregateObjectPlan.cod" { ObjectAggregateSites, ObjectAggregateOperation { InitializeStoredReference, InitializeBitsField, ReceiveBitsField, ProjectBitsField, ProjectRecordField, CopyProduct, CopySum, ConstructArray, IndexArray, ConstructReferenceRecord, ConstructBits } };
-using "./../semantics/NameResolution.cod" { NameBindings, NameWork, local_reference_input, formal_binding, array_receiver_use, function_value_reference, record_type };
+using "./../semantics/NameResolution.cod" { NameBindings, NameWork, formal_binding, array_receiver_use, function_value_reference, record_type };
 using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { PreparedNativeOperand, PreparedObjectNativeHere } };
 using "./../semantics/OperandChecking.cod" {
-    GenericOperand { GenericProductProjection, GenericTemporary }, discarded_result_mode, storage_locator_operand, placed_word_loan, placed_scalar_loan_bytes, loan_scalar_width, borrowed_reception, ordinary_argument_value, scalar_u64,
+    GenericOperand { GenericProductProjection, GenericTemporary }, retained_result_use, discarded_result_mode, storage_locator_operand, placed_word_loan, placed_scalar_loan_bytes, loan_scalar_width, borrowed_reception, ordinary_argument_value, scalar_u64,
     OperandFacts, is_statement_operand, scalar_kind, has_byte_place, region_scalar_bytes, uses_c_record_storage, source_array_loan, source_product_loan, product_kind, borrowed_ref, independent_value,
     present_target, absent_target, never_result, local_place, scalar_u8, array_slot_alias, array_slot_loan, outbound_array_loan,
     OwnerRequirement { ManagedAllocator, LexicalAllocator }, native_callback_lexical_owner,
@@ -15,6 +15,8 @@ using "./../syntax/ParserStorage.cod" {
     inspect_invocation, DirectCallSites, InvocationSyntax { OrdinaryInvocation },
     inspect_sequence_entry, SequenceEntry, SequenceSyntax { ArgumentSequence, BlockSequence }, first_sequence_entry,
     ConditionalSites, inspect_conditional, block_tail,
+    inspect_protected, ProtectedSites, inspect_guard_clause, GuardClauseSites, inspect_handler, HandlerSites,
+    GuardClauseSyntax { HandlerClause, CleanupClause },
     CaseSites, inspect_case, CaseArmSites, inspect_case_arm, completion_operand, case_pattern, CasePatternSyntax { ReferenceCaseTarget },
     signature_formals, inspect_local_binding, reserves_storage, LocalBindingSites, LocalMode { ReferenceLocal, PointerLocal, ValueLocal },
     inspect_assignment, AssignmentSites, AssignmentSyntax { PlaceTransfer, PlaceRebind, AugmentedPlaceTransfer },
@@ -228,15 +230,17 @@ func plan_saved_position(facts:const OperandFacts in F, places:const ObjectAggre
     return true
 }
 
-# A lexical word can supply the other position only if its actual slot
-# uses a full word. An incoming role or a packed cell needs its own proof.
-export func lexical_word_slot(facts:const OperandFacts in F, words:const WordPositions in W,
+# Both layouts of a proved incoming UInt64 slot have word extent.
+# Its resolution context still comes from that role on the current entry.
+export func whole_word_slot(facts:const OperandFacts in F, words:const WordPositions in W,
     declaration:UInt64, role:UInt64) -> bool ∀[const owner F, const owner W] {
-    return declaration < words.size && role < words.size && facts[role].passes_owner == 0:UInt8 &&
-        !facts[role].borrowed_view_owner && facts[declaration].reception == borrowed_ref() &&
+    if (declaration >= words.size || role >= words.size || facts[declaration].reception != borrowed_ref() ||
+        !case words[declaration] of { WordReference { val target_owner <-, } -> target_owner == role; _ -> false })
+        return false;
+    if (incoming_word_owner(words, role)) return facts[declaration].kind == scalar_u64();
+    return facts[role].passes_owner == 0:UInt8 && !facts[role].borrowed_view_owner &&
         placed_scalar_loan_bytes(facts, declaration) != 0:UInt64 && !has_byte_place(facts, declaration) &&
-        region_scalar_bytes(facts, declaration) == 0:UInt64 &&
-        case words[declaration] of { WordReference { val target_owner <-, } -> target_owner == role; _ -> false }
+        region_scalar_bytes(facts, declaration) == 0:UInt64
 }
 
 # Only the last expression of a continuing arm supplies a selection.
@@ -253,7 +257,7 @@ func arm_position_site(nodes:const ExprNodes in N, tree:const ParseResult in T, 
 
 func plan_word_arm(names:const NameBindings in B, facts:const OperandFacts in F, words:WordPositions in W,
     arm:UInt64, site:UInt64) -> void ∀[const owner B, const owner F, owner W] {
-    if (site < words.size && lexical_word_slot(facts, words, names[site].declaration, facts[arm].owner)) {
+    if (site < words.size && whole_word_slot(facts, words, names[site].declaration, facts[arm].owner)) {
         (words[arm] <- make SavedIndexed { target_owner <- facts[arm].owner; layout <- IndexedWord:IndexedCell }):void
     }
 }
@@ -261,17 +265,37 @@ func plan_word_arm(names:const NameBindings in B, facts:const OperandFacts in F,
 # A continuing body or value break can supply the borrowed case result.
 # Keep each producer's own proof. prepare_result_arm checks the selected
 # layout against every emitted exit, including a break before cleanup.
-func plan_case_position(nodes:const ExprNodes in N, tree:const ParseResult in T, names:const NameBindings in B,
+func plan_result_position(nodes:const ExprNodes in N, tree:const ParseResult in T, names:const NameBindings in B,
     facts:const OperandFacts in F, places:const ObjectAggregateSites in A, words:WordPositions in W,
     body:UInt64, target:UInt64) -> void
     ∀[const owner N, const owner T, const owner B, const owner F, const owner A, owner W] {
     val site <- arm_position_site(nodes, tree, facts, body, facts[target].owner)
     if (site >= words.size) return;
-    if (!plan_saved_position(facts, places, words, site, body, true)) {
+    if (!plan_saved_position(facts, places, words, site, body, !incoming_word_owner(words, facts[target].owner))) {
         plan_word_arm(names, facts, words, body, site)
     }
     if (!has_saved_position(words, target) && has_saved_position(words, body)) {
         (copy_saved_position(words, body, target)):void
+    }
+}
+
+# A handler can complete the protected expression. Cleanup can replace
+# that completion, but its own tail cannot supply the selected target.
+func plan_handler_positions(nodes:const ExprNodes in N, tree:const ParseResult in T, names:const NameBindings in B,
+    facts:const OperandFacts in F, places:const ObjectAggregateSites in A, words:WordPositions in W,
+    clauses:UInt64, target:UInt64) -> void
+    ∀[const owner N, const owner T, const owner B, const owner F, const owner A, owner W] {
+    ref clause = make GuardClauseSites { target <- no_node(); previous <- no_node() }
+    ref caught = make HandlerSites { binding <- no_node(); body <- no_node() }
+    val at <- clauses
+    val mode <- HandlerClause:GuardClauseSyntax
+    for (unused in 0:UInt64 .. tree.used) {
+        if (at >= target) return;
+        mode <- inspect_guard_clause(nodes, tree.revision, tree.used, at, clause)
+        if (mode == HandlerClause && inspect_handler(nodes, tree.revision, tree.used, clause.target, caught)) {
+            plan_result_position(nodes, tree, names, facts, places, words, caught.body, target)
+        } else { if (mode != CleanupClause) return; }
+        at <- clause.previous
     }
 }
 
@@ -284,7 +308,7 @@ func plan_case_exits(nodes:const ExprNodes in N, tree:const ParseResult in T, na
         if (exit >= at) return;
         if (names[exit].declaration == at && completion_operand(nodes, tree.revision, tree.used, exit, payload) &&
             payload < exit) {
-            plan_case_position(nodes, tree, names, facts, places, words, payload, at)
+            plan_result_position(nodes, tree, names, facts, places, words, payload, at)
         }
         exit <- facts[exit].case_exit_link
     }
@@ -306,10 +330,7 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
     }
     val role <- no_node()
     ref selected_arm = make CaseArmSites { pattern <- no_node(); guard <- no_node(); body <- no_node(); arrow <- 0:UInt64 }
-    val yes_site <- no_node()
-    val no_site <- no_node()
-    val yes_saved <- false
-    val no_saved <- false
+    ref protected = make ProtectedSites { body <- no_node(); clauses <- no_node(); discarded <- false }
     val transfer_mode <- PlaceTransfer:AssignmentSyntax
     val arm <- no_node()
     val base <- no_node()
@@ -520,13 +541,16 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
         }
         # Arm rows follow their body and already name the enclosing case.
         arm <- links[at].arm_case
-        if (arm < words.size && local_reference_input(links, arm) && scalar_kind(facts[arm].kind) &&
-            borrowed_reception(facts[arm].reception) && moving_lexical_owner(spans, facts[arm].owner) &&
+        if (arm < words.size && retained_result_use(facts, arm) && scalar_kind(facts[arm].kind) &&
+            borrowed_reception(facts[arm].reception) &&
+            (local_lexical_span(spans, facts[arm].owner) || incoming_word_owner(words, facts[arm].owner)) &&
             inspect_case_arm(nodes, tree.revision, tree.used, at, selected_arm)) {
-            plan_case_position(nodes, tree, names, facts, places, words, selected_arm.body, arm)
+            plan_result_position(nodes, tree, names, facts, places, words, selected_arm.body, arm)
         }
         # The binding borrows a position. It allocates no row or field.
-        if (role < spans.size && spans[role].local && borrowed_reception(facts[at].reception)) {
+        if ((local_lexical_span(spans, role) || (retained_result_use(facts, at) &&
+            incoming_word_owner(words, role) && facts[at].kind == scalar_u64())) &&
+            borrowed_reception(facts[at].reception)) {
             definition <- names[at].declaration
             if (case_pattern(nodes, tree.used, at) == ReferenceCaseTarget) {
                 # The arm has its own slot. It receives the selection
@@ -539,7 +563,7 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
                 (binding.mode == (ReferenceLocal:LocalMode) || binding.mode == (PointerLocal:LocalMode)) && binding.initializer < at &&
                 facts[binding.initializer].owner == role) {
                 (definition <- binding.initializer):void
-            } else { if (local_reference_input(links, at) && facts[at].call_definition == no_node() &&
+            } else { if (retained_result_use(facts, at) && facts[at].call_definition == no_node() &&
                 scalar_kind(facts[at].kind)) {
                 transfer_mode <- inspect_assignment(nodes, tree.revision, tree.used, at, replacement)
                 if (transfer_mode == PlaceTransfer || transfer_mode == AugmentedPlaceTransfer ||
@@ -548,26 +572,23 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
                     # the position just stored in the compatible slot.
                     definition <- replacement.destination
                     if (transfer_mode == PlaceRebind && definition < at &&
-                        lexical_word_slot(facts, words, names[definition].declaration, role) &&
+                        whole_word_slot(facts, words, names[definition].declaration, role) &&
                         saved_word_position(words, replacement.input)) {
                         (definition <- replacement.input):void
                     }
                 } else { if (inspect_conditional(nodes, tree.revision, tree.used, at, branch)) {
-                    yes_site <- arm_position_site(nodes, tree, facts, branch.consequent, role)
-                    no_site <- arm_position_site(nodes, tree, facts, branch.alternative, role)
-                    yes_saved <- plan_saved_position(facts, places, words, yes_site, branch.consequent, true)
-                    no_saved <- plan_saved_position(facts, places, words, no_site, branch.alternative, true)
-                    definition <- no_node()
-                    if (yes_saved || no_saved) {
-                        if (!yes_saved) { plan_word_arm(names, facts, words, branch.consequent, yes_site) }
-                        if (!no_saved) { plan_word_arm(names, facts, words, branch.alternative, no_site) };
-                        (definition <- if (yes_saved) { branch.consequent } else { branch.alternative }):void
-                    }
+                    plan_result_position(nodes, tree, names, facts, places, words, branch.consequent, at)
+                    plan_result_position(nodes, tree, names, facts, places, words, branch.alternative, at);
+                    (definition <- no_node()):void
                 } else { if (inspect_case(nodes, tree.revision, tree.used, at, choice)) {
-                    plan_case_exits(nodes, tree, names, facts, places, words, at)
-                    definition <- no_node()
-                    if (has_saved_position(words, at)) { (commands <- commands + 16:UInt64):void }
-                } } }
+                    plan_case_exits(nodes, tree, names, facts, places, words, at);
+                    (definition <- no_node()):void
+                } else { if (inspect_protected(nodes, tree.revision, tree.used, at, protected)) {
+                    plan_result_position(nodes, tree, names, facts, places, words, protected.body, at)
+                    plan_handler_positions(nodes, tree, names, facts, places, words, protected.clauses, at);
+                    (definition <- no_node()):void
+                } } } }
+                if (has_saved_position(words, at)) { (commands <- commands + 16:UInt64):void }
             } } }
             if (definition < at && plan_saved_position(facts, places, words, definition, at, names[at].scope == role)) {
                 (commands <- commands + 16:UInt64):void
