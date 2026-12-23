@@ -105,6 +105,11 @@ On [loop edges](CallEntry.md#effect-supply-on-loop-edges), follow
 [repeated registration](Cleanup.md#pending-actions-in-loops) leaves
 earlier actions pending at their own drains.
 
+**Route [local transfers](Cleanup.md#local-transfers-in-callbacks-and-deferred-blocks)
+to their checked destinations.** In `here` callbacks and deferred blocks,
+retain the active cleanup boundary with the local destination. Preserve
+[feedback, call completion and supplier return](CallEntry.md#control-destinations-in-a-here-callback).
+
 **Receive [deferred calls](CallEntry.md#receiving-deferred-calls) through
 the ordinary call receiver.** Make the full outcome mandatory for calls
 that can carry a `here` departure, even when the value is discarded.

@@ -359,6 +359,81 @@ allocation misses this object. Check hosted execution and independently
 link both bitcode and direct object output without an unrelated array
 operation that might supply the function.
 
+## Local transfers in callbacks and deferred blocks
+
+The loop below belongs to the callback. Each `continue` advances the
+loop. The supplier runs its finalizer once after the call, giving
+**78 91**. Replacing `continue` with `break` exits the loop on the first
+visit and gives the same trace.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+proc invoke(here body() -> void) -> void { body() }
+proc demo() -> void {
+    try { invoke() { for (i in (0 .. 2)) { continue } } }
+    finally { behave @print(78:UInt64) };
+    behave @print(91:UInt64)
+}
+demo();
+```
+
+Replace the loop with `case true of { _ -> { fallthrough }; _ -> { behave @print(17:UInt64) } }`
+for **17 78 91**. In the loop, wrapping just `continue` in
+`try { continue } finally { behave @print(77:UInt64) }` gives
+**77 77 78 91**. Wrapping the whole loop instead gives **77 78 91**.
+Only the first placement crosses that finalizer on each transfer.
+
+**Save the active finalizer with the local destination when lowering
+the loop or case.** Reuse [checked transfers](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/CompletionChecking.cod#L1893-L1924)
+and the existing [cleanup paths](#pending-actions-across-control-transfers)
+in both `here` callbacks and deferred blocks.
+
+1. In [lower_loop_body](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/object/ModuleLowering.cod#L5552-L5573) and
+   [lower_case](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/object/ModuleLowering.cod#L5448-L5483), save and restore one finalizer
+   boundary alongside the join and next-step labels. Use the same
+   boundary to prepare a `break` value and to deliver `break`,
+   `continue` or `fallthrough`.
+2. If the active finalizer matches, take the checked exit, next step
+   or arm scan, including cleanup of a double-braced arm. Otherwise use the
+   marked local cleanup landing. After `finally`, [resume](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/object/ModuleLowering.cod#L6306-L6322)
+   the transfer unless cleanup replaced it. Diagnose a missing required
+   landing before emitting a jump.
+3. Keep the lexical finalizer chain for checking. A supplier's finalizer
+   can enclose the entire callback without running inside its generated
+   function. Preserve [outward transfers](CallEntry.md#control-destinations-in-a-here-callback)
+   and the [owning drain](#defer-destination-and-repetition). This adds
+   no runtime state or second control-flow walk.
+
+**A different finalizer can be active.** Replace the body of `demo`
+with this delayed caller.
+
+```cod
+try {
+    {{
+        try { defer { for (i in (0 .. 2)) { continue }; behave @print(61:UInt64) } }
+        finally { behave @print(76:UInt64) }
+    }}
+} finally { behave @print(78:UInt64) };
+behave @print(91:UInt64)
+```
+
+Expect **76 61 78 91**. The registration's inner try has finished
+when the full scope drains. The outer try is still active. Testing only
+for the presence of a finalizer would route the local transfer through
+the wrong cleanup. Apply CoD v0.8.2 [loop body scope](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Iteration.md#loop-body-scope)
+and [deferred execution](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#deferred-registration-and-execution).
+
+**Coverage.** At f98c058 the trusted seed gives **78 91** and
+**76 61 78 91**. Both booters accept declarations and emit the C
+provider. After
+[callback entry resets the local labels](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/object/ModuleLowering.cod#L16807-L16820),
+[local delivery](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/object/ModuleLowering.cod#L5486-L5544) compares the target's lexical
+finalizer with the current lowering finalizer. For the callback, both
+booters emit a jump to `no_node()` and fail backend construction. For
+the deferred block they try to resume a spurious transfer after restoring
+the outer targets and stop with `IndexOutOfBoundsError` during emission.
+
 ## Route the failure without losing the original
 
 Prefer [compiler-local handler scopes and direct edges](#keeping-the-original-exception-live)

@@ -97,6 +97,45 @@ Prevent escape beyond the supplying activation. A callable type can itself
 retain a dependency through a default, even if the selected code reads
 no local. See [stored values and live slots](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/CallableStorageAndHereAccess.md#where-stored-values-differ-from-live-slots).
 
+### Control destinations in a here callback
+
+Watch whether `invoke` adds one and whether `demo` reaches 91.
+
+```cod
+using symbol "std:io" @print
+proc invoke(here body() -> UInt64) -> UInt64 { return body() + 1:UInt64 }
+proc demo() -> UInt64 {
+    try {
+        val n <- invoke() { continue 41:UInt64 }
+        behave @print(n)
+    } finally { behave @print(78:UInt64) };
+    return 91:UInt64
+}
+behave @print(demo());
+```
+
+| Single-brace body | Checked destination | Output |
+| --- | --- | --- |
+| `continue 41:UInt64` | Feedback to `body()` | 42 78 91 |
+| `break 41:UInt64` | Completion of the originating `invoke` call | 41 78 91 |
+| `return 41:UInt64` | Return from the supplying `demo` | 78 41 |
+
+**Dispatch by the checked target.** A loop or case inside the callback
+has its own [local destinations](Cleanup.md#local-transfers-in-callbacks-and-deferred-blocks).
+For example, `case true of { _ -> { break 41:UInt64 }; _ -> { 51:UInt64 } }`
+completes the case with 41. The addition still runs, giving **42 78 91**.
+Keep [callback feedback and call completion](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/object/ModuleLowering.cod#L14087-L14124)
+separate from [supplier return](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/object/ModuleLowering.cod#L13336-L13350).
+Preserve these destinations through synchronous forwarding. A double-braced
+callback owns its return. Escaping failures follow the existing
+[call boundaries](Results.md#control-edges-that-survive-a-call).
+
+The trusted seed and both f98c058 booters agree on the three table rows.
+With the local value break, both booters stop during emission with
+completion code 15. The seed lacks value breaks in cases.
+See CoD v0.8.2 [direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#direct-lexical-access)
+and [case control](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Source.md#case-heads-and-control).
+
 ## Dynamic requirements
 
 Keep symbol identity, family publication and active installation separate.
