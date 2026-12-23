@@ -335,6 +335,14 @@ the required paths.
   around `demo()`. Move the throw into `read` itself and the deferred
   catch is the correct recipient.
 
+**Implementation.** The [booter](../booter/cod/object/ModuleLowering.cod)
+now surrounds prepared calls with the same delayed continuation as
+blocks. Both resume the saved completion on success and retire the
+record through the same edges on replacement or failure. The
+[comparisons](../workloads/level-2/callback-transfers/README.md#receiving-a-deferred-call)
+include a pending body exception replaced by 17 and a separate queued
+failure that must still be caught or reported.
+
 ### Linking defer records
 
 In the [LLVM command emitter](../booter/shared/native/llvm/cod_llvm_commands.c),

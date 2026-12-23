@@ -402,6 +402,18 @@ unchanged. In `defer record(read())`, a departure from a value-producing
 `read()` prevents registration. In `defer { record(read()) }` that call
 runs at cleanup. Sharing reception preserves both evaluation times.
 
+**Implementation.** In [ModuleLowering](../booter/cod/object/ModuleLowering.cod),
+`enter_prepared_call` returns a `DeferredOutcome`. Only a
+`DeferredCallOutcome` carries the result slot and optional local call
+destination. A fixed launch keeps that destination until entry, when
+the result takes over its slot. A formal or installed callback keeps
+its descriptor until entry instead. The native status alternative carries
+the status and source site for the existing guard. A print or receiver
+projection has no outcome to inspect. See the [prepared and delayed
+callers](../workloads/level-2/callback-transfers/README.md#receiving-a-deferred-call).
+A repeated here call would need its own prepared descriptor per
+registration and remains outside this fixed path.
+
 ### Installation scope
 
 [Invoice](../workloads/level-2/installation-scopes/Invoice.cod) prints

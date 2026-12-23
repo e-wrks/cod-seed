@@ -15477,9 +15477,18 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
     if (defer_shape == DeferCall) {
         val here <- planned_here_call(state, action.invocation);
         if (here != no_node()) {
-            (prepare_here_call(nodes, names, links, interfaces, facts, sites, code, plan, state, here)):void;
-            if (state.live && plan.diagnostic == 0:UInt8) { register_fixed_action(code, plan, state, at) };
-            return
+            # Only fixed launches have a single prepared destination. Entries
+            # through a here formal or installation keep their descriptor.
+            if (names[at].repeated_defer || links[here].tail_invocation) {
+                plan.node <- action.invocation
+                plan.diagnostic <- native_unsupported()
+                return;
+            }
+            val launch_destination <- prepare_here_call(nodes, names, links, interfaces, facts, sites, code, plan, state, here)
+            if (!state.live || plan.diagnostic != 0:UInt8) return;
+            if (launch_destination != no_node()) { emit(code, plan, copy_word(), slot(here), launch_destination) }
+            register_fixed_action(code, plan, state, at)
+            return;
         };
         val call_form <- inspect_invocation(nodes, state.syntax_revision, state.syntax_used, action.invocation, call);
         ref argument = make UInt64 { no_node() };
@@ -16308,43 +16317,6 @@ func lower_deferred_visit(nodes:const ExprNodes in N, names:const NameBindings i
     }
 }
 
-# A direct defer already prepared its operands at registration. A normal
-# invocation preserves the pending result. In a collecting drain, an
-# ordinary failure goes in the same queue as failures from delayed blocks.
-func finish_deferred_invocation(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
-    arrivals:const DeferredArrivals in A, here_result:UInt64, record:UInt64, next:UInt64) -> void
-    ∀[owner C, owner P, owner R, const owner A] {
-    if (here_result != no_node()) {
-        val ordinary <- new_block(plan);
-        val transfer <- new_block(plan);
-        command(code, plan, branch_equal(), call_target(), 0:UInt64, ordinary, transfer);
-        position(code, plan, state, transfer);
-        invocation_failure(code, plan);
-        emit(code, plan, copy_word(), pending_target(), call_target());
-        emit(code, plan, copy_word(), returned_word(), here_result);
-        retire_defer_record(code, plan, state, record, arrivals.mixed);
-        finish_block(code, plan, state, next);
-        position(code, plan, state, ordinary);
-    };
-    val failed <- new_block(plan);
-    val succeeded <- if (arrivals.mixed) { new_block(plan) } else { next };
-    command(code, plan, branch_equal(), call_category(), 0:UInt64, succeeded, failed);
-    if (arrivals.mixed) {
-        position(code, plan, state, succeeded);
-        retire_defer_record(code, plan, state, record, true);
-        finish_block(code, plan, state, next)
-    };
-    position(code, plan, state, failed);
-    if (arrivals.first == no_node()) {
-        invocation_failure(code, plan);
-        retire_defer_record(code, plan, state, record, arrivals.mixed)
-    } else {
-        queue_deferred_failure(code, plan, state, arrivals,
-            call_category(), call_site(), call_exception_owner(), call_bounds(), record)
-    };
-    finish_block(code, plan, state, next);
-}
-
 func drain_native_handle(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
     action:UInt64, next:UInt64) -> bool ∀[owner C, owner P, owner R] {
     if (action >= state.adapters.size) return false;
@@ -16407,49 +16379,80 @@ func restore_deferred_arguments(links:const NameWork in L, facts:const OperandFa
     }
 }
 
-func enter_deferred_native(links:const NameWork in L, code:NativeCommands in C, plan:NativePlan in P,
-    state:LoweringState in R, at:UInt64, location:UInt64) -> void
-    ∀[const owner L, owner C, owner P, owner R] {
-    val status <- enter_native_provider(links, code, plan, state, at);
-    if (plan.diagnostic != 0:UInt8) return;
-    # A C adapter supplies a status without a CoD exception owner.
-    emit(code, plan, word_constant(), call_exception_owner(), 0:UInt64);
-    emit(code, plan, word_constant(), call_target(), 0:UInt64);
-    emit(code, plan, source_site(), call_site(), location);
-    emit(code, plan, word_constant(), call_category(), 0:UInt64);
-    val finished <- new_block(plan);
-    val invalid <- new_block(plan);
-    command(code, plan, branch_equal(), status, 0:UInt64, finished, invalid);
-    position(code, plan, state, invalid);
-    emit(code, plan, word_constant(), call_category(), invalid_native_category());
-    finish_block(code, plan, state, finished);
-    position(code, plan, state, finished)
-}
+data DeferredOutcome =
+    DeferredCallOutcome { value:UInt64, identity:UInt64, } |
+    DeferredStatus { status:UInt64, location:UInt64, } |
+    NoCallOutcome {};
 
-func enter_deferred_selection(links:const NameWork in L, facts:const OperandFacts in F,
-    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64, first:UInt64)
-    -> void ∀[const owner L, const owner F, owner C, owner P, owner R] {
-    val locator <- descriptor_load(code, plan, slot(at), 0:UInt64)
-    val controller <- descriptor_load(code, plan, slot(at), 1:UInt64)
-    case state.aggregates[at] of {
-        InvokeActionReceiver { val receiver32 <-, val receiver64 <-, val offset32 <-, val offset64 <-,
-            val bytes <-, val result32 <-, val result64 <-, } -> {
-            # The checked projection enters no function. It has no
-            # departure to contribute to the pending cleanup queue.
-            invoke_action_receiver(code, plan, state, at, locator, controller, receiver32, receiver64,
-                offset32, offset64, bytes, result32, result64)
-            emit(code, plan, word_constant(), call_category(), 0:UInt64)
-        };
-        InvokeStoredAction -> {
-            enter_action_view(code, plan, at, locator, controller,
-                descriptor_load(code, plan, slot(at), 2:UInt64), no_node(), first)
-        };
-        InvokeNominalAction { val method <-, val local <-, } -> {
-            enter_nominal_action(links, facts, code, plan, at, locator, controller, first,
-                if (local) { plan.function_base + method } else { method }):void
-        };
-        _ -> { (plan.diagnostic <- invalid_native_module()):void }
+# The registration has prepared all operands. Receive the complete outcome
+# of each actual CoD call even when its ordinary result is discarded.
+func enter_prepared_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
+    plan:NativePlan in P, state:LoweringState in R, action:UInt64, at:UInt64, record:UInt64) -> val DeferredOutcome
+    ∀[const owner N, const owner B, const owner L, const owner F, const owner S, owner C, owner P, owner R] {
+    val here <- planned_here_call(state, at)
+    if (here != no_node()) {
+        val destination <- no_node()
+        if (case state.here[here].operation of { HereLaunch -> true; _ -> false }) {
+            # Launch overwrites the word that held its fixed call destination.
+            destination <- new_slot(plan)
+            emit(code, plan, copy_word(), destination, slot(here))
+        }
+        emit_here_call(names, links, facts, code, plan, state, here)
+        return make DeferredCallOutcome { value <- slot(here); identity <- destination }
     }
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() }
+    ref argument = make UInt64 { no_node() }
+    val form <- inspect_invocation(nodes, state.syntax_revision, state.syntax_used, at, call)
+    if ((form != OrdinaryInvocation && form != EffectfulInvocation) ||
+        !first_sequence_entry(nodes, state.syntax_revision, state.syntax_used, call.arguments, ArgumentSequence, argument)) {
+        plan.diagnostic <- invalid_native_module()
+        return make NoCallOutcome;
+    }
+    if (names[action].repeated_defer) {
+        restore_deferred_arguments(links, facts, code, plan, state, record, at, argument,
+            sites[action].supplied_body != no_node())
+    }
+    if (deferred_selection_words(state, at) != 0:UInt64) {
+        val locator <- descriptor_load(code, plan, slot(at), 0:UInt64)
+        val controller <- descriptor_load(code, plan, slot(at), 1:UInt64)
+        case state.aggregates[at] of {
+            InvokeActionReceiver { val receiver32 <-, val receiver64 <-, val offset32 <-, val offset64 <-,
+                val bytes <-, val result32 <-, val result64 <-, } -> {
+                # The checked projection enters no function. It has no
+                # departure to contribute to the pending cleanup queue.
+                invoke_action_receiver(code, plan, state, at, locator, controller, receiver32, receiver64,
+                    offset32, offset64, bytes, result32, result64)
+                return make NoCallOutcome;
+            };
+            InvokeStoredAction -> {
+                enter_action_view(code, plan, at, locator, controller,
+                    descriptor_load(code, plan, slot(at), 2:UInt64), no_node(), argument)
+            };
+            InvokeNominalAction { val method <-, val local <-, } -> {
+                enter_nominal_action(links, facts, code, plan, at, locator, controller, argument,
+                    if (local) { plan.function_base + method } else { method }):void
+            };
+            _ -> { plan.diagnostic <- invalid_native_module(); return make NoCallOutcome }
+        }
+        return make DeferredCallOutcome { value <- slot(at); identity <- no_node() }
+    }
+    if (form == EffectfulInvocation) {
+        emit(code, plan, print_word(), slot(argument), 0:UInt64)
+        return make NoCallOutcome;
+    }
+    if (at < state.adapters.size && (case state.adapters[at] of { NativeAdapterCall -> true; _ -> false })) {
+        val status <- enter_native_provider(links, code, plan, state, at)
+        if (plan.diagnostic != 0:UInt8) return make NoCallOutcome;
+        return make DeferredStatus { status <- status; location <- syntax_first(nodes, state.syntax_used, at) }
+    }
+    if (facts[call.callee].kind == function_value_result()) {
+        command(code, plan, invoke_function_value(), slot(call.callee), slot(at), call_category(), call_site())
+    } else {
+        invoke(nodes, links, facts, code, plan, state, at, call.callee, argument,
+            false, no_node(), bits_call_words(state, at), no_node()):void
+    }
+    return make DeferredCallOutcome { value <- slot(at); identity <- no_node() }
 }
 
 func lower_deferred_action(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -16466,11 +16469,12 @@ func lower_deferred_action(nodes:const ExprNodes in N, names:const NameBindings 
     };
     if (drain_native_handle(code, plan, state, action, next)) return;
     ref deferred = make DeferSites { operand <- no_node(); invocation <- no_node(); clauses <- no_node(); };
-    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node(); };
-    ref argument = make UInt64 { no_node() };
-    val here <- no_node();
-    val protected_view <- no_node();
-    val form <- OrdinaryInvocation;
+    ref control = make DelayedContinuation {
+        prior_failure <- no_node(); prior_return <- no_node(); prior_caught <- no_node();
+        prior_observation <- no_node(); prior_ready <- no_node(); prior_value <- no_node();
+        local_view <- no_node(); protected_view <- no_node();
+        saved <- no_node(); failed <- no_node(); returned <- no_node()
+    }
     case inspect_defer(nodes, state.syntax_revision, state.syntax_used, action, deferred) of {
         DeferBody -> {
             lower_delayed_block(nodes, names, links, interfaces, facts, sites, code, plan, state,
@@ -16481,45 +16485,15 @@ func lower_deferred_action(nodes:const ExprNodes in N, names:const NameBindings 
                 arrivals, deferred.clauses, record, next)
         };
         DeferCall -> {
-            here <- planned_here_call(state, deferred.invocation);
-            if (here != no_node()) {
-                protected_view <- observe_protected_return(code, plan, state, pending_category(), pending_target(), returned_word());
-                emit_here_call(names, links, facts, code, plan, state, here);
-                restore_return_view(code, plan, protected_view);
-                finish_deferred_invocation(code, plan, state, arrivals, slot(here), record, next)
-            } else {
-                form <- inspect_invocation(nodes, state.syntax_revision, state.syntax_used, deferred.invocation, call);
-                if ((form != OrdinaryInvocation && form != EffectfulInvocation) ||
-                    !first_sequence_entry(nodes, state.syntax_revision, state.syntax_used, call.arguments, ArgumentSequence, argument)) {
-                    plan.diagnostic <- invalid_native_module();
-                    return
-                };
-                if (names[action].repeated_defer) {
-                    restore_deferred_arguments(links, facts, code, plan, state, record, deferred.invocation, argument,
-                        sites[action].supplied_body != no_node())
-                };
-                protected_view <- observe_protected_return(code, plan, state, pending_category(), pending_target(), returned_word());
-                if (deferred_selection_words(state, deferred.invocation) != 0:UInt64) {
-                    enter_deferred_selection(links, facts, code, plan, state, deferred.invocation, argument)
-                } else {
-                    if (form == OrdinaryInvocation && facts[call.callee].kind == function_value_result()) {
-                        command(code, plan, invoke_function_value(), slot(call.callee), slot(deferred.invocation), call_category(), call_site())
-                    } else {
-                        if (deferred.invocation < state.adapters.size &&
-                            (case state.adapters[deferred.invocation] of { NativeAdapterCall -> true; _ -> false })) {
-                            enter_deferred_native(links, code, plan, state, deferred.invocation,
-                                syntax_first(nodes, state.syntax_used, deferred.invocation))
-                        } else {
-                            invoke(nodes, links, facts, code, plan, state, deferred.invocation, call.callee, argument,
-                                form == EffectfulInvocation, no_node(), bits_call_words(state, deferred.invocation), no_node()):void
-                        }
-                    };
-                }
-                restore_return_view(code, plan, protected_view)
-                if (form == OrdinaryInvocation) {
-                    finish_deferred_invocation(code, plan, state, arrivals, no_node(), record, next)
-                } else { finish_block(code, plan, state, next) }
+            begin_delayed_action(code, plan, state, control)
+            case enter_prepared_call(nodes, names, links, facts, sites, code, plan, state, action, deferred.invocation, record) of {
+                DeferredCallOutcome { val value <-, val identity <-, } ->
+                    propagate_invocation_failure(code, plan, state, value, identity);
+                DeferredStatus { val status <-, val location <-, } ->
+                    guard_word(code, plan, state, status, false, invalid_native_category(), location);
+                NoCallOutcome -> {}
             }
+            complete_delayed_action(code, plan, state, arrivals, control, record, next)
         };
         _ -> { (plan.diagnostic <- invalid_native_module()):void }
     }

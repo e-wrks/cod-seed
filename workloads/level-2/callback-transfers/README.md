@@ -88,3 +88,32 @@ block. This trial uses a private colon helper and the imported mapper
 from [Payload](../../level-3/declarative/Payload.cod). The archived
 [outer edit](../../level-3/declarative/trials/outer.diff) also inlines
 the colon operation and moves the mapper into the client.
+
+## Receiving a deferred call
+
+Run `python3 workloads/level-2/callback-transfers/outcomes.py` from a build
+checkout with both booters, or pass one booter path. The script checks
+declarations, provider generation, hosted execution and independent
+Clang links from bitcode and direct objects. It uses the existing
+[defer observer](../installation-scopes/observe_defer.c) to check that
+both repeated records are freed. The trusted seed stops at the
+bottom-returning symbol declaration.
+
+[Deferred.cod](Deferred.cod) prints **70 71 17**. The first two numbers
+identify the helper and the installed exit. The last shows that cleanup
+replaced the original 91. Under CoD v0.8.2 the [here exit](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#bottom-returning-here-symbols)
+belongs to the supplier. A [pending return observer](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#inspecting-a-pending-return)
+must see the replacement before the caller does.
+
+| Variation | Required observation |
+| --- | --- |
+| Reinstall the handler before the drain | The earlier observer and caller both see 41 after 70 74. |
+| Run the helper in an intervening procedure | Both drains run in order, giving 70 71 82 83 17. The next statement printing 90 is skipped. |
+| Return to the procedure draining a here formal | The earlier action prints 85 41. Seeing 41 at the caller alone misses a skipped observer. |
+| Defer both calls in [Active.cod](Active.cod) | Both the stored action and the selected method keep 41 42 99. |
+| Replace a pending tail or deliver a new one | Cancellation gives 70 71 17. An incoming tail gives 70 71 96 93. |
+| Throw in the installed exit | The supplier's catch prints 87 even with a matching defer catch. A throw in the helper gives 88 or 81 91. |
+| Evaluate read as an argument or inside a block | Departure during preparation skips 90. Delayed evaluation prints 90 first. |
+
+See [call reception](../../../design/CallEntry.md#receiving-deferred-calls)
+and [cleanup routing](../../../design/Cleanup.md#outward-returns-during-cleanup).
