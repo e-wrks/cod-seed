@@ -112,3 +112,23 @@ unrelated allocation, with sum, ordinary record and C record layouts.
 python3 workloads/level-2/array-element-loan/recovery.py build/bin/cod-booter
 python3 workloads/level-2/array-element-loan/recovery.py build/checked/bin/cod-booter
 ```
+
+## Saved projection receipt
+
+Run [receipt.py](receipt.py) on Linux with the matching runtime.
+The seed clients keep a regional row or one of its fields through
+growth at both pointer widths. The selected cell observes 59 and the
+reverse transfer writes 23. Other clients grow inside the receiving
+call. The lexical seed controls use fixed storage.
+
+The checked clients keep an optional field selection from a CoD or C
+row. After a move, the present arm reads 59 and writes 73 through the
+loan. The absent arm prints 91 and leaves the later 59 untouched.
+The surrounding bytes and the next row distinguish a field access from
+an overwide word access. A copy keeps its selection when the first
+pointer changes. A declined guard preserves the original case subject.
+The runner also checks refusals before publication in each driver mode.
+
+```sh
+python3 workloads/level-2/array-element-loan/receipt.py
+```

@@ -926,12 +926,33 @@ selected field observe the later write of 59. Writing 23 through the
 selection changes the original and preserves the neighboring fields
 and the next row. The lexical seed controls still use fixed storage.
 
+For the booter, a lexical pointer receiving an indexed scalar field
+takes the same `SavedIndexed` owner and physical extent as the required
+loan. The checked projection supplies the placement to the local slot.
+A pointer can then be cleared or rebound to another proved position.
+Zero in this slot denotes absence. Copying a pointer copies its current
+position, so clearing the original leaves the copy unchanged. Check
+access, owner and layout before rebinding. An explicit byte cell needs
+a byte access even when the owner's ordinary scalar cells use words.
+A word load of a C byte field also read the following fields.
+
+Save the subject position before testing the first arm. A present
+reference pattern inherits that position and its extent. Reuse the
+saved subject if a guard grows the backing and declines, as required by
+[CoD v0.7.3 case heads and control](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Source.md#case-heads-and-control).
+Resolve at access and preserve the checked `NullPointerException` for
+a possibly absent dereference. The lexical probes cover CoD and C
+fields of type UInt8, UInt32 and UInt64. They distinguish a live read
+of 59 followed by a write of 73 from an absent arm that leaves 59.
+
 **Still open.** The seed uses fixed storage in the lexical controls.
 Keep the remaining placement and forwarding migration in both compilers
 separate from the local booter path. The checked drivers still refuse whole
 C rows at emission and a second whole CoD row binding from a saved row
-at checking. Forwarding a saved whole row remains incomplete. A nullable
-receipt of a narrow field in the booter can still lose the target.
+at checking. Forwarding a saved whole row remains incomplete. The local pointer
+path does not establish general optional regional receipt, capture,
+or selection through a conditional or a rebind expression. Rebinding
+from a separate lexical value cell can still stop in lowering.
 
 ## Reviewing a change
 
