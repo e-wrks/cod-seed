@@ -24,7 +24,7 @@ using "./ArgumentReceiving.cod" { InputSteps, CheckedInput { ConstantInput, Symb
 using "./../graph/ModuleExportStorage.cod" InputOperation;
 using "./ArgumentReceiving.cod" { input_expression, published_input, reserve_steps };
 using "./../syntax/ParserStorage.cod" parameter_default_first;
-using "./NameResolution.cod" { input_instruction, ParameterReception { EnterInputs } };
+using "./NameResolution.cod" { control_prefix, input_instruction, ParameterReception { EnterInputs } };
 using "./../graph/ModuleExportStorage.cod" InputOperation { UnavailableInput, InputNumber, InputSymbol, InputName, InputArithmetic, InputIndex, InputStore };
 using "./NameResolution.cod" { labelled_send, projected_send, sent_parameter, requested_input,
     SendOrder { PendingImportedSend, ProjectedSend, SentOperand, RequestedInput } };
@@ -23775,8 +23775,11 @@ func check_while_result(nodes:const ExprNodes in N, facts:OperandFacts in F, at:
     return 0:UInt8
 }
 
-func check_range_result(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64, used:UInt64, revision:UInt64) -> UInt8
-    ∀[const owner N, owner F] {
+# Local transfers end their own path. Record their destinations only
+# after the protected body and its finalizers have been checked.
+func check_range_result(nodes:const ExprNodes in N, names:const NameBindings in B,
+    facts:OperandFacts in F, at:UInt64, used:UInt64, revision:UInt64) -> UInt8
+    ∀[const owner N, const owner B, owner F] {
     ref loop = make RangeSites { header <- no_node(); body <- no_node(); empty <- no_node(); };
     ref bounds = make RangeBounds { index_binding <- no_node(); lower <- no_node(); upper <- no_node(); selector <- no_node(); };
     if (!inspect_range_loop(nodes, revision, used, at, loop) ||
@@ -23789,7 +23792,17 @@ func check_range_result(nodes:const ExprNodes in N, facts:OperandFacts in F, at:
         } else { (EmptyLiteralRange:LiteralRange) }
     } else { (DynamicRange:LiteralRange) };
     facts[at].range_shape <- shape;
-    val body_continues <- facts[loop.body].kind != never_result();
+    val transfer <- facts[at].case_exit_link
+    while (transfer < at && shape != EmptyLiteralRange) {
+        if (case_transfer_survives(nodes, names, facts, transfer, used, revision)) {
+            if (completion_syntax(nodes, transfer) == ContinueCompletion) {
+                set_case_resume(facts, at, case_resumes_after_cleanup())
+            } else { set_case_end(facts, at, 1:UInt8) }
+        };
+        (transfer <- facts[transfer].case_exit_link):void
+    }
+    val body_continues <- facts[loop.body].kind != never_result() ||
+        case_resume_mode(facts, at) != 0:UInt64 || case_end_reachability(facts, at) != 0:UInt64;
     val empty_continues <- loop.empty == no_node() || facts[loop.empty].kind != never_result();
     val continues <- case shape of {
         (NonemptyLiteralRange) -> { body_continues };
@@ -24299,11 +24312,25 @@ func check_native_here_break(nodes:const ExprNodes in N, links:const NameWork in
     return diagnostic
 }
 
+func record_loop_transfer(links:const NameWork in L, facts:OperandFacts in F, at:UInt64, target:UInt64)
+    -> UInt8 ∀[const owner L, owner F] {
+    val before <- control_prefix(links, at)
+    while (before < at) {
+        if (facts[before].kind == never_result()) {
+            set_result(facts, at, never_result())
+            return 0:UInt8
+        };
+        (before <- control_prefix(links, before)):void
+    }
+    record_case_exit(facts, at, target)
+    return 0:UInt8
+}
+
 func check_break(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     facts:OperandFacts in F, views:const SuppliedViews in H, at:UInt64, used:UInt64, revision:UInt64)
     -> UInt8 ∀[const owner N, const owner B, const owner L, owner F, const owner H] {
     val target <- names[at].declaration;
-    if (local_loop_target(nodes, target)) { set_result(facts, at, never_result()); return 0:UInt8 };
+    if (local_loop_target(nodes, target)) return record_loop_transfer(links, facts, at, target);
     if (ordinary_here_site(views, target)) return check_ordinary_here_exit(nodes, links, facts, views, target, at, used, revision);
     val call <- attached_here_call(nodes, links, target, used, revision);
     if (call != no_node()) return check_native_here_break(nodes, links, facts, call, at, used, revision);
@@ -24316,7 +24343,7 @@ func check_here_continue(nodes:const ExprNodes in N, names:const NameBindings in
                          at:UInt64, used:UInt64, revision:UInt64) -> UInt8
     ∀[const owner N, const owner B, const owner L, owner F, const owner H] {
     val target <- names[at].declaration;
-    if (local_loop_target(nodes, target)) { set_result(facts, at, never_result()); return 0:UInt8 };
+    if (local_loop_target(nodes, target)) return record_loop_transfer(links, facts, at, target);
     if (target >= used) return unproved_call_target();
     if (ordinary_here_site(views, target))
         return check_ordinary_here_exit(nodes, links, facts, views, target, at, used, revision);
@@ -39983,7 +40010,7 @@ func check_operand(source:const SourceBytes in S,
                 (SelectorRangeHeader) -> { return check_range_header(source, nodes, names, links, selected, facts, owners,
                     members, interfaces, published, spellings, at, used, revision, source_only); };
                 (WhileLoop) -> { return check_while_result(nodes, facts, at, used, revision) };
-                (RangeLoop) -> { return check_range_result(nodes, facts, at, used, revision); };
+                (RangeLoop) -> { return check_range_result(nodes, names, facts, at, used, revision); };
                 (BooleanLiteral) -> {
                     if (names[at].scope == no_node()) return 0:UInt8;
                     set_result(facts, at, scalar_bool());
@@ -41992,6 +42019,10 @@ func collect_result_path(nodes:const ExprNodes in N, names:const NameBindings in
         val shape <- facts[at].range_shape;
         branch_result_path(paths, at, loop.header, loop.body, loop.empty,
             shape != EmptyLiteralRange, shape != NonemptyLiteralRange);
+        if (path_normal(paths, loop.header) &&
+            (case_resume_mode(facts, at) != 0:UInt64 || case_end_reachability(facts, at) != 0:UInt64)) {
+            (paths[at].normal <- true):void
+        }
         return
     };
     ref bounds = make RangeBounds { index_binding <- no_node(); lower <- no_node(); upper <- no_node(); selector <- no_node(); };

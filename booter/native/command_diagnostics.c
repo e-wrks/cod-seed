@@ -572,9 +572,9 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
     else if (diagnostic->stage == 3 && diagnostic->code == 61)
         fputs(": error: a declaration in a here body requires an explicit {{ ... }} scope\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 62)
-        fputs(": error: no enclosing while, case or single-brace here body accepts this transfer\n", stderr);
+        fputs(": error: no enclosing loop, case or single-brace here body accepts this transfer\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 248)
-        fputs(": error: a while loop requires bare 'break' or 'continue'\n", stderr);
+        fputs(": error: a loop requires bare 'break' or 'continue'\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 64)
         fputs(": error: the selected call has no supported first here parameter\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 170)

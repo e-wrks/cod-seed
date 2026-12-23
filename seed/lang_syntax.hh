@@ -3208,7 +3208,7 @@ class Parser {
         expr->children.push_back(std::move(domain));
       }
       expect(")");
-      const bool previous = std::exchange(controls_.parsing_transfer, expr->range_uses_selector);
+      const bool previous = std::exchange(controls_.parsing_transfer, true);
       expr->children.push_back(block());
       controls_.parsing_transfer = previous;
       if (take("else")) expr->children.push_back(block());
@@ -4103,8 +4103,7 @@ class Parser {
       auto &child = *expr.children[i];
       const bool delayed_entry = expr.kind == K::deferred && (i != 0 || deferred_body);
       auto *target = control_body;
-      if (delayed_entry || (loop_body && expr.kind == K::range_for &&
-          (!expr.range_uses_selector || i != expr.loop_body_index()))) target = nullptr;
+      if (delayed_entry || (loop_body && i != expr.loop_body_index())) target = nullptr;
       else if (loop_body || case_item) target = &expr;
       validate_explicit_scopes(child, child_returning, loop_body || iteration, delayed_entry || deferred,
           deferred_body ? &expr.at : draining, delayed_entry || loop_body || case_item ? nullptr : handoff,

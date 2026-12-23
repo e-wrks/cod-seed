@@ -511,6 +511,8 @@ data LoweringState {
     # The lexical join and resumption are also the exit and test of a while.
     # In that case the loop itself owns both destinations.
     case_index:UInt64,
+    # The finalizer active where these local destinations were emitted.
+    case_finalizer:UInt64,
     case_join:UInt64,
     case_arm:UInt64,
     case_next:UInt64,
@@ -5445,6 +5447,7 @@ func lower_case(nodes:const ExprNodes in N, names:const NameBindings in B, links
         }
     } } };
     val outer_index <- state.case_index;
+    val outer_boundary <- state.case_finalizer;
     val outer_join <- state.case_join;
     val outer_arm <- state.case_arm;
     val outer_next <- state.case_next;
@@ -5454,6 +5457,7 @@ func lower_case(nodes:const ExprNodes in N, names:const NameBindings in B, links
     val outer_resumed <- state.case_resumed;
     val joined <- new_block(plan);
     state.case_index <- at;
+    state.case_finalizer <- state.finalizer;
     state.case_join <- joined;
     state.case_arm <- no_node();
     state.case_next <- no_node();
@@ -5472,6 +5476,7 @@ func lower_case(nodes:const ExprNodes in N, names:const NameBindings in B, links
     } else {};
     val joins <- state.case_completed;
     state.case_index <- outer_index;
+    state.case_finalizer <- outer_boundary;
     state.case_join <- outer_join;
     state.case_arm <- outer_arm;
     state.case_next <- outer_next;
@@ -5483,11 +5488,11 @@ func lower_case(nodes:const ExprNodes in N, names:const NameBindings in B, links
     if (joins) { position(code, plan, state, joined); } else {};
 }
 
-func deliver_local_break(names:const NameBindings in B, code:NativeCommands in C, plan:NativePlan in P,
+func deliver_local_break(code:NativeCommands in C, plan:NativePlan in P,
                         state:LoweringState in R, value:UInt64) -> void
-    ∀[const owner B, owner C, owner P, owner R] {
+    ∀[owner C, owner P, owner R] {
     val target <- state.case_index;
-    if (names[target].finalizer != state.finalizer) {
+    if (state.case_finalizer != state.finalizer) {
         if (value != no_node() && value != state.break_value) {
             emit(code, plan, copy_word(), state.break_value, value);
         } else {};
@@ -5500,11 +5505,11 @@ func deliver_local_break(names:const NameBindings in B, code:NativeCommands in C
     finish_block(code, plan, state, state.case_join);
 }
 
-func deliver_local_resume(nodes:const ExprNodes in N, names:const NameBindings in B,
-                       code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R) -> void
-    ∀[const owner N, const owner B, owner C, owner P, owner R] {
+func deliver_local_resume(nodes:const ExprNodes in N, code:NativeCommands in C,
+                         plan:NativePlan in P, state:LoweringState in R) -> void
+    ∀[const owner N, owner C, owner P, owner R] {
     val arm <- state.case_arm;
-    if (names[arm].finalizer != state.finalizer) {
+    if (state.case_finalizer != state.finalizer) {
         state.pending_scan <- true;
         finish_block(code, plan, state, state.scan_landing);
         return;
@@ -5535,41 +5540,49 @@ func lower_case_break(nodes:const ExprNodes in N, names:const NameBindings in B,
         plan.diagnostic <- invalid_native_module();
         return;
     };
-    val guarded <- names[target].finalizer != state.finalizer;
+    val guarded <- state.case_finalizer != state.finalizer;
     val result <- if (guarded) { state.break_value } else { slot(target) };
     if (value != no_node() &&
         !prepare_result_arm(nodes, names, links, interfaces, facts, sites, code, plan, state, value, target, result, state.case_read))
         return;
     val used <- value != no_node() && scalar_kind(facts[target].kind) && discarded_result_mode(facts, target) == 0:UInt64;
-    deliver_local_break(names, code, plan, state, if (used) { result } else { no_node() });
+    deliver_local_break(code, plan, state, if (used) { result } else { no_node() });
 }
+
+# A break reaches the exit without taking a step. A continue can reach
+# the step even when no path falls through the body.
+data LoopArrivals { advance:bool, exited:bool, }
 
 func lower_loop_body(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
-    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64, source:UInt64, test:UInt64, done:UInt64) -> bool
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, at:UInt64, source:UInt64, test:UInt64, done:UInt64,
+    reached:LoopArrivals in A) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
-        owner C, owner P, owner R] {
+        owner C, owner P, owner R, owner A] {
     val outer_index <- state.case_index;
+    val outer_boundary <- state.case_finalizer;
     val outer_join <- state.case_join;
     val outer_arm <- state.case_arm;
     val outer_next <- state.case_next;
     val outer_completed <- state.case_completed;
     val outer_resumed <- state.case_resumed;
     state.case_index <- at;
+    state.case_finalizer <- state.finalizer;
     state.case_join <- done;
     state.case_arm <- at;
     state.case_next <- test;
     state.case_completed <- false;
     state.case_resumed <- false;
     lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, source);
-    val advance <- state.live || state.case_resumed
+    reached.advance <- state.live || state.case_resumed
+    reached.exited <- state.case_completed
     state.case_index <- outer_index;
+    state.case_finalizer <- outer_boundary;
     state.case_join <- outer_join;
     state.case_arm <- outer_arm;
     state.case_next <- outer_next;
     state.case_completed <- outer_completed;
-    state.case_resumed <- outer_resumed;
-    return advance
+    (state.case_resumed <- outer_resumed):void
 }
 
 func lower_while(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -5592,7 +5605,8 @@ func lower_while(nodes:const ExprNodes in N, names:const NameBindings in B, link
     command(code, plan, branch_equal(), slot(loop.condition), 0:UInt64, done, body);
     position(code, plan, state, body);
 
-    lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state, at, loop.body, test, done):void
+    ref reached = make LoopArrivals { advance <- false; exited <- false }
+    lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state, at, loop.body, test, done, reached)
     if (plan.diagnostic != 0:UInt8) return;
     if (state.live) { finish_block(code, plan, state, test) };
     position(code, plan, state, done)
@@ -5658,10 +5672,14 @@ func lower_range(nodes:const ExprNodes in N, names:const NameBindings in B, link
         emit(code, plan, word_constant(), mask, 4294967295:UInt64)
         command(code, plan, word_and(), slot(loop.header), index, mask, 0:UInt64)
     }
-    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, loop.body);
+    ref reached = make LoopArrivals { advance <- false; exited <- false }
+    val advance <- new_block(plan)
+    lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state,
+        at, loop.body, advance, done, reached)
     if (plan.diagnostic != 0:UInt8) return;
-    val body_continues <- state.live;
-    if (body_continues) {
+    if (reached.advance) {
+        if (state.live) { finish_block(code, plan, state, advance) }
+        position(code, plan, state, advance)
         # A visited coordinate is strictly below the representable exclusive stop.
         command(code, plan, wrap_add(), index, index, one, 0:UInt64);
         command(code, plan, compare_words(), condition, index, stop, relation);
@@ -5678,7 +5696,7 @@ func lower_range(nodes:const ExprNodes in N, names:const NameBindings in B, link
         empty_continues <- state.live;
         if (empty_continues) { finish_block(code, plan, state, done); } else {};
     } else {};
-    if (body_continues || empty_continues) { position(code, plan, state, done); } else {};
+    if (reached.exited || reached.advance || empty_continues) { position(code, plan, state, done); } else {};
 }
 
 # Retain the selected header through the body. Resolve it afresh when
@@ -5740,23 +5758,26 @@ func lower_array_loop(nodes:const ExprNodes in N, names:const NameBindings in B,
         command(code, plan, advance_words(), current, data, index, 1:UInt64)
         emit(code, plan, load_target(), current, current)
     } }
-    val repeated <- lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state,
-        at, loop.body, advance, done)
+    ref reached = make LoopArrivals { advance <- false; exited <- false }
+    lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state,
+        at, loop.body, advance, done, reached)
     if (plan.diagnostic != 0:UInt8) return;
     if (state.live) { finish_block(code, plan, state, advance) }
-    if (repeated) {
+    if (reached.advance) {
         position(code, plan, state, advance)
         command(code, plan, wrap_add(), index, index, one, 0:UInt64)
         val more <- new_slot(plan)
         command(code, plan, compare_words(), more, index, stop, less_words())
         command(code, plan, branch_equal(), more, 0:UInt64, done, body)
     }
+    val empty_continues <- empty == done
     if (empty != done) {
         position(code, plan, state, empty)
         lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, loop.empty)
+        empty_continues <- state.live
         if (state.live) { finish_block(code, plan, state, done) }
     }
-    if (facts[at].kind != never_result()) { position(code, plan, state, done) }
+    if (reached.exited || reached.advance || empty_continues) { position(code, plan, state, done) }
 }
 
 func invoke_cursor_step(nodes:const ExprNodes in N, links:const NameWork in L, facts:const OperandFacts in F,
@@ -5797,27 +5818,36 @@ func lower_cursor_loop(nodes:const ExprNodes in N, names:const NameBindings in B
     command(code, plan, branch_equal(), slot(cursor_test(loop.header)), 0:UInt64, exhausted, body)
     position(code, plan, state, body)
     invoke_cursor_step(nodes, links, facts, code, plan, state, cursor_read(loop.header), factory)
-    if (!state.live || plan.diagnostic != 0:UInt8) return;
-    emit(code, plan, copy_word(), slot(loop.header), slot(cursor_read(loop.header)))
-    if (empty != done) { emit(code, plan, word_constant(), visited, 1:UInt64) }
-    val repeated <- lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state,
-        at, loop.body, advance, done)
     if (plan.diagnostic != 0:UInt8) return;
-    if (state.live) { finish_block(code, plan, state, advance) }
-    if (repeated) {
-        position(code, plan, state, advance)
-        invoke_cursor_step(nodes, links, facts, code, plan, state, cursor_advance(loop.header), factory)
-        if (!state.live || plan.diagnostic != 0:UInt8) return;
-        finish_block(code, plan, state, test)
+    ref reached = make LoopArrivals { advance <- false; exited <- false }
+    if (state.live) {
+        emit(code, plan, copy_word(), slot(loop.header), slot(cursor_read(loop.header)))
+        if (empty != done) { emit(code, plan, word_constant(), visited, 1:UInt64) }
+        lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state,
+            at, loop.body, advance, done, reached)
+        if (plan.diagnostic != 0:UInt8) return;
+        if (state.live) { finish_block(code, plan, state, advance) }
+        if (reached.advance) {
+            position(code, plan, state, advance)
+            invoke_cursor_step(nodes, links, facts, code, plan, state, cursor_advance(loop.header), factory)
+            if (plan.diagnostic != 0:UInt8) return;
+            reached.advance <- state.live
+            if (state.live) { finish_block(code, plan, state, test) }
+        }
     }
+    # The initial test can fail even if no visit can reach another test.
+    val empty_continues <- empty == done
     if (empty != done) {
         position(code, plan, state, exhausted)
-        command(code, plan, branch_equal(), visited, 0:UInt64, empty, done)
-        position(code, plan, state, empty)
+        if (reached.advance) {
+            command(code, plan, branch_equal(), visited, 0:UInt64, empty, done)
+            position(code, plan, state, empty)
+        }
         lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, loop.empty)
+        empty_continues <- state.live
         if (state.live) { finish_block(code, plan, state, done) }
     }
-    if (facts[at].kind != never_result()) { position(code, plan, state, done) }
+    if (reached.advance || reached.exited || empty_continues) { position(code, plan, state, done) }
 }
 
 func lower_selector_loop(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -5909,10 +5939,11 @@ func lower_selector_loop(nodes:const ExprNodes in N, names:const NameBindings in
         command(code, plan, word_and(), item, index, mask, 0:UInt64)
     };
     val resume <- new_block(plan)
-    val body_continues <- lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state,
-        at, loop.body, resume, done)
+    ref reached = make LoopArrivals { advance <- false; exited <- false }
+    lower_loop_body(nodes, names, links, interfaces, facts, sites, code, plan, state,
+        at, loop.body, resume, done, reached)
     if (plan.diagnostic != 0:UInt8) return;
-    if (body_continues) {
+    if (reached.advance) {
         if (state.live) { finish_block(code, plan, state, resume) }
         position(code, plan, state, resume)
         val advance <- new_block(plan);
@@ -5932,7 +5963,7 @@ func lower_selector_loop(nodes:const ExprNodes in N, names:const NameBindings in
         empty_continues <- state.live;
         if (empty_continues) { finish_block(code, plan, state, done) }
     };
-    if (body_continues || empty_continues) { position(code, plan, state, done) }
+    if (reached.exited || reached.advance || empty_continues) { position(code, plan, state, done) }
 }
 
 func lower_handlers(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
@@ -6314,11 +6345,11 @@ func lower_try(nodes:const ExprNodes in N, names:const NameBindings in B, links:
         state.local_return <- state.local_return || pending_return;
         if (pending_break) {
             position(code, plan, state, resume_break);
-            deliver_local_break(names, code, plan, state, prepared_break);
+            deliver_local_break(code, plan, state, prepared_break);
         } else {};
         if (pending_scan) {
             position(code, plan, state, resume_scan);
-            deliver_local_resume(nodes, names, code, plan, state);
+            deliver_local_resume(nodes, code, plan, state);
         } else {};
     } else {};
     if (continues) {
@@ -14074,7 +14105,7 @@ func lower_case_fallthrough(nodes:const ExprNodes in N, names:const NameBindings
         plan.diagnostic <- native_unsupported();
         return;
     };
-    deliver_local_resume(nodes, names, code, plan, state);
+    deliver_local_resume(nodes, code, plan, state);
 }
 
 func lower_caught_raise(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R) -> void
@@ -15313,7 +15344,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                 (BreakVoid) -> {
                     if (local_loop_target(nodes, names[at].declaration)) {
                         if (names[at].declaration != state.case_index) { plan.diagnostic <- invalid_native_module(); return };
-                        deliver_local_break(names, code, plan, state, no_node());
+                        deliver_local_break(code, plan, state, no_node());
                         return
                     };
                     if (here_break_target(state, names[at].declaration)) {
@@ -15329,7 +15360,7 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                 (ContinueVoid) -> {
                     if (local_loop_target(nodes, names[at].declaration)) {
                         if (names[at].declaration != state.case_arm) { plan.diagnostic <- invalid_native_module(); return };
-                        deliver_local_resume(nodes, names, code, plan, state);
+                        deliver_local_resume(nodes, code, plan, state);
                         return
                     };
                     if (state.supplier_call == no_node()) { plan.diagnostic <- native_unsupported(); return };
@@ -16796,6 +16827,7 @@ func reset_activation(state:LoweringState in R, scope:UInt64, cleanup:UInt64,
     state.scope_scan_flag <- no_node();
     state.scope_scan_pending <- false;
     state.case_index <- no_node();
+    state.case_finalizer <- no_node();
     state.case_join <- no_node();
     state.case_arm <- no_node();
     state.case_next <- no_node();
@@ -18709,7 +18741,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         observed_normal <- no_node(); observed_ready <- no_node(); observed_value <- no_node();
         caught_failure <- no_node(); live <- true; local_return <- false;
         scope_cleanup <- no_node(); scope_scan_flag <- no_node(); scope_scan_pending <- false;
-        case_index <- no_node(); case_join <- no_node(); case_arm <- no_node(); case_next <- no_node();
+        case_index <- no_node(); case_finalizer <- no_node(); case_join <- no_node(); case_arm <- no_node(); case_next <- no_node();
         case_present_flag <- no_node();
         case_read <- false; case_completed <- false; case_resumed <- false;
         finalizer <- no_node(); break_landing <- no_node(); break_value <- no_node();

@@ -455,6 +455,21 @@ builtin arrays show the same loss. The [range result](https://github.com/e-wrks/
 and [seed loop result](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/seed/lang_seed_bodies.hh#L13445-L13472)
 rely on ordinary body and empty-arm completion alone.
 
+**Bootstrap implementation.** The booter records each loop transfer's
+required statement prefixes in `ControlPrefix`. An earlier return in
+an enclosing sequence can prevent a nested break from running. A sibling
+arm need not complete for this arm to run. Operand checking and completion
+each use their own evidence for these prefixes and for cleanup. Lowering
+saves the reached step and exit in `LoopArrivals` before restoring the
+enclosing targets. An authored cursor can still fail its initial test
+when every visit returns. Only a surviving advance can reach a later test.
+
+The seed collects local departures in the body even without an outer
+collector. Join continuing paths before completing repeated registrations.
+Keep a break's executed prefix through that operation, then join it at
+the loop exit. The [loop controls](../workloads/level-2/booter-cli/conditional-loop/README.md)
+exercise both destinations and their replacement by cleanup.
+
 ## Local transfers in callbacks and deferred blocks
 
 The loop below belongs to the callback. Each `continue` advances the
@@ -529,6 +544,13 @@ finalizer with the current lowering finalizer. For the callback, both
 booters emit a jump to `no_node()` and fail backend construction. For
 the deferred block they try to resume a spurious transfer after restoring
 the outer targets and stop with `IndexOutOfBoundsError` during emission.
+
+**Bootstrap implementation.** The booter now saves the active lowering
+finalizer alongside the local case or loop labels. Value preparation
+and both local delivery paths use that saved boundary. The
+[callback and delayed controls](../workloads/level-2/booter-cli/conditional-loop/README.md)
+include the two examples above, a crossed finalizer, case scanning,
+feedback, a call break and a supplier return.
 
 ## Route the failure without losing the original
 

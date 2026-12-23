@@ -245,7 +245,7 @@ class BodyExtraction {
   using CallExit = CallCompletions::Exit;
 
   struct ReplayCompletion {
-    enum Kind { normal, feedback, returned, supplier_return, supplier_break,
+    enum Kind { normal, loop_continue, loop_break, feedback, returned, supplier_return, supplier_break,
                 thrown, deferred_input, fatal, open, supplier_open, called, supplier_called } kind;
     size_t category = 0;
     CallCompletions::Subject source = {};
@@ -13355,7 +13355,8 @@ class BodyExtraction {
         path.iteration_inputs.push_back(i);
         if (repeating) path.cleanup = 0;
       }
-      if (state.parent_departures) replay_departures_.emplace();
+      // Local transfers need a destination even without an enclosing collector.
+      replay_departures_.emplace();
     }
 
     void restore_iteration_bindings(const LoopBlock &state, ReplayPaths &paths) {
@@ -13448,8 +13449,19 @@ class BodyExtraction {
       repeated_registration_ = state.enclosing_repetition;
       completes_repetition_ = state.enclosing_replay_repetition;
       scopes_.pop_back();
-      state.body_terminates = type == Type::never;
-      if (state.completes_repetition) complete_range_registrations(state, !*state.body_terminates);
+      // A continue completes an iteration. A break retains only its executed
+      // prefix, like other departures, until the repetition has been recorded.
+      if (type == Type::never) replay_paths_.clear();
+      auto &exits = *replay_departures_;
+      auto resumed = exits.extract({ReplayCompletion::loop_continue});
+      const bool advances = type != Type::never || !resumed.empty();
+      if (!resumed.empty())
+        replay_paths_ = join_replay_paths(std::move(replay_paths_), std::move(resumed.mapped()));
+      if (state.completes_repetition) complete_range_registrations(state, advances);
+      auto broken = exits.extract({ReplayCompletion::loop_break});
+      state.body_terminates = !advances && broken.empty();
+      if (!broken.empty())
+        replay_paths_ = join_replay_paths(std::move(replay_paths_), std::move(broken.mapped()));
       finish_range_arm(state, !*state.body_terminates);
       state.nonempty = std::move(replay_paths_);
     }
@@ -14156,6 +14168,11 @@ class BodyExtraction {
       }
       // Print has no language exit beyond preparing its scalar operand.
       if (op.builtin == BuiltinOperation::print) return;
+      if (expr.kind == Kind::loop_break || expr.kind == Kind::loop_continue) {
+        record_replay_departure({expr.kind == Kind::loop_break ? ReplayCompletion::loop_break
+                                                               : ReplayCompletion::loop_continue}, replay_paths_);
+        return;
+      }
       if (op.numeric_conversion) {
         if (integral(brand_backing(op.type)) && !widens(brand_backing(op.operand_type), brand_backing(op.type)))
           record_exception_departure(ExceptionCategory::inexact);

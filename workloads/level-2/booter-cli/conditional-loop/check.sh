@@ -29,8 +29,8 @@ COD
 }
 
 reject_loop 'while (1:UInt64) { break }' 5 'condition must have type bool'
-reject_loop 'while (true) { break 1:UInt64 }' 20 'a while loop requires bare'
-reject_loop 'while (true) { continue 1:UInt64 }' 20 'a while loop requires bare'
+reject_loop 'while (true) { break 1:UInt64 }' 20 'a loop requires bare'
+reject_loop 'while (true) { continue 1:UInt64 }' 20 'a loop requires bare'
 reject_loop 'while (true) { case true of { () -> { continue } } }' 43 'continue cannot cross a case body'
-reject_loop 'while (true) { for (i in 0:UInt64 .. 3:UInt64) { break } }' 54 'no enclosing while'
-reject_loop 'while (true) { defer { continue } }' 28 'no enclosing while'
+reject_loop 'for (i in 0:UInt64 .. 3:UInt64) { break 1:UInt64 }' 39 'a loop requires bare'
+reject_loop 'while (true) { defer { continue } }' 28 'no enclosing loop'

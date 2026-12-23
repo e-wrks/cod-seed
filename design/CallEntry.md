@@ -185,6 +185,14 @@ boundaries of full scopes and deferred blocks. Use the same destinations
 for [completion and cleanup](Cleanup.md#advancing-and-exiting-a-loop)
 and [effect supply](#effect-supply-on-loop-edges).
 
+**Bootstrap implementation.** Both parsers enter transfer context when
+they enter the body. The booter binds the body target before resolving
+the statements. The seed uses the loop's body index for either header.
+The [loop controls](../workloads/level-2/booter-cli/conditional-loop/README.md)
+pair the two spellings, exercise an outer name and count calls to both
+bounds. The generator example checks that a bare break inside an inner
+range leaves the outer feedback destination intact.
+
 ## Dynamic requirements
 
 Keep symbol identity, family publication and active installation separate.

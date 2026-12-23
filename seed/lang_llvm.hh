@@ -7930,8 +7930,10 @@ class LLVMEmission {
       auto *body = block("range.body"), *empty = block("range.empty"), *done = block("range.done");
       b_.CreateCondBr(test(), body, empty);
       b_.SetInsertPoint(body);
-      emit_expression(*expr.children[2], Discard{});
-      if (reachable()) {
+      auto *advance = block("range.advance");
+      emit_loop_body(*expr.children[expr.loop_body_index()], advance, done);
+      b_.SetInsertPoint(advance);
+      {
         auto *current = load_place(index, expr, &CheckedOperation::operand_type);
         auto *value = unpack(current, type);
         // The half-open test proves current < last, so increment cannot wrap.
