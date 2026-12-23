@@ -50,8 +50,9 @@ generic arrays, from construction through traversal and delivery.
   determine a stored edge's width independently of the axis.
 * Choose the result from the requested operation, element description,
   access and actual owner. A bits read delivers an independent value.
-  A managed loan requires a [typed locator](OwnerRelativeReferences.md#managed-array-storage)
-  preserving the selected target and its access. An [indexed reference binding](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/libraries/Collections.md#indexed-storage-and-traversal)
+  A managed loan requires a [typed locator](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target)
+  binding the actual owner and offset to the selected element or field
+  layout. Preserve the target's access. An [indexed reference binding](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/libraries/Collections.md#indexed-storage-and-traversal)
   selects a slot. If an admitted loan cannot be represented, diagnose
   the use. Never substitute an independent value.
 

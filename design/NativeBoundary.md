@@ -25,7 +25,7 @@ in [one source tree](../booter/shared/) for both stages.
   lender, type, access, layout, extent and duration. A present empty range
   is distinct from absence. Check range arithmetic, alignment and extent
   before deriving a view.
-* For backed storage use the [owner and offset](OwnerRelativeReferences.md)
+* For backed storage keep the [owner, offset and layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target)
   even at an immediate C leaf. Resolve again after a callback that can move
   the backing. Keep the original selection through rebinding. A static
   location remains readonly. A native address under `handle` or `crt`

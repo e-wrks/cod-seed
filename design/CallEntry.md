@@ -43,8 +43,10 @@ established facts across checking, completion analysis and lowering.
   and route the failure to the handlers active in that phase.
 
 Apply [the managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation)
-to both sides of every call, including implicit calls. Send the selected
-owner and offset through entry and further calls. A definition default or
+to both sides of every call, including implicit calls. Preserve the
+[owner, offset and physical layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target)
+through entry and further calls. Check that the formal can access the
+selected storage at its actual width. A definition default or
 the body can move the backing before the first read. Only the immediate
 access may resolve the address. A deferred call saves the selection at
 registration. A deferred block that reads a live binding selects it at exit.

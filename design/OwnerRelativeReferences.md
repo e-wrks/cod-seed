@@ -48,13 +48,12 @@ needed to identify it and find its current backing.
 | --- | --- |
 | `OwnerBinding` | The checked association with an actual owner and the means to resolve targets there. A caller can supply this context once for several parameters. |
 | `ReferenceSlot` | The location of a binding in S and the rule for interpreting its contents under O. A slot can be rebound only as its contract allows. |
-| `TargetLocator` | One selected target under O, independent of any later change to the source slot. Retain the required layout, extent, access, initialization and lifetime evidence for each view. |
+| `TargetLocator` | One selected target under O, independent of later changes to the source slot. Its type requires the [actual owner, relative offset and physical layout](#layout-belongs-to-the-selected-target) together. Preserve access, initialization and lifetime evidence for each view. |
 | `ResolvedAddress` | A native address confined to the immediate access. Each new access resolves its locator against the current base. |
 
 Use `std::variant` in the C++ seed and sum types in the CoD booter to
-express mutually exclusive alternatives. For example, a retained target in
-movable backing admits only an owner association and a byte offset as its
-location. Its constructor cannot accept a `ResolvedAddress`. A rebind
+express mutually exclusive alternatives. A managed locator cannot accept
+a `ResolvedAddress` or omit the target layout. A rebind
 requires a `ReferenceSlot`. Permission to rebind a formal alone does not
 expose its slot to another caller.
 
@@ -109,6 +108,77 @@ owners. Its private carrier need not have the width or null encoding of a
 stored edge. Respect [native borrowed locations](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/NativeInterop.md#borrowed-locations)
 when crossing a C boundary.
 
+### Layout belongs to the selected target
+
+In [SavedField](../workloads/level-2/array-element-loan/SavedField.cod),
+use eight `data "C"` rows with a `UInt8` item. After binding `chosen` and
+`alias`, receive the field through a case expression before growth.
+
+```cod
+const ref other = case true of {
+    true -> { alias }
+    false -> { chosen }
+}
+```
+
+After writing 59 to `rows[1].item`, print `other` and write 23 through it.
+Then print row 1's tag, item and tail followed by row 2's tag and item.
+The trace must be **59 7 23 19 7 41**. At
+[09ba56f](https://github.com/e-wrks/cod-seed/commit/09ba56fb4ee7d29d4ca07059ada3fdf681267ade)
+both booters produced **59 7 23 0 0 0**, even without a move. The read
+found the right byte. The write used a whole word. Another reference
+copy or a present pointer pattern carried the mistake forward.
+CoD v0.7.3 requires the [selected target and its access](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Storage.md#binding-access-and-placement)
+to survive a [join](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/ResultsAndCleanup.md#establishing-a-callable-result)
+and [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Regions.md#graph-edges-and-backing-movement).
+
+**Adopted for every managed selection in the seed and booter.** Make
+the checked owner binding, typed relative byte offset and physical
+target layout inseparable in the compiler interface. Only a producer
+with all three facts can construct a present locator. An absent `ptr`
+keeps its checked owner and layout contract without a target offset.
+
+* **Establish layout at placement or projection.** A lexical UInt8 cell
+  can occupy a word while a C UInt8 field occupies one byte. For known
+  scalar storage distinguish byte, four-byte and word access. When an
+  incoming role admits different placements, carry the proved lexical
+  and packed alternatives with its existing layout controller. A field
+  projection adds its displacement once and supplies the field layout.
+  Row stride, stored edge width and [index type](ArrayIteration.md#index-types-and-element-representation)
+  cannot supply the target width.
+* **Pass one checked selection.** Copies, argument preparation, results
+  and deferred calls retain the selected offset. A live capture or
+  place alias keeps the actual slot and the means to select its current
+  target under the supplying owner. Require compatible layout, owner
+  and access on a rebind and on every continuing arm of a join. Select
+  once on the reached path. Preserve restrictions on the receiving view.
+* **Use the same layout for resolution and access.** Consumers accept
+  only the complete locator. Remove paths taking loose words or an
+  optional width. Derive the required extent and the load or store from
+  the same layout. Match scalar layouts exhaustively. Only the word
+  case selects a word access. Check compatibility at both ends of a call,
+  including generated and generic calls. Diagnose missing or incompatible
+  evidence at the use before publishing output.
+
+Reuse the booter's [WordPosition](../booter/cod/object/LexicalSpanPlan.cod)
+and [loan preparation](../booter/cod/object/ModuleLowering.cod), and the
+seed's [ReferenceSlot, PreparedLoan and TargetLocator](../seed/lang_llvm.hh).
+For example, a booter `SavedIndexed` fact can identify the offset by
+its table position and require the owner and layout in that alternative.
+In the seed, keep the complete locator through loan preparation and
+delivery. The types prevent omission. Producers still have to establish the
+correct layout and owner. Share a proved owner context across selections.
+Static layout evidence stays in the compiler. This needs no additional
+pass, runtime tag, per-element owner record or calling convention change.
+
+**Migration remains open.** Convert producers and consumers together and
+remove the bypasses they replace. Check the [saved field and call controls](../workloads/level-2/array-element-loan/saved.py)
+and [nullable receipts](../workloads/level-2/array-element-loan/receipt.py)
+with neighboring values intact. Check the supplying span separately.
+At 09ba56f a scoped procedure capturing the saved byte requested one
+byte but lacked the caller's span. A correct width alone cannot recover
+the owner. See [remaining migration](#unfinished-migration).
+
 ### Managed targets before CoD 2.0
 
 In [ByteStream](../booter/library/pcl/ByteStream.cod), a parser lends
@@ -139,9 +209,10 @@ would miss a write between two visits. CoD v0.7.3 requires
 targets in their actual owner's backing. Independent values can stay in
 registers or on the stack. Apply the [same location rules](#how-to-interpret-a-location)
 to scalar cells, products, sums, text and arrays. Keep an owner association
-and relative offset for each retained selection. Resolve an address only
-for the immediate access. A synchronous body reads its supplier's live
-slot each time. A prepared argument retains its original selection.
+and relative offset with the target layout for each retained selection.
+Resolve an address only for the immediate access. A synchronous body
+reads its supplier's live slot each time. A prepared argument retains
+its original selection.
 Neither operation extends the target's lifetime.
 
 **Remove every escape-based shortcut** under the [pre-2.0 rule](README.md#correctness-during-bootstrap).
@@ -171,8 +242,9 @@ The callee can itself move the backing before the first access, so even
 entry is too early to resolve a target for later use.
 
 * Represent a selected managed target only by a `TargetLocator` with a checked
-  `OwnerBinding` and a typed relative byte offset. Preserve explicit absence
-  under the same owner for a nullable selection. Share a proved owner
+  `OwnerBinding`, typed relative byte offset and [physical layout](#layout-belongs-to-the-selected-target).
+  Preserve explicit absence under the same owner for a nullable
+  selection. Share a proved owner
   context across arguments while keeping their selections independent.
 * Give offsets and resolved addresses distinct compiler types, including
   the slots naming them in lowering. Limit offset construction to checked
@@ -188,8 +260,8 @@ entry is too early to resolve a target for later use.
 Use the [existing representation split](#representation-decision) in both
 compilers. Unpack to machine words only at emission. Remove every
 direct-address fallback for managed loans, including generated calls.
-Missing owner or offset evidence
-requires a located refusal. This needs no extra pass or runtime tag.
+Missing owner, offset or layout evidence requires a located refusal.
+This needs no extra pass or runtime tag.
 The [native and static contracts](#how-to-interpret-a-location) remain separate.
 
 **Seed coverage in progress.** The actual owner placement and the borrowed
@@ -299,9 +371,9 @@ reservations during bootstrap and preserve allocation failure and cleanup.
 Share the array's `OwnerBinding` across its elements. Give each saved
 selection its own relative `TargetLocator`, including after the array
 binding changes. For a stored `ref` or `ptr`, distinguish the slot from
-the selected target and preserve absence. Allow the constructor for a
-managed locator to accept only an owner association and relative offset
-for its location. Resolve to a `ResolvedAddress` only for immediate access.
+the selected target and preserve absence. The [locator](#layout-belongs-to-the-selected-target)
+requires the actual element or projected field layout along with the
+owner and offset. Resolve to a `ResolvedAddress` only for immediate access.
 This requires no per-element owner record.
 
 Apply the [index type rule](ArrayIteration.md#index-types-and-element-representation)
@@ -634,7 +706,7 @@ neither regional storage nor an existential result opening.
    binding takes a snapshot instead.
 3. **Retain a slot or a target.** A [declared place alias](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Storage.md#declared-place-aliases)
    follows rebinding of its slot. A prepared target preserves the original
-   selection. Pass a borrowed argument or result with its owner association
+   selection. Pass a borrowed argument or result with its [complete locator](#layout-belongs-to-the-selected-target)
    intact. For captures, preserve whichever slot or selection the operation
    promises. Keep a [borrowed result](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#scalar-result-reception)
    live through cleanup and publish only on successful delivery.

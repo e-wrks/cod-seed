@@ -81,6 +81,11 @@ or the live binding slot required by the operation. Resolve an address
 only for immediate access. Enforce this through the compiler types at
 each preparation and forwarding boundary.
 
+**Bind physical layout to the owner and offset.** A [managed locator](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target)
+must require all three in its compiler type. Use that layout for both
+the extent check and the access. Preserve it across copies, captures,
+joins, calls and results.
+
 **Keep the array index type out of element storage and reference decisions.**
 Enforce the [separation through compiler types](ArrayIteration.md#index-types-and-element-representation).
 Pass the checked ordinal to the displacement calculation and derive
@@ -126,7 +131,8 @@ progress and run details. Routine helper changes need no separate note.
 When work on `e-wrks/cod` begins, start its `design/` directory with the
 decisions from this collection that still apply to production callers.
 Carry the [pre-2.0 restriction](#correctness-during-bootstrap), the
-[managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation)
+[managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation),
+the [required target layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target)
 and the [index type rule](ArrayIteration.md#index-types-and-element-representation)
 into both `cod` and `cfe` from their first milestone.
 Prefer designs supported by a working implementation and a counterexample
