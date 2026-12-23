@@ -20,7 +20,7 @@ to generated code.
 | [Result destinations](Results.md) | Which activation receives a return, a transfer or feedback? |
 | [Cleanup and failures](Cleanup.md) | Which result, body exception and deferred failures survive the drain? |
 | [Owner-relative references](OwnerRelativeReferences.md) | How can a pending write and a later read share one owner yet reach different targets after growth? |
-| [Backing and construction](BackingAndConstruction.md) | When is reserved storage ready, and what can a manager recycle? |
+| [Backing and construction](BackingAndConstruction.md) | How are [nested initializers](BackingAndConstruction.md#nested-construction) checked, when is storage ready and what can a manager recycle? |
 | [Backing growth](BackingGrowth.md) | How can a suspended caller find its row after growth or a failed reservation? |
 | [Graph transfer](GraphTransfer.md) | Which operation writes through a binding, and which one maps a cycle? |
 | [Stored graphs](StoredGraphs.md) | What must a new build verify before lending a saved root? |

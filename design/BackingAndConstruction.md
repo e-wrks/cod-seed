@@ -86,6 +86,55 @@ callback, installation or deferred argument before retiring a holder.
 The [exception handoff](Cleanup.md#keeping-the-original-exception-live)
 is one consumer of that distinction.
 
+## Nested construction
+
+The [scoped planner](CallEntry.md#capturing-a-nullable-binding) writes a
+local sum alternative with an imported alternative in its payload.
+
+```cod
+(captures[count].source <- make SupplierOwner {
+    storage <- make CapturedRegionController { owner_site <- owner_site }
+}):void
+```
+
+For [CoD v0.8.0 make by init](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#nominal-declarations-and-construction),
+resolve each written constructor in its scope. Then check that
+`CapturedRegionController` belongs to `HereOwnerStorage`, the declared
+type of `storage`. An alternative of another sum fails this check even
+if it has an identical `owner_site` field.
+
+**Resolve nested initializers through the ordinary field path.** Keep the
+outer destination decision separate from lookup inside its fields.
+In [name resolution](../booter/cod/semantics/NameResolution.cod), preserve
+the outer `inline_sum_initializer` decision. Once a local or imported
+alternative binds, use `resolve_record_initializer` with inline fields
+enabled for both. For each builtin field transfer, give its input the
+field context and restore the previous context afterwards. Apply the same
+rule through intervening products. Preserve visibility, shadowing,
+placement checks, field rebinding and user-defined transfers.
+
+[Field preparation](../booter/cod/semantics/CaseSchemas.cod) passes the
+declared field type to `prepare_bits_construction`. Check the selected
+declaration against the local or published schema, then reuse
+[operand checking](../booter/cod/semantics/OperandChecking.cod) for the
+field inputs. Lower the checked selections directly. This needs no
+second name search, extra traversal or compiler-generated binding.
+
+**Coverage and delivery.** At [823394b](https://github.com/e-wrks/cod-seed/blob/823394b4a2d6962c5428c3bf12750b699e362010/booter/cod/object/ScopedObjectPlan.cod#L137-L146)
+the booter reused the outer flag and skipped constructor lookup for
+`CapturedRegionController`. On [both booters at 0fce719](https://github.com/e-wrks/cod-seed/tree/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb)
+the same failure affected writes to a formal, indexed elements and
+fields of indexed rows. Importing both sums worked. The [trusted seed](../seed/lang_seed_bodies.hh)
+already translates the direct form.
+
+The booter correction remains open. Restore both direct branches in
+selfcheck. In the reduced caller, preserve the first slot (17), add 40
+to the controller site (1) and read the owner word site unchanged (59).
+The direct and named initializers must both give `17 41 59`.
+Keep diagnostics for an unrelated sum, a shadowed name, a wrong field
+or a mistyped input. Admission of a construction at a call site, in a
+loop, with explicit placement or as an array fill remains separate.
+
 ## Initialization and live reuse
 
 For [make by ctor](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Storage.md#member-type-inference-in-make-by-ctor)
