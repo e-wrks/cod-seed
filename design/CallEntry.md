@@ -311,6 +311,40 @@ binding that survives registration, or a later installation proved for
 the pending action. Keep borrowed targets and selected activations
 subject to their own checks.
 
+### Receiving deferred calls
+
+In [Active.cod](../workloads/level-2/callback-transfers/Active.cod), replace
+both occurrences of `return go()` with `defer go(); return 91:UInt64`.
+The stored action in `attempt` and the selected method in `test` both
+invoke the active `@reject`. Expect **41 42 99**. At [dde7bb2](https://github.com/e-wrks/cod-seed/blob/dde7bb2b3e6732cb7cfb4a3d774e66ad4131f4cc/booter/cod/object/ModuleLowering.cod#L16429-L16523)
+both booters gave **91 91 91**. Change only the registrations to
+`defer { go():void }` and both give **41 42 99**.
+
+**Let the checked operation determine what the drain can receive.**
+Use the existing call alternatives to distinguish three cases at emission.
+
+* A CoD invocation delivers its complete outcome to the ordinary call
+  receiver. Require the result slot together with the target and failure
+  information whenever the call can carry a `here` departure. This includes
+  a `void` helper and a call whose ordinary result is discarded. Preserve
+  any local call destination established during preparation.
+* An operation that reports only status supplies that status to its
+  existing failure check.
+* A receiver projection that enters no function supplies no call outcome.
+  It cannot read the previous call's target.
+
+Have the producer return the corresponding typed alternative. Match it
+exhaustively at reception. Only the receiver can pass a completion to
+the drain. Remove the optional `here_result` argument that lets a caller
+pass `no_node()` to skip reception. [Discard](Results.md#discard-and-reception)
+applies only to the ordinary result. Reuse the [delayed continuation](Cleanup.md#outward-returns-during-cleanup)
+for cleanup. This is a compiler type distinction with no ABI change.
+
+Keep [registration](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#deferred-registration-and-execution)
+unchanged. In `defer record(read())`, a departure from a value-producing
+`read()` prevents registration. In `defer { record(read()) }` that call
+runs at cleanup. Sharing reception preserves both evaluation times.
+
 ### Installation scope
 
 [Invoice](../workloads/level-2/installation-scopes/Invoice.cod) prints

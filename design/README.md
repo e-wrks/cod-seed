@@ -97,8 +97,13 @@ and scope facts to check every path reaching a use. Give
 [availability and the selected target or activation](CallEntry.md#binding-availability-and-activation)
 distinct types. For [deferred work](CallEntry.md#effect-supply-for-defer),
 check argument preparation at registration and execution at the
-[owning drain](Cleanup.md#effect-supply-during-cleanup). Preserve the
-destination of an [outward return](Cleanup.md#outward-returns-during-cleanup).
+[owning drain](Cleanup.md#effect-supply-during-cleanup).
+
+**Receive [deferred calls](CallEntry.md#receiving-deferred-calls) through
+the ordinary call receiver.** Make the full outcome mandatory for calls
+that can carry a `here` departure, even when the value is discarded.
+Use the [existing cleanup continuation](Cleanup.md#outward-returns-during-cleanup)
+to deliver outward returns and failures to their actual destinations.
 
 **Make [discard and reception](Results.md#discard-and-reception) exclusive
 in the compiler types.** Only `Receive` carries a result projection.

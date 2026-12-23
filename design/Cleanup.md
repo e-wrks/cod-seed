@@ -161,11 +161,21 @@ alone neither proves nor rules out supply. This needs no per-visit
 expansion or separate control-flow graph. See CoD v0.8.2
 [call-path binding checks](https://github.com/e-wrks/cod-lang/blob/v0.8.2/design/SymbolicDynamicScope.md#call-path-binding-checks).
 
+For [scalar supply](CallEntry.md#effect-supply-for-defer), the booter
+links fixed pending actions in the current sequence. An ordinary group
+can pass these obligations to its enclosing sequence. A full scope
+drains its own actions. A possible earlier departure prevents credit
+from a later installation on the normal path alone. Repeated registrations
+can use an existing surviving binding. When only later installations
+might supply them, the checker conservatively retains the incoming
+requirement. The [two failure controls](../workloads/level-2/installation-scopes/supply.py)
+exercise both a range and a supplied group.
+
 ### Outward returns during cleanup
 
 The pending return of 91 must be replaced by 17. Printing 71 proves that
-the helper reached the installed exit. The final print tells us whether
-the return reached the right activation.
+the helper reached the installed exit. The next deferred entry must
+already see 17.
 
 ```cod
 default UInt64
@@ -184,28 +194,45 @@ Expect **70 71 17** for both `defer read()` and `defer { read() }`.
 Apply CoD v0.8.2 [here exits](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#bottom-returning-here-symbols)
 and [completion replacement](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#deferred-failures-and-return-state).
 
-Use the [selected activation](CallEntry.md#binding-availability-and-activation)
-and the existing [invocation outcome](../booter/cod/object/ModuleLowering.cod).
-An ordinary void helper can deliver an outward return. Preserve its target
-and payload through each remaining drain. Replace the pending result at
-the matching supplier and forward the transfer through intervening frames.
-Retire each record once, preserve queued failures and honor any later
-replacement. Keep the ordinary failure path distinct.
+**Receive the call before resuming the drain.** For a [prepared invocation](CallEntry.md#receiving-deferred-calls),
+reuse the ordinary destination checks in `propagate_invocation_failure`
+within the same [delayed continuation](../booter/cod/object/ModuleLowering.cod)
+as a block. Share the relevant part of `begin_delayed_action` and
+`complete_delayed_action`. Suspend the current completion, classify the
+fresh outcome against the [live activation](CallEntry.md#binding-availability-and-activation)
+and resume the reverse scan through its existing edges.
+
+* Honor the call's own destination first. Ordinary success resumes the
+  suspended completion. Match a supplier's return or [explicit tail transfer](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#explicit-tail-transfer)
+  at that supplier. Install the replacement before the next entry, clear
+  any displaced body exception and release abandoned preparations once.
+  Enter a surviving tail call only after successful cleanup.
+* Carry a transfer to an enclosing supplier through intervening drains
+  with its destination and payload intact. An exception escaping the
+  single-brace body follows the supplier's live lexical failure destination.
+  Preserve the exception and its owner along that route.
+* Queue an ordinary failure escaping a deferred entry in arrival order.
+  A replacement preserves unrelated queued failures. Keep the existing
+  retirement of each fixed or repeated entry, releasing each dynamic
+  record once after its last use.
 
 **Coverage.** At [dde7bb2](https://github.com/e-wrks/cod-seed/blob/dde7bb2b3e6732cb7cfb4a3d774e66ad4131f4cc/booter/cod/object/ModuleLowering.cod#L16483-L16523)
 both booters produced **70 71 91** for the prepared call and **70 71 17**
 for the block. The ordinary call skipped the target check. The seed
-stopped at the `here` declaration.
+stopped at the `here` declaration. Two further observations distinguish
+the required paths.
 
-For [scalar supply](CallEntry.md#effect-supply-for-defer), the booter
-links fixed pending actions in the current sequence. An ordinary group
-can pass these obligations to its enclosing sequence. A full scope
-drains its own actions. A possible earlier departure prevents credit
-from a later installation on the normal path alone. Repeated registrations
-can use an existing surviving binding. When only later installations
-might supply them, the checker conservatively retains the incoming
-requirement. The [two failure controls](../workloads/level-2/installation-scopes/supply.py)
-exercise both a range and a supplied group.
+* A procedure installs `@reject` returning 41, registers a deferred
+  [return observer](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#inspecting-a-pending-return),
+  registers `defer body()` and returns 99. Supply `{ read() }` as the
+  `here` argument. Both booters delivered 41 to the caller but skipped
+  the observer's `if returning (val x:UInt64)`. With `defer { body() }`
+  it saw 41. Forwarding the result slot alone misses the local replacement.
+* Have the installed body throw `IndexOutOfBoundsError` and register a
+  matching `defer catch` before `defer read()`. Both booters let that
+  deferred catch handle the exception. It must reach the ordinary catch
+  around `demo()`. Move the throw into `read` itself and the deferred
+  catch is the correct recipient.
 
 ### Linking defer records
 
