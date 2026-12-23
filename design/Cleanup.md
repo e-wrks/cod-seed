@@ -234,6 +234,16 @@ the required paths.
   around `demo()`. Move the throw into `read` itself and the deferred
   catch is the correct recipient.
 
+An action registered by `finally` can run on a departure that was
+pending before the clause began. For example, a return on true skips the
+installation of 78 after the protected expression. Without an earlier
+binding the program is missing supply, even if the normal path had 78
+before the clause. Keep the finalizer's exits and new actions separate.
+Export its outstanding needs to the normal continuation only if each
+pending departure already has the binding or is unreachable. An
+installation within the clause can still prove supply there. See
+[actions registered during cleanup](../workloads/level-2/installation-scopes/README.md#actions-registered-during-cleanup).
+
 ### Linking defer records
 
 In the [LLVM command emitter](../booter/shared/native/llvm/cod_llvm_commands.c),

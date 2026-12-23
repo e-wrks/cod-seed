@@ -109,3 +109,20 @@ python3 -B workloads/level-2/installation-scopes/supply.py
   and the second gives `86 91 73`. Omitting 73 must fail checking
   because an earlier action may still be pending. See
   [effect supply during cleanup](../../../design/Cleanup.md#effect-supply-during-cleanup).
+
+## Actions registered during cleanup
+
+Run the same [supply controls](supply.py) for a block and a prepared
+call to a helper. If `finally` registers either action during a return,
+the next statement cannot supply it. Under an incoming 65, the continuing
+path prints 91 and drains under 78. The return path drains under 65,
+then the outer caller prints 65. Both checked drivers must reject the
+same program without the incoming binding. Exercise a pending failure,
+break and case scan as well.
+
+A pending return that already has 82 can leave the continuing path to
+install 78. The result is `91 78 82`. If the cleanup itself installs
+78 after registration on both paths, expect `91 78 78`. See
+[effect supply during cleanup](../../../design/Cleanup.md#effect-supply-during-cleanup).
+The seed comparison omits the two scans that require a nonterminal
+`fallthrough` inside a protected arm.

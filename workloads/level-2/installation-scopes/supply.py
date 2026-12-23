@@ -89,6 +89,28 @@ def joins():
     yield 'Pending', demo(BEFORE, CLEANUP % READ, READ), '78 78 73'
 
 
+def pending_exits(outer):
+    """An action registered in finally runs on both normal and abrupt paths."""
+    for tag, action in [('Block', DELAY), ('Call', 'defer show()')]:
+        def protected(body):
+            return 'try { '+body+' } finally { '+action+' }'
+
+        def program(*items, **kwargs):
+            return demo(*items, outer=outer, extra=HELPERS+kwargs.pop('extra', ''), **kwargs)
+
+        transfer = protected('if (flag) { return }')
+        yield tag+'Return', program(transfer, INSTALL, DONE), '91 78 65 65'
+        yield tag+'BeforeExit', program(protected('if (flag) { return }; '+INSTALL), DONE), '91 78 65 65'
+        resumed = protected('if (flag) { fallthrough }')
+        scan = 'case flag of { _ -> { '+resumed+' }; _ -> { return } }'
+        yield tag+'Scan', program(scan, INSTALL, DONE), '91 78 65 65'
+        broken = protected('if (flag) { break }')
+        stop = 'case flag of { _ -> { '+broken+'; '+INSTALL+' } }'
+        yield tag+'Break', program(stop, DONE), '91 78 91 65 65'
+        caught = CATCH % (protected(CALL+':void')+'; '+INSTALL, 'behave @print(86:UInt64)')
+        yield tag+'Throw', program(caught, DONE, imports=BOUND, extra=GET), '91 78 86 91 65 65'
+
+
 def drains():
     # The prefix proves availability. The write must still select the
     # live target at cleanup and the earlier block sees that write.
@@ -104,6 +126,12 @@ def drains():
     yield 'Invoice', invoice, '78 81 73 79 81'
     yield 'Local', invoice.replace('invoice() {', 'invoice() {{').replace('    }\n    record(billed)',
                                                                             '    }}\n    record(billed)'), '78 81 81 81 73'
+    yield from pending_exits(True)
+    tail = 'try { if (flag) { return } } finally { '+DELAY+' }'
+    yield 'Existing', demo(BEFORE, tail, INSTALL, DONE), '91 78 73'
+    yield 'ProvidedExit', demo(tail.replace('return', OTHER+'; return'), INSTALL, DONE), '91 78 82'
+    yield 'CleanupLocal', demo(tail.replace(DELAY, DELAY+'; '+INSTALL), DONE), '91 78 78'
+    yield 'Resumption', demo('try { } finally { '+DELAY+' }', INSTALL, DONE), '91 78 91 78'
     yield 'Conditional', demo('if (flag) { '+DELAY+'; effect @units <- 84:UInt64 }', DONE), '91 91 84'
     yield 'Following', demo('if (flag) { '+DELAY+' }', INSTALL, DONE), '91 91 78'
     yield 'Pair', demo('if (flag) { defer show(); '+DELAY+'; '+INSTALL+' }', DONE, extra=HELPERS), '91 91 78 78'
@@ -130,6 +158,8 @@ def drains():
 
 
 def missing():
+    for name, text, _ in pending_exits(False):
+        yield name, text
     yield 'BeforeDefault', demo('defer report()', INSTALL, extra=DEFAULTS)
     yield 'OnlyReceiverCall', demo(CALLBACK % 'defer show()', DONE, extra=HELPERS+TWICE, flag=False)
     yield 'GuardMiss', demo('case flag of { _ | flag -> { '+INSTALL+' } }', READ)
@@ -164,8 +194,12 @@ def verify(driver):
         source = home/'__main__.cod'
         run([CLANG, '-I', ROOT/'booter/shared', '-c', HERE/'observe_defer.c', '-o', 'observe.o'],
             cwd=home, check=True)
-        tests = [*joins(), *drains()]
+        # The seed accepts only a direct terminal case fallthrough.
+        scans = ('BlockScan', 'CallScan')
+        positive = [*joins(), *drains()]
+        tests = [row for row in positive if row[0] not in scans]
         if not trusted:
+            tests.extend(row for row in positive if row[0] in scans)
             tests.append(('Defaults', demo(BEFORE, TAX, 'defer report()', INSTALL, extra=DEFAULTS), '73 78 73 78'))
             tests.append(('LateDefault', demo('defer report(9:UInt64)', INSTALL, extra=DEFAULTS), '9 78 9 78'))
             tests.extend((name, text, None) for name, text in missing())
