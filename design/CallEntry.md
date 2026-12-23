@@ -171,6 +171,12 @@ or search from entry for each read.
   earlier binding in force within its scope. Check `finally` on every
   arrival, including a pending return. Join only the body and catch paths
   that continue after cleanup for the following use.
+* Publish supply at the [checked destination](../booter/cod/semantics/CompletionChecking.cod)
+  after intervening cleanup. For example, in a single-brace case arm containing
+  `try { fallthrough } finally { effect @units <- 78:UInt64 }`, the next
+  wildcard arm can read 78. A departure replacing the scan follows its
+  own destination. Use these same edges for direct reads, helper calls
+  and [pending actions](Cleanup.md#pending-actions-across-control-transfers).
 * Restore the previous bindings on full-scope exit. Respect the existing
   [installation scope](#installation-scope), argument preparation,
   [deferred execution](#effect-supply-for-defer)
@@ -294,11 +300,20 @@ calls under CoD v0.8.2 [deferred registration and execution](https://github.com/
 
 Use the [completion links](../booter/cod/semantics/CompletionChecking.cod)
 for `registration` on the deferred invocation and `delayed_action` on
-delayed code. Start the block with the proof that survives to its drain.
-Keep the registration prefix out of the block. A callback or a repeated
-site alone cannot invalidate that proof. Record supply in `SymbolUses`
-before the [family check](../booter/cod/semantics/SymbolicBindingChecking.cod)
-propagates outstanding needs. No runtime snapshot is needed.
+delayed code. Start the block with the bindings that survive to its
+drain. For each canonical symbol and kind, use the existing
+[join](#effect-supply-at-joins) on the paths carrying that action to
+its drain. A path without a successful registration contributes
+`Unreached` for that action alone. An unsupplied arrival keeps the
+incoming requirement unless the delayed body itself establishes supply
+before the use. A callback or repetition alone cannot invalidate a proof.
+
+In [SymbolUses](../booter/cod/semantics/SymbolicBindingChecking.cod),
+keep `available` at preparation separate from `drain_supplied` at
+execution. Set the latter only when every relevant arrival proves
+supply. Keep any unproved need in the family requirements.
+The active value can still change before the drain. No runtime snapshot
+is needed.
 
 **Coverage.** At [dde7bb2](https://github.com/e-wrks/cod-seed/blob/dde7bb2b3e6732cb7cfb4a3d774e66ad4131f4cc/booter/cod/semantics/SymbolicBindingChecking.cod#L423-L474)
 both booters rejected both variants at `demo()`. An outer caller installing

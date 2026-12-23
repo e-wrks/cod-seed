@@ -152,24 +152,67 @@ the drain. A receiver's temporary binding can supply an argument in a
 single-brace callback but expires before the supplier drains. Restore
 inner full scopes before checking subsequent actions.
 
-Merge only paths reaching this action with a successful registration
-pending. Other paths contribute `Unreached` for this action alone.
-Include returns and failures after registration. A later installation
-can supply the use only on paths where it succeeds before that use.
-Share the queue's branch choices with the lifetime check. Repetition
-alone neither proves nor rules out supply. This needs no per-visit
-expansion or separate control-flow graph. See CoD v0.8.2
-[call-path binding checks](https://github.com/e-wrks/cod-lang/blob/v0.8.2/design/SymbolicDynamicScope.md#call-path-binding-checks).
+### Pending actions across control transfers
 
-For [scalar supply](CallEntry.md#effect-supply-for-defer), the booter
-links fixed pending actions in the current sequence. An ordinary group
-can pass these obligations to its enclosing sequence. A full scope
-drains its own actions. A possible earlier departure prevents credit
-from a later installation on the normal path alone. Repeated registrations
-can use an existing surviving binding. When only later installations
-might supply them, the checker conservatively retains the incoming
-requirement. The [two failure controls](../workloads/level-2/installation-scopes/supply.py)
-exercise both a range and a supplied group.
+In [Units.cod](../workloads/level-2/installation-scopes/Units.cod), replace
+the body of `demo` with the following. Keep the calls in false, true order.
+
+```cod
+try {
+    defer { behave @print(@units) };
+    if (flag) { return }
+} finally { effect @units <- 78:UInt64 };
+behave @print(91:UInt64)
+```
+
+Expect **91 78 78**. Both paths run the finalizer before the procedure
+drains. Only the false path reaches 91. Install 82 just before printing
+91 and expect **91 82 78**. A proof of availability leaves the choice
+of the live binding to execution.
+
+**Carry each successful registration along the checked control flow
+until its owning scope drains.** Reuse the [per-symbol proof](CallEntry.md#effect-supply-for-defer)
+and the queue's branch choices for lifetime and supply. Share the existing
+pending list for actions with a common continuation and drain. When
+paths split, follow each successor separately and merge at its checked
+destination. A proof on one path cannot discharge an obligation on
+another. This needs no separate control-flow graph or per-visit expansion.
+
+* Carry registrations from the protected body and reached handlers
+  through [`finally`](https://github.com/e-wrks/cod-lang/blob/v0.8.2/design/ExceptionControl.md#expression-oriented-control),
+  including pending returns and failures. Credit an installation only
+  after it succeeds. On normal completion of the finalizer, resume each
+  arrival at its own destination. A replacement takes its own route.
+* Keep actions registered **inside** the finalizer separate until their
+  destinations are known. Move the registration above into `finally`
+  and put the only installation after the try. The true path now needs
+  an incoming binding. On each path that skips the installation but
+  retains the action, prove supply independently. See the
+  [return, throw, break and scan controls](../workloads/level-2/installation-scopes/README.md#actions-registered-during-cleanup).
+* In a [case](https://github.com/e-wrks/cod-lang/blob/v0.8.2/design/DomainLanguageDesign.md#case-expressions-and-branch-local-variables),
+  `fallthrough` resumes the scan after cleanup. Include pattern misses,
+  declined guards and a reachable unmatched end. A case `break` goes
+  to the case exit. A single-brace arm can register a read supplied
+  by the next matching arm or after the case. A double-brace arm drains
+  and restores its bindings before scanning resumes.
+* Use the same rule for repeated registrations. A failed attempt adds
+  no action. Earlier successes still need supply on that failure path.
+  The [two failure controls](../workloads/level-2/installation-scopes/supply.py)
+  exercise both a range and a supplied group. See CoD v0.8.2
+  [call-path binding checks](https://github.com/e-wrks/cod-lang/blob/v0.8.2/design/SymbolicDynamicScope.md#call-path-binding-checks).
+
+**Coverage.** The [f98c058 first booter](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/SymbolicBindingChecking.cod#L587-L606)
+rejects the missing binding for an action registered during a pending
+return. It still requires an extra incoming binding for the opening
+example. The same limit affects a wildcard arm that registers the read
+and falls through to a wildcard installing 78, and a single-brace arm
+that registers the read and breaks to an installation after the case.
+Both should print **91 78 91 78** with the final print of 91 in place.
+The trusted seed ran these two cases and both versions of the opening
+example with the expected traces. The first booter matched them with
+an outer binding of 65 and a final read of 65 in that caller.
+For repeated registrations the booter still requires a surviving
+binding when only later installations might supply them.
 
 ### Outward returns during cleanup
 
@@ -233,16 +276,6 @@ the required paths.
   deferred catch handle the exception. It must reach the ordinary catch
   around `demo()`. Move the throw into `read` itself and the deferred
   catch is the correct recipient.
-
-An action registered by `finally` can run on a departure that was
-pending before the clause began. For example, a return on true skips the
-installation of 78 after the protected expression. Without an earlier
-binding the program is missing supply, even if the normal path had 78
-before the clause. Keep the finalizer's exits and new actions separate.
-Export its outstanding needs to the normal continuation only if each
-pending departure already has the binding or is unreachable. An
-installation within the clause can still prove supply there. See
-[actions registered during cleanup](../workloads/level-2/installation-scopes/README.md#actions-registered-during-cleanup).
 
 ### Linking defer records
 

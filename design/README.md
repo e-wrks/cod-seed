@@ -97,7 +97,9 @@ and scope facts to check every path reaching a use. Give
 [availability and the selected target or activation](CallEntry.md#binding-availability-and-activation)
 distinct types. For [deferred work](CallEntry.md#effect-supply-for-defer),
 check argument preparation at registration and execution at the
-[owning drain](Cleanup.md#effect-supply-during-cleanup).
+[owning drain](Cleanup.md#effect-supply-during-cleanup). Follow
+[pending actions](Cleanup.md#pending-actions-across-control-transfers)
+through `finally`, `fallthrough` and `break` to their actual destinations.
 
 **Receive [deferred calls](CallEntry.md#receiving-deferred-calls) through
 the ordinary call receiver.** Make the full outcome mandatory for calls
