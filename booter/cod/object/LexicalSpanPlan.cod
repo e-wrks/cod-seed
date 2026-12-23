@@ -1,9 +1,9 @@
 using "./AggregateObjectPlan.cod" { ObjectAggregateSites, ObjectAggregateOperation { InitializeStoredReference, InitializeBitsField, ReceiveBitsField, ProjectBitsField, ProjectRecordField, CopyProduct, CopySum, ConstructArray, IndexArray, ConstructReferenceRecord, ConstructBits } };
-using "./../semantics/NameResolution.cod" { NameBindings, NameWork, formal_binding, array_receiver_use, function_value_reference, record_type };
+using "./../semantics/NameResolution.cod" { NameBindings, NameWork, local_reference_input, formal_binding, array_receiver_use, function_value_reference, record_type };
 using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { PreparedNativeOperand, PreparedObjectNativeHere } };
 using "./../semantics/OperandChecking.cod" {
     GenericOperand { GenericProductProjection, GenericTemporary }, discarded_result_mode, storage_locator_operand, placed_word_loan, placed_scalar_loan_bytes, loan_scalar_width, borrowed_reception, ordinary_argument_value, scalar_u64,
-    OperandFacts, is_statement_operand, scalar_kind, source_array_loan, source_product_loan, product_kind, borrowed_ref, independent_value,
+    OperandFacts, is_statement_operand, scalar_kind, uses_c_record_storage, source_array_loan, source_product_loan, product_kind, borrowed_ref, independent_value,
     present_target, absent_target, never_result, local_place, scalar_u8, array_slot_alias, array_slot_loan, outbound_array_loan,
     OwnerRequirement { ManagedAllocator, LexicalAllocator }, native_callback_lexical_owner,
 };
@@ -16,7 +16,7 @@ using "./../syntax/ParserStorage.cod" {
     inspect_sequence_entry, SequenceEntry, SequenceSyntax { ArgumentSequence }, first_sequence_entry,
     CaseSites, inspect_case, case_pattern, CasePatternSyntax { ReferenceCaseTarget },
     signature_formals, inspect_local_binding, reserves_storage, LocalBindingSites, LocalMode { ReferenceLocal, ValueLocal },
-    inspect_assignment, AssignmentSites, AssignmentSyntax { PlaceTransfer, PlaceRebind },
+    inspect_assignment, AssignmentSites, AssignmentSyntax { PlaceTransfer, PlaceRebind, AugmentedPlaceTransfer },
     ungrouped, inspect_field_selection, FieldSelectionSites, inspect_construction, ConstructionSites, ConstructionSyntax { BracedConstruction },
 };
 using "./../syntax/ParserInput.cod" ParseResult;
@@ -38,6 +38,7 @@ export data WordPosition =
     LocalProduct { owner_site:UInt64, bytes:UInt64, } |
     WordReference { target_owner:UInt64, } |
     WordRecord { target_owner:UInt64, } |
+    SavedIndexed { target_owner:UInt64, extent:UInt64, } |
     IncomingWordOwner { controller:UInt64, };
 export array WordPositions[UInt64]:WordPosition;
 
@@ -60,8 +61,14 @@ export func reference_owner(words:const WordPositions in W, at:UInt64) -> UInt64
     return case words[at] of {
         WordReference { val target_owner <-, } -> target_owner
         WordRecord { val target_owner <-, } -> target_owner
+        SavedIndexed { val target_owner <-, } -> target_owner
         _ -> no_node()
     }
+}
+
+export func saved_indexed_extent(words:const WordPositions in W, at:UInt64) -> UInt64 ∀[const owner W] {
+    if (at >= words.size) return 0:UInt64;
+    return case words[at] of { SavedIndexed { val extent <-, } -> extent; _ -> 0:UInt64 }
 }
 
 # A slot can acquire a locator from its checked field even if the
@@ -145,6 +152,37 @@ func inline_product_receiver(places:const ObjectAggregateSites in A, at:UInt64) 
     }
 }
 
+# The checked row is the authority for placement. A C projection
+# occupies its ABI width. Every ordinary lexical field occupies a word.
+func indexed_borrow_extent(places:const ObjectAggregateSites in A, facts:const OperandFacts in F, words:const WordPositions in W,
+    input:UInt64, role:UInt64) -> UInt64 ∀[const owner A, const owner F, const owner W] {
+    if (input >= places.size) return 0:UInt64;
+    val row <- input
+    val width <- loan_scalar_width(facts[input].kind)
+    case places[input] of {
+        ProjectRecordField { val receiver <-, val scalar_bytes <-, } | scalar_bytes != 0:UInt64 && width != 0:UInt64 -> {
+            row <- receiver;
+            (width <- 8:UInt64):void
+        }
+        ProjectBitsField { val receiver <-, val byte_offset <-, } | width != 0:UInt64 -> {
+            row <- receiver;
+            if (!byte_offset) { (width <- 8:UInt64):void }
+        }
+        IndexArray -> {}
+        _ -> { return 0:UInt64 }
+    }
+    if (row > input || facts[row].owner != role ||
+        (facts[row].kind != source_product_loan() && facts[row].kind != product_kind())) return 0:UInt64;
+    if (row != input && saved_indexed_extent(words, row) != 0:UInt64) return width;
+    return case places[row] of {
+        IndexArray { val array <-, val stride <-, } | facts[array].owner == role ->
+            if (row != input) { width } else {
+                if (uses_c_record_storage(facts, row)) { 0:UInt64 } else { stride * 8:UInt64 }
+            }
+        _ -> 0:UInt64
+    }
+}
+
 export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseResult in T, links:const NameWork in L,
     names:const NameBindings in B, facts:const OperandFacts in F, places:const ObjectAggregateSites in A,
     cases:const ConstructorCaseFacts in C, spans:LexicalSpanSites in P, words:WordPositions in W, commands:UInt64 in D)
@@ -159,18 +197,20 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
         initializer <- no_node(); contents <- no_node()
     }
     val role <- no_node()
+    val saved_extent <- 0:UInt64
+    val transfer_mode <- PlaceTransfer:AssignmentSyntax
     val arm <- no_node()
     val base <- no_node()
     val input <- no_node()
     val definition <- no_node()
     ref projection = make FieldSelectionSites { receiver <- no_node(); field <- no_node() }
     for (at in 0:UInt64 .. words.size) {
-        # A ref var receiver can replace a sum or C array in the
-        # supplying owner. Its initial header and every replacement
-        # must use the same offset convention, including empty arrays.
+        # Initialized row arrays start in the supplying span, including
+        # empty arrays. The initial header and a ref var replacement must
+        # agree even when no other binding requires a lexical cell.
         role <- facts[at].allocation_owner
         if (role < spans.size && names[at].scope == role && facts[role].owner_chain != no_node() &&
-            initialized_sum_or_c_array(places, at)) {
+            (initialized_sum_or_c_array(places, at) || initialized_product_array(places, at))) {
             (spans[role].local <- true):void
         }
         role <- facts[at].owner
@@ -302,7 +342,7 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
                 (commands <- commands + 16:UInt64):void
             }
             case places[at] of {
-                IndexArray { val array <-, val byte_stride <-, } | !byte_stride && facts[array].owner == role -> {
+                IndexArray { val array <-, } | !uses_c_record_storage(facts, at) && facts[array].owner == role -> {
                     # The supplying activation places the whole array.
                     # A relay receives its owner once, even if the first
                     # individual row is selected inside that relay.
@@ -366,11 +406,41 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
                 (words[at] <- make FixedProductWord {}):void
             }
         }
+        # The binding borrows a position. It allocates no row or field.
+        if (role < spans.size && names[at].scope == role && spans[role].local &&
+            facts[at].reception == borrowed_ref()) {
+            definition <- names[at].declaration
+            saved_extent <- 0:UInt64
+            if (inspect_local_binding(nodes, tree.revision, tree.used, at, binding) &&
+                binding.mode == (ReferenceLocal:LocalMode) && binding.initializer < at &&
+                facts[binding.initializer].owner == role) {
+                input <- binding.initializer
+                definition <- input
+                saved_extent <- indexed_borrow_extent(places, facts, words, input, role)
+            } else { if (local_reference_input(links, at) && facts[at].call_definition == no_node() &&
+                scalar_kind(facts[at].kind)) {
+                transfer_mode <- inspect_assignment(nodes, tree.revision, tree.used, at, replacement)
+                if (transfer_mode == PlaceTransfer || transfer_mode == AugmentedPlaceTransfer) {
+                    # Return the pre-input position only to a direct loan.
+                    definition <- replacement.destination
+                    if (definition < at && facts[definition].owner == role) {
+                        (saved_extent <- indexed_borrow_extent(places, facts, words, definition, role)):void
+                    }
+                }
+            } }
+            if (saved_extent == 0:UInt64 && definition < at && facts[definition].owner == role) {
+                (saved_extent <- saved_indexed_extent(words, definition)):void
+            }
+            if (saved_extent != 0:UInt64) {
+                words[at] <- make SavedIndexed { target_owner <- role; extent <- saved_extent };
+                (commands <- commands + 16:UInt64):void
+            }
+        }
         # A local fill with a known lexical layout can grow the same
         # backing as a retained word, even without an indexed loan.
         role <- facts[at].allocation_owner
         if (role < spans.size && spans[role].words && names[at].scope == role &&
-            ((ready_span_array(places, at) && facts[at].array_scalar != 0:UInt8) || initialized_product_array(places, at))) {
+            ready_span_array(places, at) && facts[at].array_scalar != 0:UInt8) {
             (spans[role].local <- true):void
         }
         if (local_lexical_span(spans, at) || local_lexical_span(spans, facts[at].owner)) {

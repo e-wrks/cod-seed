@@ -219,13 +219,18 @@ def checked(driver, source, out, expected=None, bad=None):
 
 def verify(driver):
     seed = driver.name == 'cod-seed'
+    verify_cases(driver, [*cases(), *lexical_growth(), *coordinates(seed), *byte_cells(seed)], [*rejected(), *invalid_coordinates()])
+
+
+def verify_cases(driver, valid, invalid):
+    seed = driver.name == 'cod-seed'
     with TemporaryDirectory() as tmp:
         home = Path(tmp)
         (home / '.cod/packages').mkdir(parents=True)
         source = home / '__main__.cod'
         observer = ROOT / 'workloads/level-3/fixity-expressions/observe_move.c'
         run([CLANG, '-DTRACE_MOVES', '-c', observer, '-o', 'move.o'], cwd=tmp, check=True)
-        for name, text, expected, moves in [*cases(), *lexical_growth(), *coordinates(seed), *byte_cells(seed)]:
+        for name, text, expected, moves in valid:
             if seed and name == 'IndexedValue':  # Instance ([]) is outside trusted translation.
                 continue
             out = home / name
@@ -242,7 +247,7 @@ def verify(driver):
             assert r.stderr.splitlines() == ['large move'] * moves, (name, r)
             print(name, expected, 'moves', moves)
         if not seed:
-            for name, text, site in [*rejected(), *invalid_coordinates()]:
+            for name, text, site in invalid:
                 out = home / name
                 out.mkdir()
                 source.write_text(text)

@@ -863,13 +863,36 @@ the input and any independent snapshot complete. A call in that input can
 relocate the array. Resolve the full destination just before copying, using
 the checked C byte stride or the lexical row extent in words.
 
-**Still open.** Complete the producer and consumer migration on both
-compilers. A saved C word field or ordinary whole row can retain a stale
-address across growth. Narrow fields in both layouts are affected. A saved
-direct UInt8 or UInt32 element can silently miss a subsequent write. Carry
-the owner and selected offset through reception, keeping the scalar, C row
-and CoD aggregate alternatives explicit. These changes need no additional
-runtime tag or general change to native storage.
+The [scalar element decision](ArrayIteration.md#index-types-and-element-representation)
+also supplies a checked position for a saved scalar loan. For initialized
+lexical product arrays, start in the same backing as the sum and C arrays
+above. An unrelated word loan must have no effect on their placement.
+
+For a local reference to an indexed CoD row or an inline scalar field,
+keep the selected position in the binding and the physical extent under
+the row's owner in the word plan. Reuse the checked position request
+before taking a field displacement. A CoD lexical field starts at a word
+offset and occupies a word. Convert the displacement to bytes once. A C
+field uses its ABI byte displacement and scalar width, without imposing
+the CoD row convention on a C record. Copies retain the earlier selection.
+
+[SavedField](../workloads/level-2/array-element-loan/SavedField.cod)
+reads the alias after a write through the original row. The reverse write
+must preserve both adjacent fields and the next row. A transfer through
+the saved name selects the offset before its input and resolves it for
+the store after successful evaluation. An augmented transfer also needs
+the immediate earlier read. Under [CoD v0.7.3, selecting the operation](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Transfer.md#selecting-the-operation)
+the transfer result observes the original destination.
+
+[ReadonlyField](../workloads/level-2/array-element-loan/ReadonlyField.cod)
+expects 59 twice. A direct reference keeps the field's readonly access
+and observes writes through another spelling. Grouping the scalar or
+receiving a value keeps the independent 41.
+
+**Still open.** The seed uses fixed storage in these lexical controls.
+Keep the remaining placement and forwarding migration in both compilers
+separate from the local booter path. The checked whole C row remains
+outside this profile.
 
 ## Reviewing a change
 

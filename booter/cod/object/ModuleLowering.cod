@@ -123,7 +123,7 @@ using "./../semantics/OperandChecking.cod" GenericOperand { FactoryInvocation, G
 using "./NativeCommands.cod" { NativeUnitRow, NativeUnitRows };
 using "./LexicalSpanPlan.cod" {
     LexicalSpanSites, LexicalSpanSite, prepare_lexical_span, place_lexical_records,
-    WordPositions, WordPosition { NoWordPosition }, word_record, stored_word_owner, local_product_bytes, reference_owner, fixed_product_word, incoming_word_owner, prepare_word_positions,
+    WordPositions, WordPosition { NoWordPosition }, word_record, stored_word_owner, local_product_bytes, saved_indexed_extent, reference_owner, fixed_product_word, incoming_word_owner, prepare_word_positions,
     received_word_controller, bind_word_controller, scalar_loan_bytes,
     local_lexical_span, moving_lexical_owner, callback_span_owner, prepare_callback_spans,
 };
@@ -4099,6 +4099,31 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
         return
     };
     if (!rebind && facts[at].call_definition == no_node()) {
+        # Snapshot the selected field before evaluating the input. An
+        # augmented read uses the old base only for that immediate read.
+        val keep_result <- saved_indexed_extent(state.word_positions, at) != 0:UInt64
+        val position_site <- if (keep_result) { at } else { declaration }
+        val field_extent <- saved_indexed_extent(state.word_positions, position_site)
+        if (field_extent != 0:UInt64 && scalar_kind(facts[place].kind)) {
+            val saved_owner <- reference_owner(state.word_positions, position_site)
+            lower_saved_index(nodes, names, links, interfaces, facts, sites, code, plan, state, place)
+            if (!state.live || plan.diagnostic != 0:UInt8) return;
+            val saved_position <- slot(place)
+            if (augmented) {
+                saved_position <- new_slot(plan)
+                emit(code, plan, copy_word(), saved_position, slot(place))
+                val before <- resolve_span_place(code, plan, state, facts, saved_owner, saved_position, field_extent)
+                emit(code, plan, copy_word(), slot(place), before)
+            }
+            lower_assignment_input(nodes, names, links, interfaces, facts, sites, code, plan, state, place, input, augmented)
+            if (!state.live || plan.diagnostic != 0:UInt8) return;
+            val field_input <- extend_arithmetic_operand(facts, code, plan, input, facts[place].kind)
+            val after <- resolve_span_place(code, plan, state, facts, saved_owner, saved_position, field_extent)
+            emit(code, plan, scalar_store(field_extent), after, field_input)
+            emit(code, plan, copy_word(), slot(at),
+                if (keep_result) { saved_position } else { after })
+            return
+        }
         lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, place);
         if (!state.live) return;
         require_target(nodes, facts, sites, code, plan, state, place);
@@ -6318,6 +6343,13 @@ func lower_binding(nodes:const ExprNodes in N, names:const NameBindings in B, li
         lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, initializer)
         if (state.live && plan.diagnostic == 0:UInt8) {
             place_lent_word(nodes, facts, code, plan, state, role, at, slot(at), slot(initializer))
+        }
+        return
+    }
+    if (saved_indexed_extent(state.word_positions, at) != 0:UInt64) {
+        lower_saved_index(nodes, names, links, interfaces, facts, sites, code, plan, state, initializer)
+        if (state.live && plan.diagnostic == 0:UInt8) {
+            emit(code, plan, copy_word(), slot(at), slot(initializer))
         }
         return
     }
@@ -8630,6 +8662,51 @@ func lower_value_pack_index(nodes:const ExprNodes in N, names:const NameBindings
     command(code, plan, advance_words(), slot(at), data, remaining, 1:UInt64);
     if (facts[at].reception == independent_value())
         { emit(code, plan, load_target(), slot(at), slot(at)) };
+}
+
+# Request the selected row position before any field address is formed.
+# The displacement is in lexical words for CoD and bytes for a C layout.
+func lower_saved_index(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, input:UInt64) -> void
+    ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
+      owner C, owner P, owner R] {
+    if (names[input].declaration < input &&
+        saved_indexed_extent(state.word_positions, names[input].declaration) != 0:UInt64) {
+        lower_identity_locator(names, code, plan, state, input)
+        return
+    }
+    if (saved_indexed_extent(state.word_positions, input) != 0:UInt64) {
+        # A transfer supplying this binding returns the selected offset.
+        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input)
+        return
+    }
+    val row <- input
+    val displacement <- 0:UInt64
+    case state.aggregates[input] of {
+        ProjectRecordField { val receiver <-, val offset <-, } -> {
+            row <- receiver;
+            (displacement <- offset * 8:UInt64):void
+        }
+        ProjectBitsField { val receiver <-, val offset <-, val byte_offset <-, } -> {
+            row <- receiver;
+            (displacement <- if (byte_offset) { offset } else { offset * 8:UInt64 }):void
+        }
+        _ -> {}
+    }
+    if (row != input && saved_indexed_extent(state.word_positions, row) != 0:UInt64) {
+        lower_identity_locator(names, code, plan, state, row)
+    } else { case state.aggregates[row] of {
+        IndexArray { val array <-, val index <-, val stride <-, val byte_stride <-, val backed_stride <-, } -> {
+            lower_array_index(nodes, names, links, interfaces, facts, sites, code, plan, state, row,
+                array, index, stride, byte_stride, backed_stride, true)
+        }
+        _ -> { plan.node <- input; plan.diagnostic <- native_unsupported(); return }
+    } }
+    if (!state.live || plan.diagnostic != 0:UInt8 || row == input) return;
+    val delta <- new_slot(plan)
+    emit(code, plan, word_constant(), delta, displacement)
+    command(code, plan, checked_add(), slot(input), slot(row), delta, arithmetic_fault())
 }
 
 func selected_scalar_element(plans:const ObjectAggregateSites in P, at:UInt64) -> bool ∀[const owner P] {
@@ -13172,6 +13249,14 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
         val address <- resolve_span_place(code, plan, state, facts, local_owner, position,
             if (snapshot_bytes == 0:UInt64) { 8:UInt64 } else { snapshot_bytes })
         emit(code, plan, copy_word(), slot(at), address)
+        return
+    }
+    val indexed_extent <- saved_indexed_extent(state.word_positions, declaration)
+    if (indexed_extent != 0:UInt64) {
+        lower_identity_locator(names, code, plan, state, at)
+        val indexed_address <- resolve_span_place(code, plan, state, facts,
+            reference_owner(state.word_positions, declaration), slot(at), indexed_extent)
+        emit(code, plan, copy_word(), slot(at), indexed_address)
         return
     }
     # Resolve incoming scalar and String loans at each use. The String

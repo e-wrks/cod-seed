@@ -61,6 +61,32 @@ A grouped scalar, an ordinary value result and a user-defined value-returning
 covers the valid inputs except the instance `([])` declaration, which
 belongs to the checked tests here.
 
+## Saved indexed rows and fields
+
+Run `python3 -B workloads/level-2/array-element-loan/saved.py` on Linux.
+The same stage paths as above can be supplied individually. The
+[position and layout decision](../../../design/OwnerRelativeReferences.md#indexed-row-follow-up)
+applies to the following callers.
+
+* [SavedField.cod](SavedField.cod) keeps the middle field of the second
+  row. A later write is visible through its alias. Writing through the
+  first binding preserves the tag, tail and next row, giving 59 7 23 19 41.
+  Repeat with a growing input, with and without an unrelated borrowed
+  word, and with UInt8, UInt32 and UInt64 in CoD and C layouts.
+* [ReadonlyField.cod](ReadonlyField.cod) observes a write made through
+  the original array. The readonly reference sees 59. A grouped scalar
+  or independent value keeps 41. Reject a stronger annotation at the
+  binding and a write through the inferred readonly loan at the write.
+* [SavedDestination.cod](SavedDestination.cod) rebinds the name while
+  preparing the input. Under [CoD v0.7.3 Transfer](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Transfer.md#selecting-the-operation)
+  the write still goes to the original row. Expect 17 17 23 for ordinary
+  transfer, 17 17 64 for augmented transfer, and 91 17 17 41 on departure.
+
+The trusted seed uses fixed storage in these tests and does not translate
+the augmented variant. Whole C row reception is seed-only. The checked
+drivers exercise a saved whole CoD row and individual fields of both
+layouts. Movement checks use the existing backing observer.
+
 ## Recovery array and indexed value transfer
 
 [Recovery.cod](Recovery.cod) reduces the return recovery table used while
