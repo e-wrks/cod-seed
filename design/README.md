@@ -100,6 +100,10 @@ check argument preparation at registration and execution at the
 [owning drain](Cleanup.md#effect-supply-during-cleanup). Follow
 [pending actions](Cleanup.md#pending-actions-across-control-transfers)
 through `finally`, `fallthrough` and `break` to their actual destinations.
+On [loop edges](CallEntry.md#effect-supply-on-loop-edges), follow
+`continue` to the next step and a loop `break` to its exit. A failed
+[repeated registration](Cleanup.md#pending-actions-in-loops) leaves
+earlier actions pending at their own drains.
 
 **Receive [deferred calls](CallEntry.md#receiving-deferred-calls) through
 the ordinary call receiver.** Make the full outcome mandatory for calls

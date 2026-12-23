@@ -214,6 +214,64 @@ an outer binding of 65 and a final read of 65 in that caller.
 For repeated registrations the booter still requires a surviving
 binding when only later installations might supply them.
 
+### Pending actions in loops
+
+Use [Units.cod](../workloads/level-2/installation-scopes/Units.cod) with
+`using "std:exceptions" OutOfMemoryError` and this body for `demo`.
+One successful visit leaves a read pending even if the next registration
+fails.
+
+```cod
+try {
+    for (i in (0 .. 2)) {
+        defer { behave @print(@units) };
+        continue
+    }
+} catch (err:const OutOfMemoryError) { behave @print(86:UInt64) }
+finally { effect @units <- 78:UInt64 };
+behave @print(91:UInt64)
+```
+
+The finalizer supplies every read. Move the installation to just after
+the loop **inside** the protected body and a failed second registration
+skips it. Replace `continue` with `break` there and this loop cannot
+attempt a second registration.
+
+Call `demo(true)` once under an outer binding of 65 for `@units`.
+Select each failure with the
+[registration observer](../workloads/level-2/installation-scopes/observe_defer.c)
+as in [supply.py](../workloads/level-2/installation-scopes/supply.py).
+These traces stop at the end of the call.
+
+| Installation and transfer | Success | Fail first | Fail second | Needs incoming `@units` |
+| --- | --- | --- | --- | --- |
+| In `finally`, continue | 91 78 78 | 86 91 | 86 91 78 | No |
+| After the loop inside `try`, continue | 91 78 78 | 86 91 | 86 91 65 | Yes |
+| After the loop inside `try`, break | 91 78 | 86 91 | 91 78 (no second attempt) | No |
+
+**Reuse [pending actions](#pending-actions-across-control-transfers)
+on the [loop edges](CallEntry.md#effect-supply-on-loop-edges).**
+For each registration site, canonical symbol and [owning drain](#defer-destination-and-repetition),
+track whether earlier work can still be pending and whether the symbol
+is supplied on those paths. Merge entry and reachable back edges
+until those facts stop changing. A path with no occurrence contributes
+`Unreached` for that action alone. Zero visits preserve actions registered
+before the loop.
+
+Check [argument preparation](CallEntry.md#effect-supply-for-defer) at
+each reached registration. On failure of preparation or record acquisition,
+carry the previous obligations into cleanup or the handler. Add the new
+action only on success. A break can prevent another visit while leaving
+work from an earlier site or enclosing loop pending. Prove supply on
+every route carrying that work to its drain. Execute the distinct runtime
+entries in reverse registration order. The proof needs no visit counts,
+loop unrolling or changes to the records.
+
+**Coverage.** At [f98c058](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/SymbolicBindingChecking.cod#L473-L489)
+the trusted seed and both booters agree on the table with 65. Without
+it both booters require incoming supply in all three cases. The sequence
+excludes repeated sites from the pending list.
+
 ### Outward returns during cleanup
 
 The pending return of 91 must be replaced by 17. Printing 71 proves that

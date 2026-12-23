@@ -198,6 +198,48 @@ Keep the original prefix available to consumers requiring a particular
 activation. The [join controls](../workloads/level-2/installation-scopes/README.md#definite-scalar-effect-supply)
 compare both checked drivers with the seed.
 
+### Effect supply on loop edges
+
+Replace the body of `demo` in [Units.cod](../workloads/level-2/installation-scopes/Units.cod)
+and keep the calls in false, true order.
+
+```cod
+defer { behave @print(@units) };
+while (flag) { break }
+effect @units <- 78:UInt64
+behave @print(91:UInt64)
+```
+
+Expect **91 78 91 78**. Both the false test and the break reach 78
+before the procedure drains. Substituting `for (i in (0 .. 2)) { continue }`
+gives the same trace. A `return` in place of the original break skips
+78 and requires incoming supply on the true path.
+
+**Follow the checked loop destinations in the [per-symbol walk](#effect-supply-at-joins).**
+Use the existing [loop and completion facts](../booter/cod/semantics/CompletionChecking.cod)
+for reads, calls and [pending actions](Cleanup.md#pending-actions-in-loops).
+Apply intervening cleanup before merging each arrival.
+
+* Route normal body completion and a matching `continue` to the next
+  [while test](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Iteration.md#conditional-loops),
+  range step, [cursor advance](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Iteration.md#direct-iteration-over-an-iterable)
+  or producer handoff. Preserve failures at each reached operation.
+* A matching `break` goes straight to the loop exit. Include exhaustion
+  and the zero-visit path, taking any zero-visit `else` only on that
+  path. A case break, return or replacement from a finalizer follows
+  its own checked target.
+* A [single-brace iteration](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Iteration.md#loop-body-scope)
+  shares its enclosing scope. Keep the installation restriction even in
+  skipped bodies. Check joins inside an explicit `{{ ... }}` with the
+  usual rules, then drain it and restore its entry bindings on exit.
+
+**Coverage.** Both f98c058 booters require an extra binding for both
+loops above. The trusted seed prints the expected traces. The booter's
+[flat scan](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/SymbolicBindingChecking.cod#L386-L407)
+reports both transfers as departures. Without a loop consuming them,
+[the sequence](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/SymbolicBindingChecking.cod#L470-L489)
+loses the pending read even though it was registered only once.
+
 ### Binding availability and activation
 
 Both calls to `demo` use the same method for `@step`. The second call
