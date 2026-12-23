@@ -90,6 +90,11 @@ must supply the complete selection at each join, including nested
 path for [reference initialization and rebinding](Results.md#reference-initialization-and-rebinding),
 even when the assignment result is discarded.
 
+**Keep [rebinding permission](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot)
+on the destination slot.** Exclude it from the types used to decide
+target storage and reference representation. Fixed and rebindable slots
+use the same owner, offset and layout mechanism.
+
 **Distinguish live bindings from saved references by type.** For
 [managed captures](CallEntry.md#stored-selections-and-live-slots) use a
 `ReferenceSlot` to follow the supplying binding and a `TargetLocator`
@@ -142,6 +147,7 @@ decisions from this collection that still apply to production callers.
 Carry the [pre-2.0 restriction](#correctness-during-bootstrap), the
 [managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation),
 the [required target layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target),
+the [slot permission rule](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot),
 the [branch result rule](Results.md#borrowed-branch-results),
 the [capture decision](CallEntry.md#stored-selections-and-live-slots)
 and the [index type rule](ArrayIteration.md#index-types-and-element-representation)

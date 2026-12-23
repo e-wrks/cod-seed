@@ -125,8 +125,9 @@ when the assignment's own result is discarded. Apply this rule through
   owner. Those bits cannot supply a rebind.
 * For [reference assignment](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Storage.md#reference-assignment-and-swap),
   identify the [live slot](CallEntry.md#stored-selections-and-live-slots) once.
-  Check rebindability, the slot's fixed target owner, type, access,
-  lifetime and physical layout. Install the selected position once, after
+  Check [rebinding permission](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot)
+  on the destination. Check the selection against the slot's fixed target
+  owner, type, access, lifetime and layout. Install the position once, after
   the right operand completes normally through cleanup. If control leaves
   the assignment, skip that store and preserve effects already performed.
 * A consumer of the assignment's reference result receives the same

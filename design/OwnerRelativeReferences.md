@@ -93,6 +93,55 @@ Preserve [slot and target permissions](https://github.com/e-wrks/cod-lang/blob/v
 separately. Sharing a context grants no allocation authority, stronger access
 or longer lifetime. A null `ptr` retains its owner and selects no target.
 
+### Rebinding permission belongs to the slot
+
+In the [regional field caller](../workloads/level-2/array-element-loan/receipt.py),
+change only `const ref field = rows[1].item` to `ref field = rows[1].item`.
+Both select the same writable field. Either must see 59 written through
+the array after growth and allow a write of 23 through `field`. Only the
+second permits `field = rows[2].item`. A `ref field:const UInt32 in r`
+allows rebinding but forbids the write. See CoD v0.7.3
+[binding and target access](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Storage.md#binding-access-and-placement)
+and [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Regions.md#graph-edges-and-backing-movement).
+
+**Adopted for the seed and booter.** Changing only permission to rebind
+a `ref` or `ptr` must leave target placement and reference representation
+unchanged. Enforce this at the compiler type boundary.
+
+* Give placement and representation decisions only the checked target
+  facts they need. Exclude the binding qualifier, the whole declaration
+  and any lookup that can recover the qualifier. Both binding modes use
+  the same `ReferenceSlot` view to select the current target. A present
+  managed target produces a `TargetLocator` with its [actual owner,
+  relative byte offset and layout](#layout-belongs-to-the-selected-target).
+  Preserve explicit absence for a nullable slot.
+* Check permission where an operation requests a rebindable destination.
+  Only a proved destination can install a replacement. Reuse the
+  [ordinary receipt path](Results.md#reference-initialization-and-rebinding)
+  and preserve the slot's fixed target owner and layout contract.
+  A saved selection keeps its own offset. Target access still governs
+  every read and write.
+* For an incoming word, require the supplying owner's checked storage
+  convention. Two eight-byte layouts can share an extent. Use the
+  controller selected on entry to resolve the position. Neither the
+  width nor permission to rebind identifies the backing.
+
+**Migration open at [e579bac](https://github.com/e-wrks/cod-seed/commit/e579bac85bd229f08c0275d9cf7f4436ca829941).**
+For `FieldUInt32In32` both booters gave **59 7 23 19 41** with the fixed
+binding. Removing `const` left an address in the slot across a move.
+Even without growth the word load included the tail byte 19 and the
+store cleared it, giving **81604378683 7 23 0 41**. A single regional
+`Cell` reproduced both faults. The seed preserved the target and width
+in both binding modes.
+
+Replace the qualifier-dependent extent choice in [binding and name
+lowering](../booter/cod/object/ModuleLowering.cod) with the same checked
+selection at receipt and use. Reuse the [row and field layout](../booter/cod/object/AggregateObjectPlan.cod).
+For a regional CoD row, add its packed stride times the checked ordinal
+to the selected array's data offset, then add the inline field's byte
+displacement once. A C row uses its ABI layout. Resolve the resulting
+offset only at access. This needs no additional pass or runtime state.
+
 ### How to interpret a location
 
 | Target owner | Retained representation |
@@ -468,8 +517,9 @@ the backing even when its result is independent.
 
 A saved UInt64 field of a backed incoming bits product uses that product's
 proved placement. Its field layout alone carries no such evidence.
-Changing the binding from fixed to rebindable leaves target placement
-unchanged. A scalar case on a backed name takes its subject locator once.
+[Rebinding permission](#rebinding-permission-belongs-to-the-slot) leaves
+that placement unchanged. A scalar case on a backed name takes its
+subject locator once.
 An absent selection keeps the owner's absence representation. A present
 ref arm receives the offset under that owner. Selecting again from the
 subject name after a guard could pick up a replacement.
