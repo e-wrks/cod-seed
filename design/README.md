@@ -86,7 +86,9 @@ must require all three in its compiler type. Use that layout for both
 the extent check and the access. Preserve it across copies, captures,
 calls and results. Every continuing arm delivering a [managed borrow](Results.md#borrowed-branch-results)
 must supply the complete selection at each join, including nested
-`case` and `if` results with only one continuing arm.
+`case` and `if` results with only one continuing arm. Share that selection
+path for [reference initialization and rebinding](Results.md#reference-initialization-and-rebinding),
+even when the assignment result is discarded.
 
 **Distinguish live bindings from saved references by type.** For
 [managed captures](CallEntry.md#stored-selections-and-live-slots) use a

@@ -1149,6 +1149,48 @@ The seed refused the outer case at its lifetime check. An outer `if`
 with either inner form worked on regional CoD rows after a move at both
 owner widths. Keep a value break in the seed outside this coverage.
 
+### Receiving a branch into a reference
+
+**Adopted, migration open.** For [initialization and rebinding](Results.md#reference-initialization-and-rebinding),
+use the same [branch result](#nested-branch-results) to supply a managed
+target. The destination is a `ReferenceSlot`. Its input must be a
+`TargetLocator` carrying the actual owner binding, relative byte offset
+source and physical layout together. Keep the selection independent of
+later changes to the supplying slot.
+
+* In the booter, request the position for the checked right operand of
+  a rebind just as for a borrowed initializer. The direct index marker
+  alone misses a branch. Use the existing arm and break delivery through
+  protected bodies and handlers. Keep the typed selection across cleanup.
+* In the seed, reuse [scalar selection](../seed/lang_llvm.hh) for a
+  statement rebind as well as a received rebind result. Join the offsets
+  directly under the proved owner and layout. In both compilers, use the
+  actual placement of a lexical word even when no array shares its scope.
+
+**Evidence at [6d2deaf](https://github.com/e-wrks/cod-seed/commit/6d2deaff102799f012151fb810360336eb9b9a2c).**
+In the C byte sample above, use either `SELECT` or `CHOICE` directly.
+Both booters emitted the initializer but stopped at the branch during
+emission for the existing slot. Receiving the branch in `const ref held`
+first and then assigning `alias = held` gave **59 7 23 19 7 41** after a move.
+
+For a word array containing 11, 41 and 73, bind `alias`, `chosen` and
+`spare` to those elements in order. In the reached arm of
+`alias = case flag of { … }`, execute `try { break chosen } finally { … }`.
+Move the backing in cleanup, rebind `chosen` to `spare`, then print
+`alias` and 83. Expect **11 83**. After the assignment, redirect both
+source names to row 0, write 59 to row 1, print `alias`, write 23 through
+it and print all three rows. Expect **59 11 23 73**. Both booters accepted
+the direct assignment but failed after the move. The generated code
+saved an address before cleanup and subtracted the new base afterward.
+The intermediate binding preserved the full trace. Replacing the print
+of 83 with `return` gave only **11**.
+
+The seed showed the reverse difference with three lexical `UInt64`
+cells. Select between two named loans with `if` or `case`, then grow the
+backing. A fresh binding saved an address and lost its target on movement.
+Rebinding a slot initially bound to the third cell saved an offset and
+kept the selection. Check both consumers of the shared branch result.
+
 ## Reviewing a change
 
 Start with the existing results from the [array](../workloads/level-2/array-element-loan/README.md) and

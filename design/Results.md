@@ -95,13 +95,43 @@ word layout or independent result from the absence of a planned position.
   outer arm. Reject a loan of that local beyond the outer arm.
 * Evaluate only the reached producer, once. Keep its selection through
   [cleanup](Cleanup.md), discard it if cleanup replaces the completion,
-  and resolve it against the current backing only at access. A rebind
-  updates the [live slot](CallEntry.md#stored-selections-and-live-slots)
-  and delivers the selection it just installed.
+  and resolve it against the current backing only at access.
 
 Reuse the existing [branch planning and delivery](OwnerRelativeReferences.md#nested-branch-results).
 The selected offset can vary at runtime while the owner and layout are
 already proved. This rule requires no new runtime representation.
+
+### Reference initialization and rebinding
+
+**Adopted for both compilers.** In the saved field caller, compare these
+two ways to bind `alias` to an existing target.
+
+```cod
+ref alias = if (flag) { chosen } else { spare }
+```
+
+```cod
+ref alias = rows[0].item
+alias = if (flag) { chosen } else { spare }
+```
+
+Both request the same [managed selection](OwnerRelativeReferences.md#receiving-a-branch-into-a-reference)
+from the branch. The second request comes from the existing slot even
+when the assignment's own result is discarded. Apply this rule through
+`case`, `if` and their nested producers.
+
+* Under CoD v0.7.3 [scalar result reception](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/ResultsAndCleanup.md#scalar-result-reception),
+  a fresh `ref` can also materialize independent bits in its lexical
+  owner. Those bits cannot supply a rebind.
+* For [reference assignment](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Storage.md#reference-assignment-and-swap),
+  identify the [live slot](CallEntry.md#stored-selections-and-live-slots) once.
+  Check rebindability, the slot's fixed target owner, type, access,
+  lifetime and physical layout. Install the selected position once, after
+  the right operand completes normally through cleanup. If control leaves
+  the assignment, skip that store and preserve effects already performed.
+* A consumer of the assignment's reference result receives the same
+  selection with the destination's target access. Discarding the result
+  requires no target read.
 
 ## Control edges that survive a call
 
