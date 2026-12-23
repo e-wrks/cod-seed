@@ -126,7 +126,7 @@ unchanged. Enforce this at the compiler type boundary.
   controller selected on entry to resolve the position. Neither the
   width nor permission to rebind identifies the backing.
 
-**Migration open at [e579bac](https://github.com/e-wrks/cod-seed/commit/e579bac85bd229f08c0275d9cf7f4436ca829941).**
+**Counterexample at [e579bac](https://github.com/e-wrks/cod-seed/commit/e579bac85bd229f08c0275d9cf7f4436ca829941).**
 For `FieldUInt32In32` both booters gave **59 7 23 19 41** with the fixed
 binding. Removing `const` left an address in the slot across a move.
 Even without growth the word load included the tail byte 19 and the
@@ -134,13 +134,33 @@ store cleared it, giving **81604378683 7 23 0 41**. A single regional
 `Cell` reproduced both faults. The seed preserved the target and width
 in both binding modes.
 
-Replace the qualifier-dependent extent choice in [binding and name
-lowering](../booter/cod/object/ModuleLowering.cod) with the same checked
-selection at receipt and use. Reuse the [row and field layout](../booter/cod/object/AggregateObjectPlan.cod).
-For a regional CoD row, add its packed stride times the checked ordinal
-to the selected array's data offset, then add the inline field's byte
-displacement once. A C row uses its ABI layout. Resolve the resulting
-offset only at access. This needs no additional pass or runtime state.
+**Local regional fields.** For [RegionalField](../workloads/level-2/array-element-loan/RegionalField.cod)
+use the existing SavedIndexed position for the scalar field. Keep the
+owner with the physical cell layout at the offset site. A name copy
+takes the selected offset. A later rebind updates only the live slot.
+A nullable subject retains absence or passes the same selection to its
+present arm. Resolve at each load and store using the checked cell width.
+
+Read the guarded array slot before evaluating its coordinate. Check bounds
+against that selection after evaluating the coordinate, even if it
+replaced the array. Use [the checked layout](../booter/cod/object/AggregateObjectPlan.cod)
+to compose the byte offset. A regional CoD row uses its packed stride and
+the field displacement for the actual graph width. A C row uses its ABI
+stride and byte displacement. The field's displacement unit does not
+determine its access width. Standalone CoD records need only the field
+step. Keep incoming views and lexical word layout under their own proofs.
+
+Use this same placement when a direct field supplies a continuing
+`if` or `case` arm. A prior name for the field and the projection itself
+must agree. A readonly base in a retained tail still supplies a place.
+A write through the writable array must be visible through that place,
+and a write through the readonly selection must fail. For a protected
+expression receiving a selection, give its
+body and handlers the existing scalar arm context even without an outer
+branch. The ordinary merge checks the actual suppliers. A `finally` can
+supersede delivery. A grouped result still requests a value. See
+[borrowed results](Results.md#borrowed-branch-results) and
+[the field checks](../workloads/level-2/array-element-loan/regional_fields.py).
 
 ### How to interpret a location
 

@@ -126,7 +126,7 @@ using "./LexicalSpanPlan.cod" {
     WordPositions, WordPosition { NoWordPosition, SavedIndexed, SavedRow },
     IndexedCell { IndexedByte, IndexedFourBytes, IndexedWord }, has_saved_position, saved_word_position,
     word_record, stored_word_owner, local_product_bytes, whole_word_slot, reference_owner, fixed_product_word, incoming_word_owner, prepare_word_positions,
-    received_word_controller, bind_word_controller, scalar_loan_bytes,
+    received_word_controller, bind_word_controller, scalar_loan_bytes, regional_field_owner,
     local_lexical_span, moving_lexical_owner, callback_span_owner, prepare_callback_spans,
 };
 using "./../graph/ModuleExportStorage.cod" { RecipeExtentPart, RecipeExtentPart { NoExtentPart, ExtentBytes, PrefixBytes, LeftoverBytes } };
@@ -4168,13 +4168,11 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
         val position_site <- if (keep_result) { at } else { declaration }
         if (position_site < state.word_positions.size && scalar_kind(facts[place].kind)) {
             val saved_position <- slot(place)
-            val field_extent <- 0:UInt64
             val before <- no_node()
             val field_input <- no_node()
             val after <- no_node()
             case state.word_positions[position_site] of {
                 SavedIndexed { val saved_owner <- target_owner, val layout <-, } -> {
-                    field_extent <- cell_extent(layout)
                     lower_saved_index(nodes, names, links, interfaces, facts, sites, code, plan, state, place)
                     if (!state.live || plan.diagnostic != 0:UInt8) return;
                     require_target(nodes, facts, sites, code, plan, state, place)
@@ -4182,13 +4180,13 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
                     if (augmented) {
                         saved_position <- new_slot(plan)
                         emit(code, plan, copy_word(), saved_position, slot(place))
-                        before <- resolve_span_place(code, plan, state, facts, saved_owner, saved_position, field_extent)
+                        before <- resolve_saved_cell(code, plan, state, facts, saved_owner, saved_position, layout)
                         emit(code, plan, copy_word(), slot(place), before)
                     }
                     lower_assignment_input(nodes, names, links, interfaces, facts, sites, code, plan, state, place, input, augmented)
                     if (!state.live || plan.diagnostic != 0:UInt8) return;
                     field_input <- extend_arithmetic_operand(facts, code, plan, input, facts[place].kind)
-                    after <- resolve_span_place(code, plan, state, facts, saved_owner, saved_position, field_extent)
+                    after <- resolve_saved_cell(code, plan, state, facts, saved_owner, saved_position, layout)
                     emit(code, plan, cell_store(layout), after, field_input)
                     emit(code, plan, copy_word(), slot(at),
                         if (keep_result) { saved_position } else { after })
@@ -7465,6 +7463,25 @@ func resolve_span_place(code:NativeCommands in C, plan:NativePlan in P, state:co
     return address
 }
 
+# Keep the checked cell extent for address resolution and the access.
+func resolve_saved_cell(code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R,
+    facts:const OperandFacts in F, role:UInt64, offset:UInt64, layout:IndexedCell) -> UInt64
+    ∀[owner C, owner P, const owner R, const owner F] {
+    val controller <- region_controller(state, role)
+    if (controller == no_node()) {
+        if (!local_lexical_span(state.lexical_spans, role)) {
+            plan.diagnostic <- native_unsupported()
+            return no_node()
+        }
+        return resolve_span_place(code, plan, state, facts, role, offset, cell_extent(layout))
+    }
+    val address <- new_slot(plan)
+    val extent <- new_slot(plan)
+    emit(code, plan, word_constant(), extent, cell_extent(layout))
+    command(code, plan, region_address(), address, controller, offset, extent)
+    return address
+}
+
 func resolve_saved_selection(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:LoweringState in R, site:UInt64, position_slot:UInt64) -> void
     ∀[const owner F, owner C, owner P, owner R] {
@@ -7478,7 +7495,7 @@ func resolve_saved_selection(facts:const OperandFacts in F, code:NativeCommands 
     val address <- no_node()
     case state.word_positions[site] of {
         SavedIndexed { val target_owner <-, val layout <-, } -> {
-            (address <- resolve_span_place(code, plan, state, facts, target_owner, position_slot, cell_extent(layout))):void
+            (address <- resolve_saved_cell(code, plan, state, facts, target_owner, position_slot, layout)):void
         }
         SavedRow { val target_owner <-, val extent <-, } -> {
             (address <- resolve_span_place(code, plan, state, facts, target_owner, position_slot, extent)):void
@@ -8811,6 +8828,35 @@ func lower_value_pack_index(nodes:const ExprNodes in N, names:const NameBindings
 
 # Request the selected row position before any field address is formed.
 # The displacement is in lexical words for CoD and bytes for a C layout.
+# These ordinary names hold a locator under a concrete regional role.
+# Read the live slot once, with the supplier's usual initialization guard.
+func regional_root_slot(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+    state:const LoweringState in R, at:UInt64) -> bool ∀[const owner N, const owner B, const owner F, const owner R] {
+    val declaration <- names[at].declaration
+    if (declaration >= at || name_syntax(nodes, state.syntax_used, at) != OrdinaryName ||
+        region_controller(state, facts[at].owner) == no_node() || facts[declaration].owner != facts[at].owner) return false;
+    if (names[at].kind != local_binding() || facts[declaration].reception != borrowed_ref()) return false;
+    ref binding = make LocalBindingSites {
+        binding <- no_node(); initializer <- no_node(); mode <- ValueLocal; declaration_const <- false
+    }
+    if (!inspect_local_binding(nodes, state.syntax_revision, state.syntax_used, declaration, binding) ||
+        binding.initializer >= declaration || facts[binding.initializer].owner != facts[at].owner) return false;
+    if (facts[declaration].kind == source_array_loan()) return facts[binding.initializer].kind == source_array_loan();
+    if (facts[declaration].kind != source_product_loan()) return false;
+    if (retained_record_loan(state, declaration) || storage_locator_operand(facts, declaration)) return true;
+    val input <- ungrouped(nodes, state.syntax_revision, state.syntax_used, binding.initializer)
+    if (input >= state.aggregates.size) return false;
+    val selected <- facts[input].selection
+    if (selected < state.aggregates.size && case state.aggregates[selected] of {
+        IndexArray -> true
+        _ -> false
+    }) return true;
+    return case state.aggregates[input] of {
+        ConstructReferenceRecord { val owner_site <-, } -> owner_site == facts[at].owner
+        _ -> false
+    }
+}
+
 func lower_saved_index(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, input:UInt64) -> void
@@ -8825,14 +8871,21 @@ func lower_saved_index(nodes:const ExprNodes in N, names:const NameBindings in B
     }
     val row <- input
     val displacement <- 0:UInt64
+    val small <- 0:UInt64
+    val wide <- 0:UInt64
     case state.aggregates[input] of {
-        ProjectRecordField { val receiver <-, val offset <-, } -> {
-            row <- receiver;
+        ProjectRecordField { val receiver <-, val offset <-, val offset32 <-, val offset64 <-, val scalar_bytes <-, } -> {
+            if (scalar_bytes == 0:UInt64) { plan.node <- input; plan.diagnostic <- native_unsupported(); return }
+            row <- receiver
+            small <- offset32
+            wide <- offset64;
             (displacement <- offset * 8:UInt64):void
         }
         ProjectBitsField { val receiver <-, val offset <-, val byte_offset <-, } -> {
             row <- receiver;
-            (displacement <- if (byte_offset) { offset } else { offset * 8:UInt64 }):void
+            displacement <- if (byte_offset) { offset } else { offset * 8:UInt64 }
+            small <- displacement;
+            (wide <- displacement):void
         }
         _ -> {}
     }
@@ -8842,7 +8895,8 @@ func lower_saved_index(nodes:const ExprNodes in N, names:const NameBindings in B
         lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input)
         return
     }
-    if (row != input && has_saved_position(state.word_positions, row)) {
+    if (row != input && (has_saved_position(state.word_positions, row) ||
+        regional_root_slot(nodes, names, facts, state, row))) {
         lower_identity_locator(names, code, plan, state, row)
     } else { case state.aggregates[row] of {
         IndexArray { val array <-, val index <-, val stride <-, val byte_stride <-, val backed_stride <-, } -> {
@@ -8852,8 +8906,8 @@ func lower_saved_index(nodes:const ExprNodes in N, names:const NameBindings in B
         _ -> { plan.node <- input; plan.diagnostic <- native_unsupported(); return }
     } }
     if (!state.live || plan.diagnostic != 0:UInt8 || row == input) return;
-    val delta <- new_slot(plan)
-    emit(code, plan, word_constant(), delta, displacement)
+    val delta <- inline_displacement(code, plan, state, region_controller(state, facts[row].owner),
+        displacement, small, wide)
     command(code, plan, checked_add(), slot(input), slot(row), delta, arithmetic_fault())
 }
 
@@ -8874,15 +8928,29 @@ func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B
     at:UInt64, array:UInt64, index:UInt64, stride:UInt64, byte_stride:bool, backed_stride:UInt64, retain_position:bool) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R] {
-    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, array);
-    if (!state.live || plan.diagnostic != 0:UInt8) return;
     val owner_site <- facts[array].owner;
     val moving <- moving_array_owner(state, owner_site);
     val retained_view <- no_node();
-    if (!moving && (region_controller(state, owner_site) != no_node() || incoming_storage_view(facts, owner_site) != no_node())) {
-        retained_view <- new_slot(plan);
-        emit(code, plan, copy_word(), retained_view, slot(array));
-        adapt_array_loan(facts, code, plan, state, owner_site, retained_view, true)
+    # A retained regional row starts from the guarded array position.
+    # A coordinate can replace that slot or grow the backing.
+    val row_position <- retain_position && regional_field_owner(state.aggregates, owner_site) &&
+        (facts[at].kind == source_product_loan() || facts[at].kind == product_kind())
+    if (row_position) {
+        if (moving || !regional_root_slot(nodes, names, facts, state, array)) {
+            plan.node <- array
+            plan.diagnostic <- native_unsupported()
+            return
+        }
+        lower_identity_locator(names, code, plan, state, array);
+        (retained_view <- slot(array)):void
+    } else {
+        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, array);
+        if (!state.live || plan.diagnostic != 0:UInt8) return;
+        if (!moving && (region_controller(state, owner_site) != no_node() || incoming_storage_view(facts, owner_site) != no_node())) {
+            retained_view <- new_slot(plan);
+            emit(code, plan, copy_word(), retained_view, slot(array));
+            adapt_array_loan(facts, code, plan, state, owner_site, retained_view, true)
+        }
     };
     lower_bits(nodes, names, links, interfaces, facts, sites, code, plan, state, index);
     if (!state.live || plan.diagnostic != 0:UInt8) return;
@@ -8904,7 +8972,9 @@ func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B
             return
         };
         val base <- if (moving) { slot(array) } else { retained_view };
-        val width <- lexical_element_bytes(stride, byte_stride);
+        val width <- if (!moving && !byte_stride && (facts[at].kind == source_product_loan() ||
+            facts[at].kind == product_kind())) { backed_stride } else { lexical_element_bytes(stride, byte_stride) }
+        if (width == 0:UInt64) { plan.node <- at; plan.diagnostic <- native_unsupported(); return };
         val displacement <- new_slot(plan);
         val header <- new_slot(plan);
         emit(code, plan, word_constant(), header, 16:UInt64);

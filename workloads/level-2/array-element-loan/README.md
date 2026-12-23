@@ -191,3 +191,22 @@ and [reference delivery](../../../design/Results.md#reference-initialization-and
 ```sh
 python3 workloads/level-2/array-element-loan/nested.py
 ```
+
+### Regional field receipt
+
+[RegionalField.cod](RegionalField.cod) saves a projection, rebinds the
+live reference to the next row and replaces the array. Growth moves the
+original targets. The trace `59 73 23 19 7 29 19 53` checks both directions
+of the writes, the neighboring cells and the replacement. The coordinate
+variant changes the array during indexing and prints 71 exactly once.
+The test links the movement observer and also runs small controls.
+
+Use CoD v0.8.0 [Binding, access and placement](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#binding-access-and-placement)
+and [Graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Regions.md#graph-edges-and-backing-movement).
+See [the slot and target decision](../../../design/OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot).
+Both drivers exercise CoD records and initialized CoD and C arrays.
+The trusted translator also accepts the standalone regional C construction.
+
+```sh
+python3 workloads/level-2/array-element-loan/regional_fields.py
+```

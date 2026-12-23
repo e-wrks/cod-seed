@@ -1,4 +1,4 @@
-using "./AggregateObjectPlan.cod" { ObjectAggregateSites, ObjectAggregateOperation { InitializeStoredReference, InitializeBitsField, ReceiveBitsField, ProjectBitsField, ProjectRecordField, CopyProduct, CopySum, ConstructArray, IndexArray, ConstructReferenceRecord, ConstructBits } };
+using "./AggregateObjectPlan.cod" { ObjectAggregateSites, ObjectAggregateOperation { BindRegion, TransferRegion, InitializeStoredReference, InitializeBitsField, ReceiveBitsField, ProjectBitsField, ProjectRecordField, CopyProduct, CopySum, ConstructArray, IndexArray, ConstructReferenceRecord, ConstructBits } };
 using "./../semantics/NameResolution.cod" { NameBindings, NameWork, formal_binding, array_receiver_use, function_value_reference, record_type };
 using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { PreparedNativeOperand, PreparedObjectNativeHere } };
 using "./../semantics/OperandChecking.cod" {
@@ -179,10 +179,18 @@ func inline_product_receiver(places:const ObjectAggregateSites in A, at:UInt64) 
     }
 }
 
-# Physical extent depends only on the checked field layout. C fields use
-# their ABI width, even within an ordinary lexical span.
-func indexed_field_layout(kind:UInt8, byte_offset:bool) -> IndexedCell {
-    if (!byte_offset) return IndexedWord:IndexedCell;
+export func regional_field_owner(places:const ObjectAggregateSites in A, role:UInt64) -> bool ∀[const owner A] {
+    return role < places.size && case places[role] of {
+        BindRegion -> true
+        TransferRegion -> true
+        _ -> false
+    }
+}
+
+# Packed regional fields and C fields use their actual scalar width.
+# A lexical CoD field occupies a complete word.
+func indexed_field_layout(kind:UInt8, packed:bool) -> IndexedCell {
+    if (!packed) return IndexedWord:IndexedCell;
     val width <- loan_scalar_width(kind)
     if (width == 1:UInt64) return IndexedByte:IndexedCell;
     if (width == 4:UInt64) return IndexedFourBytes:IndexedCell;
@@ -199,17 +207,21 @@ func plan_saved_position(facts:const OperandFacts in F, places:const ObjectAggre
         return reference_owner(words, site) == role && copy_saved_position(words, site, receipt)
     }
     if (!direct || site >= places.size) return false;
+    val regional <- regional_field_owner(places, role)
     val row <- no_node()
     val packed <- false
     case places[site] of {
         ProjectRecordField { val receiver <-, val scalar_bytes <-, } | scalar_bytes != 0:UInt64 -> {
-            (row <- receiver):void
+            if (regional && scalar_bytes != loan_scalar_width(facts[site].kind)) return false;
+            row <- receiver;
+            (packed <- regional):void
         }
         ProjectBitsField { val receiver <-, val byte_offset <-, } -> {
+            if (regional && !byte_offset) return false;
             row <- receiver;
             (packed <- byte_offset):void
         }
-        IndexArray { val array <-, val stride <-, } | facts[array].owner == role &&
+        IndexArray { val array <-, val stride <-, } | !regional && facts[array].owner == role &&
             (facts[site].kind == source_product_loan() || facts[site].kind == product_kind()) &&
             !uses_c_record_storage(facts, site) -> {
             words[receipt] <- make SavedRow { target_owner <- role; extent <- stride * 8:UInt64 }
@@ -219,7 +231,7 @@ func plan_saved_position(facts:const OperandFacts in F, places:const ObjectAggre
     }
     if (row >= site || facts[row].owner != role ||
         (facts[row].kind != source_product_loan() && facts[row].kind != product_kind())) return false;
-    if (!has_saved_position(words, row) && !case places[row] of {
+    if (!regional && !has_saved_position(words, row) && !case places[row] of {
         IndexArray { val array <-, } -> facts[array].owner == role
         _ -> false
     }) return false;
@@ -336,6 +348,7 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
     val base <- no_node()
     val input <- no_node()
     val definition <- no_node()
+    val regional <- false
     ref projection = make FieldSelectionSites { receiver <- no_node(); field <- no_node() }
     for (at in 0:UInt64 .. words.size) {
         # Initialized row arrays start in the supplying span, including
@@ -543,12 +556,14 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
         arm <- links[at].arm_case
         if (arm < words.size && retained_result_use(facts, arm) && scalar_kind(facts[arm].kind) &&
             borrowed_reception(facts[arm].reception) &&
-            (local_lexical_span(spans, facts[arm].owner) || incoming_word_owner(words, facts[arm].owner)) &&
+            (local_lexical_span(spans, facts[arm].owner) || incoming_word_owner(words, facts[arm].owner) ||
+             regional_field_owner(places, facts[arm].owner)) &&
             inspect_case_arm(nodes, tree.revision, tree.used, at, selected_arm)) {
             plan_result_position(nodes, tree, names, facts, places, words, selected_arm.body, arm)
         }
         # The binding borrows a position. It allocates no row or field.
-        if ((local_lexical_span(spans, role) || (retained_result_use(facts, at) &&
+        regional <- loan_scalar_width(facts[at].kind) != 0:UInt64 && regional_field_owner(places, role)
+        if ((regional || local_lexical_span(spans, role) || (retained_result_use(facts, at) &&
             incoming_word_owner(words, role) && facts[at].kind == scalar_u64())) &&
             borrowed_reception(facts[at].reception)) {
             definition <- names[at].declaration
@@ -590,7 +605,7 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
                 } } } }
                 if (has_saved_position(words, at)) { (commands <- commands + 16:UInt64):void }
             } } }
-            if (definition < at && plan_saved_position(facts, places, words, definition, at, names[at].scope == role)) {
+            if (definition < at && plan_saved_position(facts, places, words, definition, at, regional || names[at].scope == role)) {
                 (commands <- commands + 16:UInt64):void
             }
         }
