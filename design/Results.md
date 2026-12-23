@@ -48,6 +48,59 @@ field order would invent an overlap guarantee. Multiple nonconflicting
 reads may share a target. Binding distinct slots to the same target does
 not itself access that target's payload.
 
+## Proving normal completion
+
+In [Missing.cod](../workloads/level-2/tail-transfer/Missing.cod), `price`
+is a procedure that owes its caller a `UInt8`. The caller tries true,
+then false, printing 91 if it catches `MissingReturnError`. Replace only
+the body of `price`.
+
+| Body | Required outcome | Both booters at 6e99350 |
+| --- | --- | --- |
+| `if (false) { return 42:UInt8 }` | Diagnose at the declaration | 91 91 |
+| `case flag of { _ -> { break 42:UInt8 } }` | Diagnose at the declaration | 91 91 |
+| `try { 42:UInt8 } finally { {} }` | Diagnose at the declaration | 91 91 |
+| `case flag of { _ -> { try { return 42 } finally { break } } }` | Diagnose at the declaration | 91 91 |
+| `if (flag) { return 42:UInt8 }` | 42 91 | 42 91 |
+| `case flag of { _ -> { try { break } finally { return 42 } } }` | 42 42 | 42 42 |
+
+The value break supplies the case. The procedure discards that tail.
+Change `proc price` to `func price` and the value break and protected
+42 each give **42 42** under CoD v0.8.2 [callable results](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#establishing-a-callable-result).
+
+**Keep three questions separate in the existing checks for `if`, `case`
+and `try`.** Can execution reach the transfer? Which destination receives
+the [outcome after cleanup](Cleanup.md#branch-transfers-through-cleanup)?
+Does that arrival establish normal completion or deliver a result to
+this invocation?
+
+Use the existing [scope path alternatives](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/CompletionChecking.cod#L3457-L3470)
+for a proved normal path, no normal path and an unresolved path. Before
+diagnosing a missing result, prove the procedure can reach its end
+normally and account for surviving returns to it. Keep the runtime
+check for genuinely conditional delivery. A dead or cancelled return
+cannot excuse a missing result. At 6e99350 [scope checking](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/CompletionChecking.cod#L3552-L3601)
+leaves cases and protected expressions open, and [the diagnostic](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/CompletionChecking.cod#L3631-L3649)
+can be suppressed by a recorded return alone.
+
+Use the same paths to find independent evidence for an omitted result.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+func choose(flag:bool) { case flag of { _ -> { break } } }
+proc demo() -> void { choose(false); choose(true); behave @print(91:UInt64) }
+demo();
+```
+
+Expect **91**. Both 6e99350 booters require a written `-> void` here
+and with `try { {} } finally { {} }`. An `if` with two empty arms
+works without it. Extend the existing [result path calculation](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/OperandChecking.cod#L41915-L42024)
+to consume the reached case and protected outcomes. Keep a normal
+successor distinct from a delivered return. Resolve outstanding cleanup
+evidence through the [pending result check](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/OperandChecking.cod#L42248-L42268).
+Possible continuation alone cannot establish an inferred result.
+
 ## Discard and reception
 
 This procedure must print **91**. The standalone `p;` supplies no value
@@ -326,6 +379,7 @@ The [transfer](../workloads/level-2/tail-transfer/) and
 booter paths. They establish neither general generator lowering nor seed
 support for explicit transfer.
 
+See [normal completion](#proving-normal-completion) for the branch cases.
 At [87c2788](https://github.com/e-wrks/cod-seed/blob/87c27880a491d2a23f4057ac5447e3d2c39c8269/booter/cod/semantics/CompletionChecking.cod#L3605-L3622)
 both booters diagnosed empty and bare-value nonvoid procedures. Giving
 [`price`](../workloads/level-2/tail-transfer/Missing.cod) the body

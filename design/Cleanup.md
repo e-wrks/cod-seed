@@ -359,6 +359,58 @@ allocation misses this object. Check hosted execution and independently
 link both bitcode and direct object output without an unrelated array
 operation that might supply the function.
 
+## Branch transfers through cleanup
+
+Expect **19 91**. Only the false arm supplies `n`.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+proc demo(flag:bool) -> void {
+    val n <- case flag of {
+        true -> { return; break }
+        false -> { 19:UInt64 }
+    }
+    behave @print(n)
+    behave @print(91:UInt64)
+}
+demo(false);
+demo(true);
+```
+
+At 6e99350 both compilers count the dead break as a void result.
+Replacing `return; break` with `try { break } finally { return }`
+works on both booters. The seed still refuses. A reachable `break false`
+conflicts with 19, while `break 23:UInt64` gives **19 91 23 91** on
+the booters.
+
+**Use the same control-flow and cleanup checks for branches and
+[loops](#advancing-and-exiting-a-loop).** Follow each transfer to the
+construct that consumes it.
+
+* Check the test or subject, arm selection, guard, required preceding
+  statements and payload evaluation. Keep checking names and operands
+  in dead code. Exclude its transfers from [result joins](Results.md#proving-normal-completion),
+  including transfers nested inside groups.
+* An `if` passes on the selected arm's outcome. A surviving [case break](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Source.md#case-heads-and-control)
+  completes its case. A `fallthrough` resumes the scan. Entry to the
+  next arm can therefore occur even when the preceding arm has no
+  normal tail. A full scope consumes its own returns.
+* A `try` receives results from normal exits of its body and reached handlers.
+  Run intervening [cleanup](#pending-actions-across-control-transfers)
+  on each exit. A normally completing finalizer resumes the suspended
+  outcome. A [replacement](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#deferred-failures-and-return-state)
+  follows its own destination. A handler or finalizer can run after
+  an abrupt body.
+
+In the booter, apply the same reachability and replacement checks to
+[breaks](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/OperandChecking.cod#L21425-L21451) and [scans](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/OperandChecking.cod#L20697-L20731)
+before crediting [completion](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/CompletionChecking.cod#L1873-L1924).
+In the trusted seed, retain the parser's target for emission and use
+surviving bare breaks for the [case result](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/seed/lang_seed_bodies.hh#L1004-L1020).
+Share these decisions with the existing consumers without another
+control-flow graph or runtime state.
+
 ## Advancing and exiting a loop
 
 In the [loop example](CallEntry.md#control-targets-in-loop-bodies), remove
