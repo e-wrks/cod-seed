@@ -48,6 +48,61 @@ field order would invent an overlap guarantee. Multiple nonconflicting
 reads may share a target. Binding distinct slots to the same target does
 not itself access that target's payload.
 
+## Borrowed branch results
+
+In the [saved field caller](../workloads/level-2/array-element-loan/expressions.py),
+`chosen` and `spare` refer to the items in rows 1 and 2. With a C
+`UInt8` field, receive the selection through two branches.
+
+```cod
+const ref alias = case flag of {
+    true -> { if (flag) { chosen } else { spare } }
+    false -> { return }
+}
+```
+
+With `flag` true, rebinding both names and growing the shared backing
+must leave `alias` on row 1. It sees the later write of 59. Writing
+23 through it must change just that byte. Expect **59 7 23 19 7 41**.
+The same reasoning applies with either `if` or `case` at either level.
+See CoD v0.7.3 [result joins](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/ResultsAndCleanup.md#establishing-a-callable-result)
+and [case heads and control](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Source.md#case-heads-and-control).
+
+**Adopted for the seed and booter.** Once the result contract requires
+a managed borrow, the compiler interface for delivering each continuing
+result must accept and return a [complete selection](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target).
+A present target requires its actual owner binding, relative byte offset
+source and physical layout together. A nullable result represents absence
+explicitly under its owner and layout contract. Use the same type at
+the innermost producer, each intermediate join and final receipt.
+Where a consumer handles several result kinds, use distinct alternatives
+for independent bits and managed references. Only the reference alternative
+can feed a managed borrow. Never accept a bare slot number or a raw address
+there. Departures follow their own control edges.
+A missing proof must give a located diagnostic. Never infer an address,
+word layout or independent result from the absence of a planned position.
+
+* Pass the required result use down ordinary block tails, branch arms
+  and value breaks to their matching destination. Subjects, guards and
+  preceding statements keep their own uses. Respect value reception,
+  including parentheses that request a copy, and each full scope's own
+  result contract.
+* Check the owner, layout, access and lifetime of each contributing
+  selection at every boundary it crosses, even with one continuing arm.
+  A return from the enclosing procedure supplies no position to this
+  join. Resuming the arm scan supplies none either. A binding introduced
+  by an outer value pattern can outlive an inner arm yet end with the
+  outer arm. Reject a loan of that local beyond the outer arm.
+* Evaluate only the reached producer, once. Keep its selection through
+  [cleanup](Cleanup.md), discard it if cleanup replaces the completion,
+  and resolve it against the current backing only at access. A rebind
+  updates the [live slot](CallEntry.md#stored-selections-and-live-slots)
+  and delivers the selection it just installed.
+
+Reuse the existing [branch planning and delivery](OwnerRelativeReferences.md#nested-branch-results).
+The selected offset can vary at runtime while the owner and layout are
+already proved. This rule requires no new runtime representation.
+
 ## Control edges that survive a call
 
 * For `effect return`, [send](CallEntry.md) under the current bindings.

@@ -153,7 +153,8 @@ keeps its checked owner and layout contract without a target offset.
   and deferred calls retain the selected offset. A live capture or
   place alias keeps the actual slot and the means to select its current
   target under O, which can differ from S. Require compatible layout, owner
-  and access on a rebind and on every continuing arm of a join. Select
+  and access on a rebind and on every continuing arm of a
+  [join at any depth](Results.md#borrowed-branch-results). Select
   once on the reached path. Preserve restrictions on the receiving view.
 * **Use the same layout for resolution and access.** Consumers accept
   only the complete locator. Remove paths taking loose words or an
@@ -1106,6 +1107,47 @@ refuses a retained field without the required lifetime evidence.
 Keep live captures, place aliases and
 general combinations with unproved suppliers separate. They still
 need their own [layout migration](#layout-belongs-to-the-selected-target).
+
+### Nested branch results
+
+**Adopted, migration open.** Enforce [borrowed branch results](Results.md#borrowed-branch-results)
+with the same typed selection used for a single [saved field](#saved-field-expressions).
+The receiving use determines when a managed position is required.
+Whether a sibling happens to supply one cannot decide that requirement.
+
+* **Booter.** Carry the request in the existing [result-use walk](../booter/cod/semantics/OperandChecking.cod).
+  The direct ref initializer marker alone misses nested producers.
+  In [position planning](../booter/cod/object/LexicalSpanPlan.cod), use
+  the completed child selection as an input to the enclosing arm.
+  For a saved indexed scalar, pass the site and its `SavedIndexed`
+  evidence as one checked selection to [arm delivery](../booter/cod/object/ModuleLowering.cod).
+  The site supplies the offset source. Carry the owner and layout
+  unchanged to the new site. Remove the path from missing evidence
+  to ordinary address delivery, including when every producer is nested.
+* **Trusted seed.** Extend the [existing arm lifetime proof](../seed/lang_seed_bodies.hh)
+  through `complete_case` and `join_bits_arms`. For the supported local
+  sources in one activation, retain the latest required binding ordinal.
+  Use the supplying array binding for an inline indexed field. Combine
+  proved continuing inputs and check that the latest binding precedes
+  each enclosing arm's `first_local`. Reject retention if the lifetime
+  remains unproved. Keep the [TargetLocator](../seed/lang_llvm.hh) through the
+  existing regional position join. Only the emitted offset needs a PHI
+  when owner and layout agree.
+
+**Evidence at [6d2deaf](https://github.com/e-wrks/cod-seed/commit/6d2deaff102799f012151fb810360336eb9b9a2c).**
+Use [sample and the two branch forms](../workloads/level-2/array-element-loan/case_results.py)
+with `sample('C', 'UInt8', expr, True)`. For each outer and inner form
+in `(SELECT, CHOICE)`, replace the outer `chosen` with the inner expression.
+With a plain `spare` sibling both booters checked declarations but refused
+bitcode. With a returning sibling or both arms nested, all four combinations
+printed **59 7 23 0 0 0**. The nested case with a returning sibling used
+an eight-byte store even without movement. In the same example, selecting
+`rows[1].item` directly in the inner arm worked with small growth and
+failed after a move. Check both the neighboring fields and actual movement.
+
+The seed refused the outer case at its lifetime check. An outer `if`
+with either inner form worked on regional CoD rows after a move at both
+owner widths. Keep a value break in the seed outside this coverage.
 
 ## Reviewing a change
 
