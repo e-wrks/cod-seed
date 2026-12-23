@@ -287,6 +287,10 @@ class LLVMEmission {
   std::vector<FailureSite> sites_;
   llvm::Function *named_exception_site_ = nullptr;
   enum class Projection { value, target, slot, receiver, regional_position, lexical_position };
+  struct Discard {};
+  struct Receive { Projection projection; };
+  using ResultUse = std::variant<Discard, Receive>;
+
   static bool selects_position(Projection p) {
     return p == Projection::regional_position || p == Projection::lexical_position;
   }
@@ -1346,7 +1350,7 @@ class LLVMEmission {
     const bool exact = type.kind == Type::raw_extent;
     llvm::Value *selection, *owner = nullptr;
     if (exact) {
-      selection = emit_expression(place, Projection::target, discard);
+      selection = emit_expression(place, discard ? ResultUse{Discard{}} : Receive{Projection::target});
     } else {
       const auto selected = prepare_reference(place);
       selection = selected.address;
@@ -1461,7 +1465,7 @@ class LLVMEmission {
     const bool alignment = fact.builtin == BuiltinOperation::layout_alignment;
     const auto &receiver = counted ? *ungrouped_expression(*expr.children.front()).children.front()
                                    : *expr.children.front();
-    emit_expression(receiver, Projection::target, true);
+    emit_expression(receiver, Discard{});
     if (!reachable()) return nullptr;
     const auto &type = fact.operand_type;
     if (type.kind == Type::array) {
@@ -3815,7 +3819,7 @@ class LLVMEmission {
   void emit_deferred_catch(const Expression &handler, llvm::Value *ordinary, llvm::Value *tip,
                            llvm::Value *owner, llvm::BasicBlock *done) {
     emit_selected_catch(handler, ordinary, tip, owner, done, [&] {
-      emit_expression(*handler.children.front(), Projection::value, true);
+      emit_expression(*handler.children.front(), Discard{});
     });
   }
   void emit_deferred_handlers(const Expression &expr, const DeferredOutcomes &queue, llvm::Value *registration) {
@@ -3839,7 +3843,7 @@ class LLVMEmission {
       }
     });
     if (clauses.finalizer)
-      complete_cleanup([&] { emit_expression(*clauses.finalizer, Projection::value, true); }, &queue, registration);
+      complete_cleanup([&] { emit_expression(*clauses.finalizer, Discard{}); }, &queue, registration);
     else retire_deferred_record(registration);
   }
   llvm::Value *group_defer_result_destination(const ResultContract &contract) {
@@ -4102,8 +4106,8 @@ class LLVMEmission {
         if (descriptor.action->binding == "fallback") emit_deferred_handlers(*descriptor.action, failures.value(), record);
         else complete_cleanup([&] {
           if (body.kind != Expression::Kind::block) invoke_deferred_call(body, descriptor, record);
-          else if (descriptor.action->children.size() == 1) emit_expression(body, Projection::value, true);
-          else emit_finally(*descriptor.action, Projection::value, true);
+          else if (descriptor.action->children.size() == 1) emit_expression(body, Discard{});
+          else emit_finally(*descriptor.action, Discard{});
         }, &failures.value(), record);
         b_.CreateBr(next);
         continue;
@@ -4154,11 +4158,11 @@ class LLVMEmission {
     b_.SetInsertPoint(done);
     if (failures) finish_deferred_failures(*failures, at);
   }
-  llvm::Value *sequence(std::span<const Expr> expressions, Projection projection, bool discard_last) {
+  llvm::Value *sequence(std::span<const Expr> expressions, ResultUse use) {
     llvm::Value *value = empty_scalar();
     for (size_t i = 0; i < expressions.size(); ++i) {
       if (!reachable()) break;
-      value = emit_expression(*expressions[i], i + 1 == expressions.size() ? projection : Projection::value, i + 1 == expressions.size() ? discard_last : true);
+      value = emit_expression(*expressions[i], i + 1 == expressions.size() ? use : Discard{});
     }
     return value;
   }
@@ -4251,11 +4255,14 @@ class LLVMEmission {
     for (const auto &[operation, value] : prepared) finish_effect(*operation, value);
     return empty_scalar();
   }
-  llvm::Value *iteration(const Expression &expr, bool discard) {
+  void iteration(const Expression &expr) {
     Scope resources{nullptr, nullptr, nullptr, {}};
     collect_cleanup(expr, resources, true);
     const auto saved = save_effects({&expr});
-    if (saved.empty() && resources.actions.empty()) return emit_expression(expr, Projection::value, discard);
+    if (saved.empty() && resources.actions.empty()) {
+      emit_expression(expr, Discard{});
+      return;
+    }
     Control control{control_, block("iteration.restore")};
     control_ = &control;
     auto *outer_resources = resource_effect_scope_;
@@ -4265,9 +4272,8 @@ class LLVMEmission {
       b_.CreateStore(null_pointer(), resources.head);
       resource_effect_scope_ = &resources;
     }
-    auto *result = slot(scalar_, "iteration.value");
-    auto *value = emit_expression(expr, Projection::value, discard);
-    if (reachable()) { b_.CreateStore(value, result); b_.CreateBr(control.exit); }
+    emit_expression(expr, Discard{});
+    if (reachable()) b_.CreateBr(control.exit);
     b_.SetInsertPoint(control.exit);
     if (!resources.actions.empty()) drain(resources, expr.at);
     resource_effect_scope_ = outer_resources;
@@ -4276,10 +4282,7 @@ class LLVMEmission {
     auto *continuation = block("iteration.continue");
     b_.CreateCondBr(b_.CreateICmpEQ(load(completion_.kind), b_.getInt8(0)), continuation, control_->exit);
     b_.SetInsertPoint(continuation);
-    if ((checked_.at(&expr).type == Type::never)) {
-      b_.CreateUnreachable(); return nullptr;
-    }
-    return load(result);
+    if (checked_.at(&expr).type == Type::never) b_.CreateUnreachable();
   }
   void call_scope(const CheckedMethod &method, const CheckedInstance &instance) {
     const auto *delayed = method.delayed_defer;
@@ -4311,14 +4314,14 @@ class LLVMEmission {
       const auto count = function_->arg_size();
       emit_group_defer_clause(*delayed, function_->getArg(count - 3), function_->getArg(count - 2), function_->getArg(count - 1));
     } else if (delayed && delayed->children.size() > 1)
-      emit_finally(*delayed, Projection::value, true);
+      emit_finally(*delayed, Discard{});
     else {
       const bool borrowed = supplies_value && instance.result.borrowed();
       const bool aggregate = supplies_value && instance.result.aggregate_value();
       const auto *tail = aggregate ? root->children.back().get() : nullptr;
       const bool reads_view = tail && checked_.at(tail).view;
       const auto projection = borrowed || reads_view ? Projection::target : Projection::value;
-      auto *value = emit_expression(*root, projection, !supplies_value);
+      auto *value = emit_expression(*root, supplies_value ? ResultUse{Receive{projection}} : Discard{});
       if (supplies_value && reachable()) {
         if (aggregate) {
           if (reads_view) value = checked_address(value, *tail, tail->at);
@@ -5024,14 +5027,14 @@ class LLVMEmission {
     if (!fact.owns_exception_result) throw std::logic_error("unchecked owning exception source");
     if (expr.kind == Expression::Kind::block) {
       for (const auto &item : std::span(expr.children).first(expr.children.size() - 1)) {
-        emit_expression(*item, Projection::value, true);
+        emit_expression(*item, Discard{});
         if (!reachable()) return {};
       }
       return emit_exception_source(*expr.children.back(), destination);
     }
     if (expr.kind == Expression::Kind::try_scope) {
       auto *owner = slot(b_.getPtrTy(), "exception.try.result");
-      auto *value = emit_finally(expr, Projection::value, false, owner, destination);
+      auto *value = emit_finally(expr, Receive{Projection::value}, owner, destination);
       if (!reachable()) return {};
       return {value, take_pointer(b_, owner)};
     }
@@ -5180,10 +5183,12 @@ class LLVMEmission {
     caught_exceptions_.erase(place);
     control_ = catching.parent;
   }
-  llvm::Value *emit_finally(const Expression &expr, Projection projection, bool discard = false,
+  llvm::Value *emit_finally(const Expression &expr, ResultUse use,
                             llvm::Value *exception_destination = nullptr, const Type *exception_type = nullptr) {
     const auto &result = checked_.at(&expr);
-    const bool read = carries_value(projection);
+    const auto *receipt = std::get_if<Receive>(&use);
+    const bool discard = !receipt;
+    const bool read = receipt && carries_value(receipt->projection);
     const bool keeps_result = !discard && result.type != Type::never;
     const bool aggregate = inline_aggregate_type(result.type);
     // A value arm can name storage that is modified or released by cleanup.
@@ -5195,7 +5200,7 @@ class LLVMEmission {
     auto *native = keeps_result && result.type.kind == Type::native_handle
         ? slot(native_handle_pair(), "try.native") : nullptr;
     auto *saved = keeps_result && !bits && !region && !native
-        ? slot(selects_position(projection) ? static_cast<llvm::Type *>(b_.getInt64Ty())
+        ? slot(selects_position(receipt->projection) ? static_cast<llvm::Type *>(b_.getInt64Ty())
              : read && !aggregate ? scalar_ : static_cast<llvm::Type *>(b_.getPtrTy()), "try.value") : nullptr;
     Control guarded{control_, block("try.completed")};
     control_ = &guarded;
@@ -5215,7 +5220,7 @@ class LLVMEmission {
         return;
       }
       if (!keeps_result) {
-        emit_expression(arm, Projection::value, true);
+        emit_expression(arm, Discard{});
         return;
       }
       if (bits) {
@@ -5230,8 +5235,8 @@ class LLVMEmission {
         return;
       }
       auto *value = aggregate ? emit_expression(arm, Projection::target)
-          : projection == Projection::value ? emit_joined_bits(expr, arm, false)
-          : emit_expression(arm, projection);
+          : receipt->projection == Projection::value ? emit_joined_bits(expr, arm)
+          : emit_expression(arm, use);
       if (reachable()) b_.CreateStore(value, saved);
     };
     save_arm(*expr.children[0]);
@@ -5266,7 +5271,7 @@ class LLVMEmission {
     }
     b_.CreateBr(handled);
     b_.SetInsertPoint(handled);
-    if (finalizer) complete_cleanup([&] { emit_expression(*finalizer); });
+    if (finalizer) complete_cleanup([&] { emit_expression(*finalizer, Discard{}); });
     auto *done = block("try.continue");
     auto *normal = b_.CreateICmpEQ(load(completion_.kind), b_.getInt8(0));
     llvm::Value *owner = nullptr;
@@ -5277,7 +5282,7 @@ class LLVMEmission {
     b_.CreateCondBr(normal, done, control_->exit);
     b_.SetInsertPoint(done);
     if (result.type == Type::never) { b_.CreateUnreachable(); return nullptr; }
-    if (discard) return read ? empty_scalar() : null_pointer();
+    if (discard) return empty_scalar();
     if (region) return pack_address(owner);
     if (pending_owner) {
       if (!exception_destination) throw std::logic_error("owning exception try has no destination");
@@ -5303,7 +5308,7 @@ class LLVMEmission {
       auto *entry = block("defer.finally");
       dispatch->addCase(b_.getInt32(no_deferred_clause), entry);
       b_.SetInsertPoint(entry);
-      emit_expression(*clauses.finalizer, Projection::value, true);
+      emit_expression(*clauses.finalizer, Discard{});
       if (reachable()) b_.CreateBr(joined);
     }
     b_.SetInsertPoint(joined);
@@ -5365,7 +5370,7 @@ class LLVMEmission {
     auto *slot = instance_root_slot(schema, receiver, owner);
     return load_instance_root(slot, owner, fact.type);
   }
-  SelectedPlace select_region_root(const Expression &written, Projection projection = Projection::target) {
+  SelectedPlace select_region_root(const Expression &written, bool slot_result = false) {
     const auto &expr = ungrouped_expression(written);
     const auto &fact = checked_.at(&expr);
     const auto schema = fact.operand_type.identity;
@@ -5376,7 +5381,7 @@ class LLVMEmission {
     auto *base = graph_root_address(owner, layout);
     auto *member = graph_field_address(layout, base, *fact.product_field, owner);
     const auto &field = program_->schemas.at(schema).fields.at(*fact.product_field);
-    if (projection != Projection::slot && field.stores_target()) {
+    if (!slot_result && field.stores_target()) {
       if (field.type.kind == Type::abstract_type)
         implementation_gap(expr.at, "reading an abstract root needs a prepared concrete selection");
       member = field.type.kind == Type::raw_extent ? load_stored_extent(member, owner, field.type)
@@ -5402,7 +5407,7 @@ class LLVMEmission {
     }
     if (expr.kind == Expression::Kind::block) {
       const std::span<const Expr> items(expr.children);
-      sequence(items.first(items.size() - 1), Projection::value, true);
+      sequence(items.first(items.size() - 1), Discard{});
       return reachable() ? prepare_reference(*items.back()) : SelectedPlace{};
     }
     if (expr.kind == Expression::Kind::field) {
@@ -5969,7 +5974,7 @@ class LLVMEmission {
     }
     if (operand.type.kind == Type::abstract_type) {
       if (operand.operand_type.kind == Type::region_schema && argument.binding_slot) {
-        const auto selected = select_region_root(child, Projection::slot);
+        const auto selected = select_region_root(child, true);
         return reachable() ? pack_address(selected.address) : nullptr;
       }
       if (!operand.symbol && call.callee && !argument.binding_slot && argument.type.kind == Type::abstract_type) {
@@ -6514,7 +6519,7 @@ class LLVMEmission {
         if (!reachable()) return nullptr;
         assign_prepared(item, destinations[i], offered);
       } else {
-        emit_expression(item, Projection::value, true);
+        emit_expression(item, Discard{});
         if (!reachable()) return nullptr;
       }
     }
@@ -6559,7 +6564,7 @@ class LLVMEmission {
                                  data.getABITypeAlign(layout).value(), declaration.at);
     }
     if (binding.type == Type::never)
-      return emit_expression(*declaration.children.front(), Projection::value, true);
+      return emit_expression(*declaration.children.front(), Discard{});
     if (auto *destination = bindings_.at(*binding.binding).address<AbstractSelection>()) {
       const auto &initializer = *declaration.children.front();
       auto *source = emit_expression(initializer, Projection::slot);
@@ -6834,35 +6839,25 @@ class LLVMEmission {
     check_region_reservation(backing, extent, status, expr.at);
     return discard ? empty_scalar() : load(result);
   }
-  llvm::Value *emit_expression(const Expression &expr, Projection projection = Projection::value, bool discard = false) {
-    if (discard && projection == Projection::value &&
-        (checked_.at(&expr).discarded_view)) {
-      {
-        const bool view_only = checked_.at(&expr).discarded_view;
-        emit_expression(expr, view_only ? Projection::target : Projection::value, true);
-        return reachable() ? empty_scalar() : nullptr;
-      }
-    }
-    const bool abrupt = (checked_.at(&expr).type == Type::never);
+  llvm::Value *emit_expression(const Expression &expr, Projection projection = Projection::value) {
+    return emit_expression(expr, Receive{projection});
+  }
+  llvm::Value *emit_expression(const Expression &expr, ResultUse use) {
+    const auto &fact = checked_.at(&expr);
+    const bool abrupt = fact.type == Type::never;
+    auto *receipt = std::get_if<Receive>(&use);
     // An abrupt mixed branch has no target/slot result. Retain its intermediate
     // value or view through cleanup without forcing the parent's result shape.
-    if (!carries_value(projection) && abrupt &&
-        (checked_.at(&expr).mixed_view))
-      projection = Projection::receiver;
+    if (receipt && !carries_value(receipt->projection) && abrupt && fact.mixed_view)
+      receipt->projection = Projection::receiver;
     llvm::Value *value;
-    if (projection == Projection::receiver) {
-      const auto &fact = checked_.at(&expr);
-      const unsigned alternatives = fact.mixed_view ? 2u : fact.view ? 1u : 0u;
-      value = [&](unsigned kind) -> llvm::Value * {
-        if (!kind) return emit_expression(expr, Projection::value, discard);
-        if (kind == 2) return emit_checked_expression(expr, projection, discard);
-        auto *target = emit_expression(expr, Projection::target, discard);
-        if (!reachable()) return nullptr;
-        // Receiver-only target encoding: no value type or owned payload. Valid
-        // materialized values have nonzero tags and keep normal payload cleanup.
-        return b_.CreateInsertValue(empty_scalar(), b_.CreatePtrToInt(target, b_.getInt64Ty()), 0);
-      }(alternatives);
-    } else value = emit_checked_expression(expr, projection, discard);
+    if (receipt && receipt->projection == Projection::receiver && !fact.mixed_view) {
+      if (!fact.view) return emit_expression(expr);
+      auto *target = emit_expression(expr, Projection::target);
+      if (!reachable()) return nullptr;
+      // Receiver-only target encoding reserves tag zero for a target address.
+      value = b_.CreateInsertValue(empty_scalar(), b_.CreatePtrToInt(target, b_.getInt64Ty()), 0);
+    } else value = emit_checked_expression(expr, use);
     if (abrupt) {
       if (reachable()) b_.CreateUnreachable();
       return nullptr;
@@ -6873,7 +6868,7 @@ class LLVMEmission {
     if (!fact.view || fact.type == Type::never) return Projection::value;
     return fact.mixed_view ? Projection::receiver : Projection::target;
   }
-  llvm::Value *emit_projected_value(const Expression &expr, Projection source, bool discard) {
+  llvm::Value *emit_projected_value(const Expression &expr, Projection source) {
     const auto &fact = checked_.at(&expr);
     using K = Expression::Kind;
     // Propagate an independent word demand to the protected tail. Reading
@@ -6881,9 +6876,8 @@ class LLVMEmission {
     if (fact.case_place_requires_read || (source == Projection::target && scalar_type(fact.type) &&
         !fact.nullable_view && (expr.kind == K::block || expr.kind == K::conditional ||
         expr.kind == K::case_expression || expr.kind == K::try_scope))) source = Projection::value;
-    auto *result = emit_expression(expr, source, discard);
+    auto *result = emit_expression(expr, source);
     if (source == Projection::value || !reachable()) return result;
-    if (discard) return empty_scalar();
     if (source == Projection::target) return load_place(checked_address(result, expr, expr.at), expr);
     // Carry bits or the selected target through the operand's own cleanup.
     // The receiver encoding reserves tag zero for a target address.
@@ -6899,10 +6893,10 @@ class LLVMEmission {
     selected->addIncoming(result, value_path); selected->addIncoming(value, target_path);
     return selected;
   }
-  llvm::Value *emit_joined_bits(const Expression &join, const Expression &arm, bool discard) {
+  llvm::Value *emit_joined_bits(const Expression &join, const Expression &arm) {
     const auto &fact = checked_.at(&arm);
     const auto source = checked_.at(&join).scalar_value_join ? result_source(fact) : Projection::value;
-    return emit_projected_value(arm, source, discard);
+    return emit_projected_value(arm, source);
   }
   llvm::Value *emit_case_scope(const Expression &body) {
     const auto arguments = prepare_arguments(body);
@@ -7023,11 +7017,13 @@ class LLVMEmission {
   }
 
   llvm::Value *emit_case(const Expression &expr, const Type &subject_type, bool borrowed, bool may_be_null,
-                         bool reaches_end, bool result_view, bool projects, Projection projection, bool discard) {
+                         bool reaches_end, bool result_view, bool projects, ResultUse use) {
     using K = Expression::Kind;
     const auto &subject = *expr.children.front();
-    const bool select_place = result_view && projection == Projection::target && !discard;
-    const bool position = selects_position(projection) && !discard;
+    const auto *receipt = std::get_if<Receive>(&use);
+    const bool discard = !receipt;
+    const bool select_place = result_view && receipt && receipt->projection == Projection::target;
+    const bool position = receipt && selects_position(receipt->projection);
     if (position && (!result_view || reaches_end || expr.case_breaks))
       implementation_gap(expr.at, "a case position without a continuing selection");
     if ((select_place || position) && checked_.at(&expr).case_place_requires_read)
@@ -7068,7 +7064,7 @@ class LLVMEmission {
           !item.slice_case_pattern && !item.case_bindings.empty()) continue;
       if (item.kind != K::case_arm) {
         emit_case_item(breaking, nullptr, [&] {
-          emit_expression(item, Projection::value, true);
+          emit_expression(item, Discard{});
         });
         continue;
       }
@@ -7206,13 +7202,13 @@ class LLVMEmission {
             const bool paths = checked_.at(&item).case_arm_completes;
             auto *value = [&](bool completes) -> llvm::Value * {
               if (!completes) {
-                emit_expression(body, Projection::value, true);
+                emit_expression(body, Discard{});
                 if (reachable()) b_.CreateUnreachable();
                 return nullptr;
               }
-              if (position) return emit_expression(body, projection);
-              if (!select_place) return emit_joined_bits(expr, body, discard);
-              auto *address = emit_expression(body, Projection::target, discard);
+              if (discard || position) return emit_expression(body, use);
+              if (!select_place) return emit_joined_bits(expr, body);
+              auto *address = emit_expression(body, Projection::target);
               return reachable() ? pack_address(address) : nullptr;
             }(paths);
             if (reachable()) {
@@ -7242,7 +7238,7 @@ class LLVMEmission {
     }
     b_.SetInsertPoint(join);
     if (incoming.empty()) { b_.CreateUnreachable(); return nullptr; }
-    if (discard) return carries_value(projection) ? empty_scalar() : null_pointer();
+    if (discard) return empty_scalar();
     // All continuing positions share the checked target owner and layout.
     llvm::Type *layout = scalar_;
     if (position) layout = b_.getInt64Ty();
@@ -7456,7 +7452,7 @@ class LLVMEmission {
       const auto &input = *item.children.front();
       const auto &actual = checked_.at(&input);
       if (actual.type == Type::never) {
-        emit_expression(input, Projection::value, true);
+        emit_expression(input, Discard{});
         return;
       }
       const auto &component = checked_.at(&item);
@@ -7497,18 +7493,22 @@ class LLVMEmission {
     }
   }
 
-  llvm::Value *emit_checked_expression(const Expression &expr, Projection projection, bool discard) {
-    const bool read = carries_value(projection);
+  llvm::Value *emit_checked_expression(const Expression &expr, ResultUse use) {
+    const auto *receipt = std::get_if<Receive>(&use);
+    const bool discard = !receipt;
+    const bool read = receipt && carries_value(receipt->projection);
     using K = Expression::Kind;
     const auto &fact = checked_.at(&expr);
+    const bool position = receipt && selects_position(receipt->projection);
+    const bool slot_result = receipt && receipt->projection == Projection::slot;
     // The enclosing selection supplies the owner and layout. A reached
     // null contributes the absent encoding to the same position join.
-    if (selects_position(projection) && expr.kind == K::null_ref) return integer(UINT64_MAX);
+    if (position && expr.kind == K::null_ref) return integer(UINT64_MAX);
     // The normal branch and sequence paths propagate this request
     // only to the reached tail. A departing arm has no position.
-    if (selects_position(projection) && fact.type != Type::never &&
+    if (position && fact.type != Type::never &&
         expr.kind != K::conditional && expr.kind != K::block && expr.kind != K::case_expression && expr.kind != K::try_scope) {
-      const auto target = select_managed_scalar(expr, projection);
+      const auto target = select_managed_scalar(expr, receipt->projection);
       return target ? target->offset : nullptr;
     }
     if (fact.builtin == BuiltinOperation::host_argument_count)
@@ -7547,7 +7547,7 @@ class LLVMEmission {
       {
         const std::tuple<bool, Type::Kind, size_t> selected = std::tuple<bool, Type::Kind, size_t>{builtin, element.kind, element.identity};
         const auto [builtin, kind, identity] = selected;
-        if (!builtin) return emit_checked_expression(expr, projection, discard);
+        if (!builtin) return emit_checked_expression(expr, use);
         const auto destination = select_indexed_place(expr);
         if (!reachable()) return nullptr;
         const auto &source = *expr.children[1];
@@ -7588,7 +7588,7 @@ class LLVMEmission {
       if (discard) return empty_scalar();
       return pack(b_.CreateIntCast(code, native_type(fact.type), signed_enum_integer(input)), fact.type);
     }
-    if (fact.enum_assertion) return emit_expression(*expr.children.front(), projection, discard);
+    if (fact.enum_assertion) return emit_expression(*expr.children.front(), use);
     if (fact.scalar_literal) return discard ? empty_scalar() : emit_scalar_literal(fact.integer, fact.type);
     if (fact.static_array_literal) return discard ? empty_scalar() : static_array_literal(expr, fact);
     if (fact.numeric_conversion) return explicit_numeric_conversion(expr, fact);
@@ -7633,9 +7633,9 @@ class LLVMEmission {
     case K::membership: return emit_membership(expr, fact, discard);
     case K::grouped: {
       const auto &operand = *expr.children.front();
-      if (projection != Projection::value || fact.type.kind == Type::lexical_record)
-        return emit_expression(operand, projection, discard);
-      return emit_projected_value(operand, result_source(checked_.at(&operand)), discard);
+      if (discard || receipt->projection != Projection::value || fact.type.kind == Type::lexical_record)
+        return emit_expression(operand, use);
+      return emit_projected_value(operand, result_source(checked_.at(&operand)));
     }
     case K::typed_expression: {
       const auto &operand = *expr.children.front();
@@ -7654,9 +7654,7 @@ class LLVMEmission {
         const auto &input = ungrouped_expression(operand);
         const auto &result = checked_.at(&input);
         if (result.owns_exception_result) return discard_exception(input);
-        const bool discards_owner = result.type.kind == Type::region && result.type.owned;
-        // A discarded rebind publishes its position without reading the target.
-        emit_expression(input, result_source(result), discards_owner || input.kind == K::rebind);
+        emit_expression(input, Discard{});
         return reachable() ? empty_scalar() : nullptr;
       }
     }
@@ -7716,9 +7714,11 @@ class LLVMEmission {
         release_result_owner(owner, true);
         return empty_scalar();
       }
+      // A name has no further operation once custody has been handled.
+      // Only a receiver needs its slot, target or checked payload.
+      if (discard) return empty_scalar();
       if (auto *selection = bindings_.at(*fact.binding).address<AbstractSelection>()) {
-        if (projection == Projection::slot) return selection;
-        if (discard) return empty_scalar();
+        if (slot_result) return selection;
         implementation_gap(expr.at, "reading an abstract loan needs a prepared concrete selection");
       }
       if (fact.regional_storage && fact.type == Type::string) {
@@ -7726,11 +7726,11 @@ class LLVMEmission {
         auto *owner = loan_controller(place);
         auto *bytes = graph_geometry(graph_is_narrow(owner), 4, 8);
         auto *cell = region_address(owner, loan_position(place), bytes);
-        if (projection == Projection::slot) return cell;
+        if (slot_result) return cell;
         auto *address = graph_target(owner, load_graph_edge(cell, owner), fact.type);
         return read ? load_place(checked_address(address, expr, expr.at), expr) : address;
       }
-      if (projection == Projection::slot) {
+      if (slot_result) {
         const auto *loan = bindings_.at(*fact.binding).reference();
         if (loan && (!loan->shared_slot || loan->type.kind != Type::array))
           implementation_gap(expr.at, "a caller binding slot for a retained regional loan");
@@ -7843,7 +7843,7 @@ class LLVMEmission {
         const auto &[kind, identity, borrowed, nullable, reaches_end, result_view, projects] = layout;
         const Type type{kind, {}, identity};
         const bool selects_place = program_->slice_value(type) || (borrowed && !program_->selector_abstraction(type));
-        return emit_case(expr, type, selects_place, nullable, reaches_end, result_view, projects, projection, discard);
+        return emit_case(expr, type, selects_place, nullable, reaches_end, result_view, projects, use);
       }
     }
     case K::case_break: case K::case_fallthrough: {
@@ -7855,7 +7855,7 @@ class LLVMEmission {
         const std::pair<bool, Projection> preparations = std::pair<bool, Projection>{exit.borrowed_result, source};
         value = [&](const auto &preparation) -> llvm::Value * {
           const auto [borrow, source] = preparation;
-          if (!borrow) return emit_projected_value(operand, source, false);
+          if (!borrow) return emit_projected_value(operand, source);
           auto *address = emit_expression(operand, Projection::target);
           return reachable() ? pack_address(address) : nullptr;
         }(preparations);
@@ -7891,7 +7891,7 @@ class LLVMEmission {
       const auto &test = *expr.children[0];
       const auto &prepared_test = checked_.at(&test);
       if (prepared_test.return_test && !prepared_test.return_test->possible)
-        return emit_expression(*expr.children[2], projection, discard);
+        return emit_expression(*expr.children[2], use);
       auto *condition = emit_expression(test);
       if (!reachable()) return nullptr;
       auto *yes = block("if.then"), *no = block("if.else"), *join = block("if.join");
@@ -7909,22 +7909,22 @@ class LLVMEmission {
           else store_incoming(*prepared_test.place, value);
         }
         const auto &arm = *expr.children[i];
-        auto *value = projection == Projection::value ? emit_joined_bits(expr, arm, discard)
-                                                      : emit_expression(arm, projection, discard);
+        auto *value = receipt && receipt->projection == Projection::value
+            ? emit_joined_bits(expr, arm) : emit_expression(arm, use);
         if (reachable()) { incoming.emplace_back(value, b_.GetInsertBlock()); b_.CreateBr(join); }
       }
       b_.SetInsertPoint(join);
       if (incoming.empty()) { b_.CreateUnreachable(); return nullptr; }
-      if (discard) return read ? empty_scalar() : null_pointer();
+      if (discard) return empty_scalar();
       auto *result_type = read ? scalar_ : static_cast<llvm::Type *>(b_.getPtrTy());
-      if (selects_position(projection)) result_type = b_.getInt64Ty();
+      if (position) result_type = b_.getInt64Ty();
       auto *result = b_.CreatePHI(result_type, incoming.size(), "if.value");
       for (const auto &[value, predecessor] : incoming) result->addIncoming(value, predecessor);
       return result;
     }
     case K::block: {
       if (expr.receiving) return emit_here_reception(expr, fact);
-      return sequence(expr.children, projection, discard);
+      return sequence(expr.children, use);
     }
     case K::range_value:
     case K::slice_value:
@@ -7966,7 +7966,7 @@ class LLVMEmission {
       auto *body = block("range.body"), *empty = block("range.empty"), *done = block("range.done");
       b_.CreateCondBr(test(), body, empty);
       b_.SetInsertPoint(body);
-      iteration(*expr.children[2], true);
+      iteration(*expr.children[2]);
       if (reachable()) {
         auto *current = load_place(index, expr, &CheckedOperation::operand_type);
         auto *value = unpack(current, type);
@@ -7976,14 +7976,14 @@ class LLVMEmission {
         b_.CreateCondBr(test(), body, done);
       }
       b_.SetInsertPoint(empty);
-      if (expr.children.size() == 4) iteration(*expr.children[3], true);
+      if (expr.children.size() == 4) iteration(*expr.children[3]);
       if (reachable()) b_.CreateBr(done);
       b_.SetInsertPoint(done);
       if (fact.type == Type::never) { b_.CreateUnreachable(); return nullptr; }
       return empty_scalar();
     }
     case K::alias: {
-      auto *target = emit_expression(*expr.children.front(), Projection::target, !fact.binding);
+      auto *target = emit_expression(*expr.children.front(), fact.binding ? ResultUse{Receive{Projection::target}} : Discard{});
       if (reachable() && fact.binding)
         b_.CreateStore(target, bindings_.at(*fact.binding).address<NativeSlot>());
       return reachable() ? empty_scalar() : nullptr;
@@ -7991,7 +7991,7 @@ class LLVMEmission {
     case K::pointer_group: {
       for (const auto &declaration : expr.children) {
         if (declaration->kind == K::block) {
-          emit_expression(*declaration, Projection::value, true);
+          emit_expression(*declaration, Discard{});
           if (!reachable()) return nullptr;
           continue;
         }
@@ -8049,7 +8049,7 @@ class LLVMEmission {
         b_.CreateStore(selection, destination);
         return read ? (discard ? empty_scalar() : pack_view(destination, expr)) : destination;
       }
-      if (projection == Projection::slot) throw std::logic_error("assignment result has no binding slot");
+      if (slot_result) throw std::logic_error("assignment result has no binding slot");
       const auto assignment = [&](bool policy) -> llvm::Value * {
         if (policy) {
           auto *value = emit_text_transfer(expr);
@@ -8069,7 +8069,7 @@ class LLVMEmission {
       return assignment(expr.kind == K::transfer && (fact.callee || fact.arguments.front().binding_slot));
     }
     case K::return_tail: {
-      if (fact.type == Type::void_type) return emit_expression(*expr.children.front(), Projection::value, true);
+      if (fact.type == Type::void_type) return emit_expression(*expr.children.front(), Discard{});
       [[fallthrough]];
     }
     case K::return_value: case K::break_value: case K::continue_value: {
@@ -8088,7 +8088,7 @@ class LLVMEmission {
         result_owner = emit_region_source(*expr.children.front());
         if (!reachable()) return nullptr;
       } else if (!expr.children.empty() && fact.operand_type == Type::void_type) {
-        emit_expression(*expr.children.front(), Projection::value, true);
+        emit_expression(*expr.children.front(), Discard{});
         if (!reachable()) return nullptr;
       } else if (!expr.children.empty() && inline_aggregate_type(fact.operand_type) && !fact.borrowed_result) {
         const auto &source = *expr.children.front();
@@ -8168,7 +8168,7 @@ class LLVMEmission {
       return !read ? address : discard ? empty_scalar() : load_place(address, expr);
     }
     case K::field: {
-      if (fact.type == Type::never) return emit_expression(*expr.children.front(), Projection::value, true);
+      if (fact.type == Type::never) return emit_expression(*expr.children.front(), Discard{});
       if (fact.view_component) {
         if (fact.type.kind == Type::array) {
           const auto place = capture_array_place(expr);
@@ -8198,7 +8198,7 @@ class LLVMEmission {
         return discard ? empty_scalar() : pack(b_.CreateLoad(native_type(fact.type), field), fact.type);
       }
       if (fact.operand_type.kind == Type::region_schema) {
-        const auto selected = select_region_root(expr, projection);
+        const auto selected = select_region_root(expr, slot_result);
         if (!reachable()) return nullptr;
         if (!read) return selected.address;
         return discard ? empty_scalar() : load_place(selected.address, expr);
@@ -8213,7 +8213,7 @@ class LLVMEmission {
                                           payload, *fact.product_field);
         const auto &fields = program_->schemas.at(*program_->exception_types.at(category).schema).fields;
         const auto &field = fields[*fact.product_field];
-        if (projection != Projection::slot && field.stores_target()) {
+        if (!slot_result && field.stores_target()) {
           auto *offset = b_.CreateLoad(b_.getInt64Ty(), member);
           if (field.direct_text_place()) {
             member = region_address(object.storage, offset, integer(sizeof(std::uint64_t)));
@@ -8233,7 +8233,7 @@ class LLVMEmission {
                                         fact.regional_storage ? selected_owner(parent) : nullptr);
         const auto &member = program_->sums.at(fact.sum_constructor->sum).alternatives.at(
             fact.sum_constructor->alternative).fields.at(*fact.product_field);
-        if (projection != Projection::slot && member.stores_target())
+        if (!slot_result && member.stores_target())
           field = sum_field_target(parent, member, field, fact.regional_storage);
         if (!read) return field;
         field = checked_address(field, expr, expr.at);
@@ -8251,7 +8251,7 @@ class LLVMEmission {
                            : b_.CreateStructGEP(product_layout(schema), address, number);
         const auto &description = program_->schemas[schema].fields[number];
         llvm::Value *field = slot;
-        if (projection != Projection::slot && description.stores_target()) {
+        if (!slot_result && description.stores_target()) {
           if (description.type.kind == Type::abstract_type &&
               (owner || program_->schemas[schema].placement_root_field != number))
             implementation_gap(expr.at, "reading an abstract field needs a prepared concrete selection");
@@ -8465,10 +8465,10 @@ class LLVMEmission {
       raise_exception(value, owner);
       return nullptr;
     }
-    case K::try_scope: return emit_finally(expr, projection, discard || fact.owns_exception_result);
+    case K::try_scope: return emit_finally(expr, fact.owns_exception_result ? Discard{} : use);
     case K::deferred: {
       if (fact.type == Type::never)
-        return emit_expression(*expr.children.front(), Projection::value, true);
+        return emit_expression(*expr.children.front(), Discard{});
       if (here_destination_) {
         register_supplier_defer(expr, fact);
         return empty_scalar();
@@ -8493,7 +8493,7 @@ class LLVMEmission {
     // local transfers. A failure during cleanup replaces the transfer.
     Control loop{control_, block("loop.transfer")};
     control_ = &loop;
-    iteration(body, true);
+    iteration(body);
     control_ = loop.parent;
     if (reachable()) b_.CreateBr(advance);
     b_.SetInsertPoint(loop.exit);
@@ -8551,7 +8551,7 @@ class LLVMEmission {
     b_.CreateStore(next, cursor);
     b_.CreateCondBr(b_.CreateICmpULT(next, count), body, done);
     b_.SetInsertPoint(empty);
-    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1], true);
+    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1]);
     if (reachable()) b_.CreateBr(done);
     b_.SetInsertPoint(done);
     if (fact.type == Type::never) { b_.CreateUnreachable(); return nullptr; }
@@ -8573,7 +8573,7 @@ class LLVMEmission {
     step(sites.advance);
     b_.CreateCondBr(unpack(step(sites.test), Type::boolean), body, done);
     b_.SetInsertPoint(empty);
-    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1], true);
+    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1]);
     if (reachable()) b_.CreateBr(done);
     b_.SetInsertPoint(done);
     if (fact.type == Type::never) { b_.CreateUnreachable(); return nullptr; }
@@ -8633,7 +8633,7 @@ class LLVMEmission {
       b_.CreateBr(body);
     }
     b_.SetInsertPoint(empty);
-    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1], true);
+    if (expr.range_has_empty_arm()) iteration(*expr.children[expr.loop_body_index() + 1]);
     if (reachable()) b_.CreateBr(done);
     b_.SetInsertPoint(done);
     if (fact.type == Type::never) { b_.CreateUnreachable(); return nullptr; }
@@ -8643,7 +8643,7 @@ class LLVMEmission {
   llvm::Value *emit_selector(const Expression &expr, const CheckedOperation &fact, bool discard) {
     if (fact.type == Type::never) {
       for (const auto &operand : expr.children) {
-        emit_expression(*operand, Projection::value, true);
+        emit_expression(*operand, Discard{});
         if (!reachable()) break;
       }
       return nullptr;
@@ -8809,7 +8809,7 @@ class LLVMEmission {
     }
     for (const auto &initializer : expr.initializer_items()) {
       if (expr.kind == Expression::Kind::make_region && initializer->kind == Expression::Kind::pointer_group) {
-        emit_expression(*initializer, Projection::value, true);
+        emit_expression(*initializer, Discard{});
         if (!reachable()) return;
         continue;
       }

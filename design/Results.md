@@ -103,6 +103,19 @@ distinct. The inner conversion requires a read and retains its ordinary
 [checked exception](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/BuiltinModules.md#standard-exceptions-and-output).
 See [required accesses when discarding](OwnerRelativeReferences.md#required-accesses-when-discarding).
 
+**Bootstrap coverage.** The seed's expression emitter takes `Discard`
+or `Receive` with the requested projection. Only a receiving use can
+choose the source of a projected value. Sequences discard intermediate
+expressions and pass the request to the final expression. The reached
+`if`, `case` or protected tail inherits that use. The iteration helper
+runs the body for its effects and restores the iteration's bindings
+without saving a body result. A discarded name finishes any required
+custody operation before stopping at the binding. This covers
+[nullable names](../workloads/level-2/array-element-loan/README.md#discarding-a-nullable-name)
+in the seed. The checked compilers already omit the intermediate
+pointer read. Their more general result-use migration and remaining
+address lookups in producer-specific paths are open.
+
 ## Returning a managed reference
 
 The program must print **73 78 59 59**. The selected cell initially

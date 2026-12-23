@@ -267,3 +267,22 @@ drivers refuse the mixed nullable conditional and dynamic mixed case.
 ```sh
 python3 -B workloads/level-2/array-element-loan/borrowed_positions.py
 ```
+
+### Discarding a nullable name
+
+[DiscardedPointer.cod](DiscardedPointer.cod) prints 91. The statement
+`p;` drops the view. CoD v0.8.0 [scalar reception](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/ResultsAndCleanup.md#scalar-result-reception)
+and [explicit discard](https://github.com/e-wrks/cod-lang/blob/v0.8.0/design/SymbolicDynamicScope.md#void-inference-and-explicit-discard)
+govern the [result request](../../../design/Results.md#discard-and-reception).
+
+[discarded.py](discarded.py) exercises cleared and copied slots, a
+formal, reached and skipped arms, iteration and the empty-range arm.
+Discarding the result of `p:UInt64` still requires reading its input.
+The catch prints 81 before 91. A discarded write must leave 59, and
+the failing indexed read must evaluate its coordinate once and print
+`71 81 91`. A deferred print follows 91. The iteration control observes
+the temporary binding inside the loop.
+
+```sh
+python3 -B workloads/level-2/array-element-loan/discarded.py
+```
