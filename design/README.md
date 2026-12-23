@@ -92,11 +92,13 @@ absolute address**, even if the base is unchanged. Restrict
 throughout preparation, forwarding and [return](Results.md#returning-a-managed-reference).
 
 **Prove [effect supply](CallEntry.md#effect-supply-at-joins) per canonical
-symbol.** Use existing control-flow and scope facts to check every path
-reaching a use. For [deferred work](CallEntry.md#effect-supply-for-defer),
-check argument preparation at registration and actual execution at the
-[owning drain](Cleanup.md#effect-supply-during-cleanup). Keep proof of
-availability separate from the identity of the active installation.
+symbol and kind.** For every effect binding, use existing control-flow
+and scope facts to check every path reaching a use. Give
+[availability and the selected target or activation](CallEntry.md#binding-availability-and-activation)
+distinct types. For [deferred work](CallEntry.md#effect-supply-for-defer),
+check argument preparation at registration and execution at the
+[owning drain](Cleanup.md#effect-supply-during-cleanup). Preserve the
+destination of an [outward return](Cleanup.md#outward-returns-during-cleanup).
 
 **Make [discard and reception](Results.md#discard-and-reception) exclusive
 in the compiler types.** Only `Receive` carries a result projection.

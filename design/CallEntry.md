@@ -176,8 +176,7 @@ or search from entry for each read.
   [deferred execution](#effect-supply-for-defer)
   and [replay](#dynamic-symbol-replay) points.
 
-Supply proves availability alone. Two arms can install different handlers.
-Keep the exact activation, captured bindings and owner evidence separate.
+The join proves [availability](#binding-availability-and-activation).
 Restoring the incoming installation chain at every join could select a
 shadowed handler.
 
@@ -187,6 +186,73 @@ the report at the first call. A caller installing 65 around both calls
 and printing its own units afterwards obtained **73 73 65**. The trusted
 seed ran the original with **73 73**. The booter correction is pending.
 Keep the seed's execution and restoration behavior as a comparison.
+
+### Binding availability and activation
+
+Both calls to `demo` use the same method for `@step`. The second call
+installs it again under a different rate.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+proc symbol @step() -> UInt64;
+val symbol @rate:UInt64;
+proc @step() -> UInt64 { return @rate }
+proc demo(flag:bool) -> void {
+    effect @rate <- 17:UInt64
+    effect proc @step;
+    if (flag) { effect @rate <- 41:UInt64; effect proc @step }
+    effect @rate <- 59:UInt64
+    behave @print(perform @step())
+}
+demo(false);
+demo(true);
+```
+
+Expect **17 41**. Change only `perform @step()` to `behave @step()` for
+**59 59**. The active handler determines which bindings to replay.
+Current-context invocation reads the current rate. See CoD v0.8.2
+[procedure call forms](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#procedure-call-forms).
+
+**Use separate types for availability and selection.** For every
+[symbol kind](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#declaring-a-symbol-by-kind-or-by-type),
+reuse the [same join](#effect-supply-at-joins) for one canonical symbol
+and kind at a time, including [deferred uses](#effect-supply-for-defer).
+The three states of `ScalarSupply` answer only whether a reached use
+needs incoming supply. They carry no target or activation. Different
+installations on two arms can both supply the symbol.
+
+Require the appropriate [checked operand or call](../booter/cod/semantics/NativeDeclarations.cod)
+at each access or invocation. For example, a `DynamicHereCall` identifies
+the contract for looking up the live exit. A procedure call that replays
+bindings requires its checked activation and replay mode. Type these
+parameters so a supply flag or a bare declaration index cannot be passed.
+
+Preserve a common selection when it remains valid on every reaching path.
+When selections differ, use the existing active binding if every
+alternative satisfies the operation's contract. If a consumer requires
+a unique selection and lacks it, diagnose that limit at the use.
+Apply this distinction from [declaration demand](../booter/cod/semantics/DeclarationDemand.cod)
+through [operand checking](../booter/cod/semantics/OperandChecking.cod)
+and lowering. No new dispatch mechanism is needed.
+
+* For `ref` and `ptr`, keep the [target, owner and layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target),
+  access and lifetime. An installed null `ptr` still has a binding.
+  A [view](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#borrowing-a-lexical-record)
+  retains its actual slots and owner associations.
+* Read bits and function values from the active binding. Preserve the
+  receiver and owner of a functor value. Keep each resource's authority
+  and release obligations.
+* For a scoped procedure, retain the selected handler, supplying activation
+  and [replay mode](#dynamic-symbol-replay). A `here` exit needs its live
+  slots and [return and failure destinations](Cleanup.md#outward-returns-during-cleanup).
+  Recursive entries at one source site have distinct activations.
+
+**Coverage.** At [dde7bb2](https://github.com/e-wrks/cod-seed/blob/dde7bb2b3e6732cb7cfb4a3d774e66ad4131f4cc/booter/cod/semantics/NameResolution.cod#L11657-L11680)
+the seed gave both expected traces. Both booters refused replay and
+failed to lower current-context invocation. Even an unrelated conditional
+installation could hide a prior binding. Keep these checking limits
+separate from the runtime choice of handler.
 
 ### Effect supply for defer
 

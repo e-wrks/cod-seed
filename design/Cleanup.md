@@ -161,6 +161,42 @@ alone neither proves nor rules out supply. This needs no per-visit
 expansion or separate control-flow graph. See CoD v0.8.2
 [call-path binding checks](https://github.com/e-wrks/cod-lang/blob/v0.8.2/design/SymbolicDynamicScope.md#call-path-binding-checks).
 
+### Outward returns during cleanup
+
+The pending return of 91 must be replaced by 17. Printing 71 proves that
+the helper reached the installed exit. The final print tells us whether
+the return reached the right activation.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+here symbol @reject() -> ⊥;
+proc read() -> void { behave @print(70:UInt64); behave @reject() }
+proc demo() -> UInt64 {
+    effect @reject = () => { behave @print(71:UInt64); return 17:UInt64 };
+    defer read();
+    return 91:UInt64
+}
+behave @print(demo());
+```
+
+Expect **70 71 17** for both `defer read()` and `defer { read() }`.
+Apply CoD v0.8.2 [here exits](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#bottom-returning-here-symbols)
+and [completion replacement](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#deferred-failures-and-return-state).
+
+Use the [selected activation](CallEntry.md#binding-availability-and-activation)
+and the existing [invocation outcome](../booter/cod/object/ModuleLowering.cod).
+An ordinary void helper can deliver an outward return. Preserve its target
+and payload through each remaining drain. Replace the pending result at
+the matching supplier and forward the transfer through intervening frames.
+Retire each record once, preserve queued failures and honor any later
+replacement. Keep the ordinary failure path distinct.
+
+**Coverage.** At [dde7bb2](https://github.com/e-wrks/cod-seed/blob/dde7bb2b3e6732cb7cfb4a3d774e66ad4131f4cc/booter/cod/object/ModuleLowering.cod#L16483-L16523)
+both booters produced **70 71 91** for the prepared call and **70 71 17**
+for the block. The ordinary call skipped the target check. The seed
+stopped at the `here` declaration.
+
 ### Linking defer records
 
 In the [LLVM command emitter](../booter/shared/native/llvm/cod_llvm_commands.c),
