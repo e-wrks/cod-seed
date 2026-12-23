@@ -151,6 +151,64 @@ to [result validation](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0
 and carry [pending results](SemanticGraph.md#pending-call-results) to
 their consumers. Reuse the existing control edges.
 
+## Inferring scalar results from normal completion
+
+In [Missing.cod](../workloads/level-2/tail-transfer/Missing.cod), replace
+the whole declaration of `price` with `func price(flag:bool) { 42:UInt8 }`.
+Keep the calls in true, false order. The function delivers `UInt8` twice.
+The caller widens each value to print **42 42**. Ignoring both calls or
+removing them altogether leaves the same result contract.
+
+**Use the [same completion proof as for void](#inferring-void-from-normal-completion)
+and the ordinary result checks.** Apply a written result or an independently
+established compatible declaration first. Otherwise use the checked type
+at each independent delivery to this invocation. An eligible function tail
+and an explicit value return supply the same evidence. A procedure
+discards its normal tail. Keep [pending dependencies](SemanticGraph.md#pending-call-results)
+until the checked paths and operand types establish the contract.
+[CoD v0.8.2 callable results](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#establishing-a-callable-result)
+
+| Body of `func price(flag:bool)` | Evidence and expected prints |
+| --- | --- |
+| `if (flag) { return 42:UInt8 }; 43:UInt8` | Explicit return and tail agree on `UInt8`. **42 43** |
+| `if (flag) { return 42:UInt8 }` | The return establishes `UInt8`. The other path still owes a value and raises `MissingReturnError`. **42 91** |
+| `if (flag) { return 42:UInt8 }; 1:UInt8 + price(true)` | The first return establishes `UInt8` independently of the recursive call. **42 43** |
+| `defer { if returning (val n) { return 9:UInt64 } }; 7:UInt32` | Prepare 7 as `UInt64`. The deferred return replaces it. **9 9** |
+
+Join independent values at their checked destination using the
+[unique least common admissible result](https://github.com/e-wrks/cod-lang/blob/v0.8.2/design/CallableResultInference.md#unique-least-common-results).
+If no unique result exists, require an explicit contract and valid
+conversions. For example, `Int64` and `UInt64` have no lossless numeric join.
+Check every delivery against it, including recursive uses and results
+prepared before cleanup. The `if returning` pattern consumes the completed
+contract. In the last row, reject `n:UInt32` at the pattern. A return of
+`n` alone cannot establish its type.
+
+Use the same [numeric compatibility](ScalarValues.md#preserve-the-information-each-operation-needs)
+for separate returns, full scopes and value-producing `if`, `case` and
+`try` arms. For `16777217:UInt32` and `19.0:Float32` the least lossless
+result is `Float64` in either order. Convert the reached value at delivery.
+Preserve earlier arithmetic, literal context, nominal identity and units.
+Keep [borrowed results](#borrowed-branch-results) subject to their own
+owner, access and layout checks.
+
+**Observed limits at b525492.** Both booters reject the opening call at
+5:25 with code 4. With no calls the [final check](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L42279-L42300)
+rejects the scalar tail at 3:6 with code 17. Writing `return 42:UInt8`
+hits the [explicit return check](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L22338-L22348)
+at 3:32 with code 10. All 54 omitted variants stopped and their written
+controls passed. The trusted seed stopped on the 48 called variants and
+translated 47 written controls. The partial return remains outside its
+profile. Reuse the scalar join in its [full-scope completion](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/seed/lang_seed_bodies.hh#L17258-L17323)
+for ordinary results while preserving each invocation's exit rules.
+
+The numeric pair also exposes a separate limit. With `-> Float64`,
+`if (flag) { return 16777217:UInt32 }; 19.0:Float32` prints **16777217 19**
+on all three drivers. Putting the same values in two arms of one `if`
+fails even with that declaration. The booter's [scope and arm checks](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L20321-L20351)
+handle unsigned widening and exact arm matches respectively. Its existing
+[numeric join](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L37701-L37719) already covers this pair.
+
 ## Discard and reception
 
 This procedure must print **91**. The standalone `p;` supplies no value

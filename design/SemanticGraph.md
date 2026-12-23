@@ -72,8 +72,17 @@ with the outstanding dependency. An unproved contract blocks publication.
 Apply the ordinary requirements of each use, including a branch tail,
 explicit return, discard or deferred call. A recursive use can consume
 a contract established on another path. The receiver's expectation
-cannot determine the producer's result. Keep overload selection fixed.
+cannot determine the producer's result. Keep the selected producer fixed.
 [CoD v0.8.2 callable results](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#establishing-a-callable-result)
+
+For `tag(price(flag))`, let the `UInt8` overload of `tag` return 1 and
+the `UInt64` overload return 2. With [the inferred price](Results.md#inferring-scalar-results-from-normal-completion),
+expect **1 1**. Change only `42:UInt8` to `42:UInt64` and expect **2 2**.
+Both prices print as 42. Keep the argument check for `tag` pending until
+`price` supplies its actual type. Publish that same checked result to
+every use, including a discarded call. Resume ordinary selection of `tag`
+with the completed argument. This uses the same dependency as a pending
+`void` call and requires no second walk of the producer.
 
 At b525492 the booter's [early call check](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L13585-L13586)
 refuses the returned call. The intermediate call passes that check
