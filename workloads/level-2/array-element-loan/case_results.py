@@ -81,6 +81,8 @@ proc pick(i:UInt64) -> UInt64 {
     for flag in (True, False):
         text = sample('C', 'UInt8', expr, flag).replace('proc demo(', subject+'proc demo(')
         yield 'Trace'+str(flag), text, '71 71 73 1 '+FIRST if flag else '71 79 2 '+SECOND, int(not seed)
+    resume = 'case flag of { true -> { behave @print(82:UInt64); fallthrough }; () -> { spare } }'
+    yield 'Resume', sample('C', 'UInt8', resume), '82 '+SECOND, int(not seed)
     if seed:
         return
     for tag, body in [('Early', 'break chosen'), ('Field', 'break rows[1].item'),
@@ -88,6 +90,20 @@ proc pick(i:UInt64) -> UInt64 {
                       ('Cleanup', 'try { break chosen } finally { (chosen = spare):void; behave @print(83:UInt64) }')]:
         text = sample('C', 'UInt8', SELECT.replace('chosen', body))
         yield tag, text, ('83 ' if tag == 'Cleanup' else '')+FIRST, 1
+    both = SELECT.replace('chosen', 'break chosen').replace('spare', 'break spare')
+    yield 'BothBreak', sample('C', 'UInt8', both, False), SECOND, 1
+    interrupted = 'try { break chosen } finally { return }'
+    yield 'CleanupReturn', sample('C', 'UInt8', SELECT.replace('chosen', interrupted)), '', 0
+    # Move the backing between selection and delivery of the break.
+    grow = '''proc grow(anchor:UInt64 in O) -> void forall [owner O] {
+    const ref more = make Growth(1048576, 7:UInt8) in O
+    assert more[1048575] == 7:UInt8
+}
+'''
+    moved = 'try { break chosen } finally { grow(n); (chosen = spare):void; behave @print(83:UInt64) }'
+    text = sample('C', 'UInt8', SELECT.replace('chosen', moved)).replace(GROW, '')
+    text = text.replace('proc demo(', grow+'proc demo(').replace('    ref rows =', '    val n <- 17:UInt64\n    ref rows =')
+    yield 'CleanupMoved', text, '83 '+FIRST, 1
 
 
 def moved_coordinate():
