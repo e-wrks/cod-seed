@@ -56,9 +56,10 @@ between both readers and the library on boundary characters.
 
 **Adopted for the seed, the booter and the planned `e-wrks/cod` compiler.**
 Only the code forming a module world may distinguish imported and local
-declarations. Check every use in its module world. The types available to
-semantic checks must make declaration origin unobservable. This applies
-to declarations and bodies, including generic instantiations.
+declarations. Check every use in its module world. The types available
+to semantic checks, execution preparation, lowering and code generation
+must make declaration origin unobservable. This applies to declarations
+and bodies, including generic instantiations.
 
 Consider a caller that selects the same function twice. `Types.cod`
 exports the sum `Source` and a function `read` that borrows a readonly
@@ -90,9 +91,10 @@ checker needs the readonly formal and the selected sum.
   the underlying tables and helpers that could recover it. Diagnostics
   use the site to recover [both spellings and the UUID](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Modules.md#method-identities-in-error-reports)
   separately. Keep native entry selection in execution preparation.
-* **Prepare the fused world.** Retain each checked operation with its
-  selected interpretation. Each body keeps the world in which its uses
-  were resolved. Share equivalent results where their dependencies agree.
+* **Prepare the fused world.** [Lower each checked operation](ExecutionPreparation.md#lowering-checked-operations)
+  with its selected interpretation. Each body keeps the world in which
+  its uses were resolved. Share equivalent results where their
+  dependencies agree.
   The [two parcel prices](#what-a-shared-lookup-can-lose) must still be
   **130** and **100**. A shared UUID cannot erase a private conformance
   or make it visible to another caller.

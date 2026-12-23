@@ -24,7 +24,8 @@ executable needs the body too.
 | Module world formation | [Selected declarations](ModuleWorlds.md#inputs-to-semantic-checks), interpretations and effective permissions, including all visible signatures with their modes, owners and constraints | Dropping a candidate because its body has no lowering yet |
 | Call checking | [Selected identity and substitutions](Selection.md), [sending and receiving](CallEntry.md), dependencies on outstanding proofs | Choosing a fallback because an inferred result is pending |
 | Body and flow checks | Required result, effect, lifetime and cleanup evidence at the use | Treating an in-progress recursive visit as proof |
-| Emission | The checked operation, representation, control edges and native entry needed here | Repeating resolution from source or requiring an LLVM session for a source check |
+| [Execution preparation](ExecutionPreparation.md#lowering-checked-operations) | The checked operation, representation, control edges and selected entry or dispatch alternatives | Repeating resolution from source or choosing a capture rule from the declaration route |
+| Emission | Prepared operations with typed entry references, source sites and ABI names as needed | Inferring the meaning of an entry from its number or requiring an LLVM session for a source check |
 
 Keep provenance with the records used to form worlds and report
 diagnostics. At the use, supply an opaque identity for equality and
@@ -32,7 +33,10 @@ the facts the judgment needs from its selected view. For example,
 give pattern lookup and coverage the same enum domain. Passing either
 checker a choice of syntax or published rows still exposes origin,
 even if a helper makes the choice. Keep that choice inside world
-formation, including when completing a deferred binding.
+formation, including when completing a deferred binding. The emitter
+uses that same domain to test a dynamic enum assertion. Compare the
+operand with the canonical codes using the checked backing and input
+representation. Retain the assertion site for failure.
 
 A signature, schema or body proof can be pending for any declaration.
 Record that dependency explicitly and complete it through the same view.

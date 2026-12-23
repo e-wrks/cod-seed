@@ -17,10 +17,10 @@ covers family views (H-375), generic coverage (H-407) and selection inside
 a body. These are preparation goals for the supported language. A bootstrap
 profile can handle a smaller set of inputs.
 
-* Establish the family, selected world, public contract and available
-  evidence. Keep storage shape independent of the method bodies contributed
-  for that type. Resolve the family according to the written call form
-  and [selected module world](ModuleWorlds.md).
+* Use the family, interpretation, public contract and evidence established
+  for the written call in its [module world](ModuleWorlds.md).
+  Keep storage shape independent of the method bodies contributed for
+  that type.
 * Resolve what follows from static facts. Where a choice legitimately
   depends on runtime data, prepare its alternatives and checks before
   execution. Carry the actual type discriminator through abstract values,
@@ -44,6 +44,59 @@ profile can handle a smaller set of inputs.
   existing body. Growing type descriptions alone do not require a native
   copy per substitution. Specialize only when required for coverage or
   justified by the workload.
+
+## Lowering checked operations
+
+In [HereSpan](../workloads/level-2/loan-forwarding/HereSpan.cod),
+`invoke() {{ read(box) }}` prints the tag **17** and writes **42** into
+the array the caller then reads. [HereRecord](../workloads/level-2/loan-forwarding/HereRecord.cod)
+does the same through `saved`. Replacing the `using` line with the
+declaration of [`invoke`](../workloads/level-2/loan-forwarding/Invoke.cod)
+must preserve both results. Under [CoD v0.8.0 direct
+lexical access](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Calls.md#direct-lexical-access),
+the body still uses the same supplying activation.
+
+**Adopted for the seed, booter and planned production compiler.** Make
+declaration origin unobservable by type throughout execution preparation,
+lowering and code generation. Project the facts for each use from the
+[shared semantic graph](SemanticGraph.md#what-a-command-may-change) at
+the existing completion point. Give each decision only its required
+inputs. Exclude origin flags, call variants that encode the selection
+route, module numbers, raw declaration rows and helpers that can choose
+between source and published tables.
+
+| Operation | What the consumer receives |
+| --- | --- |
+| Synchronous capture | The [live slot or saved selection](CallEntry.md#stored-selections-and-live-slots), actual owner, layout and access. Check initialization in the supplying activation. Read the current offset from a live slot at each use. |
+| Scoped procedure replay | One ordered range of required symbol identities. Preserve when values are saved and restored. |
+| Call or forwarding | A prepared entry or the checked dispatch alternatives in order, with receiver, argument and result conventions, effects and cleanup edges. |
+| Construction, projection or transfer | The completed shape, reservation order and physical layout, including field offsets, widths, sum tags and exception payloads. |
+| Enum conversion | The same [enum domain](ModuleWorlds.md#inputs-to-semantic-checks) used for checking, including backing and canonical codes. Keep exact conversion and failure at the assertion site. |
+| Callable stored in a graph node | The [selection tag](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Regions.md#executable-identity-in-graph-nodes) and separate receiver edge. Preserve [compatibility checks](StoredGraphs.md#prepare-the-evidence-on-both-sides) for every required interpretation. |
+
+Keep syntax sites, opaque declaration identities and prepared entries
+distinct in the types. For example, a direct call takes an entry.
+It cannot take a method number and a flag telling the emitter whether
+to add the current unit's base. If numbering must wait, retain a typed
+reference to the selected entry. Assembly can assign physical numbers
+and resolve opaque source sites. Give C providers the canonical ABI name.
+These tasks cannot change the selection. Preserve different interpretations
+of [one identity](ModuleWorlds.md#what-a-shared-lookup-can-lose).
+
+**Migration is open.** Both [e4d1d70 booters](https://github.com/e-wrks/cod-seed/blob/e4d1d70ecb208c7806492e074f532256537b8fdf/booter/cod/object/HereObjectPlan.cod#L860-L864)
+passed declaration and provider checks. Direct and re-exported selections
+gave **17 42**. With the declaration beside the caller, lowering failed
+at `box` (18:22) or `saved` (15:22). The [ab0cf0e seed](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/seed/lang_llvm.hh#L3067-L3085)
+translated all three forms successfully.
+
+The split also occurs with two callers of one definition. Give each
+caller an array filled with 17. Both use `invoke() {{ behave @print(xs[0]) }}`.
+Only the caller beside `invoke` fails to lower. Writing 41 instead must
+update the caller's array, and a readonly target must still reject the
+write. Start with [capture eligibility](https://github.com/e-wrks/cod-seed/blob/e4d1d70ecb208c7806492e074f532256537b8fdf/booter/cod/object/HereObjectPlan.cod#L247-L250),
+owner collection and initialization together. Migrate each remaining
+producer with its consumers. Reuse existing plans and dependency edges
+without another resolver, graph walk or runtime flag.
 
 ## Which family can supply a body?
 

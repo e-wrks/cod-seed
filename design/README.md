@@ -14,7 +14,7 @@ to generated code.
 | [Method selection](Selection.md) | Which binders can be solved, and what proves a requirement stronger? |
 | [Scalar values](ScalarValues.md) | Where does a numeral acquire its type, and when can conversion fail? |
 | [Array counts and iteration](ArrayIteration.md) | Which axis supplies the count and what survives until the next visit? |
-| [Execution preparation](ExecutionPreparation.md) | Which body can implement the selected operation, and what evidence must reach it? |
+| [Execution preparation](ExecutionPreparation.md) | Which body can implement the selected operation, and [what can lowering and code generation see](ExecutionPreparation.md#lowering-checked-operations)? |
 | [Call entry](CallEntry.md) | What does a prepared call retain across rebinding and cleanup? |
 | [Checking composed actions](ComposedActions.md) | How can a correct scalar answer hide selection of the wrong receiver or owner? |
 | [Result destinations](Results.md) | Which activation receives a return, a transfer or feedback? |
@@ -68,10 +68,11 @@ diagnostics and cleanup.
 
 **Forbid [cross-module semantics](ModuleWorlds.md#no-cross-module-semantics).**
 Only module world formation may distinguish imported and local declarations.
-Restrict [the types available to each check](ModuleWorlds.md#inputs-to-semantic-checks)
-to the selected facts and permissions. Remove access to origin through
-tables and helpers as each consumer migrates. Preserve the selected
-interpretations in the fused world.
+Restrict [each check](ModuleWorlds.md#inputs-to-semantic-checks) to
+the selected facts and permissions. Restrict [lowering and code generation](ExecutionPreparation.md#lowering-checked-operations)
+by type to the resulting checked operations and prepared inputs. Remove
+access to origin through tables and helpers as each consumer migrates.
+Preserve the selected interpretations in the fused world.
 
 **Before CoD 2.0, do not develop or enable any optimization that depends
 on escape analysis.** This applies to the seed, the booter and the planned

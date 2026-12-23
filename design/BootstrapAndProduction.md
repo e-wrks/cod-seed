@@ -63,10 +63,11 @@ the release. None of the following requires a new bootstrap command.
   Further optimization modes and cross-builds belong to `cfe`.
 * **Module worlds.** From the first milestone, both commands must
   [exclude cross-module semantics by type](ModuleWorlds.md#no-cross-module-semantics).
-  Keep the selection route outside semantic checking, including when
-  reusing package data. Carry the decision and the direct and re-exported
-  reader example into `e-wrks/cod/design/`. Preserve distinct checked
-  interpretations in the fused world.
+  Keep the selection route outside semantic checking, [execution preparation,
+  lowering and code generation](ExecutionPreparation.md#lowering-checked-operations),
+  including when reusing package data. Carry the decision into
+  `e-wrks/cod/design/` with the reader and synchronous capture examples.
+  Preserve distinct checked interpretations in the fused world.
 * **Correctness before CoD 2.0.** Do not develop or enable optimizations
   based on escape analysis for either command. Carry the [engineering rule](README.md#correctness-during-bootstrap)
   and the [live slot example](OwnerRelativeReferences.md#managed-targets-before-cod-20)
