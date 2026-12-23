@@ -213,7 +213,7 @@ the binding. Neither form can retain a resolved target address.
   for this invocation. Resolve each position only at immediate access.
   This needs no extra pass, runtime tag or owner table.
 
-**Open migration at [6d483fb](https://github.com/e-wrks/cod-seed/commit/6d483fbd45779e9f877e4e8f7320384a49def7f5).**
+**Counterexamples at [6d483fb](https://github.com/e-wrks/cod-seed/commit/6d483fbd45779e9f877e4e8f7320384a49def7f5).**
 With the [eight C rows](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target),
 reading `rows.size` alone inside [invoke](../workloads/level-2/loan-forwarding/Invoke.cod)
 failed on the first booter. Reading a saved readonly field in the same
@@ -224,9 +224,27 @@ In a scoped handler on the first booter, forwarding `saved` from
 `update` to a borrowed scalar input supplied its owner view. Adding a
 direct read still failed for lexical storage. The seed's scoped handler
 kept the owner but saved a resolved lexical address across movement.
-Propagate [lexical placement](../seed/lang_lexical_spans.hh) to those
-captures after the handler's explicit inputs and reuse the [loan
-preparation and receipt](../seed/lang_llvm.hh) used for `here`.
+
+**Already placed targets.** The [position plan](../booter/cod/object/LexicalSpanPlan.cod)
+identifies the owner for a lent local, a retained selection or an
+array header in a lexical span. The supplying declaration indexes
+the checked position and layout. Both [scoped procedures](../booter/cod/object/ScopedObjectPlan.cod)
+and [synchronous bodies](../booter/cod/object/HereObjectPlan.cod)
+register the required owner independently of any sibling. The latter
+relay the dependency through each intervening outline. A scoped
+descriptor borrows distinct supplying slots and a shared owner word.
+On entry, borrow every slot before selecting any incoming backing.
+Select it for that invocation, even for a handler installed recursively.
+
+In the seed, use the same [scalar placement](../seed/lang_lexical_spans.hh)
+for the two sides of each frame capture. The first capture follows
+the explicit inputs of a local handler or the selected receivers of
+a synchronous body. [Loan preparation](../seed/lang_llvm.hh) takes
+a fixed selection's offset or the live offset slot. The activation
+already carries the owner identity. In [the moved lexical caller](../workloads/level-2/loan-forwarding/captures.py)
+the fixed selection reads 17 then 41 after the original name changes.
+A helper reading the same field must agree with the direct read.
+An array in fixed seed storage remains a separate control.
 
 ### Dynamic symbol replay
 

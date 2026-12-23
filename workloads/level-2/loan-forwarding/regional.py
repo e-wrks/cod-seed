@@ -486,7 +486,7 @@ def cases(seed):
         yield f'FailedRegistration{width}', limited.replace(call, failed), [17, 9], 0
 
 
-def verify(tool):
+def verify(tool, workload=None):
     driver = Path(tool).resolve()
     seed = driver.name == 'cod-seed'
     with TemporaryDirectory() as tmp:
@@ -505,7 +505,7 @@ def verify(tool):
         (home/'Loans.cod').write_bytes((HERE.parent/'argument-defaults/Loans.cod').read_bytes())
         observer = ROOT/'workloads/level-3/fixity-expressions/observe_move.c'
         run([CLANG, '-DTRACE_MOVES', '-c', observer, '-o', 'move.o'], cwd=tmp, check=True)
-        for name, client, expected, moves in cases(seed):
+        for name, client, expected, moves in (workload or cases)(seed):
             source.write_text(client)
             if seed or not name.startswith('Record'):
                 run([driver, '--check-declarations', source], cwd=tmp, check=True)

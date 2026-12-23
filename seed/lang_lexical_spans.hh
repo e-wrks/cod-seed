@@ -389,6 +389,29 @@ class LexicalSpanLayout {
         !method.source->operation && (!target.result.borrowed() || word_result);
   }
 
+  // A local handler has ordinary parameters before the supplier slots.
+  // A here body has its selected receivers there instead. Both checks
+  // below need the same correspondence between supplier and outline.
+  template<class Visit>
+  static void capture_inputs(const CheckedProgram &program, const CheckedOperation &operation, Visit visit) {
+    if (operation.native_call) return;
+    if (operation.installs_handler && operation.publishes_effect && !operation.arguments.empty()) {
+      const auto &target = program.handler_plans.at(*operation.installs_handler).target;
+      if (target.kind == ScopedHandlerTarget::frame) {
+        const auto &handler = program.instances.at(target.id);
+        const auto &scope = *program.methods.at(handler.method).scope_inputs;
+        visit(handler, scope.named->explicit_parameters, operation.argument_sources.value());
+      }
+    }
+    for (const auto &argument : operation.here_arguments) {
+      const auto *body = std::get_if<CheckedOperation::SuppliedHere>(&argument);
+      if (!body) continue;
+      const auto &outline = program.instances.at(body->instance);
+      const auto &scope = *program.methods.at(outline.method).scope_inputs;
+      visit(outline, scope.here_reception->selected.size(), body->places);
+    }
+  }
+
   // Establish one incoming convention for each checked lexical role.
   // A forwarding edge needs the same proof all the way back to each
   // allocating activation. Other entries cannot supply it by accident.
@@ -496,29 +519,25 @@ class LexicalSpanLayout {
         // An outline forwarding a borrowed scalar depends on the supplying
         // activation. Establish that edge before choosing the receiver's
         // convention, including a call registered for later cleanup.
-        if (!operation.native_call) for (const auto &argument : operation.here_arguments) {
-          const auto *body = std::get_if<CheckedOperation::SuppliedHere>(&argument);
-          if (!body) continue;
-          const auto &outline = program.instances.at(body->instance);
-          const auto &scope = *program.methods.at(outline.method).scope_inputs;
-          const auto captures = [&](const CheckedInstance &target, size_t first, const auto &places) {
-            for (size_t i = 0; i < places.size(); ++i) {
-              const auto &source = caller.operations.at(places[i]);
-              if (!source.binding || !scalar_type(source.type) || source.owners.size() != 1) continue;
-              const auto &input = target.frame.inputs.at(first + i);
-              if (input.regional_slot_owner || input.regional_loan_owner) continue;
-              const auto &place = target.storage.at(input.place);
-              const auto owner = *source.owners.begin();
-              if (owner && caller.frame.owners.contains(owner))
-                entries[{target.method, place.scope}].emplace_back(caller.method, owner);
-            }
-          };
-          captures(outline, scope.here_reception->selected.size(), body->places);
+        const auto captures = [&](const CheckedInstance &target, size_t first, const auto &places) {
+          for (size_t i = 0; i < places.size(); ++i) {
+            const auto &source = caller.operations.at(places[i]);
+            if (!source.binding || !scalar_type(source.type) || source.owners.size() != 1) continue;
+            const auto &input = target.frame.inputs.at(first + i);
+            if (input.regional_slot_owner || input.regional_loan_owner) continue;
+            const auto &place = target.storage.at(input.place);
+            const auto owner = *source.owners.begin();
+            if (owner && caller.frame.owners.contains(owner))
+              entries[{target.method, place.scope}].emplace_back(caller.method, owner);
+          }
+        };
+        capture_inputs(program, operation, [&](const CheckedInstance &outline, size_t first, const auto &places) {
+          captures(outline, first, places);
           for (const auto *site : outline.delayed_group_sites) {
             const auto &action = *outline.operations.at(site).delayed_supplier_defer;
             captures(program.instances.at(action.instance), 0, action.places);
           }
-        }
+        });
         if (!operation.callee || other_entries.contains(*operation.callee)) continue;
         const auto &target = program.instances.at(*operation.callee);
         if (!scalar_loan_entry(program, target)) continue;
@@ -609,21 +628,16 @@ class LexicalSpanLayout {
       const auto frame = frames_.find(caller.method);
       if (frame == frames_.end() || frame->second.scalar_bindings.empty()) continue;
       for (const auto &[_, operation] : caller.operations) {
-        if (operation.native_call) continue;
-        for (const auto &argument : operation.here_arguments) {
-          const auto *body = std::get_if<CheckedOperation::SuppliedHere>(&argument);
-          if (!body) continue;
-          const auto &target = program.instances.at(body->instance);
-          const auto &scope = *program.methods.at(target.method).scope_inputs;
-          const auto first = scope.here_reception->selected.size();
-          for (size_t i = 0; i < body->places.size(); ++i) {
-            const auto &source = caller.operations.at(body->places[i]);
+        capture_inputs(program, operation, [&](const CheckedInstance &target, size_t first, const auto &places) {
+          for (size_t i = 0; i < places.size(); ++i) {
+            const auto &source = caller.operations.at(places[i]);
             if (!source.binding || !frame->second.scalar_bindings.contains(*source.binding)) continue;
             const auto &input = target.frame.inputs.at(first + i);
+            if (input.regional_slot_owner || input.regional_loan_owner) continue;
             const auto &place = target.storage.at(input.place);
             frames_[target.method].scalar_bindings.emplace(place.binding, place.scope);
           }
-        }
+        });
       }
     }
   }

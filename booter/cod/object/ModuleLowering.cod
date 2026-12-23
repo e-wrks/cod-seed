@@ -255,7 +255,7 @@ using "./../semantics/CompletionChecking.cod" {
 using "./ScopedObjectPlan.cod" {
     ScopedObjectSites, ScopedCaptures, ScopedObjectSite, ScopedCapture, ScalarInput, ScalarInputs,
     ScopedObjectOperation { NoScopedOperation, GuardedScopedCaptureUse, ScopedHandler, ScopedBehave, IncomingProcedureInvocation, NamedProcedureCapture, NamedProcedureInvocation, LexicalProcedure },
-    prepare_scoped_objects,
+    ScopedSource { SupplierSlot, SupplierOwner }, scoped_word, prepare_scoped_objects,
 };
 using "./../graph/ModuleExports.cod" {
     exception_root_identity, null_pointer_identity, missing_return_identity, unexpected_case_identity, unhandled_defer_identity,
@@ -2404,7 +2404,7 @@ func pass_lexical_handles(code:NativeCommands in C, plan:NativePlan in P, state:
     definition:UInt64) -> void ∀[owner C, owner P, const owner R] {
     val capture <- state.scoped[definition].first_capture;
     for (unused in 0:UInt64 .. state.scoped[definition].captures) {
-        emit(code, plan, pass_argument(), state.captures[capture].word, 0:UInt64);
+        emit(code, plan, pass_argument(), scoped_word(state.captures, capture), 0:UInt64);
         (capture <- state.captures[capture].next):void
     }
 }
@@ -14256,12 +14256,14 @@ func establish_scoped_handler(code:NativeCommands in C, plan:NativePlan in P,
     val capture <- state.scoped[handler].first_capture;
     val address <- no_node();
     for (index in 0:UInt64 .. count) {
-        if (state.captures[capture].binding != no_node()) {
-            storage_operation(code, plan, use_local(), 0:UInt64, 0:UInt64,
-                state.captures[capture].binding, state.captures[capture].use)
+        case state.captures[capture].source of {
+            SupplierSlot { val place <-, val guard_use <-, } | guard_use != no_node() -> {
+                storage_operation(code, plan, use_local(), 0:UInt64, 0:UInt64, place, guard_use)
+            }
+            _ -> {}
         };
         address <- new_slot(plan);
-        emit(code, plan, place_address(), address, state.captures[capture].word);
+        emit(code, plan, place_address(), address, scoped_word(state.captures, capture));
         emit(code, plan, store_target(), descriptor_word(code, plan, frame, index), address);
         (capture <- state.captures[capture].next):void
     };
@@ -16890,15 +16892,25 @@ func lower_generic_method(operations:const GenericBodyOperations in O,
         if (plan.here_outcomes) { pending_target() } else { 0:UInt64 })
 }
 
-func receive_scoped_frame(code:NativeCommands in C, plan:NativePlan in P,
-    state:const LoweringState in R, handler:UInt64) -> void ∀[owner C, owner P, const owner R] {
+func receive_scoped_frame(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+    state:LoweringState in R, handler:UInt64) -> void ∀[const owner F, owner C, owner P, owner R] {
     val frame <- new_slot(plan);
     emit(code, plan, receive_parameter(), frame, 0:UInt64);
     val capture <- state.scoped[handler].first_capture;
     val address <- no_node();
     for (index in 0:UInt64 .. state.scoped[handler].captures) {
         address <- descriptor_load(code, plan, frame, index);
-        emit(code, plan, borrow_word_slot(), state.captures[capture].word, address);
+        emit(code, plan, borrow_word_slot(), scoped_word(state.captures, capture), address);
+        (capture <- state.captures[capture].next):void
+    }
+    # Selecting an incoming backing can branch. Finish borrowing every
+    # supplying slot before leaving this handler's entry block.
+    capture <- state.scoped[handler].first_capture
+    for (index in 0:UInt64 .. state.scoped[handler].captures) {
+        case state.captures[capture].source of {
+            SupplierOwner { val role <-, val chain <-, } -> receive_word_owner(facts, code, plan, state, role, slot(chain))
+            _ -> {}
+        };
         (capture <- state.captures[capture].next):void
     }
 }
@@ -16908,7 +16920,7 @@ func receive_lexical_handles(code:NativeCommands in C, plan:NativePlan in P, sta
     val capture <- state.scoped[scope].first_capture;
     val count <- state.scoped[scope].captures;
     for (argument in 0:UInt64 .. count) {
-        emit(code, plan, receive_parameter(), state.captures[capture].word, argument);
+        emit(code, plan, receive_parameter(), scoped_word(state.captures, capture), argument);
         (capture <- state.captures[capture].next):void
     };
     return count
@@ -17494,7 +17506,7 @@ func lower_activation(nodes:const ExprNodes in N, tree:const ParseResult in T, n
             }
         };
         if (is_handler) {
-            receive_scoped_frame(code, plan, state, scope);
+            receive_scoped_frame(facts, code, plan, state, scope);
             (first_argument <- 1:UInt64):void
         } else {
             if (lexical) { (first_argument <- receive_lexical_handles(code, plan, state, scope)):void }
@@ -18448,13 +18460,13 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         word_seen_by <- no_node(); owner_seen_by <- no_node()
     });
     ref captures = make ScopedCaptures(scoped_used * 2:UInt64, make ScopedCapture {
-        word <- 0:UInt64; binding <- no_node(); use <- no_node(); next <- no_node()
+        source <- make SupplierSlot { place <- no_node(); guard_use <- no_node() }; next <- no_node()
     });
     ref scalar_inputs = make ScalarInputs(if (scoped_used == 0:UInt64) { 0:UInt64 } else { need_count },
         make ScalarInput { module <- 0:UInt64; identity <- no_node() });
     if (first_scoped != no_node()) {
         val scoped_problem <- prepare_scoped_objects(nodes, tree, names, links, facts, sites, views,
-            interfaces, needs, need_count, module, base, scoped, captures, scalar_inputs);
+            lexical_spans, word_positions, interfaces, needs, need_count, module, base, scoped, captures, scalar_inputs);
         if (scoped_problem != no_node()) {
             plan.node <- scoped_problem;
             plan.diagnostic <- native_unsupported();

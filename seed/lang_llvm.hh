@@ -2497,8 +2497,9 @@ class LLVMEmission {
       const auto *loan = bindings_.at(operand.binding.value()).reference();
       if (!loan || !std::holds_alternative<LexicalOwner>(loan->owner))
         implementation_gap(place.at, "capturing a word without its lexical locator");
-      return formal.binding_slot ? pack_address(loan->offset)
-                                 : b_.CreateInsertValue(empty_scalar(), loan_position(*loan), 0);
+      if (formal.binding_slot) return pack_address(loan->offset);
+      const auto selected = select_target(*loan);
+      return b_.CreateInsertValue(empty_scalar(), selected.offset, 0);
     }
     if (formal.regional_slot_owner) return pack_regional_slot(checked_.at(&place));
     if (formal.regional_loan_owner) {
@@ -4505,10 +4506,10 @@ class LLVMEmission {
       if (plan.target.kind == ScopedHandlerTarget::frame) {
         const auto &handler = program_->instances.at(plan.target.id);
         const auto first = program_->methods.at(handler.method).scope_inputs->named->explicit_parameters;
-        if (handler.frame.inputs.at(first + i).regional_slot_owner) {
-          b_.CreateStore(pack_regional_slot(checked_.at(&input)), b_.CreateStructGEP(layout, record, field++));
-          continue;
-        }
+        auto *selection = capture_loan(input, handler, first + i);
+        if (!reachable()) return nullptr;
+        b_.CreateStore(selection, b_.CreateStructGEP(layout, record, field++));
+        continue;
       }
       const auto projection = operation.arguments[i].binding_slot ? Projection::slot : Projection::target;
       auto *address = emit_expression(input, projection);

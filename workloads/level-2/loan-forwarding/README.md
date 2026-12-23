@@ -193,6 +193,23 @@ supplier and bounds failures during preparation, in the supplier and
 after it returns. Each batch must be released once. The observer delegates
 every release to the runtime. The seed does not translate this owning call.
 
+### Live bindings and saved selections
+
+Run `python3 -B workloads/level-2/loan-forwarding/captures.py` after
+selfcheck. [The clients](captures.py) use [CoD v0.7.3 direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Calls.md#direct-lexical-access).
+The installed handler first sees 17 through its saved reference.
+After a move, a rebind and two writes it sees 41. The current output
+selects 59. Reading directly and through a helper gives 34 then 82.
+Two recursive installations must restore 17 after the inner 29.
+
+A synchronous body invoked twice sees 41 and 41, then 59 and 41.
+Reading an eight-row array in an imported body gives 8 for its size
+and 59 for the updated field, regardless of a second capture in the
+same owner. Compare both orders and an intervening outline.
+For the seed, distinguish the moved words from fixed lexical arrays.
+The nested supplied body and capture of the mutable formal by the
+installed handler are outside its supported subset.
+
 ## Rebinding an array field or a String formal
 
 The [callback registration example](https://github.com/e-wrks/cod-effects/blob/61565fe63ad3257947abc0a9c816c441b680ffa6/papers/examples/CommitNotice.cod)
