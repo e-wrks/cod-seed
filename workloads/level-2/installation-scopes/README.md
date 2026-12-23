@@ -43,3 +43,35 @@ supply the runtime's site function incidentally. Test both direct object
 and bitcode links. An unvisited registration can disappear when compiling
 bitcode at -O1 while the emitted object still needs the function.
 See [linking defer records](../../../design/Cleanup.md#linking-defer-records).
+
+Run [deferred.py](deferred.py) from the bootstrap root after selfcheck.
+
+```sh
+python3 -B workloads/level-2/installation-scopes/deferred.py
+```
+
+The checked drivers must run the same input hosted and produce bitcode
+and direct objects that link with just the normal runtime. The seed
+comparison uses translated bitcode. Only after the ordinary links does
+the script use [observe_defer.c](observe_defer.c) for allocation and
+release checks. The observer supplies no site function.
+
+## Which scope runs the work
+
+CoD v0.8.2 [deferred registration and execution](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#deferred-registration-and-execution)
+distinguishes arguments prepared at registration from reads made in
+a deferred block. See [defer destination and repetition](../../../design/Cleanup.md#defer-destination-and-repetition).
+
+* A loop that registers two prints of 95 in a single-brace callback
+  gives `73 95 95`. A full callback or a nested full scope drains
+  before returning to the caller and gives `95 95 73`.
+* In one callback a local deferred read sees 41. The supplier changes
+  the binding to 43 and prints 73 before its own deferred read sees 43.
+  A prepared call saves 41 even if the binding changes before cleanup.
+* When the second registration fails, the catch prints 81 and the
+  first registration still prints 95 once. A local drain gives
+  `81 95 73` and an enclosing drain gives `81 73 95`. Each frees one
+  record. Failure on the first attempt gives `81 73` and no free.
+* Registration into a draining scope, a delayed read of an expired
+  loop index and a supplier-delayed read of a callback parameter
+  must all fail before publication.

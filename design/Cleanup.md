@@ -122,6 +122,16 @@ the destination independently of repetition and the form of `defer`.
   destination and distinguishes fixed from repeated records. Keep its
   execution as a comparison under the same [registration rules](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#deferred-registration-and-execution).
 
+**Implementation.** The booter records `supplier_defer` when resolving
+the action, before entering any delayed code. An intervening full scope
+has already cleared the supplier attachment. In a callback, a local
+registration and its destination must belong to the same outline.
+Only a supplier registration needs its head cell, and only the delayed
+body of that registration can use the supplier's frame directly.
+[The two reads](../workloads/level-2/installation-scopes/README.md#which-scope-runs-the-work)
+in one callback observe 41 before leaving the nested scope and 43 after
+the supplier's write. Both use the same source binding.
+
 ### Linking defer records
 
 In the [LLVM command emitter](../booter/shared/native/llvm/cod_llvm_commands.c),
