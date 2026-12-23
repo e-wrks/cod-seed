@@ -5553,6 +5553,10 @@ class LLVMEmission {
       if (const auto *offset = std::get_if<Offset>(&target_)) return offset->bytes;
       return emitter.integer(UINT64_MAX);
     }
+    static PreparedLoan absent(llvm::Value *owner) { return PreparedLoan(owner); }
+    TargetLocator scalar_target(LLVMEmission &e, const Type &type) const {
+      return {owner_, position(e), e.graph_size(e.graph_target_layout(type), owner_)};
+    }
     static std::optional<PreparedLoan> returned_formal(LLVMEmission &e, const Expression &source) {
       const auto &expr = ungrouped_expression(source);
       if (expr.kind != Expression::Kind::name) return {};
@@ -5656,8 +5660,55 @@ class LLVMEmission {
       implementation_gap(expr.at, "a lexical selection without a proved scalar slot");
     const auto selected = PreparedLoan::select(*this, expr);
     if (!selected) return {};
-    return TargetLocator{selected->owner(), selected->position(*this),
-                         graph_size(graph_target_layout(fact.type), selected->owner())};
+    return selected->scalar_target(*this, fact.type);
+  }
+
+  // A regional pointer retains its cell layout even with no current
+  // position. Copying a slot observes its position once, including null.
+  bool regional_cell_source(const ReferenceSlot &slot, const Expression &input) {
+    if (slot.may_be_direct || !scalar_type(slot.type) || std::holds_alternative<LexicalOwner>(slot.owner))
+      return false;
+    using K = Expression::Kind;
+    const auto &source = checked_.at(&input);
+    if (input.kind == K::null_ref) return true;
+    if (source.type != slot.type || !source.view) return false;
+    if (input.kind == K::name && source.binding) {
+      const auto *prior = bindings_.at(*source.binding).reference();
+      return prior && !prior->may_be_direct && !std::holds_alternative<LexicalOwner>(prior->owner);
+    }
+    if (input.kind == K::rebind && source.nullable_view) {
+      const auto &place = source.argument(input, 0);
+      return place.kind == K::name && regional_cell_source(slot, place) &&
+          regional_cell_source(slot, source.argument(input, 1));
+    }
+    if (input.kind != K::field || !source.product_field) return false;
+    if (source.regional_inline_element) return true;
+    const auto &parent = checked_.at(&ungrouped_expression(*input.children.front()));
+    if (parent.type.kind != Type::product || !parent.binding) return false;
+    const auto *base = bindings_.at(*parent.binding).reference();
+    return base && !base->may_be_direct && !std::holds_alternative<LexicalOwner>(base->owner);
+  }
+  std::optional<TargetLocator> receive_regional_cell(const ReferenceSlot &slot,
+      const Expression &input, const Expression *declaration = nullptr) {
+    using K = Expression::Kind;
+    const auto &source = checked_.at(&input);
+    const auto selection = [&]() -> std::optional<TargetLocator> {
+      if (input.kind == K::null_ref) {
+        auto *owner = declaration ? selected_owner(*declaration) : loan_controller(slot);
+        return PreparedLoan::absent(owner).scalar_target(*this, slot.type);
+      }
+      if (input.kind == K::rebind) {
+        const auto &destination = managed_scalar_slot(source.argument(input, 0), Projection::regional_position);
+        return receive_regional_cell(destination, source.argument(input, 1));
+      }
+      const auto selected = PreparedLoan::select(*this, input);
+      if (!selected) return {};
+      return selected->scalar_target(*this, slot.type);
+    }();
+    if (!selection) return {};
+    if (declaration) receive_owner(slot, selection->owner);
+    b_.CreateStore(selection->offset, slot.offset);
+    return selection;
   }
   void require_present(llvm::Value *offset, const Location &at) {
     auto *present = block("loan.present"), *absent = block("loan.absent");
@@ -6562,6 +6613,14 @@ class LLVMEmission {
       const auto &input = checked_.at(&origin);
       const auto *prior = origin.kind == Expression::Kind::name && input.binding
           ? bindings_.at(*input.binding).reference() : nullptr;
+      if (declaration.declaration_kind == "ptr" && regional_cell_source(*loan, initializer)) {
+        const auto target = receive_regional_cell(*loan, initializer, &declaration);
+        if (!target) return nullptr;
+        if (const auto saved = saved_reference_owner_slots_.find(*binding.binding + 1);
+            saved != saved_reference_owner_slots_.end())
+          b_.CreateStore(target->owner, saved->second);
+        return empty_scalar();
+      }
       // An indexed selection and each copy keep the supplying region's
       // offset. The destination slot's checked type supplies its extent.
       if (!loan->may_be_direct && input.scalar_selection_result(origin.kind)) {
@@ -7556,7 +7615,8 @@ class LLVMEmission {
         const auto &result = checked_.at(&input);
         if (result.owns_exception_result) return discard_exception(input);
         const bool discards_owner = result.type.kind == Type::region && result.type.owned;
-        emit_expression(input, result_source(result), discards_owner);
+        // A discarded rebind publishes its position without reading the target.
+        emit_expression(input, result_source(result), discards_owner || input.kind == K::rebind);
         return reachable() ? empty_scalar() : nullptr;
       }
     }
@@ -7916,6 +7976,17 @@ class LLVMEmission {
         const auto &input = fact.argument(expr, 1);
         const auto &source = checked_.at(&input);
         const auto &place = checked_.at(&destination);
+        if (destination.kind == K::name && place.binding && place.nullable_view) {
+          const auto *slot = bindings_.at(*place.binding).reference();
+          if (slot && regional_cell_source(*slot, input)) {
+            const auto selected = receive_regional_cell(*slot, input);
+            if (!selected) return nullptr;
+            if (discard) return empty_scalar();
+            if (read) require_present(selected->offset, expr.at);
+            auto *address = resolve_target(*selected).address;
+            return read ? load_place(address, expr) : address;
+          }
+        }
         if (destination.kind == K::name && place.binding && source.scalar_selection_result(input.kind)) {
           const auto *slot = bindings_.at(*place.binding).reference();
           if (slot && !slot->may_be_direct && slot->type == source.type) {

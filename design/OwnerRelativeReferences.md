@@ -216,6 +216,25 @@ a move. With a readonly array view and inferred owner, both booters
 silently read 41 after the array wrote 59. Check that the retained read
 sees 59 and that a write through the readonly view is refused.
 
+**Regional scalar coverage.** The booter requests a retained initializer
+for a local pointer without changing the array operation. A checked
+inline field keeps its regional placement through readonly reception.
+The plan supplies the same owner and cell layout for a typed empty slot.
+Rebinding compares the selected cell widths after type and access checks.
+An existing narrow offset can supply an ordinary pointer formal only
+with matching cell width and the proved regional controller. Packed
+lexical fields still cannot supply ordinary lexical word loans.
+
+The seed uses the same regional cell selection for initialization and
+replacement on the proved named and inline paths. It can save the result
+of a rebind before another statement clears the source. Discarding that
+result needs only the position store. Both compilers keep the original
+selection for a prepared deferred call. The
+[regional pointer checks](../workloads/level-2/array-element-loan/regional_pointers.py)
+cover initialized CoD and C rows at both regional widths. Standalone
+regional C construction, scoped capture of a present arm and broader
+nullable result delivery remain separate.
+
 ### How to interpret a location
 
 | Target owner | Retained representation |

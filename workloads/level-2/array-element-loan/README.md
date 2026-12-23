@@ -210,3 +210,22 @@ The trusted translator also accepts the standalone regional C construction.
 ```sh
 python3 workloads/level-2/array-element-loan/regional_fields.py
 ```
+
+### Regional pointer receipt and rebinding
+
+Clear a pointer, rebind it to a field and move the region. A write of
+59 through the array must reach the selected field. A write through
+the present arm must give `59 7 23 19 41` with neighboring cells intact.
+Readonly receipt gives `59 7 59 19 41`. A still empty slot gives
+`91 7 59 19 41`. The call controls distinguish forwarding a cleared
+pointer from preparing a deferred call before the clear.
+
+Use CoD v0.8.0 [Binding, access and placement](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#binding-access-and-placement)
+and [Graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Regions.md#graph-edges-and-backing-movement).
+See [pointer initialization and rebinding](../../../design/OwnerRelativeReferences.md#pointer-initialization-and-rebinding).
+The trusted translator runs valid clients. The booters also check
+readonly, type, owner and independent-value refusals.
+
+```sh
+python3 workloads/level-2/array-element-loan/regional_pointers.py
+```
