@@ -16382,14 +16382,16 @@ func restore_deferred_arguments(links:const NameWork in L, facts:const OperandFa
 data DeferredOutcome =
     DeferredCallOutcome { value:UInt64, identity:UInt64, } |
     DeferredStatus { status:UInt64, location:UInt64, } |
-    NoCallOutcome {};
+    NoCallOutcome {} |
+    UnemittedCall {};
 
 # The registration has prepared all operands. Receive the complete outcome
 # of each actual CoD call even when its ordinary result is discarded.
 func enter_prepared_call(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
-    plan:NativePlan in P, state:LoweringState in R, action:UInt64, at:UInt64, record:UInt64) -> val DeferredOutcome
-    ∀[const owner N, const owner B, const owner L, const owner F, const owner S, owner C, owner P, owner R] {
+    plan:NativePlan in P, state:LoweringState in R, action:UInt64, at:UInt64, record:UInt64,
+    outcome:DeferredOutcome in D) -> void
+    ∀[const owner N, const owner B, const owner L, const owner F, const owner S, owner C, owner P, owner R, owner D] {
     val here <- planned_here_call(state, at)
     if (here != no_node()) {
         val destination <- no_node()
@@ -16398,8 +16400,9 @@ func enter_prepared_call(nodes:const ExprNodes in N, names:const NameBindings in
             destination <- new_slot(plan)
             emit(code, plan, copy_word(), destination, slot(here))
         }
-        emit_here_call(names, links, facts, code, plan, state, here)
-        return make DeferredCallOutcome { value <- slot(here); identity <- destination }
+        emit_here_call(names, links, facts, code, plan, state, here);
+        (outcome <- make DeferredCallOutcome { value <- slot(here); identity <- destination }):void
+        return;
     }
     ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() }
     ref argument = make UInt64 { no_node() }
@@ -16407,7 +16410,7 @@ func enter_prepared_call(nodes:const ExprNodes in N, names:const NameBindings in
     if ((form != OrdinaryInvocation && form != EffectfulInvocation) ||
         !first_sequence_entry(nodes, state.syntax_revision, state.syntax_used, call.arguments, ArgumentSequence, argument)) {
         plan.diagnostic <- invalid_native_module()
-        return make NoCallOutcome;
+        return;
     }
     if (names[action].repeated_defer) {
         restore_deferred_arguments(links, facts, code, plan, state, record, at, argument,
@@ -16422,8 +16425,9 @@ func enter_prepared_call(nodes:const ExprNodes in N, names:const NameBindings in
                 # The checked projection enters no function. It has no
                 # departure to contribute to the pending cleanup queue.
                 invoke_action_receiver(code, plan, state, at, locator, controller, receiver32, receiver64,
-                    offset32, offset64, bytes, result32, result64)
-                return make NoCallOutcome;
+                    offset32, offset64, bytes, result32, result64);
+                (outcome <- make NoCallOutcome {}):void
+                return;
             };
             InvokeStoredAction -> {
                 enter_action_view(code, plan, at, locator, controller,
@@ -16433,26 +16437,42 @@ func enter_prepared_call(nodes:const ExprNodes in N, names:const NameBindings in
                 enter_nominal_action(links, facts, code, plan, at, locator, controller, argument,
                     if (local) { plan.function_base + method } else { method }):void
             };
-            _ -> { plan.diagnostic <- invalid_native_module(); return make NoCallOutcome }
-        }
-        return make DeferredCallOutcome { value <- slot(at); identity <- no_node() }
+            _ -> { plan.diagnostic <- invalid_native_module(); return }
+        };
+        (outcome <- make DeferredCallOutcome { value <- slot(at); identity <- no_node() }):void
+        return;
     }
     if (form == EffectfulInvocation) {
-        emit(code, plan, print_word(), slot(argument), 0:UInt64)
-        return make NoCallOutcome;
+        emit(code, plan, print_word(), slot(argument), 0:UInt64);
+        (outcome <- make NoCallOutcome {}):void
+        return;
     }
     if (at < state.adapters.size && (case state.adapters[at] of { NativeAdapterCall -> true; _ -> false })) {
         val status <- enter_native_provider(links, code, plan, state, at)
-        if (plan.diagnostic != 0:UInt8) return make NoCallOutcome;
-        return make DeferredStatus { status <- status; location <- syntax_first(nodes, state.syntax_used, at) }
+        if (plan.diagnostic != 0:UInt8) return;
+        (outcome <- make DeferredStatus { status <- status; location <- syntax_first(nodes, state.syntax_used, at) }):void
+        return;
     }
     if (facts[call.callee].kind == function_value_result()) {
         command(code, plan, invoke_function_value(), slot(call.callee), slot(at), call_category(), call_site())
     } else {
         invoke(nodes, links, facts, code, plan, state, at, call.callee, argument,
             false, no_node(), bits_call_words(state, at), no_node()):void
+    };
+    (outcome <- make DeferredCallOutcome { value <- slot(at); identity <- no_node() }):void
+}
+
+func receive_prepared_call(code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    outcome:const DeferredOutcome in D) -> void ∀[owner C, owner P, owner R, const owner D] {
+    if (plan.diagnostic != 0:UInt8) return;
+    case outcome of {
+        DeferredCallOutcome { val value <-, val identity <-, } ->
+            propagate_invocation_failure(code, plan, state, value, identity);
+        DeferredStatus { val status <-, val location <-, } ->
+            guard_word(code, plan, state, status, false, invalid_native_category(), location);
+        NoCallOutcome -> {}
+        UnemittedCall -> { (plan.diagnostic <- invalid_native_module()):void }
     }
-    return make DeferredCallOutcome { value <- slot(at); identity <- no_node() }
 }
 
 func lower_deferred_action(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -16469,6 +16489,7 @@ func lower_deferred_action(nodes:const ExprNodes in N, names:const NameBindings 
     };
     if (drain_native_handle(code, plan, state, action, next)) return;
     ref deferred = make DeferSites { operand <- no_node(); invocation <- no_node(); clauses <- no_node(); };
+    ref outcome = make UnemittedCall {}
     ref control = make DelayedContinuation {
         prior_failure <- no_node(); prior_return <- no_node(); prior_caught <- no_node();
         prior_observation <- no_node(); prior_ready <- no_node(); prior_value <- no_node();
@@ -16486,13 +16507,9 @@ func lower_deferred_action(nodes:const ExprNodes in N, names:const NameBindings 
         };
         DeferCall -> {
             begin_delayed_action(code, plan, state, control)
-            case enter_prepared_call(nodes, names, links, facts, sites, code, plan, state, action, deferred.invocation, record) of {
-                DeferredCallOutcome { val value <-, val identity <-, } ->
-                    propagate_invocation_failure(code, plan, state, value, identity);
-                DeferredStatus { val status <-, val location <-, } ->
-                    guard_word(code, plan, state, status, false, invalid_native_category(), location);
-                NoCallOutcome -> {}
-            }
+            enter_prepared_call(nodes, names, links, facts, sites, code, plan, state, action,
+                deferred.invocation, record, outcome)
+            receive_prepared_call(code, plan, state, outcome)
             complete_delayed_action(code, plan, state, arrivals, control, record, next)
         };
         _ -> { (plan.diagnostic <- invalid_native_module()):void }

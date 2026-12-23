@@ -403,7 +403,9 @@ unchanged. In `defer record(read())`, a departure from a value-producing
 runs at cleanup. Sharing reception preserves both evaluation times.
 
 **Implementation.** In [ModuleLowering](../booter/cod/object/ModuleLowering.cod),
-`enter_prepared_call` returns a `DeferredOutcome`. Only a
+`enter_prepared_call` writes a fresh `DeferredOutcome` through a mutable
+formal. The receiving helper matches the same cell through a readonly
+formal. An unwritten outcome is an emission error. Only a
 `DeferredCallOutcome` carries the result slot and optional local call
 destination. A fixed launch keeps that destination until entry, when
 the result takes over its slot. A formal or installed callback keeps

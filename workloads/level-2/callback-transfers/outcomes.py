@@ -86,6 +86,13 @@ def samples():
         left = attempt if name == 'Nominal' else attempt.replace('return go()', action)
         right = test if name == 'Stored' else test.replace('return go()', action)
         yield from paired(name, left+'proc test()'+right, '41 42 99', 'go()')
+    # A projection before or after a real call must not receive a stale target.
+    projected = 'using "monad" pure\n'+ACTIVE.replace('return go()', 'defer go(); return 91:UInt64')
+    marker = '    defer go(); return 91:UInt64\n}\nbehave'
+    assert projected.count(marker) == 1
+    for name, calls in [('ProjectLast', 'defer bill(); defer go();'), ('ProjectFirst', 'defer go(); defer bill();')]:
+        actions = '    action bill = make pure[val UInt64](11:UInt64) in g;\n    '+calls
+        yield name, projected.replace(marker, actions+' return 91:UInt64\n}\nbehave'), '41 42 99'
     errors = ERRORS+BASE.replace('behave @print(demo());', INSPECT)
     yield from paired('Pending', errors.replace('return 91:UInt64', THROW), '70 71 17')
     earlier = errors.replace('proc demo', 'proc fail() -> void { '+THROW+' }\nproc demo')
