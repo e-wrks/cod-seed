@@ -5577,6 +5577,11 @@ class LLVMEmission {
         if (const auto *slot = e.bindings_.at(*fact.binding).reference())
           return PreparedLoan(e.loan_controller(*slot), Offset{e.loan_position(*slot)});
       }
+      if (fact.scalar_selection_result(expr.kind)) {
+        const auto target = e.select_managed_scalar(expr, Projection::regional_position);
+        if (!target) return {};
+        return PreparedLoan(target->owner, Offset{target->offset});
+      }
       if (fact.regional_borrowed_result && fact.callee) {
         std::vector<llvm::Value *> owners;
         auto *result = e.emit_ordinary_call(expr, owners);
@@ -5632,14 +5637,22 @@ class LLVMEmission {
     }
     implementation_gap(input.at, "a scalar selection without a compatible offset slot");
   }
+  bool returns_word_position(const Expression &expr) const {
+    const auto &fact = checked_.at(&expr);
+    if (fact.type != Type::uint64 || !fact.view || fact.mixed_view || fact.owners.size() != 1) return false;
+    using K = Expression::Kind;
+    return expr.kind == K::name || fact.scalar_selection_result(expr.kind) ||
+        expr.kind == K::conditional || expr.kind == K::try_scope || expr.kind == K::case_expression ||
+        (fact.callee && fact.borrowed_result);
+  }
   // All continuing arms select the same checked scalar layout. Only
   // the position varies at the IR join. Keep its owner and extent with
   // it at each delivery, including the result of updating a live slot.
   std::optional<TargetLocator> select_managed_scalar(const Expression &expr, Projection projection) {
     using K = Expression::Kind;
     const auto &fact = checked_.at(&expr);
-    if (!scalar_type(fact.type) || !fact.view || fact.nullable_view || fact.owners.size() != 1)
-      implementation_gap(expr.at, "a managed expression without a required scalar target");
+    if (!scalar_type(fact.type) || !fact.view || fact.mixed_view || fact.owners.size() != 1)
+      implementation_gap(expr.at, "a managed expression without a common scalar target layout");
     if (expr.kind == K::name) return select_target(managed_scalar_slot(expr, projection));
     if (expr.kind == K::rebind) {
       const auto &slot = managed_scalar_slot(fact.argument(expr, 0), projection);
@@ -5656,8 +5669,17 @@ class LLVMEmission {
       if (projection == Projection::lexical_position) owner = lexical_span(owner);
       return TargetLocator{owner, position, graph_size(graph_target_layout(fact.type), owner)};
     }
-    if (projection == Projection::lexical_position)
-      implementation_gap(expr.at, "a lexical selection without a proved scalar slot");
+    if (projection == Projection::lexical_position) {
+      const auto *callee = fact.callee && fact.borrowed_result
+          ? lexical_span_layouts_.frame(program_->instances.at(*fact.callee).method) : nullptr;
+      if (!callee || !callee->scalar_result)
+        implementation_gap(expr.at, "a lexical selection without a proved scalar slot");
+      std::vector<llvm::Value *> owners;
+      auto *result = emit_ordinary_call(expr, owners);
+      if (!reachable()) return {};
+      auto *owner = lexical_span(selected_owner(expr));
+      return TargetLocator{owner, b_.CreateExtractValue(result, 0), graph_size(graph_target_layout(fact.type), owner)};
+    }
     const auto selected = PreparedLoan::select(*this, expr);
     if (!selected) return {};
     return selected->scalar_target(*this, fact.type);
@@ -5672,6 +5694,7 @@ class LLVMEmission {
     const auto &source = checked_.at(&input);
     if (input.kind == K::null_ref) return true;
     if (source.type != slot.type || !source.view) return false;
+    if (source.callee && source.regional_borrowed_result) return true;
     if (input.kind == K::name && source.binding) {
       const auto *prior = bindings_.at(*source.binding).reference();
       return prior && !prior->may_be_direct && !std::holds_alternative<LexicalOwner>(prior->owner);
@@ -5776,6 +5799,13 @@ class LLVMEmission {
       const auto &target = program_->instances.at(*call.callee);
       const auto *span = lexical_span_layouts_.frame(target.method);
       if (span && span->scalar_bindings.contains(target.storage.at(formal->place).binding)) {
+        if (operand.scalar_selection_result(child.kind) && current_owners) {
+          const auto selected = select_managed_scalar(child, Projection::lexical_position);
+          if (!selected) return nullptr;
+          if (current_owners->empty()) current_owners->resize(call.argument_count(expr));
+          (*current_owners)[index] = owner_identity(*operand.owners.begin(), child.at);
+          return b_.CreateInsertValue(empty_scalar(), selected->offset, 0);
+        }
         if (child.kind == Expression::Kind::field && operand.product_field && current_owners) {
           auto *backing = lexical_graph_owner(*child.children.front());
           if (!backing) implementation_gap(child.at, "a projected argument without lexical placement");
@@ -6623,7 +6653,8 @@ class LLVMEmission {
       }
       // An indexed selection and each copy keep the supplying region's
       // offset. The destination slot's checked type supplies its extent.
-      if (!loan->may_be_direct && input.scalar_selection_result(origin.kind)) {
+      if (!loan->may_be_direct && (input.scalar_selection_result(origin.kind) ||
+          (input.callee && input.regional_borrowed_result && scalar_type(input.type) && !input.nullable_view))) {
         const auto target = select_managed_scalar(origin, Projection::regional_position);
         if (!target) return nullptr;
         if (const auto saved = saved_reference_owner_slots_.find(*binding.binding + 1);
@@ -6843,7 +6874,13 @@ class LLVMEmission {
     return fact.mixed_view ? Projection::receiver : Projection::target;
   }
   llvm::Value *emit_projected_value(const Expression &expr, Projection source, bool discard) {
-    if (checked_.at(&expr).case_place_requires_read) source = Projection::value;
+    const auto &fact = checked_.at(&expr);
+    using K = Expression::Kind;
+    // Propagate an independent word demand to the protected tail. Reading
+    // an arm's address after its cleanup would observe a different value.
+    if (fact.case_place_requires_read || (source == Projection::target && scalar_type(fact.type) &&
+        !fact.nullable_view && (expr.kind == K::block || expr.kind == K::conditional ||
+        expr.kind == K::case_expression || expr.kind == K::try_scope))) source = Projection::value;
     auto *result = emit_expression(expr, source, discard);
     if (source == Projection::value || !reachable()) return result;
     if (discard) return empty_scalar();
@@ -7464,6 +7501,9 @@ class LLVMEmission {
     const bool read = carries_value(projection);
     using K = Expression::Kind;
     const auto &fact = checked_.at(&expr);
+    // The enclosing selection supplies the owner and layout. A reached
+    // null contributes the absent encoding to the same position join.
+    if (selects_position(projection) && expr.kind == K::null_ref) return integer(UINT64_MAX);
     // The normal branch and sequence paths propagate this request
     // only to the reached tail. A departing arm has no position.
     if (selects_position(projection) && fact.type != Type::never &&
@@ -8061,6 +8101,19 @@ class LLVMEmission {
         const auto place = capture_array_place(*expr.children.front());
         if (!reachable()) return nullptr;
         value = pack_array_place(place, fact.operand_type);
+      } else if (fact.regional_borrowed_result && !fact.here_exit && scalar_type(fact.operand_type) &&
+                 !expr.children.empty() && expr.children.front()->kind == K::null_ref) {
+        const auto target = PreparedLoan::absent(selected_owner(expr)).scalar_target(*this, fact.operand_type);
+        value = b_.CreateInsertValue(empty_scalar(), target.offset, 0);
+      } else if (expr.kind == K::return_value && fact.borrowed_result && !fact.here_exit &&
+                 !expr.children.empty() && (fact.regional_borrowed_result ||
+                 (lexical_span_frame_ && lexical_span_frame_->scalar_result)) &&
+                 returns_word_position(*expr.children.front())) {
+        const auto projection = lexical_span_frame_ && lexical_span_frame_->scalar_result
+            ? Projection::lexical_position : Projection::regional_position;
+        const auto selected = select_managed_scalar(*expr.children.front(), projection);
+        if (!selected) return nullptr;
+        value = b_.CreateInsertValue(empty_scalar(), selected->offset, 0);
       } else if (const auto selected = fact.regional_borrowed_result && !fact.here_exit &&
                  !(lexical_span_frame_ && lexical_span_frame_->scalar_result) && !expr.children.empty()
                  ? PreparedLoan::returned_formal(*this, *expr.children.front()) : std::nullopt) {

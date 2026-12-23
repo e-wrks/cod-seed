@@ -123,7 +123,7 @@ using "./../semantics/OperandChecking.cod" GenericOperand { FactoryInvocation, G
 using "./NativeCommands.cod" { NativeUnitRow, NativeUnitRows };
 using "./LexicalSpanPlan.cod" {
     LexicalSpanSites, LexicalSpanSite, prepare_lexical_span, place_lexical_records,
-    WordPositions, WordPosition { NoWordPosition, SavedIndexed, SavedRow },
+    WordPositions, WordPosition { NoWordPosition, WordReference, SavedIndexed, SavedRow },
     IndexedCell { IndexedByte, IndexedFourBytes, IndexedWord }, has_saved_position, saved_word_position,
     word_record, stored_word_owner, local_product_bytes, whole_word_slot, reference_owner, fixed_product_word, incoming_word_owner, prepare_word_positions,
     received_word_controller, bind_word_controller, scalar_loan_bytes, regional_field_owner,
@@ -1732,6 +1732,23 @@ func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
         plan.diagnostic <- native_unsupported();
         return
     };
+    if (placed_word_loan(facts, argument) && saved_word_position(state.word_positions, actual) &&
+        facts[argument].array_slot == no_node()) {
+        if (reference_owner(state.word_positions, actual) != facts[argument].owner) {
+            plan.node <- actual
+            plan.diagnostic <- native_unsupported()
+            return
+        }
+        lower_saved_index(nodes, names, links, interfaces, facts, sites, code, plan, state, actual)
+        if (!state.live || plan.diagnostic != 0:UInt8) return;
+        if (checked_ref_argument(nodes, argument) && facts[actual].reception == nullable_ptr()) {
+            check_target_presence(sites, code, plan, state, actual, syntax_first(nodes, state.syntax_used, argument))
+            if (!state.live) return;
+        }
+        emit(code, plan, copy_word(), slot(argument), slot(actual))
+        if (facts[argument].owner_chain != no_node()) { prepare_call_owner(nodes, facts, code, plan, state, argument) }
+        return
+    }
     if (storage_locator_operand(facts, argument) && facts[argument].array_slot == no_node() &&
         !checked_ref_argument(nodes, argument) && (placed_scalar_loan_bytes(facts, argument) != 0:UInt64 ||
             facts[argument].kind == source_product_loan() || facts[argument].kind == product_kind() ||
@@ -3750,8 +3767,8 @@ func lower_call(nodes:const ExprNodes in N, names:const NameBindings in B, links
     }
 }
 
-# A regional result crosses cleanup as a locator. Resolve it exactly
-# once before the caller reads the selected place or retains its own loan.
+# A placed word crosses cleanup as a locator. Forward it unchanged
+# for a proved selection. An immediate read still needs its address.
 func receive_scalar_call_result(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:LoweringState in R, at:UInt64, loan_bytes:UInt64) -> void
     ∀[const owner F, owner C, owner P, owner R] {
@@ -3761,6 +3778,7 @@ func receive_scalar_call_result(facts:const OperandFacts in F, code:NativeComman
         plan.diagnostic <- native_unsupported()
         return
     }
+    if (saved_word_position(state.word_positions, at)) return;
     val controller <- direct_record_controller(facts, code, plan, state, at);
     if (controller == no_node() && moving_array_owner(state, facts[at].owner)) {
         plan.node <- at;
@@ -4778,7 +4796,9 @@ func prepare_result_arm(nodes:const ExprNodes in N, names:const NameBindings in 
                         plan:NativePlan in P, state:LoweringState in R,
                         arm:UInt64, at:UInt64, destination:UInt64, read_result:bool) -> bool
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R] {
-    val used <- (scalar_kind(facts[at].kind) || immutable_text_kind(facts[at].kind) || borrowed_member_result(facts, at)) &&
+    # A selected null arm also delivers a word. It has no target to read.
+    val used <- (scalar_kind(facts[at].kind) || facts[at].kind == null_literal() ||
+        immutable_text_kind(facts[at].kind) || borrowed_member_result(facts, at)) &&
         discarded_result_mode(facts, at) == 0:UInt64;
     val has_result <- used && scalar_kind(facts[arm].kind);
     ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node(); };
@@ -5154,6 +5174,18 @@ func receive_slice_product(code:NativeCommands in C, plan:NativePlan in P, state
     }
 }
 
+# A received nullable word is already a position under this entry's
+# backing. Save it once, before a guard can rebind the subject.
+func incoming_pointer_word(words:const WordPositions in W, facts:const OperandFacts in F, at:UInt64)
+    -> bool ∀[const owner W, const owner F] {
+    return at < words.size && facts[at].reception == nullable_ptr() && facts[at].kind == scalar_u64() &&
+        case words[at] of {
+            WordReference { val target_owner <-, } ->
+                facts[at].owner == target_owner && incoming_word_owner(words, target_owner)
+            _ -> false
+        }
+}
+
 func lower_case_arm(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
                      facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
                      plan:NativePlan in P, state:LoweringState in R, arm:UInt64, subject:UInt64, selection:UInt64, syntax:const CaseArmSites in I) -> void
@@ -5179,7 +5211,8 @@ func lower_case_arm(nodes:const ExprNodes in N, names:const NameBindings in B, l
     val test_presence <- loads_target && case_discriminator_may_be_absent(facts, arm);
     val next <- if (mode != misses_case_arm() || test_presence) { new_block(plan) } else { no_node() };
     val discriminator <- slot(subject);
-    if (selection != no_node() && has_saved_position(state.word_positions, subject)) {
+    if (selection != no_node() && (has_saved_position(state.word_positions, subject) ||
+        incoming_pointer_word(state.word_positions, facts, subject))) {
         emit(code, plan, copy_word(), slot(subject), selection)
         if (loads_target || pattern_kind == ValueCaseTarget) {
             resolve_saved_selection(facts, code, plan, state, subject, slot(subject))
@@ -5375,7 +5408,10 @@ func lower_case(nodes:const ExprNodes in N, names:const NameBindings in B, links
     };
     val subject <- choice.subject;
     val saved_subject <- facts[subject].reception == nullable_ptr() && names[subject].declaration < subject &&
-        has_saved_position(state.word_positions, subject)
+        (has_saved_position(state.word_positions, subject) ||
+         (incoming_pointer_word(state.word_positions, facts, subject) &&
+          incoming_pointer_word(state.word_positions, facts, names[subject].declaration) &&
+          facts[subject].owner == facts[names[subject].declaration].owner))
     if (saved_subject) {
         lower_identity_locator(names, code, plan, state, subject)
     } else { lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, subject) }
@@ -6472,7 +6508,9 @@ func lower_binding(nodes:const ExprNodes in N, names:const NameBindings in B, li
     }
     if (has_saved_position(state.word_positions, at) ||
         (saved_word_position(state.word_positions, initializer) &&
-         whole_word_slot(facts, state.word_positions, at, reference_owner(state.word_positions, initializer)))) {
+         (whole_word_slot(facts, state.word_positions, at, reference_owner(state.word_positions, initializer)) ||
+          (binding.mode == PointerLocal && placed_word_loan(facts, at) &&
+           facts[at].owner == reference_owner(state.word_positions, initializer))))) {
         lower_saved_index(nodes, names, links, interfaces, facts, sites, code, plan, state, initializer)
         if (state.live && plan.diagnostic == 0:UInt8) {
             emit(code, plan, copy_word(), slot(at), slot(initializer))
@@ -7495,6 +7533,14 @@ func resolve_saved_cell(code:NativeCommands in C, plan:NativePlan in P, state:co
 func resolve_saved_selection(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
     state:LoweringState in R, site:UInt64, position_slot:UInt64) -> void
     ∀[const owner F, owner C, owner P, owner R] {
+    val role <- reference_owner(state.word_positions, site)
+    if ((saved_word_position(state.word_positions, site) && incoming_word_owner(state.word_positions, role)) ||
+        incoming_pointer_word(state.word_positions, facts, site)) {
+        val backing <- word_controller(facts, code, plan, state, role)
+        resolve_scalar_loan(facts, code, plan, state, role, backing, position_slot, 8:UInt64,
+            facts[site].reception == nullable_ptr())
+        return
+    }
     val ready <- no_node()
     if (facts[site].reception == nullable_ptr()) {
         val present <- new_block(plan)
@@ -13165,6 +13211,18 @@ func finish_tail_dispatch(nodes:const ExprNodes in N, names:const NameBindings i
     };
 }
 
+func returns_word_position(nodes:const ExprNodes in N, names:const NameBindings in B,
+    facts:const OperandFacts in F, state:const LoweringState in R, result:UInt64, value:UInt64) -> bool
+    ∀[const owner N, const owner B, const owner F, const owner R] {
+    if (state.return_slot == no_node() || !placed_word_loan(facts, result)) return false;
+    if (facts[value].kind == null_literal()) return facts[result].reception == nullable_ptr();
+    val role <- facts[result].owner
+    if (facts[value].owner != role) return false;
+    if (saved_word_position(state.word_positions, value)) return reference_owner(state.word_positions, value) == role;
+    return name_syntax(nodes, state.syntax_used, value) == OrdinaryName &&
+        whole_word_slot(facts, state.word_positions, names[value].declaration, role)
+}
+
 func lower_return(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
                   facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
                   plan:NativePlan in P, state:LoweringState in R, at:UInt64, value:UInt64) -> void
@@ -13195,6 +13253,16 @@ func lower_return(nodes:const ExprNodes in N, names:const NameBindings in B, lin
         if (holder != no_node()) {
             emit(code, plan, write_flow_flag(), slot(holder), 0:UInt64)
         }
+    } else { if (carries_value && returns_word_position(nodes, names, facts, state, names[at].scope, value)) {
+        # A reached null still evaluates its producer, including any effects.
+        # Save the position or absence only after that completion survives.
+        if (facts[value].kind == null_literal()) {
+            lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, value)
+        } else {
+            lower_saved_index(nodes, names, links, interfaces, facts, sites, code, plan, state, value)
+        }
+        if (!state.live || plan.diagnostic != 0:UInt8) return;
+        emit(code, plan, copy_word(), state.return_slot, slot(value))
     } else { if (carries_value) {
         val layout <- no_node();
         val words <- 0:UInt64;
@@ -13259,7 +13327,7 @@ func lower_return(nodes:const ExprNodes in N, names:const NameBindings in B, lin
         if (state.return_slot != no_node()) {
             save_return_word(facts, code, plan, state, names[at].scope, at, value, state.return_slot, prepared)
         }
-    } } };
+    } } } };
     if (state.tail_slot != no_node() && names[at].scope == state.active_function) {
         emit(code, plan, word_constant(), state.tail_slot, 0:UInt64)
     };

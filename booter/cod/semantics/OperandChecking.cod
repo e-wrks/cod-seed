@@ -579,6 +579,9 @@ export data OperandFact {
     callable:CallableEvidence,
     owner_chain:UInt64,
     owner_use_next:UInt64,
+    # Written argument pending formal selection. It can request a position
+    # only after the argument and its supplying owner have been checked.
+    position_argument:UInt64,
     operation_checks:UInt64,
     text_checks:UInt64,
     text_method:UInt64,
@@ -41716,7 +41719,11 @@ func discard_result(facts:OperandFacts in F, at:UInt64, mode:UInt64) -> void ∀
 # This request concerns delivery only. In particular it cannot make an
 # indexed value a loan, and grouping still requests an independent read.
 export func retained_result_use(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
-    return at < facts.size && facts[at].operation_checks >= 9223372036854775808:UInt64
+    if (at >= facts.size) return false;
+    if (facts[at].operation_checks >= 9223372036854775808:UInt64) return true;
+    val argument <- facts[at].position_argument
+    return argument < facts.size && placed_word_loan(facts, argument) &&
+        facts[argument].owner == facts[at].owner && facts[at].kind == scalar_u64()
 }
 
 func request_selection(facts:OperandFacts in F, child:UInt64) -> void ∀[owner F] {
@@ -41726,9 +41733,15 @@ func request_selection(facts:OperandFacts in F, child:UInt64) -> void ∀[owner 
     }
 }
 
+func pass_selection_request(facts:OperandFacts in F, parent:UInt64, child:UInt64) -> void ∀[owner F] {
+    if (child >= facts.size || parent >= facts.size) return;
+    if (retained_result_use(facts, parent)) { request_selection(facts, child) }
+    else { (facts[child].position_argument <- facts[parent].position_argument):void }
+}
+
 func inherit_result_use(facts:OperandFacts in F, parent:UInt64, child:UInt64, retain:bool) -> void ∀[owner F] {
     if (child == no_node()) return;
-    if (retain) { request_selection(facts, child) };
+    if (retain) { pass_selection_request(facts, parent, child) };
     set_arm_result(facts, child, arm_result_mode(facts, parent));
     discard_result(facts, child, discarded_result_mode(facts, parent));
     return;
@@ -41786,7 +41799,7 @@ func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in 
     if (inspect_local_binding(nodes, revision, used, at, local) && local.mode == PointerLocal) {
         request_selection(facts, local.initializer)
     }
-    val retain <- retained_result_use(facts, at);
+    val retain <- retained_result_use(facts, at) || facts[at].position_argument != no_node();
     ref test_loop = make WhileSites { condition <- no_node(); body <- no_node() };
     if (inspect_while(nodes, revision, used, at, test_loop)) {
         discard_result(facts, test_loop.body, loop_discard());
@@ -41800,15 +41813,15 @@ func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in 
     };
     ref arm = make CaseArmSites { pattern <- no_node(); guard <- no_node(); body <- no_node(); arrow <- 0:UInt64; };
     if (inspect_case_arm(nodes, revision, used, at, arm)) {
-        if (retained_result_use(facts, links[at].arm_case)) { request_selection(facts, arm.body) };
+        pass_selection_request(facts, links[at].arm_case, arm.body);
         set_arm_result(facts, arm.body, 1:UInt8);
         return;
     };
     ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node(); };
     if (inspect_conditional(nodes, revision, used, at, branch)) {
         if (retain) {
-            request_selection(facts, branch.consequent)
-            request_selection(facts, branch.alternative)
+            pass_selection_request(facts, at, branch.consequent)
+            pass_selection_request(facts, at, branch.alternative)
         };
         set_arm_result(facts, branch.consequent, conditional_arm_result());
         set_arm_result(facts, branch.alternative, conditional_arm_result());
@@ -41839,9 +41852,15 @@ func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in 
                     }
                     return
                 }
-                BreakValue -> {
-                    if (retained_result_use(facts, names[at].declaration) &&
+                ReturnValue -> {
+                    if (names[at].scope < facts.size && placed_word_loan(facts, names[at].scope) &&
                         completion_operand(nodes, revision, used, at, payload)) { request_selection(facts, payload) }
+                    return
+                }
+                BreakValue -> {
+                    if (completion_operand(nodes, revision, used, at, payload)) {
+                        pass_selection_request(facts, names[at].declaration, payload)
+                    }
                     return
                 }
                 (DiscardedExpression { val operand <- operand, }) -> {
@@ -41853,6 +41872,13 @@ func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in 
             };
         };
     };
+    # The mapping of a written operand to a formal is not yet known.
+    # Carry only its site through continuing tails, stopping at grouping.
+    val actual <- ordinary_argument_value(nodes, used, revision, at)
+    if (actual < at) {
+        (facts[actual].position_argument <- at):void
+        return
+    }
     if (!retain && discarded_result_mode(facts, at) == 0:UInt64 && arm_result_mode(facts, at) == 0:UInt8) return;
     ref child = make UInt64 { no_node() };
     val grouped <- inspect_group(nodes, revision, used, at, child) == ParenthesizedExpression;

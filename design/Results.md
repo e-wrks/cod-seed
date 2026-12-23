@@ -159,7 +159,7 @@ whether to forward the locator, read through it or discard it. Only
 the read resolves the target. An independent value return still saves
 its bits before cleanup.
 
-**Open at [0fce719](https://github.com/e-wrks/cod-seed/commit/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb).**
+**Observed at [0fce719](https://github.com/e-wrks/cod-seed/commit/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb).**
 With the [movement observer](../workloads/level-3/fixity-expressions/observe_move.c)
 the seed and both booters produced **73 78 91 59** at both region widths.
 The [booter](https://github.com/e-wrks/cod-seed/blob/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb/booter/cod/object/ModuleLowering.cod#L12846-L12858)
@@ -168,6 +168,23 @@ subtracted the new base from an address resolved before the move. Binding
 the same case to `const ref k` and then returning `k` worked. So did
 `try { return a } finally { advance(a) }`. Reuse the existing selection
 path directly without introducing a temporary binding.
+
+[BorrowedReturn](../workloads/level-2/array-element-loan/BorrowedReturn.cod)
+exercises this boundary for an incoming UInt64 word. In the booter, a
+declared borrowed result requests selection at the written return. For
+an argument the reverse result-use traversal records its written site
+along continuing tails. Only the completed formal mapping and owner
+agreement can turn that link into a word loan. This lets an independent
+argument request bits even when a loan of the same expression would
+preserve the selection. A placed word call already returns the position.
+The checked arm plan and receiving slot consume it without another
+conversion. Incoming slots still use their entry's backing for reads.
+
+In the seed, the incoming lexical role contributes the same dependency
+for a selected word as for a named loan. Reuse the initializer's managed
+scalar selection through the protected arm and pass the result position
+to the pending return or prepared argument. A departing arm contributes
+no position. A reached null is a result under the declared owner.
 
 ## Borrowed branch results
 

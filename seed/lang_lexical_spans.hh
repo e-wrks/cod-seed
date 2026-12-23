@@ -625,6 +625,14 @@ class LexicalSpanLayout {
             entries.try_emplace(role);
             continue;
           }
+          // A word selected under the caller's incoming role depends on
+          // that entry just like a named argument. Each reached producer
+          // must supply its position in the same convention at emission.
+          if (actual.type == Type::uint64 && actual.scalar_selection_result(source.kind) &&
+              caller.frame.owners.contains(*actual.owners.begin())) {
+            entries[role].emplace_back(caller.method, *actual.owners.begin());
+            continue;
+          }
           if (source.kind != Kind::name || !actual.binding || actual.owners.size() != 1 || actual.nullable_view) {
             unsupported.insert(role);
             continue;

@@ -248,3 +248,22 @@ runs the corresponding supplier reads and reports unsupported captures.
 ```sh
 python3 workloads/level-2/array-element-loan/scoped_fields.py
 ```
+
+[BorrowedReturn.cod](BorrowedReturn.cod) keeps the selected word through
+a growing cleanup. CoD v0.8.0 [callable results](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/ResultsAndCleanup.md#establishing-a-callable-result)
+and [scalar reception](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/ResultsAndCleanup.md#scalar-result-reception)
+govern the [result position](../../../design/Results.md#returning-a-managed-reference).
+The caller and its original reference must both see the later write, giving
+`73 78 59 59`. An ordinary or deferred reader instead prints `73 78 81 59`.
+The runner compares explicit and named selections, checks incoming pointer
+presence without growth, and counts moves separately from the program trace.
+An independent argument must still read 41 before cleanup. A cleanup
+returning null cancels the pending selection and leaves the original at 59.
+For a reached null arm the seed exercises `if` and the booters exercise
+a constant `case`. An effect prints 88 before the null is delivered.
+The seed does not admit the corresponding null case arm. The checked
+drivers refuse the mixed nullable conditional and dynamic mixed case.
+
+```sh
+python3 -B workloads/level-2/array-element-loan/borrowed_positions.py
+```

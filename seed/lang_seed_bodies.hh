@@ -2799,6 +2799,7 @@ class BodyExtraction {
       const auto owner = borrowed_result_owner(contract, expr.at);
       check_borrowed_result(contract, owner, value, expr.at);
       exit.regional_borrowed_result = returns_regional_loan(contract, owner);
+      if (exit.regional_borrowed_result) exit.owners.insert(owner);
       exit.lexical_array_result = returns_lexical_array(contract, owner);
     }
 
@@ -12563,6 +12564,7 @@ class BodyExtraction {
       auto operation = value_return(*result.type);
       operation.borrowed_result = true;
       operation.regional_borrowed_result = returned.regional;
+      if (returned.regional) operation.owners.insert(returned.owner);
       operation.lexical_array_result = returned.lexical_array;
       add_operation(body.instance, *returned.site, std::move(operation));
       return Type::never;
