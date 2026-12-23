@@ -118,6 +118,11 @@ Keep a [pending call result](SemanticGraph.md#pending-call-results) distinct
 from either established contract. Complete dependent uses with the
 producer's actual result even when a caller discards it.
 
+**Share [scalar result checks](Results.md#joining-scalar-branch-results)
+across `if`, `case` and `try`.** Carry the [declared type](ScalarValues.md#declared-result-context-in-branches)
+to bare numerals before defaulting. Preserve nominal identity and units.
+Convert the selected value at delivery under the ordinary numeric rules.
+
 **Route local transfers to their checked destinations.** Share
 [body parsing and name resolution](CallEntry.md#control-targets-in-loop-bodies)
 across loop headers. Track [advance and exit](Cleanup.md#advancing-and-exiting-a-loop)

@@ -184,13 +184,8 @@ prepared before cleanup. The `if returning` pattern consumes the completed
 contract. In the last row, reject `n:UInt32` at the pattern. A return of
 `n` alone cannot establish its type.
 
-Use the same [numeric compatibility](ScalarValues.md#preserve-the-information-each-operation-needs)
-for separate returns, full scopes and value-producing `if`, `case` and
-`try` arms. For `16777217:UInt32` and `19.0:Float32` the least lossless
-result is `Float64` in either order. Convert the reached value at delivery.
-Preserve earlier arithmetic, literal context, nominal identity and units.
-Keep [borrowed results](#borrowed-branch-results) subject to their own
-owner, access and layout checks.
+Use the same [scalar result check](#joining-scalar-branch-results) for
+separate returns, full scopes and value-producing branches.
 
 **Observed limits at b525492.** Both booters reject the opening call at
 5:25 with code 4. With no calls the [final check](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L42279-L42300)
@@ -202,12 +197,51 @@ translated 47 written controls. The partial return remains outside its
 profile. Reuse the scalar join in its [full-scope completion](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/seed/lang_seed_bodies.hh#L17258-L17323)
 for ordinary results while preserving each invocation's exit rules.
 
-The numeric pair also exposes a separate limit. With `-> Float64`,
+## Joining scalar branch results
+
+In [the price example](ScalarValues.md#declared-result-context-in-branches)
+give the arms the typed values `16777217:UInt32` and `19.0:Float32`.
+Both can supply the declared `Float64` result. Expect **16777217 19**.
+With no established result, the same pair has `Float64` as its unique
+least common type in either order.
+
+**Use the ordinary [result checks](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#establishing-a-callable-result)
+at each [normal delivery](#proving-normal-completion) of an `if`, `case`
+or `try`.** With a known destination, check each contributing value
+against it as for an explicit return. Otherwise use [scalar inference](#inferring-scalar-results-from-normal-completion)
+and check the remaining deliveries once the contract is established.
+Discarded normal tails need no common payload type.
+
+* Keep the complete checked type, including nominal identity, backing
+  and unit. Apply [whole-type lossless widening](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Storage.md#numeric-conversions)
+  only to compatible values. A `UInt32` operand cannot implicitly supply
+  `Float32` even when its current value is 17. Keep [borrowed targets](#borrowed-branch-results)
+  under their own owner, access and layout checks.
+* Evaluate the selected arm once. Use its checked source and destination
+  types to convert the value before saving it for cleanup or passing it
+  to the join. Reuse the booter's [operand conversion](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/object/ModuleLowering.cod#L4542-L4556)
+  in [arm preparation](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/object/ModuleLowering.cod#L4796-L4837)
+  and the seed's [result conversion](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/seed/lang_llvm.hh#L2358-L2366)
+  in [value delivery](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/seed/lang_llvm.hh#L6860-L6864).
+  A normal finalizer resumes the prepared outcome. A replacement
+  follows its own checked destination.
+
+With `type Line =: UInt32`, `try { 1:Line } finally { {} }` delivers a
+`Line`. A body and catch both delivering `Line` retain the same identity.
+An independently declared `type Column =: UInt32` cannot supply `Line`
+implicitly. A bare numeral also needs the [explicit brand](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Storage.md#numeric-brands).
+
+**Observed at b525492.** With `-> Float64`,
 `if (flag) { return 16777217:UInt32 }; 19.0:Float32` prints **16777217 19**
-on all three drivers. Putting the same values in two arms of one `if`
-fails even with that declaration. The booter's [scope and arm checks](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L20321-L20351)
+on all three drivers. The same values in a single `if`, `case` or `try`
+with a catch fail even with that declaration. The booter's [scope and arm checks](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L20321-L20351)
 handle unsigned widening and exact arm matches respectively. Its existing
-[numeric join](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L37701-L37719) already covers this pair.
+[numeric join](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L37701-L37719)
+and the seed's [common value type](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/seed/lang_scalar_operations.hh#L20-L37)
+already cover this pair. Both booters also reject the single `Line` in
+`try` above. The [plain merge](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L20305-L20319)
+loses the brand where [the scalar result copy](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L20204-L20218)
+preserves identity and backing. The seed delivers `Line`.
 
 ## Discard and reception
 

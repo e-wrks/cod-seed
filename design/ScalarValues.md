@@ -47,6 +47,51 @@ a static array of Runes. A [Rune conversion](https://github.com/e-wrks/cod-lang/
 reads one scalar, including an embedded zero. Avoid using host string length
 or character width as a substitute for the declared extent.
 
+## Declared result context in branches
+
+In [Missing.cod](../workloads/level-2/tail-transfer/Missing.cod), add
+`default Float32` before the imports and replace the declaration of `price`.
+
+```cod
+func price(flag:bool) -> Float64 {
+    if (flag) { 16777217.0 } else { 16777219.0 }
+}
+```
+
+The calls in true, false order must print **16777217 16777219**.
+The declared destination gives both decimals their type under
+[CoD v0.8.2 literal typing](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Source.md#numeric-inference-and-text-literals).
+The same holds for an explicit `return` of the choice, a `case` with
+these two tails or a `try` delivering one price from its body and the
+other from a matching handler.
+
+**Pass an established scalar value context along the existing
+[result-use edges](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L41818-L41936)
+in the booter and through the seed's [result context](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/seed/lang_seed_bodies.hh#L8661-L8676).**
+Follow parentheses, the last item of a group, each contributing arm
+and a value break to its own case. The context reaches a bare numeral
+before defaulting. Guards, earlier statements and a normal `finally`
+body have their own uses. A return inside cleanup follows its own
+destination.
+
+An explicit `:Float32`, a previously inferred Float32 local or an
+independently inferred `{{ ... }}` rounds first. Preserve the rounded
+pair **16777216 16777220** there. Keep the types of intermediate arithmetic
+and selected callees. Apply [ordinary result checks](Results.md#joining-scalar-branch-results)
+to already typed values.
+
+**Observed at b525492.** The trusted seed and both booters printed the
+rounded pair for all three bare branch tails. Separate explicit returns
+preserved both prices. Only the booters handled `return case` correctly.
+Their [case context](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/NameResolution.cod#L5716-L5723)
+reaches the arm tails, while [implicit return](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/NameResolution.cod#L9795-L9805)
+marks only an immediate numeral. The emitted code widened already
+rounded Float32 values. Check the prepared value with a deferred
+`if returning (val n)` that returns 71 for 16777217, 73 for 16777219
+and 99 otherwise. It gave **99 99** for the branch tails and **71 73**
+for separate explicit returns. Correct this loss before admitting more
+mixed numeric results.
+
 ## Implementation and limits
 
 Trace [seed scalar operations](../seed/lang_scalar_operations.hh) and
