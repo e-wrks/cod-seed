@@ -50,6 +50,39 @@ cannot represent both cases. Keep graph-owned data alive through its last
 reader. Give a visit its own navigation state so a nested visit cannot
 overwrite the parent's current declaration.
 
+## Pending call results
+
+Given `func leaf() { {} }`, the body of `func relay() { leaf(); return }`
+can reach its bare return. Both functions must infer `void`. Changing the
+body of `relay` to `return leaf()` uses that same established result.
+`func relay() { return relay() }` has no independent evidence. Require
+a result contract for that cycle.
+
+**Distinguish a pending result from an established contract in the
+compiler types.** A pending use identifies its selected producer and
+the check waiting on it. Only the established alternative supplies a
+result contract, including `void`. A proved `void` contract says what
+a successful invocation delivers. [Control flow](Results.md#inferring-void-from-normal-completion)
+determines whether that success reaches the consumer.
+
+Preserve the selected method, substitutions and prepared inputs.
+When the result or cleanup evidence arrives, complete only the
+dependent checks. Extend the existing [pending check](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/graph/ModuleGraph.cod#L2412-L2428)
+with the outstanding dependency. An unproved contract blocks publication.
+Apply the ordinary requirements of each use, including a branch tail,
+explicit return, discard or deferred call. A recursive use can consume
+a contract established on another path. The receiver's expectation
+cannot determine the producer's result. Keep overload selection fixed.
+[CoD v0.8.2 callable results](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#establishing-a-callable-result)
+
+At b525492 the booter's [early call check](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L13585-L13586)
+refuses the returned call. The intermediate call passes that check
+but its pending result blocks the proof at `relay`. With `-> void` on
+`leaf`, both calls to `relay()` reach the following print of **91**.
+The trusted seed also [limits these uses](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/seed/lang_seed_bodies.hh#L5919-L5946).
+Reuse its [completed results](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/seed/lang_seed_bodies.hh#L17286-L17324)
+for translation. The booter owns the proof and diagnostics.
+
 ## When to visit again
 
 Start with the missing fact and the consumer that could observe it. Record

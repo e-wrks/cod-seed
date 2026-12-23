@@ -111,6 +111,11 @@ the [outcome after cleanup](Cleanup.md#branch-transfers-through-cleanup)
 and the evidence that the receiving expression or invocation completes.
 Keep unresolved paths distinct from unreachable ones.
 
+**Infer [`void` from independent normal completions](Results.md#inferring-void-from-normal-completion).**
+Use the ordinary result checks. Keep a [pending call result](SemanticGraph.md#pending-call-results)
+distinct from a proved `void` contract and complete dependent uses
+when the evidence arrives.
+
 **Route local transfers to their checked destinations.** Share
 [body parsing and name resolution](CallEntry.md#control-targets-in-loop-bodies)
 across loop headers. Track [advance and exit](Cleanup.md#advancing-and-exiting-a-loop)

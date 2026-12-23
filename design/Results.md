@@ -83,23 +83,73 @@ cannot excuse a missing result. At 6e99350 [scope checking](https://github.com/e
 leaves cases and protected expressions open, and [the diagnostic](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/CompletionChecking.cod#L3631-L3649)
 can be suppressed by a recorded return alone.
 
-Use the same paths to find independent evidence for an omitted result.
+## Inferring void from normal completion
+
+In this function the `case` supplies an integer to `n`. The following
+bare return supplies `void` to `choose`. Both calls must finish and
+the caller must print **91**.
 
 ```cod
 default UInt64
 using symbol "std:io" @print
-func choose(flag:bool) { case flag of { _ -> { break } } }
+func choose(flag:bool) {
+    val n <- case flag of {
+        true -> { 17:UInt64 }
+        false -> { 19:UInt64 }
+    }
+    return
+}
 proc demo() -> void { choose(false); choose(true); behave @print(91:UInt64) }
 demo();
 ```
 
-Expect **91**. Both 6e99350 booters require a written `-> void` here
-and with `try { {} } finally { {} }`. An `if` with two empty arms
-works without it. Extend the existing [result path calculation](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/OperandChecking.cod#L41915-L42024)
-to consume the reached case and protected outcomes. Keep a normal
-successor distinct from a delivered return. Resolve outstanding cleanup
-evidence through the [pending result check](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/OperandChecking.cod#L42248-L42268).
-Possible continuation alone cannot establish an inferred result.
+**Use the ordinary result checks and [normal completion proof](#proving-normal-completion)
+for omitted results.** Under [CoD v0.8.2](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#establishing-a-callable-result),
+establish the contract from independent evidence and check every
+remaining delivery against it. Keep eligible value tails in the ordinary
+type join even when the caller [discards the call](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#normal-tails-in-a-void-context).
+
+* Track the path to the next item separately from a return to this
+  invocation. Reuse the three path states for each question. Only a
+  proved path supplies evidence. A normal prefix lets the next item
+  contribute. A normal `void` tail, a bare return or a completed
+  `return E` with `E` of type `void` can establish `void`. A branch
+  whose arms both return has no normal successor but can still
+  establish the enclosing function's result.
+* Reuse the checked arm results and [destinations after cleanup](Cleanup.md#branch-transfers-through-cleanup).
+  For `case`, include the reached end of the scan and surviving local
+  breaks. For `try`, use the actual handler arrivals. A finalizer that
+  returns can turn a pending throw into success. A finalizer that throws
+  can cancel the only return. A full scope consumes its own return.
+* Require the same [independent evidence](https://github.com/e-wrks/cod-lang/blob/v0.8.2/design/CallableResultInference.md#completion-without-a-value)
+  for an ordinary procedure with no written result. Preserve the
+  separate default for a standalone throw-only full scope. For a loop,
+  a reachable false test or surviving break can reach the next item.
+  A back edge only resumes iteration.
+
+**Observed limits.** Both [6e99350](https://github.com/e-wrks/cod-seed/tree/6e99350885460024daf24aff3168d04bcc2551d5)
+booters and the b525492 first booter
+report operand code 4 at `choose`. Replacing the initializer by
+`if (flag) { 17:UInt64 } else { 19:UInt64 }` works. Using
+`try { 17:UInt64 } finally { {} }` fails. Writing `-> void` gives **91**
+in all three. The same gap affects a body consisting only of
+`case flag of { _ -> { break } }` or `try { {} } finally { {} }`.
+An `if` with two empty arms works without the annotation.
+
+Select `IndexOutOfBoundsError` from
+`std:exceptions` and replace the body with
+`throw IndexOutOfBoundsError(1:UInt64, 0:UInt64)`. The booters correctly
+require a contract. Wrapping the throw in `while (true) { ... }` or
+changing just `func` to `proc` incorrectly admits the definition.
+With `while (flag)`, the first false test supplies a normal exit.
+
+At b525492 the [result path calculation](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L41942-L42147)
+loses `case` and `try` paths and assumes a possible false test for
+every `while`. The [procedure shortcut](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L3942-L3959)
+can supply `void` before checking the exits. Feed the same completed paths
+to [result validation](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L42264-L42300)
+and carry [pending results](SemanticGraph.md#pending-call-results) to
+their consumers. Reuse the existing control edges.
 
 ## Discard and reception
 
