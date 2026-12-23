@@ -86,6 +86,11 @@ must require all three in its compiler type. Use that layout for both
 the extent check and the access. Preserve it across copies, captures,
 joins, calls and results.
 
+**Distinguish live bindings from saved references by type.** For
+[managed captures](CallEntry.md#stored-selections-and-live-slots) use a
+`ReferenceSlot` to follow the supplying binding and a `TargetLocator`
+to keep a selection. Both require the target owner and physical layout.
+
 **Keep the array index type out of element storage and reference decisions.**
 Enforce the [separation through compiler types](ArrayIteration.md#index-types-and-element-representation).
 Pass the checked ordinal to the displacement calculation and derive
@@ -132,7 +137,8 @@ When work on `e-wrks/cod` begins, start its `design/` directory with the
 decisions from this collection that still apply to production callers.
 Carry the [pre-2.0 restriction](#correctness-during-bootstrap), the
 [managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation),
-the [required target layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target)
+the [required target layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target),
+the [capture decision](CallEntry.md#stored-selections-and-live-slots)
 and the [index type rule](ArrayIteration.md#index-types-and-element-representation)
 into both `cod` and `cfe` from their first milestone.
 Prefer designs supported by a working implementation and a counterexample

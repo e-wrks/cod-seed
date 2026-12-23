@@ -47,7 +47,7 @@ needed to identify it and find its current backing.
 | Responsibility | What the compiler must preserve |
 | --- | --- |
 | `OwnerBinding` | The checked association with an actual owner and the means to resolve targets there. A caller can supply this context once for several parameters. |
-| `ReferenceSlot` | The location of a binding in S and the rule for interpreting its contents under O. A slot can be rebound only as its contract allows. |
+| `ReferenceSlot` | The location of a binding in S with the checked owner binding for O and the physical layout needed to interpret its current selection. A slot can be rebound only as its contract allows. |
 | `TargetLocator` | One selected target under O, independent of later changes to the source slot. Its type requires the [actual owner, relative offset and physical layout](#layout-belongs-to-the-selected-target) together. Preserve access, initialization and lifetime evidence for each view. |
 | `ResolvedAddress` | A native address confined to the immediate access. Each new access resolves its locator against the current base. |
 
@@ -55,7 +55,10 @@ Use `std::variant` in the C++ seed and sum types in the CoD booter to
 express mutually exclusive alternatives. A managed locator cannot accept
 a `ResolvedAddress` or omit the target layout. A rebind
 requires a `ReferenceSlot`. Permission to rebind a formal alone does not
-expose its slot to another caller.
+expose its slot to another caller. Apply the [capture decision](CallEntry.md#stored-selections-and-live-slots)
+to both scoped handlers and synchronous `here` bodies. A source owner
+number alone cannot establish that the receiving activation has the
+means to resolve a target.
 
 The following sketch shows the types crossing each operation in the
 successful call. The brackets show owner associations. S owns the
@@ -149,7 +152,7 @@ keeps its checked owner and layout contract without a target offset.
 * **Pass one checked selection.** Copies, argument preparation, results
   and deferred calls retain the selected offset. A live capture or
   place alias keeps the actual slot and the means to select its current
-  target under the supplying owner. Require compatible layout, owner
+  target under O, which can differ from S. Require compatible layout, owner
   and access on a rebind and on every continuing arm of a join. Select
   once on the reached path. Preserve restrictions on the receiving view.
 * **Use the same layout for resolution and access.** Consumers accept
@@ -244,8 +247,8 @@ entry is too early to resolve a target for later use.
 * Represent a selected managed target only by a `TargetLocator` with a checked
   `OwnerBinding`, typed relative byte offset and [physical layout](#layout-belongs-to-the-selected-target).
   Preserve explicit absence under the same owner for a nullable
-  selection. Share a proved owner
-  context across arguments while keeping their selections independent.
+  selection. Share a proved owner context across arguments while
+  keeping their selections independent.
 * Give offsets and resolved addresses distinct compiler types, including
   the slots naming them in lowering. Limit offset construction to checked
   placement, selection and forwarding. A raw word, an LLVM value of
@@ -624,6 +627,11 @@ The outline captures the owner view and selects the backing once on entry.
 A temporary created by the enclosing procedure has no value in the
 outline's own native frame. The booter must bind all captured slots
 in the entry block before branching to choose regional or lexical backing.
+Use the same checked word position or array placement in
+[scoped](../booter/cod/object/ScopedObjectPlan.cod) and
+[`here`](../booter/cod/object/HereObjectPlan.cod) capture planning.
+Derive the slot and owner entries together even when the only use is
+a direct read. Reuse the existing owner imports and slot relays.
 
 In [Lexical](../workloads/level-2/loan-forwarding/Lexical.cod) move the
 growth step into a procedure that calls the supplied body. Registration

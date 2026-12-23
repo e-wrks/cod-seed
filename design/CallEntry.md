@@ -88,10 +88,11 @@ Keep that choice separate from selecting a function value. For a parameter
 typed from a family, check the [whole promised family](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/CallableViewsAndCaptures.md#runtime-callable-contract)
 even when the current caller exercises only one method.
 
-A synchronous `here` callback accesses live slots of its particular
-supplying activation. Preserve its lexical control destinations when
-forwarding. Check zero, one and repeated invocations against the possible
-updates, including rebinding, consumed owners and invalidated refinements.
+A synchronous `here` callback accesses [live slots](#stored-selections-and-live-slots)
+of its particular supplying activation. Preserve its lexical control
+destinations when forwarding. Check zero, one and repeated invocations
+against possible updates, including rebinding, consumed owners and
+invalidated refinements.
 Prevent escape beyond the supplying activation. A callable type can itself
 retain a dependency through a default, even if the selected code reads
 no local. See [stored values and live slots](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/CallableStorageAndHereAccess.md#where-stored-values-differ-from-live-slots).
@@ -174,12 +175,66 @@ Its length places no additional demand on the thread's TLS layout.
 
 ## Stored selections and live slots
 
-Suppose two activations install different bindings for the same symbol.
-A stored selection prepared under the first must replay that selection
-when required. A synchronous `here` operation can instead be required to
-observe a later change to its supplier's slot. Encoding both with a raw
-pointer into the supplier's frame would lose the first distinction and
-could outlive that frame. Copying both would hide a later rebind.
+In [Lexical](../workloads/level-2/loan-forwarding/Lexical.cod), `update`
+binds `saved` to the current target of `output`. Move the rebind
+`output = spare` to the end of a supplied body. Grow the backing, write
+59 through `spare` and 41 through `saved`, then invoke the body twice.
+Reading `output` and `saved` at each entry must give **41 41**, then **59 41**.
+The second visit sees the rebind. The saved reference still sees the
+write to the original target.
+
+**Adopted for the seed and booter.** Use the operation to choose between
+two [compiler types](OwnerRelativeReferences.md#representation-decision).
+CoD v0.7.3 [direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Calls.md#direct-lexical-access)
+applies to both a local `effect proc` body and a synchronous `here` body.
+The same body can use both bindings above.
+
+| Operation | Required input | When to select |
+| --- | --- | --- |
+| Capture a live binding | `ReferenceSlot` identifying the supplier's slot under owner S, the target owner O and the target layout | Load the slot's current position at each use. Only a permitted rebind can change the slot. |
+| Save the current reference | `TargetLocator` carrying O, the selected relative byte offset and target layout | Select once when preparing the reference. Later writes to the target remain visible. |
+
+Give each helper the type it consumes. Use a sum only where both forms
+are legal. Unpack to descriptor words only at emission. Rebinding
+requires a slot. Writing through a reference depends
+on [target access](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Storage.md#binding-access-and-placement).
+Binding `saved` creates its own slot, so live access to `saved` follows
+that slot. Preserve explicit absence, initialization checks, lifetime
+and cleanup. A stable address of a supplier's offset slot can identify
+the binding. Neither form can retain a resolved target address.
+
+* **Prepare.** Use the checked placement and [physical layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target)
+  to register or reuse an `OwnerBinding` for O in the receiving activation.
+  Require that binding to construct the managed capture. Share the owner
+  across distinct slots and relay it through each intervening body.
+  Diagnose missing evidence at the use.
+* **Enter.** Bind all borrowed slots before selecting the backing from
+  each imported owner view. Reuse the [existing entry logic](OwnerRelativeReferences.md#other-lexical-suppliers)
+  for this invocation. Resolve each position only at immediate access.
+  This needs no extra pass, runtime tag or owner table.
+
+**Open migration at [6d483fb](https://github.com/e-wrks/cod-seed/commit/6d483fbd45779e9f877e4e8f7320384a49def7f5).**
+With the [eight C rows](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target),
+reading `rows.size` alone inside [invoke](../workloads/level-2/loan-forwarding/Invoke.cod)
+failed on the first booter. Reading a saved readonly field in the same
+body supplied the missing span and the size read gave 8. Each capture
+must establish its own owner requirement.
+
+In a scoped handler on the first booter, forwarding `saved` from
+`update` to a borrowed scalar input supplied its owner view. Adding a
+direct read still failed for lexical storage. The seed's scoped handler
+kept the owner but saved a resolved lexical address across movement.
+Propagate [lexical placement](../seed/lang_lexical_spans.hh) to those
+captures after the handler's explicit inputs and reuse the [loan
+preparation and receipt](../seed/lang_llvm.hh) used for `here`.
+
+### Dynamic symbol replay
+
+Two activations can install different bindings for the same symbol.
+For a [symbolic procedure](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Calls.md#procedure-call-forms),
+`perform` replays the required saved bindings and `behave` uses the current ones.
+In either case the method's direct lexical access follows its supplying
+activation.
 
 For a stored image the [shared runtime](https://github.com/e-wrks/cod-seed/blob/04c7a869a1a572a20978f5f64d703dfe12e652f6/booter/shared/runtime/cod_lang_runtime.c#L98-L130)
 computes the total size before allocation, appends nested images and
