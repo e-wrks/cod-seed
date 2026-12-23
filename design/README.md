@@ -15,7 +15,7 @@ to generated code.
 | [Scalar values](ScalarValues.md) | Where does a numeral acquire its type, and when can conversion fail? |
 | [Array counts and iteration](ArrayIteration.md) | Which axis supplies the count and what survives until the next visit? |
 | [Execution preparation](ExecutionPreparation.md) | Which body can implement the selected operation, and [what can lowering and code generation see](ExecutionPreparation.md#lowering-checked-operations)? |
-| [Call entry](CallEntry.md) | What does a prepared call retain across rebinding and cleanup? |
+| [Call entry](CallEntry.md) | What survives rebinding and cleanup, and [which symbols are supplied after a branch](CallEntry.md#effect-supply-at-joins)? |
 | [Checking composed actions](ComposedActions.md) | How can a correct scalar answer hide selection of the wrong receiver or owner? |
 | [Result destinations](Results.md) | Which activation receives a return, a transfer or feedback? |
 | [Cleanup and failures](Cleanup.md) | Which result, body exception and deferred failures survive the drain? |
@@ -90,6 +90,11 @@ only for immediate access. **Never derive a managed offset from an
 absolute address**, even if the base is unchanged. Restrict
 [offset sources](OwnerRelativeReferences.md#sources-of-managed-offsets) by type
 throughout preparation, forwarding and [return](Results.md#returning-a-managed-reference).
+
+**Prove [effect supply](CallEntry.md#effect-supply-at-joins) per canonical
+symbol.** Use existing control-flow and scope facts to check every path
+reaching a use. Keep proof of availability separate from the identity of
+the active installation.
 
 **Make [discard and reception](Results.md#discard-and-reception) exclusive
 in the compiler types.** Only `Receive` carries a result projection.

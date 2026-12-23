@@ -108,9 +108,9 @@ Before 2.0, subtract definitely installed symbols at each use, then union
 the remaining requirements across the entire visible family in its selected
 interpretation. Include cleanup and calls made on behalf of the operation.
 An audited inventory method can make `@audit` necessary even at a known
-dictionary call. This conservative choice avoids a dependency on precise
-reachability. Revisit it with a caller paying a recurring supply cost and
-the [family-wide rule](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/SymbolicDynamicScope.md#family-wide-effect-requirements-before-20).
+dictionary call. The [family-wide rule](https://github.com/e-wrks/cod-lang/blob/v0.8.2/design/SymbolicDynamicScope.md#family-wide-effect-requirements-before-20)
+avoids predicting dispatch. Revisit that trade-off if a caller pays a
+recurring supply cost. Within a method, check which paths reach each use.
 
 Prepare an installation while the old bindings are visible. For a
 [symbolic procedure](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Calls.md#symbolic-storage-categories), snapshot
@@ -123,6 +123,70 @@ and prevent extraction from the active binding. Restore previous bindings
 on every departure. Ordinary writes through those bindings survive
 restoration. [Entry defaults](ModuleWorlds.md#startup-has-its-own-dependencies)
 are a separate startup decision.
+
+### Effect supply at joins
+
+A report installs its units before making an optional tax adjustment.
+Both calls below must print 73 without asking the caller for `@units`.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+val symbol @units:UInt64;
+val symbol @tax:UInt64;
+proc demo(flag:bool) -> void {
+    effect @units <- 73:UInt64;
+    if (flag) { effect @tax <- 3:UInt64 };
+    behave @print(@units)
+}
+demo(false);
+demo(true);
+```
+
+**Decide supply independently for each canonical symbol at each use.**
+Replacing the adjustment with an installation of 78 for `@units` gives
+**73 78**. With no initial 73, that version needs an incoming binding on
+the false path. An else arm installing 82 or returning from the procedure
+removes that need. Apply the same check to a helper call that requires
+`@units`. See [CoD v0.8.2 incoming bindings](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#incoming-bindings-and-checked-departures).
+
+Keep the direct prefix lookup where it proves supply. When installation
+chains diverge, reuse [the booter's symbol check](../booter/cod/semantics/SymbolicBindingChecking.cod)
+for the current identity and kind. Carry `ScalarSupply` over the bound
+sequence and [checked control flow](../booter/cod/semantics/CompletionChecking.cod).
+Use `merge_supply` at each destination. Ignore `Unreached` arrivals.
+One `Unsupplied` arrival defeats the proof. All reachable arrivals must
+be `Supplied` to discharge a reached use. Record the answer in `SymbolUses`
+before propagating family requirements. This needs no second flow graph
+or search from entry for each read.
+
+* An installation adds a proof only for its own symbol and only after
+  it succeeds. Carry the proofs for other symbols through unchanged.
+* Start each `if` arm from the completed test. Include the path through
+  an omitted else and account for short-circuit evaluation. In a `case`,
+  a miss, declined guard or `fallthrough` resumes the scan. Join normal
+  arms, case breaks and any unmatched path that can complete the case.
+* In a `try`, feed the [selected catch](Cleanup.md#route-the-failure-without-losing-the-original)
+  from the failure site. An installation whose operand throws leaves the
+  earlier binding in force within its scope. Check `finally` on every
+  arrival, including a pending return. Join only the body and catch paths
+  that continue after cleanup for the following use.
+* Restore the previous bindings on full-scope exit. Respect the existing
+  [installation scope](#installation-scope), argument preparation,
+  [deferred execution](Cleanup.md#three-independent-pieces-of-state)
+  and [replay](#dynamic-symbol-replay) points.
+
+Supply proves availability alone. Two arms can install different handlers.
+Keep the exact activation, captured bindings and owner evidence separate.
+Restoring the incoming installation chain at every join could select a
+shadowed handler.
+
+**Coverage.** At [8bfcc3a](https://github.com/e-wrks/cod-seed/blob/8bfcc3aa6c9e02e01c2058f841cd790fa1317d16/booter/cod/semantics/NameResolution.cod#L5517-L5565)
+different chain heads obscure the entire prefix. Both booters rejected
+the report at the first call. A caller installing 65 around both calls
+and printing its own units afterwards obtained **73 73 65**. The trusted
+seed ran the original with **73 73**. The booter correction is pending.
+Keep the seed's execution and restoration behavior as a comparison.
 
 ### Installation scope
 
