@@ -1,5 +1,5 @@
 using "./GenericTypes.cod" { TypeKeys, TypeCategory { CheckedExceptionSet, ActionEffectMember } }
-using "./../syntax/ParserStorage.cod" is_here_formal;
+using "./../syntax/ParserStorage.cod" { is_here_formal, syntax_first, syntax_past };
 using "./NameResolution.cod" ParameterReception { EnterInputs };
 using "./NameResolution.cod" { input_numeric_exit, control_prefix };
 using "./NameResolution.cod" { projected_send, SendOrder { ProjectedSend } };
@@ -126,7 +126,7 @@ using "./OperandChecking.cod" {
     OperandFacts, CallTargets, has_scope_void_suffix, ScopedTextOutcomes, source_handle_loan, nullable_ptr, borrowed_ref, never_result, void_result, scalar_u64, scalar_u8, declared_scalar, has_value_tail, allocated_source_array,
     unreachable_case_item, misses_case_arm, has_terminal_defer_before, present_target, absent_target, selected_target_presence,
     owning_exception, scalar_kind, independent_value, local_place, function_value_result, ordinary_argument_value, prepared_product_argument,
-    OmittedVoidNeeds,
+    OmittedVoidNeeds, needs_void_evidence, proved_cleanup_resumption, proved_output_prefix,
 };
 using "./../graph/ModuleExports.cod" {
     exception_root_identity, null_pointer_identity, missing_return_identity, unexpected_case_identity, unhandled_defer_identity,
@@ -165,7 +165,8 @@ export data CompletionSite {
     can_continue:UInt8,
     # Bits 4 and 5 hold the checked route, including open arrivals hidden
     # by the current exit. Bits 12 and 13 retain the nominal origin state.
-    # Bits 15 and 16 hold a handler or cleanup path for a required result.
+    # Bits 15–16 hold a handler or replacement path under the active route.
+    # Bits 17–18 independently record whether a cleanup reaches its end.
     # Bits 32 through 35 retain the exported array failure categories.
     flags:UInt64,
     # The registration owning this delayed body, if any.
@@ -1554,20 +1555,28 @@ export func can_continue(sites:const CompletionSites in X, child:UInt64) -> bool
     return child == no_node() || sites[child].can_continue != 0:UInt8;
 }
 
-# The operand receipt establishes an unconditional prefix and a
-# particular false arm that needs no other operation or cleanup. The
-# completed rows establish which return and registered body own that path.
-export func unproved_omitted_void_head(pending:const OmittedVoidNeeds in P, sites:const CompletionSites in X,
-    demand:const DeclarationDemands in D) -> UInt64 ∀[const owner P, const owner X, const owner D] {
+# Complete the recorded producer obligation before publishing the result.
+# The fixed child case needs its specific return and registration proof.
+export func unproved_omitted_void_head(nodes:const ExprNodes in N, names:const NameBindings in B,
+    facts:const OperandFacts in F, views:const SuppliedViews in V, pending:const OmittedVoidNeeds in P,
+    sites:CompletionSites in X, demand:const DeclarationDemands in D, used:UInt64, revision:UInt64) -> UInt64
+    ∀[const owner N, const owner B, const owner F, const owner V, const owner P, owner X, const owner D] {
+    val definition <- no_node()
     for (at in 0:UInt64 .. pending.size) {
-        if (pending[at].definition != no_node() &&
-            (pending[at].normal_test == no_node() || !needs_body_check(demand, pending[at].normal_test) ||
-            sites[pending[at].outer_return].event != callable_return() || sites[pending[at].outer_return].destination != pending[at].definition ||
-            sites[pending[at].child_return].event != callable_return() || sites[pending[at].child_return].destination != pending[at].child ||
-            sites[pending[at].child].last_defer != pending[at].action || sites[pending[at].action].previous_defer != no_node() ||
-            !can_continue(sites, pending[at].action) || sites[pending[at].action_body].delayed_action != pending[at].action ||
-            !can_continue(sites, pending[at].action_body) || !can_continue(sites, pending[at].normal_test))) {
-            return pending[at].head
+        definition <- pending[at].definition
+        if (definition == no_node()) return no_node();
+        if (pending[at].completion_body != no_node()) {
+            if (!needs_body_check(demand, definition) ||
+                !proves_omitted_void(nodes, names, facts, sites, views, definition,
+                    pending[at].completion_body, used, revision)) return pending[at].head;
+        } else {
+            if (pending[at].normal_test == no_node() || !needs_body_check(demand, pending[at].normal_test) ||
+                sites[pending[at].outer_return].event != callable_return() || sites[pending[at].outer_return].destination != pending[at].definition ||
+                sites[pending[at].child_return].event != callable_return() || sites[pending[at].child_return].destination != pending[at].child ||
+                sites[pending[at].child].last_defer != pending[at].action || sites[pending[at].action].previous_defer != no_node() ||
+                !can_continue(sites, pending[at].action) || sites[pending[at].action_body].delayed_action != pending[at].action ||
+                !can_continue(sites, pending[at].action_body) || !can_continue(sites, pending[at].normal_test))
+                return pending[at].head;
         }
     };
     return no_node()
@@ -3475,24 +3484,26 @@ export func invocation_reached(nodes:const ExprNodes in N, sites:const Completio
 
 enum ScopePath:UInt8 { NoScopePath, NormalScopePath, OpenScopePath, }
 
-enum ScopeQuery:UInt8 { RequiredProcedureEnd, GroupFeedback, ReceiverFeedback, ScopeSuffix, }
+enum ScopeQuery:UInt8 { RequiredProcedureEnd, InferVoid, GroupFeedback, ReceiverFeedback, ScopeSuffix, }
 
 data ScopeRoute {
     scope:UInt64,
     query:ScopeQuery,
+    resume_end:UInt64,
     formal:UInt64,
     feedback:ScopePath,
     on_return:ScopePath,
     on_escape:ScopePath,
     choice:UInt64,
     on_break:ScopePath,
+    on_continue:ScopePath,
     arm:UInt64,
     on_scan:ScopePath,
 }
 
 # For a required procedure an unresolved path or a surviving return
 # vetoes a static missing-result diagnostic, even beside a normal end.
-# A here query only needs one proved normal route.
+# Inference and here feedback each need one proved positive route.
 func join_scope_paths(left:ScopePath, right:ScopePath, required:bool) -> ScopePath {
     if (required && (left == OpenScopePath:ScopePath || right == OpenScopePath:ScopePath)) return OpenScopePath:ScopePath;
     if (left == NormalScopePath:ScopePath || right == NormalScopePath:ScopePath) return NormalScopePath:ScopePath;
@@ -3555,18 +3566,20 @@ func scope_call_preparation(nodes:const ExprNodes in N, facts:const OperandFacts
     return false
 }
 
-# The required-result query prepares a handler's continuation once. An
-# intervening finally stores only its replacement under the outer route.
-# Zero means no proof has been prepared.
-func prepare_scope_path(sites:CompletionSites in X, at:UInt64, path:ScopePath) -> void ∀[owner X] {
+# Zero means unprepared. Record uncertain and negative answers as well.
+func store_scope_path(sites:CompletionSites in X, at:UInt64, path:ScopePath, unit:UInt64) -> void ∀[owner X] {
     val encoded <- case path of {
-        NoScopePath -> 32768:UInt64;
-        NormalScopePath -> 65536:UInt64;
-        OpenScopePath -> 98304:UInt64
+        NoScopePath -> 1:UInt64;
+        NormalScopePath -> 2:UInt64;
+        OpenScopePath -> 3:UInt64
     }
     val flags <- sites[at].flags
-    val previous <- flags % 131072:UInt64 - flags % 32768:UInt64;
-    (sites[at].flags <- flags - previous + encoded):void
+    val previous <- flags / unit % 4:UInt64;
+    (sites[at].flags <- flags - previous * unit + encoded * unit):void
+}
+
+func prepare_scope_path(sites:CompletionSites in X, at:UInt64, path:ScopePath) -> void ∀[owner X] {
+    store_scope_path(sites, at, path, 32768:UInt64)
 }
 
 func prepared_scope_path(sites:const CompletionSites in X, at:UInt64) -> ScopePath ∀[const owner X] {
@@ -3576,10 +3589,15 @@ func prepared_scope_path(sites:const CompletionSites in X, at:UInt64) -> ScopePa
     return OpenScopePath:ScopePath
 }
 
+func resumption_code(sites:const CompletionSites in X, at:UInt64) -> UInt64 ∀[const owner X] {
+    return sites[at].flags / 131072:UInt64 % 4:UInt64
+}
+
 # Matching has selected the handler. Only intervening finalizers run
 # before entry. The handler already includes its own try's cleanup.
 func failure_scope_path(nodes:const ExprNodes in N, names:const NameBindings in B,
-    sites:const CompletionSites in X, route:const ScopeRoute in A, at:UInt64, used:UInt64, revision:UInt64) -> ScopePath
+    sites:const CompletionSites in X, route:const ScopeRoute in A,
+    at:UInt64, used:UInt64, revision:UInt64) -> ScopePath
     ∀[const owner N, const owner B, const owner X, const owner A] {
     if ((sites[at].category == exception_root_identity() && sites[at].category_module == 0:UInt64) ||
         checked_route(sites, at) == (OpenCheckedRoute:CheckedRoute)) return OpenScopePath:ScopePath;
@@ -3590,18 +3608,23 @@ func failure_scope_path(nodes:const ExprNodes in N, names:const NameBindings in 
         if (sites[at].replacing_try != no_node()) return (route.on_escape);
         return OpenScopePath:ScopePath
     }
+    # A catch outside the cleanup cannot resume the pending transfer.
+    if (route.resume_end != no_node() &&
+        (syntax_first(nodes, used, target) < syntax_first(nodes, used, route.resume_end) ||
+         syntax_past(nodes, used, target) > syntax_past(nodes, used, route.resume_end))) return (route.on_escape);
     val boundary <- names[caught.body].finalizer
     val next <- names[at].finalizer
     val path <- NoScopePath:ScopePath
     ref guard = make ProtectedSites { body <- no_node(); clauses <- no_node(); discarded <- false }
     ref clause = make GuardClauseSites { target <- no_node(); previous <- no_node() }
     for (unused in 0:UInt64 .. used) {
-        if (next == boundary) return join_scope_paths(path, prepared_scope_path(sites, target), true);
+        if (next == boundary) return join_scope_paths(path, prepared_scope_path(sites, target), route.query == RequiredProcedureEnd:ScopeQuery);
         if (next == no_node() || !inspect_protected(nodes, revision, used, next, guard) ||
             inspect_guard_clause(nodes, revision, used, guard.clauses, clause) != CleanupClause)
             return OpenScopePath:ScopePath;
-        path <- join_scope_paths(path, prepared_scope_path(sites, next), true)
-        if (!can_continue(sites, clause.target)) return path;
+        path <- join_scope_paths(path, prepared_scope_path(sites, next), route.query == RequiredProcedureEnd:ScopeQuery)
+        if (!can_continue(sites, clause.target) ||
+            (route.query == InferVoid:ScopeQuery && resumption_code(sites, next) != 2:UInt64)) return path;
         (next <- names[next].finalizer):void
     }
     return OpenScopePath:ScopePath
@@ -3616,6 +3639,8 @@ func scope_item_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
     ∀[const owner N, const owner B, const owner F, owner X, const owner V, const owner A] {
     if (at == no_node()) return after;
     if (sites[at].event == skipped_operand()) return NoScopePath:ScopePath;
+    val inferring <- route.query == InferVoid:ScopeQuery
+    val producer <- inferring || route.query == RequiredProcedureEnd:ScopeQuery
     val transfer <- completion_syntax(nodes, at);
     ref value = make UInt64 { no_node() };
     if (transfer == ReturnCompletion) {
@@ -3623,19 +3648,22 @@ func scope_item_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
         if (sites[at].destination != route.scope) return OpenScopePath:ScopePath;
         if (completion_operand(nodes, revision, used, at, value) &&
             !scope_scalar_preparation(nodes, facts, false, value, used, revision)) return OpenScopePath:ScopePath;
-        if (route.query == RequiredProcedureEnd:ScopeQuery) return (route.on_return);
+        if (inferring && value != no_node() && facts[value].kind != void_result()) return OpenScopePath:ScopePath;
+        if (producer) return (route.on_return);
         return if (route.query == ReceiverFeedback:ScopeQuery) { NormalScopePath:ScopePath } else { NoScopePath:ScopePath }
     };
     if (transfer == ContinueCompletion || transfer == BreakCompletion) {
         if (completion_operand(nodes, revision, used, at, value) && !can_continue(sites, value)) return NoScopePath:ScopePath;
         if (!scope_scalar_preparation(nodes, facts, false, value, used, revision)) return OpenScopePath:ScopePath;
-        if (route.query == RequiredProcedureEnd:ScopeQuery && transfer == BreakCompletion && route.choice != no_node() &&
+        if (producer && transfer == BreakCompletion && route.choice != no_node() &&
             names[at].declaration == route.choice) return (route.on_break);
+        if (inferring && transfer == ContinueCompletion && route.choice != no_node() &&
+            names[at].declaration == route.choice) return (route.on_continue);
         if (route.query == GroupFeedback:ScopeQuery && transfer == ContinueCompletion) return NormalScopePath:ScopePath;
         # A break belongs to the launch, rather than to the next receiver operation.
         return OpenScopePath:ScopePath
     };
-    if (route.query == RequiredProcedureEnd:ScopeQuery) {
+    if (producer) {
         if (route.arm != no_node() && names[at].declaration == route.arm &&
             (case nodes[at:AstRow] of {
                 Occupied { val syntax <- node, } -> case syntax.payload of { CaseFallthrough -> true; _ -> false };
@@ -3643,6 +3671,7 @@ func scope_item_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
             })) return (route.on_scan);
         if (sites[at].event == definite_failure())
             return failure_scope_path(nodes, names, sites, route, at, used, revision);
+        if (inferring && proved_output_prefix(facts, at)) return after;
         if (sites[at].event == possible_failure() && sites[at].guarded_by != no_node()) return OpenScopePath:ScopePath;
     }
     ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() };
@@ -3688,22 +3717,38 @@ func scope_item_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
     };
     ref protected = make ProtectedSites { body <- no_node(); clauses <- no_node(); discarded <- false };
     ref test_loop = make WhileSites { condition <- no_node(); body <- no_node() };
-    if (inspect_while(nodes, revision, used, at, test_loop)) return OpenScopePath:ScopePath;
+    if (inspect_while(nodes, revision, used, at, test_loop)) {
+        if (!inferring || !can_continue(sites, test_loop.condition) ||
+            !scope_scalar_preparation(nodes, facts, false, test_loop.condition, used, revision)) return OpenScopePath:ScopePath;
+        val loop_truth <- conditional_truth(nodes, test_loop.condition, used, revision)
+        if (loop_truth == LiteralFalse) return after;
+        ref inner = make ScopeRoute {
+            scope <- route.scope; resume_end <- route.resume_end; query <- InferVoid:ScopeQuery; formal <- no_node(); feedback <- NoScopePath:ScopePath
+            on_return <- route.on_return; on_escape <- route.on_escape
+            choice <- at; on_break <- after; on_continue <- NoScopePath:ScopePath; arm <- route.arm; on_scan <- route.on_scan
+        }
+        val entered <- scope_item_path(nodes, names, facts, sites, views, inner, test_loop.body,
+            NoScopePath:ScopePath, used, revision)
+        if (loop_truth == LiteralTrue) return entered;
+        return join_scope_paths(entered, after, false)
+    };
     ref loop = make RangeSites { header <- no_node(); body <- no_node(); empty <- no_node() };
     ref choice = make CaseSites { subject <- no_node(); items <- no_node() };
     if (inspect_range_loop(nodes, revision, used, at, loop)) return OpenScopePath:ScopePath;
     if (inspect_protected(nodes, revision, used, at, protected)) {
-        if (route.query != RequiredProcedureEnd:ScopeQuery) return OpenScopePath:ScopePath;
+        if (!producer) return OpenScopePath:ScopePath;
         return protected_scope_path(nodes, names, facts, sites, views, route, at, protected, after, used, revision)
     }
     if (inspect_case(nodes, revision, used, at, choice)) {
-        if (route.query != RequiredProcedureEnd:ScopeQuery) return OpenScopePath:ScopePath;
+        if (!producer) return OpenScopePath:ScopePath;
         return case_scope_path(nodes, names, facts, sites, views, route, at, choice, after, used, revision)
     }
     if (!can_continue(sites, at)) return NoScopePath:ScopePath;
     ref action = make DeferSites { operand <- no_node(); invocation <- no_node(); clauses <- no_node() };
     val deferred <- inspect_defer(nodes, revision, used, at, action);
     if (deferred == NotADefer) {
+        val invoked <- facts[at].call_definition
+        if (inferring && invoked < used && needs_void_evidence(facts, invoked)) return OpenScopePath:ScopePath;
         if (scope_scalar_preparation(nodes, facts, false, at, used, revision)) return after;
         ref binding = make LocalBindingSites {
             binding <- no_node(); initializer <- no_node(); mode <- ValueLocal; declaration_const <- false
@@ -3739,9 +3784,9 @@ func case_scope_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
     if (!can_continue(sites, choice.subject) ||
         !scope_scalar_preparation(nodes, facts, true, choice.subject, used, revision)) return OpenScopePath:ScopePath;
     ref inner = make ScopeRoute {
-        scope <- route.scope; query <- RequiredProcedureEnd:ScopeQuery; formal <- no_node(); feedback <- NoScopePath:ScopePath
+        scope <- route.scope; resume_end <- route.resume_end; query <- route.query; formal <- no_node(); feedback <- NoScopePath:ScopePath
         on_return <- route.on_return; on_escape <- route.on_escape
-        choice <- at; on_break <- after; arm <- no_node(); on_scan <- NoScopePath:ScopePath
+        choice <- at; on_break <- after; on_continue <- NoScopePath:ScopePath; arm <- no_node(); on_scan <- NoScopePath:ScopePath
     }
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() }
     ref arm = make CaseArmSites { pattern <- no_node(); guard <- no_node(); body <- no_node(); arrow <- 0:UInt64 }
@@ -3764,7 +3809,7 @@ func case_scope_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
                 inner.on_scan <- scan
                 body <- scope_item_path(nodes, names, facts, sites, views, inner, arm.body, after, used, revision);
                 (scan <- if (matched == matches_case_arm() && guard == case_guard_passes()) { body }
-                    else { join_scope_paths(body, scan, true) }):void
+                    else { join_scope_paths(body, scan, route.query == RequiredProcedureEnd:ScopeQuery) }):void
             }
         };
         (next <- entry.previous):void
@@ -3772,36 +3817,67 @@ func case_scope_path(nodes:const ExprNodes in N, names:const NameBindings in B, 
     return OpenScopePath:ScopePath
 }
 
-func through_cleanup(pending:ScopePath, resumes:bool, replacement:ScopePath) -> ScopePath {
+func through_cleanup(pending:ScopePath, resumes:bool, replacement:ScopePath, required:bool) -> ScopePath {
     if (!resumes) return replacement;
-    return join_scope_paths(pending, replacement, true)
+    return join_scope_paths(pending, replacement, required)
 }
 
 # A normal finalizer resumes the pending destination. Analyse replacements
 # under the enclosing route. Only actual arrivals from inside the try can
 # use the resulting continuations, including an entered catch.
+# Only the cleanup's own end resumes a pending departure. Query that
+# destination before preparing replacements for the enclosing route.
+func inference_cleanup_resumes(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+    sites:CompletionSites in X, views:const SuppliedViews in V, scope:UInt64,
+    at:UInt64, body:UInt64, used:UInt64, revision:UInt64) -> bool
+    ∀[const owner N, const owner B, const owner F, owner X, const owner V] {
+    val code <- resumption_code(sites, at)
+    if (code != 0:UInt64) return code == 2:UInt64;
+    val path <- NoScopePath:ScopePath
+    if (can_continue(sites, body)) {
+        if (proved_cleanup_resumption(facts, at)) {
+            (path <- NormalScopePath:ScopePath):void
+        } else {
+            ref local = make ScopeRoute {
+                scope <- scope; resume_end <- body; query <- InferVoid:ScopeQuery
+                formal <- no_node(); feedback <- NoScopePath:ScopePath
+                on_return <- NoScopePath:ScopePath; on_escape <- NoScopePath:ScopePath
+                choice <- no_node(); on_break <- NoScopePath:ScopePath; on_continue <- NoScopePath:ScopePath
+                arm <- no_node(); on_scan <- NoScopePath:ScopePath
+            };
+            (path <- scope_item_path(nodes, names, facts, sites, views, local, body, NormalScopePath:ScopePath, used, revision)):void
+        }
+    }
+    store_scope_path(sites, at, path, 131072:UInt64);
+    return path == NormalScopePath:ScopePath
+}
+
 func protected_scope_path(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
     sites:CompletionSites in X, views:const SuppliedViews in V, route:const ScopeRoute in A,
     at:UInt64, protected:const ProtectedSites in P, after:ScopePath, used:UInt64, revision:UInt64) -> ScopePath
     ∀[const owner N, const owner B, const owner F, owner X, const owner V, const owner A, const owner P] {
     ref clause = make GuardClauseSites { target <- no_node(); previous <- no_node() }
     val next <- protected.clauses
+    val required <- route.query == RequiredProcedureEnd:ScopeQuery
     val resumes <- true
     val replacement <- NoScopePath:ScopePath
     if (inspect_guard_clause(nodes, revision, used, next, clause) == CleanupClause) {
-        resumes <- can_continue(sites, clause.target)
+        resumes <- if (required) { can_continue(sites, clause.target) } else {
+            inference_cleanup_resumes(nodes, names, facts, sites, views, route.scope, at, clause.target, used, revision)
+        }
         replacement <- scope_item_path(nodes, names, facts, sites, views, route, clause.target,
             NoScopePath:ScopePath, used, revision)
         prepare_scope_path(sites, at, replacement);
         (next <- clause.previous):void
     }
-    val normal <- through_cleanup(after, resumes, replacement)
+    val normal <- through_cleanup(after, resumes, replacement, required)
     ref inner = make ScopeRoute {
-        scope <- route.scope; query <- RequiredProcedureEnd:ScopeQuery; formal <- no_node(); feedback <- NoScopePath:ScopePath
-        on_return <- through_cleanup(route.on_return, resumes, replacement)
-        on_escape <- through_cleanup(route.on_escape, resumes, replacement)
-        choice <- route.choice; on_break <- through_cleanup(route.on_break, resumes, replacement)
-        arm <- route.arm; on_scan <- through_cleanup(route.on_scan, resumes, replacement)
+        scope <- route.scope; resume_end <- route.resume_end; query <- route.query; formal <- no_node(); feedback <- NoScopePath:ScopePath
+        on_return <- through_cleanup(route.on_return, resumes, replacement, required)
+        on_escape <- through_cleanup(route.on_escape, resumes, replacement, required)
+        choice <- route.choice; on_break <- through_cleanup(route.on_break, resumes, replacement, required)
+        on_continue <- through_cleanup(route.on_continue, resumes, replacement, required)
+        arm <- route.arm; on_scan <- through_cleanup(route.on_scan, resumes, replacement, required)
     }
     ref caught = make HandlerSites { binding <- no_node(); body <- no_node() }
     val path <- NoScopePath:ScopePath
@@ -3820,11 +3896,27 @@ func initial_scope_path(nodes:const ExprNodes in N, names:const NameBindings in 
     query:ScopeQuery, formal:UInt64, feedback:ScopePath, at:UInt64, after:ScopePath, used:UInt64, revision:UInt64) -> ScopePath
     ∀[const owner N, const owner B, const owner F, owner X, const owner V] {
     ref route = make ScopeRoute {
-        scope <- scope; query <- query; formal <- formal; feedback <- feedback
+        scope <- scope; resume_end <- no_node(); query <- query; formal <- formal; feedback <- feedback
         on_return <- OpenScopePath:ScopePath; on_escape <- NoScopePath:ScopePath
-        choice <- no_node(); on_break <- OpenScopePath:ScopePath; arm <- no_node(); on_scan <- OpenScopePath:ScopePath
+        choice <- no_node(); on_break <- OpenScopePath:ScopePath; on_continue <- NoScopePath:ScopePath; arm <- no_node(); on_scan <- OpenScopePath:ScopePath
     }
     return scope_item_path(nodes, names, facts, sites, views, route, at, after, used, revision)
+}
+
+# Operand checking has already excluded value tails of an omitted
+# function. A proc always discards its tail. Both can deliver via a
+# reached bare return. Only a proved outcome is independent evidence.
+func proves_omitted_void(nodes:const ExprNodes in N, names:const NameBindings in B,
+    facts:const OperandFacts in F, sites:CompletionSites in X, views:const SuppliedViews in V,
+    definition:UInt64, body:UInt64, used:UInt64, revision:UInt64) -> bool
+    ∀[const owner N, const owner B, const owner F, owner X, const owner V] {
+    ref route = make ScopeRoute {
+        scope <- definition; resume_end <- no_node(); query <- InferVoid:ScopeQuery; formal <- no_node(); feedback <- NoScopePath:ScopePath
+        on_return <- NormalScopePath:ScopePath; on_escape <- NoScopePath:ScopePath
+        choice <- no_node(); on_break <- OpenScopePath:ScopePath; on_continue <- NoScopePath:ScopePath; arm <- no_node(); on_scan <- NoScopePath:ScopePath
+    }
+    val after <- if (facts[body].kind == never_result()) { NoScopePath:ScopePath } else { NormalScopePath:ScopePath };
+    return scope_item_path(nodes, names, facts, sites, views, route, body, after, used, revision) == NormalScopePath:ScopePath
 }
 
 # A recorded return alone cannot establish delivery. It may be dead or

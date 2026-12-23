@@ -346,7 +346,7 @@ using "./../syntax/ParserStorage.cod" ExprPayload {
     AnnotatedBinding, ArgumentItem, BlockSyntax, Conditional, LocalBinding, Formal, ValueResult, ModuleItem, ModuleSyntax,
     ArithmeticExpression, AugmentedTransfer, ComparisonExpression, Negation, Conjunction, Disjunction
 };
-using "./../syntax/ParserStorage.cod" { completion_syntax, CompletionSyntax { ReturnCompletion, ContinueCompletion } };
+using "./../syntax/ParserStorage.cod" { completion_syntax, CompletionSyntax { ReturnCompletion, BreakCompletion, ContinueCompletion } };
 using "./ExceptionTypes.cod" { ExceptionType, resolve_exception_type, resolve_exception_loan, exception_type_covers, bounds_constructor_callee, first_bounds_argument };
 using "./DeclarationDemand.cod" { DeclarationDemands, needs_body_check, needs_signature_check, published_local_family };
 using "./NativeDeclarations.cod" SuppliedView { BoundHandleSymbolRead, AmbientHandleSymbolRead, BoundHandleSymbolInstallation,
@@ -768,6 +768,24 @@ export func operand_has_omitted_result(facts:const OperandFacts in F, at:UInt64)
 
 func mark_omitted_callable_result(facts:OperandFacts in F, at:UInt64) -> void ∀[owner F] {
     (facts[at].operation_checks <- with_operand_flag(facts[at].operation_checks, 4194304:UInt64, true)):void
+}
+
+# A no-value proc has a known call shape. Its definition still owes
+# independent evidence before it can be published.
+export func needs_void_evidence(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
+    return operand_has_omitted_result(facts, at) || facts[at].case_flags / 4096:UInt64 % 2:UInt64 != 0:UInt64
+}
+
+func require_proc_evidence(facts:OperandFacts in F, at:UInt64, needed:bool) -> void ∀[owner F] {
+    (facts[at].case_flags <- with_operand_flag(facts[at].case_flags, 4096:UInt64, needed)):void
+}
+
+export func proved_output_prefix(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
+    return facts[at].case_flags / 8192:UInt64 % 2:UInt64 != 0:UInt64
+}
+
+export func proved_cleanup_resumption(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
+    return facts[at].case_flags / 2048:UInt64 % 2:UInt64 != 0:UInt64
 }
 
 func has_fixed_value_signature(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
@@ -1192,9 +1210,10 @@ export data OperandCheckResult {
     invocation_symbol_needs:bool,
 }
 
-# A pending signature depends on this exact entered child and its sole
-# fixed cleanup. These syntax links refer to the checked module revision.
+# A delayed proof uses the producer body or the exact entered child
+# and its sole fixed cleanup. All sites belong to this checked revision.
 export data OmittedVoidNeed {
+    completion_body:UInt64,
     definition:UInt64,
     head:UInt64,
     outer_return:UInt64,
@@ -3951,14 +3970,15 @@ func check_signature(nodes:const ExprNodes in N, names:const NameBindings in B, 
     };
     if (report.diagnostic != 0:UInt8 || facts[definition].kind != 0:UInt8) return;
     if (omits_callable_result(nodes, revision, used, callable.signature)) {
-        # A procedure tail is a statement. With no explicit return operand,
-        # this ordinary body has no value result to infer or publish.
-        if (!callable.function_form && (source_only ||
-            (module_callable && callable.body != no_node() && !links[definition].has_return_operand &&
-             names[definition].declaration == definition && links[definition].next_method == no_node() &&
-             links[definition].active == no_node()))) {
-            only_void(facts, definition);
-            return
+        if (!callable.function_form) {
+            if (module_callable && callable.body != no_node() && !links[definition].has_return_operand &&
+                names[definition].declaration == definition && links[definition].next_method == no_node() &&
+                links[definition].active == no_node()) {
+                only_void(facts, definition);
+                require_proc_evidence(facts, definition, true);
+                return
+            };
+            if (source_only && !module_callable) { only_void(facts, definition); return }
         };
         if (module_callable && callable.function_form &&
             names[definition].declaration == definition && links[definition].next_method == no_node() &&
@@ -42014,10 +42034,15 @@ func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in 
     return;
 }
 
-# Result evidence is computed for demanded omitted-result functions and
+# Result evidence is computed for demanded omitted-result callables and
 # their immediate ordinary full scopes. A scope invocation consumes its
 # own local returns and supplies normal continuation to its parent.
-data ResultPath { normal:bool, returns_result:bool, open_cleanup:bool, }
+data ResultPath {
+    normal:bool, returns_result:bool, open_cleanup:bool,
+    # Straight-line prefixes and choices can reach only their nearest
+    # local loop break. A nested loop consumes its own exit.
+    break_target:UInt64,
+}
 array ResultPaths[UInt64]:ResultPath;
 
 func path_normal(paths:const ResultPaths in P, at:UInt64) -> bool ∀[const owner P] {
@@ -42028,9 +42053,17 @@ func path_returns_result(paths:const ResultPaths in P, at:UInt64) -> bool ∀[co
     return at != no_node() && paths[at].returns_result
 }
 
+func reached_break(paths:const ResultPaths in P, at:UInt64) -> UInt64 ∀[const owner P] {
+    if (at == no_node()) return no_node();
+    return paths[at].break_target
+}
+
 func append_result_path(paths:ResultPaths in P, at:UInt64, first:UInt64, next:UInt64) -> void
     ∀[owner P] {
     val enters <- path_normal(paths, first);
+    val target <- reached_break(paths, first)
+    if (enters && target == no_node()) { (target <- reached_break(paths, next)):void };
+    paths[at].break_target <- target;
     paths[at].normal <- enters && path_normal(paths, next);
     (paths[at].returns_result <- path_returns_result(paths, first) || (enters && path_returns_result(paths, next))):void
 }
@@ -42038,6 +42071,10 @@ func append_result_path(paths:ResultPaths in P, at:UInt64, first:UInt64, next:UI
 func branch_result_path(paths:ResultPaths in P, at:UInt64, test:UInt64,
     first:UInt64, second:UInt64, takes_first:bool, takes_second:bool) -> void ∀[owner P] {
     val enters <- path_normal(paths, test);
+    val target <- reached_break(paths, test)
+    if (enters && takes_first && target == no_node()) { (target <- reached_break(paths, first)):void };
+    if (enters && takes_second && target == no_node()) { (target <- reached_break(paths, second)):void };
+    paths[at].break_target <- target;
     paths[at].normal <- enters &&
         ((takes_first && path_normal(paths, first)) || (takes_second && path_normal(paths, second)));
     val returns_result <- (takes_first && path_returns_result(paths, first)) ||
@@ -42050,9 +42087,9 @@ func ordinary_result_scope(views:const SuppliedViews in V, scope:UInt64) -> bool
 }
 
 func collect_result_path(nodes:const ExprNodes in N, names:const NameBindings in B,
-    links:const NameWork in L, facts:const OperandFacts in F, views:const SuppliedViews in V, paths:ResultPaths in P,
+    links:const NameWork in L, facts:OperandFacts in F, views:const SuppliedViews in V, paths:ResultPaths in P,
     at:UInt64, child_scope:UInt64, used:UInt64, revision:UInt64)
-    -> void ∀[const owner N, const owner B, const owner L, const owner F, const owner V, owner P] {
+    -> void ∀[const owner N, const owner B, const owner L, owner F, const owner V, owner P] {
     if (child_scope != no_node()) {
         ref deferred = make DeferSites { operand <- no_node(); invocation <- no_node(); clauses <- no_node() };
         ref handle = make BoundHandleSites { binding <- no_node(); initializer <- no_node(); readonly <- false };
@@ -42086,7 +42123,29 @@ func collect_result_path(nodes:const ExprNodes in N, names:const NameBindings in
     };
     ref test_loop = make WhileSites { condition <- no_node(); body <- no_node() };
     if (inspect_while(nodes, revision, used, at, test_loop)) {
-        branch_result_path(paths, at, test_loop.condition, test_loop.body, no_node(), true, true);
+        val condition <- test_loop.condition;
+        val body <- test_loop.body;
+        val loop_truth <- boolean_literal(nodes, used, ungrouped(nodes, revision, used, condition));
+        val enters <- path_normal(paths, condition) && loop_truth != LiteralFalse;
+        # A normal body and continue both go back to the test.
+        paths[at].normal <- (path_normal(paths, condition) && loop_truth != LiteralTrue) ||
+            (enters && reached_break(paths, body) == at);
+        paths[at].returns_result <- path_returns_result(paths, condition) ||
+            (enters && path_returns_result(paths, body));
+        return
+    };
+    if (completion_syntax(nodes, at) == BreakCompletion) {
+        val target <- names[at].declaration
+        if (target < used && local_loop_target(nodes, target)) { (paths[at].break_target <- target):void };
+        return
+    };
+    ref protected = make ProtectedSites { body <- no_node(); clauses <- no_node(); discarded <- false };
+    if (inspect_protected(nodes, revision, used, at, protected)) {
+        ref clause = make GuardClauseSites { target <- no_node(); previous <- no_node() }
+        if (inspect_guard_clause(nodes, revision, used, protected.clauses, clause) == CleanupClause &&
+            path_normal(paths, clause.target)) {
+            (facts[at].case_flags <- with_operand_flag(facts[at].case_flags, 2048:UInt64, true)):void
+        };
         return
     };
     ref loop = make RangeSites { header <- no_node(); body <- no_node(); empty <- no_node(); };
@@ -42157,7 +42216,16 @@ func collect_result_path(nodes:const ExprNodes in N, names:const NameBindings in
         return
     };
     ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node(); };
+    if ((case facts[at].callable of { OutputInvocation -> true; _ -> false }) &&
+        inspect_invocation(nodes, revision, used, at, call) == EffectfulInvocation) {
+        append_result_path(paths, at, call.arguments, no_node());
+        (facts[at].case_flags <- with_operand_flag(facts[at].case_flags, 8192:UInt64, paths[at].normal)):void;
+        return
+    };
     if (checked_direct_invocation(nodes, links, revision, used, at, call)) {
+        # A pending producer cannot supply its own normal prefix.
+        val callee <- facts[at].call_definition
+        if (callee < used && needs_void_evidence(facts, callee)) return;
         # An immediate child needs evidence of delivery from an entered call.
         if (child_scope == no_node()) { append_result_path(paths, at, call.arguments, no_node()); };
         return
@@ -42269,6 +42337,7 @@ func record_omitted_void_need(nodes:const ExprNodes in N, names:const NameBindin
     ref deferred = make DeferSites { operand <- no_node(); invocation <- no_node(); clauses <- no_node() };
     if (inspect_defer(nodes, revision, used, action, deferred) != DeferBody ||
         is_scope_block(nodes, deferred.operand)) return false;
+    need.completion_body <- no_node();
     need.definition <- definition;
     need.head <- head;
     need.outer_return <- outer_return;
@@ -42296,17 +42365,17 @@ proc complete_omitted_results(nodes:const ExprNodes in N, names:const NameBindin
     links:const NameWork in L, facts:OperandFacts in F, views:const SuppliedViews in V, tree:const ParseResult in T, omitted:UInt64,
     ref var pending:OmittedVoidNeeds in U, report:OperandCheckResult in R) -> bool
     ∀[const owner N, const owner B, const owner L, owner F, const owner V, const owner T, owner U, owner R] {
-    ref paths = make ResultPaths(tree.used, make ResultPath { normal <- false; returns_result <- false; open_cleanup <- false });
+    ref paths = make ResultPaths(tree.used, make ResultPath { normal <- false; returns_result <- false; open_cleanup <- false; break_target <- no_node() });
     val scope <- no_node();
     val parent <- no_node();
     for (at in 0:UInt64 .. tree.used) {
         scope <- names[at].scope;
         if (scope < tree.used) {
-            if (operand_has_omitted_result(facts, scope)) {
+            if (needs_void_evidence(facts, scope)) {
                 collect_result_path(nodes, names, links, facts, views, paths, at, no_node(), tree.used, tree.revision)
             } else {
                 parent <- names[scope].scope;
-                if (parent < tree.used && operand_has_omitted_result(facts, parent) && is_scope_block(nodes, scope) &&
+                if (parent < tree.used && needs_void_evidence(facts, parent) && is_scope_block(nodes, scope) &&
                     ordinary_result_scope(views, scope)) {
                     collect_result_path(nodes, names, links, facts, views, paths, at, scope, tree.used, tree.revision)
                 }
@@ -42319,6 +42388,7 @@ proc complete_omitted_results(nodes:const ExprNodes in N, names:const NameBindin
 proc reserve_omitted_void_needs(ref var pending:OmittedVoidNeeds in U, omitted:UInt64)
     -> void ∀[owner U] {
     pending = make OmittedVoidNeeds(omitted, make OmittedVoidNeed {
+        completion_body <- no_node();
         definition <- no_node(); head <- no_node(); outer_return <- no_node(); child <- no_node();
         child_return <- no_node(); action <- no_node(); action_body <- no_node(); normal_test <- no_node()
     }) in U
@@ -42326,6 +42396,7 @@ proc reserve_omitted_void_needs(ref var pending:OmittedVoidNeeds in U, omitted:U
 
 func store_omitted_void_need(pending:OmittedVoidNeeds in U, index:UInt64, need:const OmittedVoidNeed in R)
     -> void ∀[owner U, const owner R] {
+    pending[index].completion_body <- need.completion_body;
     pending[index].definition <- need.definition;
     pending[index].head <- need.head;
     pending[index].outer_return <- need.outer_return;
@@ -42347,24 +42418,30 @@ proc validate_omitted_results(nodes:const ExprNodes in N, names:const NameBindin
     val kind <- 0:UInt8;
     val count <- 0:UInt64;
     ref need = make OmittedVoidNeed {
+        completion_body <- no_node();
         definition <- no_node(); head <- no_node(); outer_return <- no_node(); child <- no_node();
         child_return <- no_node(); action <- no_node(); action_body <- no_node(); normal_test <- no_node()
     };
     for (at in 0:UInt64 .. tree.used) {
-        if (operand_has_omitted_result(facts, at)) {
+        if (needs_void_evidence(facts, at)) {
             if (inspect_callable(nodes, tree.revision, tree.used, at, sites) != ModuleCallable ||
                 !find_signature_clause(nodes, tree.revision, tree.used, sites.signature, SignatureHead, head))
                 return operand_problem(report, at, invalid_operand_tree());
             body <- sites.body;
             kind <- facts[body].kind;
-            if (kind != void_result() && kind != never_result())
+            if (sites.function_form && kind != void_result() && kind != never_result())
                 return operand_problem(report, head,
                     if (scalar_kind(kind)) { value_tail_in_void_function() } else { unproved_result_contract() });
-            if ((kind == void_result() && paths[body].normal) || paths[body].returns_result) {
+            if (((!sites.function_form || kind == void_result()) && paths[body].normal) || paths[body].returns_result) {
+                if (!sites.function_form) { require_proc_evidence(facts, at, false) };
                 (facts[at].kind <- void_result()):void
             } else {
                 if (!record_omitted_void_need(nodes, names, facts, views, at, head, body, need,
-                    tree.used, tree.revision)) return operand_problem(report, head, unproved_result_contract());
+                    tree.used, tree.revision)) {
+                    need.definition <- at;
+                    need.head <- head;
+                    (need.completion_body <- body):void
+                };
                 if (pending.size == 0:UInt64) { reserve_omitted_void_needs(pending, omitted) };
                 store_omitted_void_need(pending, count, need);
                 (count <- count + 1:UInt64):void
@@ -43132,7 +43209,7 @@ export proc check_module_operands(source:const SourceBytes in S,
             if (callable.function_form && callable.body != no_node() && facts[at].reception == nullable_ptr()) {
                 set_arm_result(facts, callable.body, 1:UInt8)
             };
-            if (operand_has_omitted_result(facts, at)) { (omitted_results <- omitted_results + 1:UInt64):void };
+            if (needs_void_evidence(facts, at)) { (omitted_results <- omitted_results + 1:UInt64):void };
             if (form == ModuleCallable &&
                 transfer_name(source, nodes, definition_name(nodes, tree.revision, tree.used, at))) {
                 if (!supported_transfer_signature(nodes, links, facts, at, tree.used, tree.revision))

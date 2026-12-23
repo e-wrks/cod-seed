@@ -145,7 +145,7 @@ type join even when the caller [discards the call](https://github.com/e-wrks/cod
 
 **Observed limits.** Both [6e99350](https://github.com/e-wrks/cod-seed/tree/6e99350885460024daf24aff3168d04bcc2551d5)
 booters and the b525492 first booter
-report operand code 4 at `choose`. Replacing the initializer by
+reported operand code 4 at `choose`. Replacing the initializer by
 `if (flag) { 17:UInt64 } else { 19:UInt64 }` works. Using
 `try { 17:UInt64 } finally { {} }` fails. Writing `-> void` gives **91**
 in all three. The same gap affects a body consisting only of
@@ -156,8 +156,40 @@ Select `IndexOutOfBoundsError` from
 `std:exceptions` and replace the body with
 `throw IndexOutOfBoundsError(1:UInt64, 0:UInt64)`. The booters correctly
 require a contract. Wrapping the throw in `while (true) { ... }` or
-changing just `func` to `proc` incorrectly admits the definition.
+changing just `func` to `proc` incorrectly admitted the definition through aa2b642.
 With `while (flag)`, the first false test supplies a normal exit.
+
+The [omitted void replay](../workloads/level-2/tail-transfer/README.md#evidence-for-an-omitted-void-result)
+also checks ordinary procedures. Their statement tails fix how a call
+can be used, but the definition still owes evidence of a normal exit.
+An omitted callable cannot supply its own prefix through recursion.
+Keep the standalone full scope's separate default.
+
+In the booter's [result path calculation](../booter/cod/semantics/OperandChecking.cod),
+pass a reached local break through mandatory prefixes and selected
+alternatives. Only its own loop consumes it. A false literal excludes
+the body, and an unconditional back edge supplies no exit. Store positive
+evidence of normal cleanup completion at the protected expression.
+
+For a pending definition, use the completed [scope paths](../booter/cod/semantics/CompletionChecking.cod)
+and [cleanup destinations](Cleanup.md#branch-transfers-through-cleanup).
+An independent delivery suffices beside an unresolved alternative.
+Reaching the loop body again gives no result. A finalizer can supply
+its own return or resume a prior one. Resumption needs positive evidence
+before a suspended return can count. Without that evidence leave the
+result unproved. Keep the existing fixed child and defer check separate.
+
+When the first calculation leaves cleanup open, ask the same scope
+query whether control reaches the cleanup's own end. Cache that answer
+even if it remains open. An inner catch can reach this end. A catch
+outside the cleanup cannot. A replacement instead follows the enclosing
+destination, so prepare its path separately for that route. A `continue`
+can encounter such a replacement before it reaches the next test.
+
+Check the operands of an output operation before using it as a normal
+prefix. An ordinary procedure helper proved in the initial calculation
+can supply a prefix in the pending check in either declaration order.
+General dependencies on pending callable results remain separate.
 
 At b525492 the [result path calculation](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L41942-L42147)
 loses `case` and `try` paths and assumes a possible false test for

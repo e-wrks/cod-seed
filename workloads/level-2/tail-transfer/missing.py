@@ -123,7 +123,7 @@ def failures():
     yield "Imported", caller.replace(price, 'using "./Prices.cod" price;'), 1
 
 
-def checked(driver, source, root, name, answer=None, line=None):
+def checked(driver, source, root, name, answer=None, line=None, diagnostic=None):
     out = root / name
     out.mkdir()
     for mode, dest in [("--check-declarations", None), ("--emit-c-provider", out),
@@ -135,6 +135,8 @@ def checked(driver, source, root, name, answer=None, line=None):
             assert r.returncode == 1 and not any(out.iterdir()) and not r.stdout, (name, r)
             column = 8 if name == "Imported" else 1
             error = "error: this scope can finish without returning a required value"
+            if diagnostic:
+                column, error = diagnostic
             if name == "UncheckedArm":
                 column = 78
                 error = "error: operand checking failed (code 10)"
@@ -157,6 +159,15 @@ def checked(driver, source, root, name, answer=None, line=None):
     print(name, answer or "rejected")
 
 
+def trusted(driver, source, root, name, answer):
+    bc = root / "client.bc"
+    run([driver, "--translate", source, "--emit-bc", bc], check=True)
+    run([".deps/llvm/bin/clang", "-O1", bc, "build/lib/libcod-runtime.a", "-o", root / "client"], check=True)
+    r = run([root / "client"], text=True, capture_output=True, check=True, timeout=10)
+    assert r.stdout.split() == answer.split() and not r.stderr, (name, r)
+    print(name, answer)
+
+
 def verify(driver):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -167,12 +178,7 @@ def verify(driver):
             if driver.name == "cod-seed":
                 if name == "Transfer":  # Explicit tail transfer belongs to the checked booter here.
                     continue
-                bc = root / "client.bc"
-                run([driver, "--translate", source, "--emit-bc", bc], check=True)
-                run([".deps/llvm/bin/clang", "-O1", bc, "build/lib/libcod-runtime.a", "-o", root / "client"], check=True)
-                r = run([root / "client"], text=True, capture_output=True, check=True, timeout=10)
-                assert r.stdout.split() == answer.split() and not r.stderr, (name, r)
-                print(name, answer)
+                trusted(driver, source, root, name, answer)
             else:
                 checked(driver, source, root, name, answer=answer)
         if driver.name != "cod-seed":

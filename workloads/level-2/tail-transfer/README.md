@@ -81,6 +81,35 @@ do
 done
 ```
 
+### Evidence for an omitted void result
+
+[The omitted-result replay](omitted.py) calls `choose(false)` and
+`choose(true)` separately. Each normal completion prints 17 or 19.
+Each caught bounds exception prints 71 or 73. The caller prints 91 last.
+Under [CoD v0.8.2, Establishing a callable result](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#establishing-a-callable-result),
+the caller's use cannot supply the missing contract.
+
+| Body of `choose` with `T` denoting the throw | Omitted result | Written `-> void` |
+| --- | --- | --- |
+| `while (true) { T }` | Refuse at the head | 71 73 91 |
+| `while (flag) { T }` | 17 73 91 | 17 73 91 |
+| `try { return } finally { T }` | Refuse at the head | 71 73 91 |
+| `try { T } finally { return }` | 17 19 91 | 17 19 91 |
+
+A `continue` reaches the test again unless cleanup replaces it.
+A replacing `return` or a break to the outer loop gives 17 19 91.
+An inner loop or case break can only reach the next statement inside
+that outer loop. The replay puts another throw there to expose a wrong
+exit. A separate pair checks that only a catch inside the cleanup can
+resume the suspended return.
+
+Use the same three drivers as above with `omitted.py`. Only the booters
+check refusals. The replay includes unused definitions so a nonterminating
+loop or recursion never needs to run. The trusted seed needs the explicit
+twins for a discarded scalar procedure tail, three uses of an omitted
+procedure result in a wrapper and four calls to omitted helpers in
+different declaration orders.
+
 ## Preparing a transfer
 
 [Relay](Relay.cod) uses `effect return k(@mode)` in the same body as
