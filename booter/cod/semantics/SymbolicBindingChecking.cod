@@ -1,5 +1,7 @@
 using "./../syntax/ParserStorage.cod" {
     AstRow, AstSlot { Occupied }, ExprPayload { CaseFallthrough }, is_scope_block,
+    boolean_literal, BooleanSyntax { LiteralFalse, LiteralTrue }, inspect_while, WhileSites, local_loop_target, inspect_range_loop, RangeSites,
+    RangeBounds, inspect_range_header, cursor_factory, cursor_test, cursor_read, cursor_advance,
     inspect_conditional, ConditionalSites, inspect_case, CaseSites, inspect_case_arm, CaseArmSites,
     inspect_protected, ProtectedSites, GuardClauseSyntax { CleanupClause }, DeferSyntax { DeferCall },
     completion_syntax, CompletionSyntax { ReturnCompletion, BreakCompletion, ContinueCompletion },
@@ -7,7 +9,7 @@ using "./../syntax/ParserStorage.cod" {
     RhsEvaluation { ConditionalRhs, SkipsRhs, TakesRhs },
 }
 using "./OperandChecking.cod" {
-    case_end_reachability, case_guard_behavior, case_guard_declines, case_guard_tests,
+    lexical_record_result, literal_range_limits, case_end_reachability, case_guard_behavior, case_guard_declines, case_guard_tests,
     case_body_use, case_match_kind, matches_case_arm, misses_case_arm,
 }
 using "./CompletionChecking.cod" callable_return;
@@ -361,16 +363,36 @@ data SymbolUse {
     supplied:bool,
     command_body:bool,
     analyse:bool, available:bool, preparation_need:bool,
-    arrival:ScalarSupply, pending:UInt64, drain_supplied:bool,
+    routes:UInt64, pending:UInt64, drain_supplied:bool,
 }
 array SymbolUses[UInt64]:SymbolUse;
 
-# One canonical scalar need at a time. A position in SymbolUses belongs
-# to the expression that consumes the proof, or to the transfer target
-# that joins arrivals. A callable never inherits its definition context.
+# One canonical scalar need at a time. The normal successor is returned
+# separately. Local stops and resumptions belong to the nearest checked
+# loop or case. A callable never inherits its definition context.
 data ScalarExits {
-    failure:ScalarSupply, leaving:ScalarSupply,
+    failure:ScalarSupply, handler:UInt64, escaping:ScalarSupply, leaving:ScalarSupply,
+    stopping:ScalarSupply, resuming:ScalarSupply,
     first_action:UInt64, last_action:UInt64,
+}
+
+# An open failure may escape even when a particular handler covers
+# another operation. Conflicting checked destinations lose their common
+# handler permanently, including when the enclosing sequence merges them.
+func merge_failure(paths:ScalarExits in E, incoming:ScalarSupply, handler:UInt64) -> void ∀[owner E] {
+    if (incoming == (Unreached:ScalarSupply)) return;
+    if (paths.failure == (Unreached:ScalarSupply)) { (paths.handler <- handler):void }
+    else { if (paths.handler != handler) { (paths.handler <- no_node()):void } };
+    (paths.failure <- merge_supply(paths.failure, incoming)):void
+}
+
+func observe_failure(sites:const CompletionSites in X, paths:ScalarExits in E,
+    at:UInt64, supply:ScalarSupply) -> void ∀[const owner X, owner E] {
+    val event <- sites[at].event
+    if ((event == possible_failure() || event == definite_failure()) &&
+        checked_route(sites, at) != OpenCheckedRoute && sites[at].destination != no_node()) {
+        merge_failure(paths, supply, sites[at].destination)
+    } else { (paths.escaping <- merge_supply(paths.escaping, supply)):void }
 }
 
 func observe_supply(nodes:const ExprNodes in N, names:const NameBindings in B, views:const SuppliedViews in V, sites:const CompletionSites in X,
@@ -381,6 +403,7 @@ func observe_supply(nodes:const ExprNodes in N, names:const NameBindings in B, v
     val event <- 0:UInt8
     val target <- no_node()
     val transfer <- ReturnCompletion
+    ref choice = make CaseSites { subject <- no_node(); items <- no_node() }
     val scan <- false
     val invocation <- OrdinaryInvocation
     for (at in first .. last + 1:UInt64) {
@@ -400,29 +423,118 @@ func observe_supply(nodes:const ExprNodes in N, names:const NameBindings in B, v
                 }
                 if (scan || transfer == BreakCompletion || transfer == ContinueCompletion || transfer == ReturnCompletion ||
                     event == callable_return()) {
-                    if ((scan || transfer == BreakCompletion) && target < need.root) {
-                        (uses[target].arrival <- merge_supply(uses[target].arrival, incoming)):void
-                    };
-                    (exits.leaving <- merge_supply(exits.leaving, incoming)):void
+                    # Bare loop and case transfers belong to the innermost
+                    # checked target. Here feedback and call breaks leave it.
+                    if (scan || (transfer == ContinueCompletion && local_loop_target(nodes, target))) {
+                        (exits.resuming <- merge_supply(exits.resuming, incoming)):void
+                    } else { if (transfer == BreakCompletion && target < need.root &&
+                        (local_loop_target(nodes, target) || inspect_case(nodes, need.revision, need.root + 1:UInt64, target, choice))) {
+                        (exits.stopping <- merge_supply(exits.stopping, incoming)):void
+                    } else {
+                        (exits.leaving <- merge_supply(exits.leaving, incoming)):void
+                    } }
                 }
                 invocation <- inspect_invocation(nodes, need.revision, need.root + 1:UInt64, at, call)
                 if (event == possible_failure() || event == definite_failure() || checked_route(sites, at) == OpenCheckedRoute ||
                     ((invocation == OrdinaryInvocation || invocation == EffectfulInvocation) &&
                         !prepared_native_scalars_only(views, at) && invocation_reached(nodes, sites, at, need.root + 1:UInt64, need.revision))) {
-                    (exits.failure <- merge_supply(exits.failure, incoming)):void
+                    observe_failure(sites, exits, at, incoming)
                 }
             }
         }
     }
 }
 
+func restored_supply(path:ScalarSupply, restore:bool, incoming:ScalarSupply) -> ScalarSupply {
+    if (restore && path != (Unreached:ScalarSupply)) return incoming;
+    return path
+}
+
 func join_exits(exits:ScalarExits in E, inner:const ScalarExits in J, restore:bool, incoming:ScalarSupply)
     -> void ∀[owner E, const owner J] {
-    if (inner.failure != (Unreached:ScalarSupply)) {
-        (exits.failure <- merge_supply(exits.failure, if (restore) { (incoming) } else { (inner.failure) })):void
+    merge_failure(exits, restored_supply(inner.failure, restore, incoming), inner.handler)
+    exits.escaping <- merge_supply(exits.escaping, restored_supply(inner.escaping, restore, incoming))
+    exits.leaving <- merge_supply(exits.leaving, restored_supply(inner.leaving, restore, incoming))
+    exits.stopping <- merge_supply(exits.stopping, restored_supply(inner.stopping, restore, incoming));
+    (exits.resuming <- merge_supply(exits.resuming, restored_supply(inner.resuming, restore, incoming))):void
+}
+
+func clear_exits(paths:ScalarExits in E) -> void ∀[owner E] {
+    paths.failure <- (Unreached:ScalarSupply)
+    paths.handler <- no_node()
+    paths.escaping <- (Unreached:ScalarSupply)
+    paths.leaving <- (Unreached:ScalarSupply)
+    paths.stopping <- (Unreached:ScalarSupply)
+    paths.resuming <- (Unreached:ScalarSupply)
+    paths.first_action <- no_node();
+    (paths.last_action <- no_node()):void
+}
+
+# A registration stays on one chain. Its set records only those exits on
+# which it can reach the same drain still needing the current symbol.
+func next_route() -> UInt64 { 1:UInt64 }
+func failure_route() -> UInt64 { 2:UInt64 }
+func leaving_route() -> UInt64 { 4:UInt64 }
+func stop_route() -> UInt64 { 8:UInt64 }
+func resume_route() -> UInt64 { 16:UInt64 }
+func escape_route() -> UInt64 { 32:UInt64 }
+
+func uncovered(supply:ScalarSupply, route:UInt64) -> UInt64 {
+    if (supply == (Unsupplied:ScalarSupply)) return route;
+    return 0:UInt64
+}
+
+func routes(paths:const ScalarExits in E, normal:ScalarSupply) -> UInt64 ∀[const owner E] {
+    return uncovered(normal, next_route()) + uncovered(paths.failure, failure_route()) +
+        uncovered(paths.leaving, leaving_route()) + uncovered(paths.stopping, stop_route()) +
+        uncovered(paths.resuming, resume_route()) + uncovered(paths.escaping, escape_route())
+}
+
+func combine_routes(left:UInt64, right:UInt64) -> UInt64 {
+    val merged <- left
+    val bit <- next_route()
+    while (bit <= right) {
+        if ((right / bit) % 2:UInt64 != 0:UInt64 && (merged / bit) % 2:UInt64 == 0:UInt64) {
+            (merged <- merged + bit):void
+        };
+        (bit <- bit * 2:UInt64):void
     }
-    if (inner.leaving != (Unreached:ScalarSupply)) {
-        (exits.leaving <- merge_supply(exits.leaving, if (restore) { (incoming) } else { (inner.leaving) })):void
+    return merged
+}
+
+# A sequence changes only normal exits. A handler, loop or case consumes
+# its own arrival. A finalizer can replace every pending destination.
+func redirect_actions(uses:SymbolUses in U, paths:const ScalarExits in E, route:UInt64, successors:UInt64)
+    -> void ∀[owner U, const owner E] {
+    if (route == successors) return;
+    val item <- paths.first_action
+    val prior <- 0:UInt64
+    while (item != no_node()) {
+        prior <- uses[item].routes
+        if ((prior / route) % 2:UInt64 != 0:UInt64) {
+            (uses[item].routes <- combine_routes(prior - route, successors)):void
+        };
+        (item <- uses[item].pending):void
+    }
+}
+
+func clean_actions(uses:SymbolUses in U, paths:const ScalarExits in E, resumes:bool, replacements:UInt64)
+    -> void ∀[owner U, const owner E] {
+    val item <- paths.first_action
+    while (item != no_node()) {
+        if (uses[item].routes != 0:UInt64) {
+            (uses[item].routes <- if (resumes) { combine_routes(uses[item].routes, replacements) }
+                else { replacements }):void
+        };
+        (item <- uses[item].pending):void
+    }
+}
+
+func drain_actions(uses:SymbolUses in U, paths:const ScalarExits in E) -> void ∀[owner U, const owner E] {
+    val item <- paths.first_action
+    while (item != no_node()) {
+        uses[item].drain_supplied <- uses[item].routes == 0:UInt64;
+        (item <- uses[item].pending):void
     }
 }
 
@@ -453,7 +565,8 @@ func follow_sequence(nodes:const ExprNodes in N, names:const NameBindings in B, 
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() }
     ref action = make DeferSites { operand <- no_node(); invocation <- no_node(); clauses <- no_node() }
     ref step = make ScalarExits {
-        failure <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        failure <- (Unreached:ScalarSupply); handler <- no_node(); escaping <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        stopping <- (Unreached:ScalarSupply); resuming <- (Unreached:ScalarSupply)
         first_action <- no_node(); last_action <- no_node()
     }
     val at <- 0:UInt64
@@ -463,29 +576,17 @@ func follow_sequence(nodes:const ExprNodes in N, names:const NameBindings in B, 
         if (inspect_sequence_entry(nodes, need.revision, need.root + 1:UInt64, link, entry) != kind)
             return Unsupplied:ScalarSupply;
         at <- entry.item
-        step.failure <- (Unreached:ScalarSupply)
-        step.leaving <- (Unreached:ScalarSupply)
-        step.first_action <- no_node()
-        step.last_action <- no_node()
+        clear_exits(step)
         supply <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
             begin, at, supply, step)
+        redirect_actions(uses, exits, next_route(), routes(step, supply))
         join_exits(exits, step, false, supply)
-        if (step.failure != (Unreached:ScalarSupply) || step.leaving != (Unreached:ScalarSupply)) {
-            exits.first_action <- no_node();
-            (exits.last_action <- no_node()):void
-        }
+        append_actions(uses, exits, step.first_action, step.last_action)
         if (supply != (Unreached:ScalarSupply)) {
-            append_actions(uses, exits, step.first_action, step.last_action)
             shape <- inspect_defer(nodes, need.revision, need.root + 1:UInt64, at, action)
-            if ((shape == DeferCall || shape == DeferBody) && !names[at].repeated_defer) {
+            if (shape == DeferCall || shape == DeferBody) {
+                uses[at].routes <- uncovered(supply, next_route())
                 append_actions(uses, exits, at, at)
-            }
-            if (supply == (Supplied:ScalarSupply)) {
-                while (exits.first_action != no_node()) {
-                    uses[exits.first_action].drain_supplied <- true;
-                    (exits.first_action <- uses[exits.first_action].pending):void
-                };
-                (exits.last_action <- no_node()):void
             }
         }
         begin <- link + 1:UInt64;
@@ -507,45 +608,66 @@ func follow_case(nodes:const ExprNodes in N, names:const NameBindings in B, work
     if (!first_sequence_entry(nodes, need.revision, used, choice.items, BlockSequence, link)) return Unsupplied:ScalarSupply;
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() }
     ref arm = make CaseArmSites { pattern <- no_node(); guard <- no_node(); body <- no_node(); arrow <- 0:UInt64 }
+    ref arms = make ScalarExits {
+        failure <- (Unreached:ScalarSupply); handler <- no_node(); escaping <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        stopping <- (Unreached:ScalarSupply); resuming <- (Unreached:ScalarSupply)
+        first_action <- no_node(); last_action <- no_node()
+    }
+    ref path = make ScalarExits {
+        failure <- (Unreached:ScalarSupply); handler <- no_node(); escaping <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        stopping <- (Unreached:ScalarSupply); resuming <- (Unreached:ScalarSupply)
+        first_action <- no_node(); last_action <- no_node()
+    }
     val item <- 0:UInt64
     val matched <- 0:UInt64
     val test <- incoming
     val behavior <- 0:UInt64
     val start <- choice.subject
     val result <- incoming
-    val resume <- incoming
     while (link != no_node()) {
         if (inspect_sequence_entry(nodes, need.revision, used, link, entry) != BlockSequence ||
             !inspect_case_arm(nodes, need.revision, used, entry.item, arm)) return Unsupplied:ScalarSupply;
         item <- entry.item
         matched <- case_match_kind(facts, item)
-        if (matched != misses_case_arm()) {
-            # A wildcard has no pattern site. The preceding link (or
-            # subject for the first arm) still bounds its guard.
+        if (matched != misses_case_arm() && scan != (Unreached:ScalarSupply)) {
+            clear_exits(path)
             start <- if (entry.previous == no_node()) { (choice.subject) } else { (entry.previous) }
             if (arm.pattern != no_node()) { (start <- arm.pattern):void }
             test <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
-                start + 1:UInt64, arm.guard, scan, exits)
+                start + 1:UInt64, arm.guard, scan, path)
             if (matched == matches_case_arm()) { (scan <- (Unreached:ScalarSupply)):void }
             behavior <- case_guard_behavior(facts, item)
             if (behavior == case_guard_declines() || behavior == case_guard_tests()) {
                 (scan <- merge_supply(scan, test)):void
             }
+            result <- (Unreached:ScalarSupply)
             if (case_body_use(facts, item) != 0:UInt8) {
                 if (arm.guard != no_node()) { (start <- arm.guard):void }
                 result <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
-                    start + 1:UInt64, arm.body, test, exits)
-                joined <- merge_supply(joined, result)
-                resume <- uses[item].arrival
-                if (resume != (Unreached:ScalarSupply)) {
-                    (scan <- merge_supply(scan, if (is_scope_block(nodes, arm.body)) { (test) } else { (resume) })):void
-                }
+                    start + 1:UInt64, arm.body, test, path)
             }
+            # A prior scan can miss or decline this arm, finish here, or
+            # start a new scan. Transfers in this arm have run its cleanup.
+            scan <- merge_supply(scan, path.resuming)
+            result <- merge_supply(result, path.stopping)
+            joined <- merge_supply(joined, result)
+            path.stopping <- (Unreached:ScalarSupply)
+            path.resuming <- scan
+            redirect_actions(uses, arms, resume_route(), routes(path, result))
+            redirect_actions(uses, path, stop_route(), next_route())
+            path.resuming <- (Unreached:ScalarSupply)
+            join_exits(arms, path, false, incoming)
+            append_actions(uses, arms, path.first_action, path.last_action)
         };
         (link <- work[link].next):void
     }
-    if (case_end_reachability(facts, at) != 0:UInt8) { (joined <- merge_supply(joined, scan)):void }
-    return merge_supply(joined, uses[at].arrival)
+    if (case_end_reachability(facts, at) != 0:UInt8) {
+        joined <- merge_supply(joined, scan)
+        redirect_actions(uses, arms, resume_route(), next_route())
+    } else { redirect_actions(uses, arms, resume_route(), 0:UInt64) }
+    join_exits(exits, arms, false, incoming)
+    append_actions(uses, exits, arms.first_action, arms.last_action)
+    return joined
 }
 
 func follow_protected(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
@@ -555,23 +677,29 @@ func follow_protected(nodes:const ExprNodes in N, names:const NameBindings in B,
         const owner X, const owner K, owner U, owner E, const owner A] {
     val used <- need.root + 1:UInt64
     ref inner = make ScalarExits {
-        failure <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        failure <- (Unreached:ScalarSupply); handler <- no_node(); escaping <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        stopping <- (Unreached:ScalarSupply); resuming <- (Unreached:ScalarSupply)
+        first_action <- no_node(); last_action <- no_node()
+    }
+    ref handlers = make ScalarExits {
+        failure <- (Unreached:ScalarSupply); handler <- no_node(); escaping <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        stopping <- (Unreached:ScalarSupply); resuming <- (Unreached:ScalarSupply)
         first_action <- no_node(); last_action <- no_node()
     }
     ref cleanup = make ScalarExits {
-        failure <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        failure <- (Unreached:ScalarSupply); handler <- no_node(); escaping <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        stopping <- (Unreached:ScalarSupply); resuming <- (Unreached:ScalarSupply)
         first_action <- no_node(); last_action <- no_node()
     }
     val normal <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
         first, group.body, incoming, inner)
-    val arrival <- inner.failure
+    val arrival <- (Unreached:ScalarSupply)
     ref link = make UInt64 { no_node() }
     if (!first_sequence_entry(nodes, need.revision, used, group.clauses, ClauseSequence, link)) return Unsupplied:ScalarSupply;
     ref clause = make GuardClauseSites { target <- no_node(); previous <- no_node() }
     ref caught = make HandlerSites { binding <- no_node(); body <- no_node() }
     val form <- HandlerClause
     val handled <- incoming
-    val departing <- incoming
     val all <- incoming
     val start <- 0:UInt64
     val cleaned <- incoming
@@ -579,31 +707,50 @@ func follow_protected(nodes:const ExprNodes in N, names:const NameBindings in B,
         form <- inspect_guard_clause(nodes, need.revision, used, link, clause)
         if (form == HandlerClause) {
             if (!inspect_handler(nodes, need.revision, used, clause.target, caught)) return Unsupplied:ScalarSupply;
+            # Only protected arrivals enter a catch. Keep the handler's
+            # own exits and pending actions out of the sibling clauses.
+            arrival <- inner.escaping
+            if (inner.handler == clause.target || inner.handler == no_node()) {
+                (arrival <- merge_supply(arrival, inner.failure)):void
+            }
+            clear_exits(cleanup)
             handled <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
-                caught.binding + 1:UInt64, caught.body, arrival, inner);
+                caught.binding + 1:UInt64, caught.body, arrival, cleanup)
+            if (inner.handler == clause.target) {
+                redirect_actions(uses, inner, failure_route(), routes(cleanup, handled))
+                inner.failure <- (Unreached:ScalarSupply);
+                (inner.handler <- no_node()):void
+            }
+            join_exits(handlers, cleanup, false, arrival)
+            append_actions(uses, handlers, cleanup.first_action, cleanup.last_action);
             (normal <- merge_supply(normal, handled)):void
         } else {
             if (form != CleanupClause) return Unsupplied:ScalarSupply;
-            # Pending exits reach finally but cannot reach its successor.
-            departing <- merge_supply(inner.failure, inner.leaving)
-            all <- merge_supply(normal, departing)
+            join_exits(inner, handlers, false, incoming)
+            append_actions(uses, inner, handlers.first_action, handlers.last_action)
+            clear_exits(cleanup)
+            all <- merge_supply(normal, merge_supply(merge_supply(inner.failure, inner.escaping),
+                merge_supply(inner.leaving, merge_supply(inner.stopping, inner.resuming))))
             start <- if (clause.previous == no_node()) { (group.body) } else { (clause.previous) }
             cleaned <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
                 start + 1:UInt64, clause.target, all, cleanup)
-            join_exits(exits, cleanup, false, all)
+            clean_actions(uses, inner, cleaned == (Unsupplied:ScalarSupply), routes(cleanup, (Unreached:ScalarSupply)))
+            # On normal resumption a new registration inherits the original
+            # exits. A replacement in finally keeps its own destination.
+            redirect_actions(uses, cleanup, next_route(), routes(inner, normal))
+            join_exits(exits, cleanup, false, incoming)
+            append_actions(uses, exits, cleanup.first_action, cleanup.last_action)
+            append_actions(uses, exits, inner.first_action, inner.last_action)
             if (cleaned == (Unreached:ScalarSupply)) return Unreached:ScalarSupply;
-            # A new action also runs on pending transfers. A later sibling
-            # can cover it only if those paths already have their supply.
-            if (normal != (Unreached:ScalarSupply) && departing != (Unsupplied:ScalarSupply)) {
-                append_actions(uses, exits, cleanup.first_action, cleanup.last_action)
-            }
-            if (normal != (Unreached:ScalarSupply) && cleaned == (Supplied:ScalarSupply)) {
-                (normal <- cleaned):void
-            }
+            join_exits(exits, inner, cleaned == (Supplied:ScalarSupply), cleaned)
+            return restored_supply(normal, cleaned == (Supplied:ScalarSupply), cleaned)
         };
         (link <- work[link].next):void
     }
+    join_exits(exits, handlers, false, incoming)
+    append_actions(uses, exits, handlers.first_action, handlers.last_action)
     join_exits(exits, inner, false, incoming)
+    append_actions(uses, exits, inner.first_action, inner.last_action)
     return normal
 }
 
@@ -611,6 +758,115 @@ func continuing_supply(sites:const CompletionSites in X, at:UInt64, normal:Scala
     -> ScalarSupply ∀[const owner X] {
     if (!can_continue(sites, at)) return Unreached:ScalarSupply;
     return normal
+}
+
+# No instance of a delayed use exists in an unvisited body. Do not
+# supply independent reads or preparation needs at the same site.
+func skip_registrations(sites:const CompletionSites in X, uses:SymbolUses in U,
+    caller:UInt64, first:UInt64, last:UInt64) -> void ∀[const owner X, owner U] {
+    val action <- no_node()
+    for (item in first .. last + 1:UInt64) {
+        if (uses[item].caller == caller) {
+            action <- sites[item].delayed_action
+            if (action == no_node()) { (action <- sites[item].registration):void }
+            if (action >= first && action <= last) { (uses[action].drain_supplied <- true):void }
+        }
+    }
+}
+
+# A selected cursor call shares the usual handler evidence. An open
+# invocation can also depart without reaching that handler.
+func cursor_failure(sites:const CompletionSites in X, paths:ScalarExits in E,
+    call:UInt64, supply:ScalarSupply) -> void ∀[const owner X, owner E] {
+    if (sites[call].event == skipped_operand()) return;
+    observe_failure(sites, paths, call, supply)
+}
+
+func follow_loop(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    facts:const OperandFacts in F, views:const SuppliedViews in V, sites:const CompletionSites in X,
+    need:const SymbolNeed in K, uses:SymbolUses in U, caller:UInt64, first:UInt64, at:UInt64,
+    header:UInt64, body:UInt64, empty:UInt64, conditional:bool, incoming:ScalarSupply, exits:ScalarExits in E)
+    -> ScalarSupply ∀[const owner N, const owner B, const owner W, const owner F, const owner V,
+        const owner X, const owner K, owner U, owner E] {
+    ref head = make ScalarExits {
+        failure <- (Unreached:ScalarSupply); handler <- no_node(); escaping <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        stopping <- (Unreached:ScalarSupply); resuming <- (Unreached:ScalarSupply)
+        first_action <- no_node(); last_action <- no_node()
+    }
+    ref visit = make ScalarExits {
+        failure <- (Unreached:ScalarSupply); handler <- no_node(); escaping <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        stopping <- (Unreached:ScalarSupply); resuming <- (Unreached:ScalarSupply)
+        first_action <- no_node(); last_action <- no_node()
+    }
+    val tested <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+        first, header, incoming, head)
+    join_exits(exits, head, false, incoming)
+    append_actions(uses, exits, head.first_action, head.last_action)
+    if (tested == (Unreached:ScalarSupply)) return tested;
+    val enters <- true
+    val zero <- true
+    val repeats <- true
+    val exhausts <- true
+    val cursor <- false
+    if (conditional) {
+        val condition <- boolean_literal(nodes, need.root + 1:UInt64, ungrouped(nodes, need.revision, need.root + 1:UInt64, header))
+        enters <- condition != LiteralFalse
+        zero <- condition != LiteralTrue;
+        (exhausts <- zero):void
+    } else {
+        ref bounds = make RangeBounds { index_binding <- no_node(); lower <- no_node(); upper <- no_node(); selector <- no_node() }
+        if (!inspect_range_header(nodes, need.revision, need.root + 1:UInt64, header, bounds)) return Unsupplied:ScalarSupply;
+        if (literal_range_limits(nodes, facts, bounds, need.root + 1:UInt64, need.revision)) {
+            enters <- facts[bounds.lower].value_bits < facts[bounds.upper].value_bits
+            zero <- !enters;
+            (repeats <- enters && facts[bounds.upper].value_bits - facts[bounds.lower].value_bits > 1:UInt64):void
+        }
+        cursor <- bounds.selector != no_node() && facts[cursor_factory(header)].kind == lexical_record_result()
+        if (cursor) {
+            # The first factory, test and current can fail before any body
+            # registration. Only actions pending on entry can reach them.
+            cursor_failure(sites, exits, cursor_factory(header), tested)
+            cursor_failure(sites, exits, cursor_test(header), tested)
+            cursor_failure(sites, exits, cursor_read(header), tested)
+        }
+    }
+    val joined <- (Unreached:ScalarSupply)
+    if (enters) {
+        val normal <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+            header + 1:UInt64, body, tested, visit)
+        val advance <- merge_supply(normal, visit.resuming)
+        val stopped <- visit.stopping
+        visit.stopping <- (Unreached:ScalarSupply)
+        visit.resuming <- (Unreached:ScalarSupply)
+        # A back edge retains prior registrations even if the next attempt
+        # fails. No visit can change the enclosing supply. Thus taking the
+        # union with the visit's exits once already closes the back edge.
+        val later <- if (exhausts) { next_route() } else { 0:UInt64 }
+        if (repeats && advance == (Unsupplied:ScalarSupply)) {
+            if (conditional) { join_exits(visit, head, false, incoming) }
+            if (cursor) {
+                cursor_failure(sites, visit, cursor_advance(header), advance)
+                cursor_failure(sites, visit, cursor_test(header), advance)
+                cursor_failure(sites, visit, cursor_read(header), advance)
+            };
+            (later <- combine_routes(later, routes(visit, stopped))):void
+        }
+        redirect_actions(uses, visit, next_route(), later)
+        redirect_actions(uses, visit, resume_route(), later)
+        redirect_actions(uses, visit, stop_route(), next_route())
+        join_exits(exits, visit, false, tested)
+        append_actions(uses, exits, visit.first_action, visit.last_action)
+        joined <- stopped
+        if (exhausts) { (joined <- merge_supply(joined, advance)):void }
+    }
+    if (!enters) { skip_registrations(sites, uses, caller, header + 1:UInt64, body) }
+    if (!zero && empty != no_node()) { skip_registrations(sites, uses, caller, body + 1:UInt64, empty) }
+    if (zero) {
+        val initial <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+            body + 1:UInt64, empty, tested, exits);
+        (joined <- merge_supply(joined, initial)):void
+    }
+    return joined
 }
 
 func follow_supply(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
@@ -632,19 +888,31 @@ func follow_supply(nodes:const ExprNodes in N, names:const NameBindings in B, wo
     val operation <- inspect_logical(nodes, need.revision, used, at, logical)
     if (block_sequence(nodes, need, at, link)) {
         ref inner = make ScalarExits {
-            failure <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+            failure <- (Unreached:ScalarSupply); handler <- no_node(); escaping <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+            stopping <- (Unreached:ScalarSupply); resuming <- (Unreached:ScalarSupply)
             first_action <- no_node(); last_action <- no_node()
         }
         normal <- follow_sequence(nodes, names, work, facts, views, sites, need, uses, caller,
             first, link, BlockSequence, incoming, inner)
         val restore <- is_scope_block(nodes, at)
         join_exits(exits, inner, restore, incoming)
-        if (restore) { (normal <- incoming):void } else {
-            if (normal != (Unreached:ScalarSupply)) {
-                append_actions(uses, exits, inner.first_action, inner.last_action)
-            }
+        if (restore) {
+            drain_actions(uses, inner);
+            (normal <- restored_supply(normal, true, incoming)):void
+        } else {
+            append_actions(uses, exits, inner.first_action, inner.last_action)
         }
         return continuing_supply(sites, expression, normal)
+    }
+    ref test_loop = make WhileSites { condition <- no_node(); body <- no_node() }
+    if (inspect_while(nodes, need.revision, used, at, test_loop)) {
+        return follow_loop(nodes, names, work, facts, views, sites, need, uses, caller, first, at,
+            test_loop.condition, test_loop.body, no_node(), true, incoming, exits)
+    }
+    ref loop = make RangeSites { header <- no_node(); body <- no_node(); empty <- no_node() }
+    if (inspect_range_loop(nodes, need.revision, used, at, loop)) {
+        return follow_loop(nodes, names, work, facts, views, sites, need, uses, caller, first, at,
+            loop.header, loop.body, loop.empty, false, incoming, exits)
     }
     if (inspect_conditional(nodes, need.revision, used, at, branch)) {
         val tested <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
@@ -669,11 +937,13 @@ func follow_supply(nodes:const ExprNodes in N, names:const NameBindings in B, wo
         # Check the block under its own control links. Additional supply
         # at the registration's drain is applied only to that action.
         ref delayed = make ScalarExits {
-            failure <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+            failure <- (Unreached:ScalarSupply); handler <- no_node(); escaping <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+            stopping <- (Unreached:ScalarSupply); resuming <- (Unreached:ScalarSupply)
             first_action <- no_node(); last_action <- no_node()
         }
         follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
             first, deferred.operand, incoming, delayed):void
+        drain_actions(uses, delayed)
         observe_supply(nodes, names, views, sites, need, uses, caller,
             at, at, incoming, exits)
         return continuing_supply(sites, expression, incoming)
@@ -701,7 +971,8 @@ func complete_supply(nodes:const ExprNodes in N, names:const NameBindings in B, 
     need:const SymbolNeed in K, uses:SymbolUses in U, caller:UInt64) -> void ∀[const owner N, const owner B, const owner W, const owner F, const owner V,
         const owner X, const owner K, owner U] {
     ref exits = make ScalarExits {
-        failure <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        failure <- (Unreached:ScalarSupply); handler <- no_node(); escaping <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        stopping <- (Unreached:ScalarSupply); resuming <- (Unreached:ScalarSupply)
         first_action <- no_node(); last_action <- no_node()
     }
     if (caller == need.root) {
@@ -709,6 +980,7 @@ func complete_supply(nodes:const ExprNodes in N, names:const NameBindings in B, 
         if (first_module_item(nodes, need.revision, need.root + 1:UInt64, need.root, head)) {
             follow_sequence(nodes, names, work, facts, views, sites, need, uses, caller,
                 0:UInt64, head, ModuleSequence, (Unsupplied:ScalarSupply), exits):void
+            drain_actions(uses, exits)
         }
         return
     }
@@ -716,6 +988,7 @@ func complete_supply(nodes:const ExprNodes in N, names:const NameBindings in B, 
     if (inspect_callable(nodes, need.revision, need.root + 1:UInt64, caller, method) == ModuleCallable) {
         follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
             method.signature + 1:UInt64, method.body, (Unsupplied:ScalarSupply), exits):void
+        drain_actions(uses, exits)
     }
 }
 
@@ -1101,7 +1374,7 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
         caller <- no_node(); next_call <- no_node(); next_preparation <- no_node();
         direct <- false; supplied <- false; command_body <- false;
         analyse <- false; available <- false; preparation_need <- false;
-        arrival <- (Unreached:ScalarSupply); pending <- no_node(); drain_supplied <- false
+        routes <- 0:UInt64; pending <- no_node(); drain_supplied <- false
     });
     ref callers = make UInt64Rows(used, no_node());
     val header <- no_node();

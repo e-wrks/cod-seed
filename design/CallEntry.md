@@ -329,12 +329,23 @@ Apply intervening cleanup before merging each arrival.
   skipped bodies. Check joins inside an explicit `{{ ... }}` with the
   usual rules, then drain it and restore its entry bindings on exit.
 
-**Coverage.** Both f98c058 booters require an extra binding for both
+**Earlier coverage.** Both f98c058 booters require an extra binding for both
 loops above. The trusted seed prints the expected traces. The booter's
 [flat scan](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/SymbolicBindingChecking.cod#L386-L407)
 reports both transfers as departures. Without a loop consuming them,
 [the sequence](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/SymbolicBindingChecking.cod#L470-L489)
 loses the pending read even though it was registered only once.
+
+**Scalar supply.** The [checker](../booter/cod/semantics/SymbolicBindingChecking.cod)
+uses the same literal endpoints for compact and grouped unsigned
+exclusive unit ranges. A zero-visit body owes no delayed use of its own.
+One visit can fail before adding a registration, but cannot fail at a
+second visit. Other selectors retain possible repetition unless the
+checked body has no surviving advance. For a selected cursor, factory
+and initial test and selection precede registration. Advance and later
+test and selection can fail with work pending. An intrinsic array
+requires no such calls. See the
+[paired examples](../workloads/level-2/installation-scopes/README.md#pending-actions-at-control-destinations).
 
 ### Binding availability and activation
 

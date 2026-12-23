@@ -126,3 +126,36 @@ install 78. The result is `91 78 82`. If the cleanup itself installs
 [effect supply during cleanup](../../../design/Cleanup.md#effect-supply-during-cleanup).
 The seed comparison omits the two scans that require a nonterminal
 `fallthrough` inside a protected arm.
+
+### Pending actions at control destinations
+
+After the root build and selfcheck run
+
+```sh
+python3 -B workloads/level-2/installation-scopes/pending.py \
+  build/bin/cod-seed build/bin/cod-booter build/checked/bin/cod-booter
+```
+
+[The controls](pending.py) follow one successful registration to its
+[owning drain](../../../design/Cleanup.md#pending-actions-across-control-transfers).
+A finalizer that installs 78 supplies both a pending return and the
+continuing path. A subsequent installation of 82 changes only the latter.
+Calling with false then true prints `91 82 78`. A scan reaches the next
+case arm after cleanup. A break can reach an installation after the case.
+The trusted seed omits the two protected scans outside its profile.
+
+The [loop cases](../../../design/CallEntry.md#effect-supply-on-loop-edges)
+keep prepared arguments immediate and check delayed reads and helper
+calls under the surviving installation. The allocation observer also
+checks how many records the drain releases. For two visits with a common
+finalizer expect `91 78 78` on success, `86 91` on first refusal and
+`86 91 78` on second refusal. With the installation on success alone,
+the earlier action on the second refusal needs incoming supply. Changing
+the handler to install 82 gives `91 82` instead.
+
+The [authored cursor](../array-size-iteration/Custom.cod) prints 10 at
+construction, 20 at the test, 30 at element selection and 40 at advance.
+A failed advance or later test or selection after registration can skip
+the normal installation. The same body ending in a break never calls
+advance. With two registrations before that break and a handler supplying
+82, failure of the second attempt prints `10 20 30 91 82`.

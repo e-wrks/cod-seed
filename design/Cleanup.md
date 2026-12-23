@@ -201,7 +201,7 @@ another. This needs no separate control-flow graph or per-visit expansion.
   exercise both a range and a supplied group. See CoD v0.8.2
   [call-path binding checks](https://github.com/e-wrks/cod-lang/blob/v0.8.2/design/SymbolicDynamicScope.md#call-path-binding-checks).
 
-**Coverage.** The [f98c058 first booter](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/SymbolicBindingChecking.cod#L587-L606)
+**Earlier coverage.** The [f98c058 first booter](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/SymbolicBindingChecking.cod#L587-L606)
 rejects the missing binding for an action registered during a pending
 return. It still requires an extra incoming binding for the opening
 example. The same limit affects a wildcard arm that registers the read
@@ -213,6 +213,23 @@ example with the expected traces. The first booter matched them with
 an outer binding of 65 and a final read of 65 in that caller.
 For repeated registrations the booter still requires a surviving
 binding when only later installations might supply them.
+
+**Checked destinations.** The [scalar supply walk](../booter/cod/semantics/SymbolicBindingChecking.cod)
+links each registration once for the current symbol and drain. Each link
+records the destinations on which the action can still lack supply.
+A following statement redirects only normal continuation. A case
+consumes scans and breaks. A finalizer can replace any pending exit.
+An action registered there inherits the earlier destinations only on
+normal resumption. A full scope checks its own chain before restoring
+the entry bindings.
+
+A common checked handler can discharge a failure independently of an
+open failure before registration. If checked arrivals disagree about
+the handler, keep the outstanding requirement. Merge exits and actions
+from handlers after processing sibling catches. This preserves a failure
+inside a handler for its enclosing context. The
+[controls](../workloads/level-2/installation-scopes/README.md#pending-actions-at-control-destinations)
+exercise both registrations preceding cleanup and new ones during cleanup.
 
 ### Pending actions in loops
 
@@ -267,10 +284,20 @@ every route carrying that work to its drain. Execute the distinct runtime
 entries in reverse registration order. The proof needs no visit counts,
 loop unrolling or changes to the records.
 
-**Coverage.** At [f98c058](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/SymbolicBindingChecking.cod#L473-L489)
+**Earlier coverage.** At [f98c058](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/SymbolicBindingChecking.cod#L473-L489)
 the trusted seed and both booters agree on the table with 65. Without
 it both booters require incoming supply in all three cases. The sequence
 excludes repeated sites from the pending list.
+
+**Repeated registrations.** A successful action can reach the next visit
+on a normal step or a surviving continue. Under the
+[loop installation rule](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Iteration.md#loop-body-scope),
+a visit cannot change the enclosing supply. Adding the unsupplied
+destinations of the next visit once therefore closes this set. Include
+failure before a later success, even at the same site. A local break
+consumes only the current loop's exit. Separate sites can still have
+outstanding work before a break, as in the two-registration
+[cursor example](../workloads/level-2/installation-scopes/README.md#pending-actions-at-control-destinations).
 
 ### Outward returns during cleanup
 

@@ -188,21 +188,26 @@ def missing():
 
 def verify(driver):
     trusted = driver.name == 'cod-seed'
+    # The seed accepts only a direct terminal case fallthrough.
+    scans = ('BlockScan', 'CallScan')
+    positive = [*joins(), *drains()]
+    tests = [row for row in positive if row[0] not in scans]
+    if not trusted:
+        tests.extend(row for row in positive if row[0] in scans)
+        tests.append(('Defaults', demo(BEFORE, TAX, 'defer report()', INSTALL, extra=DEFAULTS), '73 78 73 78'))
+        tests.append(('LateDefault', demo('defer report(9:UInt64)', INSTALL, extra=DEFAULTS), '9 78 9 78'))
+        tests.extend((name, text, None) for name, text in missing())
+    verify_cases(driver, tests, {})
+
+
+def verify_cases(driver, tests, probes):
+    trusted = driver.name == 'cod-seed'
     with TemporaryDirectory() as folder:
         home = Path(folder)
         (home/'.cod/packages').mkdir(parents=True)
         source = home/'__main__.cod'
         run([CLANG, '-I', ROOT/'booter/shared', '-c', HERE/'observe_defer.c', '-o', 'observe.o'],
             cwd=home, check=True)
-        # The seed accepts only a direct terminal case fallthrough.
-        scans = ('BlockScan', 'CallScan')
-        positive = [*joins(), *drains()]
-        tests = [row for row in positive if row[0] not in scans]
-        if not trusted:
-            tests.extend(row for row in positive if row[0] in scans)
-            tests.append(('Defaults', demo(BEFORE, TAX, 'defer report()', INSTALL, extra=DEFAULTS), '73 78 73 78'))
-            tests.append(('LateDefault', demo('defer report(9:UInt64)', INSTALL, extra=DEFAULTS), '9 78 9 78'))
-            tests.extend((name, text, None) for name, text in missing())
         for index, (name, text, trace) in enumerate(tests):
             source.write_text(text)
             out = home/str(index)
@@ -228,13 +233,15 @@ def verify(driver):
                 run([CLANG, '-O1', artifact, RUNTIME, '-o', 'app'], cwd=home, check=True)
                 execute(home, trace)
             print(name, trace)
-            if name.endswith('Acquire'):
+            if name in probes or name.endswith('Acquire'):
                 run([CLANG, '-O1', bc, 'observe.o', RUNTIME, '-Wl,--wrap=cod_lang_defer_allocate',
                      '-Wl,--wrap=cod_lang_defer_free', '-o', 'app'], cwd=home, check=True)
-                execute(home, trace, 0, 'allocate allocate free free')
-                execute(home, '86 91', 1, 'fail')
-                execute(home, '86 91 73', 2, 'allocate fail free')
-                print(name, 'first 86 91, second 86 91 73')
+                count, first, second = probes.get(name, (2, '86 91', '86 91 73'))
+                normal = 'allocate '*count+'free '*count
+                execute(home, trace, 0, normal)
+                execute(home, first, 1, 'fail')
+                execute(home, second, 2, 'allocate fail free' if count > 1 else normal)
+                print(name, 'first '+first+', second '+second)
 
 
 if __name__ == '__main__':
