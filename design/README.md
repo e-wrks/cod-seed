@@ -105,8 +105,10 @@ On [loop edges](CallEntry.md#effect-supply-on-loop-edges), follow
 [repeated registration](Cleanup.md#pending-actions-in-loops) leaves
 earlier actions pending at their own drains.
 
-**Route [local transfers](Cleanup.md#local-transfers-in-callbacks-and-deferred-blocks)
-to their checked destinations.** In `here` callbacks and deferred blocks,
+**Route local transfers to their checked destinations.** Share
+[body parsing and name resolution](CallEntry.md#control-targets-in-loop-bodies)
+across loop headers. Track [advance and exit](Cleanup.md#advancing-and-exiting-a-loop)
+independently through cleanup. In [`here` callbacks and deferred blocks](Cleanup.md#local-transfers-in-callbacks-and-deferred-blocks),
 retain the active cleanup boundary with the local destination. Preserve
 [feedback, call completion and supplier return](CallEntry.md#control-destinations-in-a-here-callback).
 

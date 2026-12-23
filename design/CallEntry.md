@@ -136,6 +136,55 @@ completion code 15. The seed lacks value breaks in cases.
 See CoD v0.8.2 [direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#direct-lexical-access)
 and [case control](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Source.md#case-heads-and-control).
 
+### Control targets in loop bodies
+
+In the [deferred loop](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/workloads/level-2/installation-scopes/deferred.py#L38-L39),
+removing the parentheses around `0 .. 2` must preserve **73 95** for
+`break` and **73 95 95** for `continue`. An ordinary name in the
+enclosing scope makes a missed transfer observable even when checking
+succeeds.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+proc demo() -> void {
+    val break <- 77:UInt64
+    for (i in 0 .. 2) { behave @print(i); break; behave @print(81:UInt64) };
+    behave @print(91:UInt64)
+}
+demo();
+```
+
+Expect **0 91**. Change both occurrences of `break` to `continue` for
+**0 1 91**. The seed and both f98c058 booters print **0 81 1 81 91**
+in both cases. Removing the local leaves an unbound name. Grouping the
+whole range gives the expected traces.
+
+**Use the existing body control context for every loop in both compilers.**
+Keep the compact two-bound representation and [coordinate check](ArrayIteration.md).
+Evaluate [range bounds](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Iteration.md#range-and-slice-values)
+once in written order before introducing the index. Enable transfer
+parsing for the body as for `while`. Give the body its checked loop
+target regardless of how the header stores its bounds. Keep the index
+and that target out of the zero-visit `else`. Preserve ordinary uses
+of the same names outside transfer contexts.
+
+At f98c058 the [parser](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/syntax/ExpressionParser.cod#L1421-L1456)
+tests whether the header reused the source row. Inside a case, transfer
+parsing is already enabled but [resolution](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/NameResolution.cod#L4807-L4828)
+still clears the compact loop's target. The seed makes the same two
+choices in [parsing](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/seed/lang_syntax.hh#L3198-L3215)
+and [scope validation](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/seed/lang_syntax.hh#L4104-L4111).
+
+Resolve each transfer once using the enclosing [case](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Source.md#case-heads-and-control),
+loop, callable or [supplied body](#control-destinations-in-a-here-callback).
+Ordinary loops take bare transfers. Keep the producer's declared
+[feedback contract](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Iteration.md#completion-and-feedback)
+for a generator. A nested loop takes its own transfers. Preserve the
+boundaries of full scopes and deferred blocks. Use the same destinations
+for [completion and cleanup](Cleanup.md#advancing-and-exiting-a-loop)
+and [effect supply](#effect-supply-on-loop-edges).
+
 ## Dynamic requirements
 
 Keep symbol identity, family publication and active installation separate.

@@ -359,6 +359,50 @@ allocation misses this object. Check hosted execution and independently
 link both bitcode and direct object output without an unrelated array
 operation that might supply the function.
 
+## Advancing and exiting a loop
+
+In the [loop example](CallEntry.md#control-targets-in-loop-bodies), remove
+the local and the 81 print. Use this loop before the final print of 91.
+
+```cod
+for (i in (0 .. 2)) { behave @print(i); break }
+else { behave @print(82:UInt64); return };
+```
+
+Expect **0 91**, or **0 1 91** with `continue`. Only zero visits run
+the [else arm](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Iteration.md#generator-and-loop-body).
+With `(0 .. 0)` expect **82**. The transfer ends the current body path,
+yet the loop can still complete normally even when the else arm returns.
+
+**Keep two independent facts for each checked loop after intervening
+cleanup.** Both can hold, as in `if (i == 0) { continue } else { break }`.
+
+* Normal body completion and a matching `continue` reach the next test,
+  range increment, cursor advance or producer handoff exactly once.
+  Exhaustion after a visit reaches the loop exit.
+* A matching `break` reaches the exit directly. Keep that destination
+  even when no path advances. A return or failure follows its own route.
+  If a finalizer replaces a transfer, count only the surviving outcome.
+  Leave [pending defers](#pending-actions-in-loops) at their owning drain.
+
+Use the resolved target in the existing result and completion checks.
+Consume only transfers to this loop. A nested loop or case handles its
+own local transfers. Keep the initial empty test separate from exhaustion.
+Pass the advance and exit labels with their [active cleanup boundary](#local-transfers-in-callbacks-and-deferred-blocks)
+to [lower_loop_body](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/object/ModuleLowering.cod#L5547-L5573)
+and the seed's [emit_loop_body](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/seed/lang_llvm.hh#L8455-L8472)
+for compact ranges too. Put the advance label before the existing
+increment and comparison. Preserve both outcomes before restoring outer
+labels. Reuse the existing control-flow walks and runtime representation.
+
+**Coverage at f98c058.** Both booters accept the grouped example through
+provider emission and fail bitcode and object emission. The seed marks
+the reached exit unreachable. Inclusive ranges, stepped slices and
+builtin arrays show the same loss. The [range result](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/OperandChecking.cod#L23778-L23803),
+[completion check](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/booter/cod/semantics/CompletionChecking.cod#L1633-L1651)
+and [seed loop result](https://github.com/e-wrks/cod-seed/blob/f98c0583e9cefc01f3757c8cf687a3124c037423/seed/lang_seed_bodies.hh#L13445-L13472)
+rely on ordinary body and empty-arm completion alone.
+
 ## Local transfers in callbacks and deferred blocks
 
 The loop below belongs to the callback. Each `continue` advances the
