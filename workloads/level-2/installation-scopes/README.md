@@ -34,3 +34,12 @@ Invalid cases must diagnose the installation line without publishing output.
 See the [compiler decision](../../../design/CallEntry.md#installation-scope).
 The seed also diagnoses the unsupported view symbol declaration before
 reporting the invalid installation in that example.
+
+## Linking deferred actions
+
+[Once.cod](Once.cod) prints `73 95`. The callback registers a block at
+its supplier. This program has no array or other operation that could
+supply the runtime's site function incidentally. Test both direct object
+and bitcode links. An unvisited registration can disappear when compiling
+bitcode at -O1 while the emitted object still needs the function.
+See [linking defer records](../../../design/Cleanup.md#linking-defer-records).

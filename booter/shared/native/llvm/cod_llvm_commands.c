@@ -2061,6 +2061,7 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
     case COD_LLVM_DEFER_RECORD: {
       if (a >= slots || b == 0 || b > SIZE_MAX / sizeof(uint64_t) || c >= slots || a == c || d)
         return false;
+      cod_llvm_supply_exception_site(state);
       LLVMTypeRef types[] = {state->word, state->pointer};
       LLVMValueRef args[] = {cod_llvm_word(state, b * sizeof(uint64_t)), cod_llvm_slot(state, c)};
       LLVMValueRef record = cod_llvm_runtime_call(state, "cod_lang_defer_allocate",
@@ -2070,6 +2071,7 @@ static inline bool cod_llvm_construct_command(cod_llvm_construction *state, cod_
     }
     case COD_LLVM_DEFER_FREE: {
       if (a >= slots || b || c || d) return false;
+      cod_llvm_supply_exception_site(state);
       LLVMTypeRef types[] = {state->pointer};
       LLVMValueRef args[] = {cod_llvm_read_address(state, a)};
       cod_llvm_runtime_call(state, "cod_lang_defer_free", LLVMVoidTypeInContext(state->session->context), types, args, 1);
