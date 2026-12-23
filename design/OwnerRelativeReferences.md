@@ -1038,7 +1038,10 @@ reached arm. A grouped value keeps its independent contents. Follow
 For trusted regional scalar receipt, request a position for the
 checked selection with one actual owner. The existing block and
 conditional code evaluates preceding statements and joins the offsets
-of continuing arms. The rebind stores and returns the same offset.
+of continuing arms. The rebind uses the live `ReferenceSlot` for
+its destination and returns the same `TargetLocator` it received.
+Each locator carries the actual controller, position and physical
+extent. Only the offset varies in the emitted conditional join.
 Keep independent values on the ordinary projection. Resolve the loan
 on use through its owner's current backing. At both regional widths,
 the reached field observes 59 or 41 and receives 23 after a move.
@@ -1060,10 +1063,18 @@ against each continuing producer before delivery. A rebind copies one
 position to the slot and to the receiving expression. A later name
 change cannot redirect the resulting loan.
 
+The booter stores the physical scalar layout in `SavedIndexed`
+alongside the target owner. Its table position identifies the offset
+source. The byte, four-byte and word alternatives determine the range
+to resolve and the load and store instructions. `SavedRow` carries a
+whole row's byte extent separately. Direct indexed fields and names
+in either arm use the same placement proof. One arm can return
+without producing a position. The receiving expression never reads
+the other arm to reconstruct the chosen field.
+
 Keep case-expression results, live captures, place aliases and
-general combinations with unproved suppliers separate. The selected
-arm controls cover named fields, with immediate reads and independent
-grouping as separate operations.
+general combinations with unproved suppliers separate. They still
+need their own [layout migration](#layout-belongs-to-the-selected-target).
 
 ## Reviewing a change
 

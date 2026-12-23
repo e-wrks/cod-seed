@@ -32,6 +32,7 @@ export data LexicalSpanSite {
 export array LexicalSpanSites[UInt64]:LexicalSpanSite;
 # A local value owns its word. A reference slot retains an offset into
 # the target owner's storage. Its own activation can be a different one.
+export enum IndexedCell:UInt8 { IndexedByte, IndexedFourBytes, IndexedWord }
 export data WordPosition =
     NoWordPosition {} |
     FixedProductWord {} |
@@ -39,7 +40,8 @@ export data WordPosition =
     LocalProduct { owner_site:UInt64, bytes:UInt64, } |
     WordReference { target_owner:UInt64, } |
     WordRecord { target_owner:UInt64, } |
-    SavedIndexed { target_owner:UInt64, extent:UInt64, } |
+    SavedIndexed { target_owner:UInt64, layout:IndexedCell, } |
+    SavedRow { target_owner:UInt64, extent:UInt64, } |
     IncomingWordOwner { controller:UInt64, };
 export array WordPositions[UInt64]:WordPosition;
 
@@ -63,13 +65,35 @@ export func reference_owner(words:const WordPositions in W, at:UInt64) -> UInt64
         WordReference { val target_owner <-, } -> target_owner
         WordRecord { val target_owner <-, } -> target_owner
         SavedIndexed { val target_owner <-, } -> target_owner
+        SavedRow { val target_owner <-, } -> target_owner
         _ -> no_node()
     }
 }
 
-export func saved_indexed_extent(words:const WordPositions in W, at:UInt64) -> UInt64 ∀[const owner W] {
-    if (at >= words.size) return 0:UInt64;
-    return case words[at] of { SavedIndexed { val extent <-, } -> extent; _ -> 0:UInt64 }
+export func has_saved_position(words:const WordPositions in W, site:UInt64) -> bool ∀[const owner W] {
+    return site < words.size && case words[site] of { SavedIndexed -> true; SavedRow -> true; _ -> false }
+}
+
+export func saved_word_position(words:const WordPositions in W, site:UInt64) -> bool ∀[const owner W] {
+    return site < words.size && case words[site] of {
+        SavedIndexed { val layout <-, } -> layout == (IndexedWord:IndexedCell)
+        _ -> false
+    }
+}
+
+# The table index supplies the offset source. A copy changes that site
+# and preserves the entire checked selection, including physical layout.
+func copy_saved_position(words:WordPositions in W, site:UInt64, receipt:UInt64) -> bool ∀[owner W] {
+    case words[site] of {
+        SavedIndexed { val target_owner <-, val layout <-, } -> {
+            (words[receipt] <- make SavedIndexed { target_owner <- target_owner; layout <- layout }):void
+        }
+        SavedRow { val target_owner <-, val extent <-, } -> {
+            (words[receipt] <- make SavedRow { target_owner <- target_owner; extent <- extent }):void
+        }
+        _ -> { return false }
+    }
+    return true
 }
 
 # A slot can acquire a locator from its checked field even if the
@@ -155,44 +179,53 @@ func inline_product_receiver(places:const ObjectAggregateSites in A, at:UInt64) 
 
 # Physical extent depends only on the checked field layout. C fields use
 # their ABI width, even within an ordinary lexical span.
-func indexed_field_extent(kind:UInt8, byte_offset:bool) -> UInt64 {
+func indexed_field_layout(kind:UInt8, byte_offset:bool) -> IndexedCell {
+    if (!byte_offset) return IndexedWord:IndexedCell;
     val width <- loan_scalar_width(kind)
-    if (byte_offset || width == 0:UInt64) return width;
-    return 8:UInt64
+    if (width == 1:UInt64) return IndexedByte:IndexedCell;
+    if (width == 4:UInt64) return IndexedFourBytes:IndexedCell;
+    return IndexedWord:IndexedCell
 }
 
-func lexical_row_bytes(word_stride:UInt64) -> UInt64 {
-    return word_stride * 8:UInt64
-}
-
-# A direct loan and an arm tail use the same proof. The receiver
-# determines placement. Only the checked field layout determines width.
-func indexed_receipt_extent(facts:const OperandFacts in F, places:const ObjectAggregateSites in A,
-    words:const WordPositions in W, site:UInt64, role:UInt64) -> UInt64 ∀[const owner F, const owner A, const owner W] {
-    if (site >= places.size || facts[site].owner != role) return 0:UInt64;
+# Direct binding and conditional arms use the same selection. The row
+# supplies placement, while the field determines scalar access.
+func plan_saved_position(facts:const OperandFacts in F, places:const ObjectAggregateSites in A,
+    words:WordPositions in W, site:UInt64, receipt:UInt64, direct:bool) -> bool ∀[const owner F, const owner A, owner W] {
+    if (site >= words.size || receipt >= words.size || facts[site].owner != facts[receipt].owner) return false;
+    val role <- facts[site].owner
+    if (has_saved_position(words, site)) {
+        return reference_owner(words, site) == role && copy_saved_position(words, site, receipt)
+    }
+    if (!direct || site >= places.size) return false;
     val row <- no_node()
-    val field_extent <- 0:UInt64
+    val packed <- false
     case places[site] of {
         ProjectRecordField { val receiver <-, val scalar_bytes <-, } | scalar_bytes != 0:UInt64 -> {
-            row <- receiver;
-            (field_extent <- indexed_field_extent(facts[site].kind, false)):void
+            (row <- receiver):void
         }
         ProjectBitsField { val receiver <-, val byte_offset <-, } -> {
             row <- receiver;
-            (field_extent <- indexed_field_extent(facts[site].kind, byte_offset)):void
+            (packed <- byte_offset):void
         }
         IndexArray { val array <-, val stride <-, } | facts[array].owner == role &&
             (facts[site].kind == source_product_loan() || facts[site].kind == product_kind()) &&
-            !uses_c_record_storage(facts, site) -> { return lexical_row_bytes(stride) }
-        _ -> { return 0:UInt64 }
+            !uses_c_record_storage(facts, site) -> {
+            words[receipt] <- make SavedRow { target_owner <- role; extent <- stride * 8:UInt64 }
+            return true
+        }
+        _ -> { return false }
     }
     if (row >= site || facts[row].owner != role ||
-        (facts[row].kind != source_product_loan() && facts[row].kind != product_kind())) return 0:UInt64;
-    if (saved_indexed_extent(words, row) != 0:UInt64 || case places[row] of {
+        (facts[row].kind != source_product_loan() && facts[row].kind != product_kind())) return false;
+    if (!has_saved_position(words, row) && !case places[row] of {
         IndexArray { val array <-, } -> facts[array].owner == role
         _ -> false
-    }) return field_extent;
-    return 0:UInt64
+    }) return false;
+    if (loan_scalar_width(facts[site].kind) == 0:UInt64) return false;
+    words[receipt] <- make SavedIndexed {
+        target_owner <- role; layout <- indexed_field_layout(facts[site].kind, packed)
+    }
+    return true
 }
 
 # A lexical word can supply the other position only if its actual slot
@@ -218,22 +251,11 @@ func arm_position_site(nodes:const ExprNodes in N, tree:const ParseResult in T, 
     return entry.item
 }
 
-func plan_saved_arm(names:const NameBindings in B, facts:const OperandFacts in F, words:WordPositions in W,
-    arm:UInt64, site:UInt64, role:UInt64, extent:UInt64) -> void ∀[const owner B, const owner F, owner W] {
-    if (site >= words.size) return;
-    if (extent != 0:UInt64) {
-        (words[arm] <- make SavedIndexed { target_owner <- role; extent <- extent }):void
-    } else { if (lexical_word_slot(facts, words, names[site].declaration, role)) {
-        (words[arm] <- make SavedIndexed { target_owner <- role; extent <- 8:UInt64 }):void
-    } }
-}
-
-func saved_tail_extent(facts:const OperandFacts in F, places:const ObjectAggregateSites in A, words:const WordPositions in W,
-    site:UInt64, role:UInt64) -> UInt64 ∀[const owner F, const owner A, const owner W] {
-    val extent <- saved_indexed_extent(words, site)
-    if (extent == 0:UInt64) return indexed_receipt_extent(facts, places, words, site, role);
-    if (reference_owner(words, site) != role) return 0:UInt64;
-    return extent
+func plan_word_arm(names:const NameBindings in B, facts:const OperandFacts in F, words:WordPositions in W,
+    arm:UInt64, site:UInt64) -> void ∀[const owner B, const owner F, owner W] {
+    if (site < words.size && lexical_word_slot(facts, words, names[site].declaration, facts[arm].owner)) {
+        (words[arm] <- make SavedIndexed { target_owner <- facts[arm].owner; layout <- IndexedWord:IndexedCell }):void
+    }
 }
 
 export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseResult in T, links:const NameWork in L,
@@ -251,11 +273,10 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
         initializer <- no_node(); contents <- no_node()
     }
     val role <- no_node()
-    val saved_extent <- 0:UInt64
     val yes_site <- no_node()
     val no_site <- no_node()
-    val yes_extent <- 0:UInt64
-    val no_extent <- 0:UInt64
+    val yes_saved <- false
+    val no_saved <- false
     val transfer_mode <- PlaceTransfer:AssignmentSyntax
     val arm <- no_node()
     val base <- no_node()
@@ -467,7 +488,6 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
         # The binding borrows a position. It allocates no row or field.
         if (role < spans.size && spans[role].local && borrowed_reception(facts[at].reception)) {
             definition <- names[at].declaration
-            saved_extent <- 0:UInt64
             if (case_pattern(nodes, tree.used, at) == ReferenceCaseTarget) {
                 # The arm has its own slot. It receives the selection
                 # saved before any guard could change the subject.
@@ -489,30 +509,23 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
                     definition <- replacement.destination
                     if (transfer_mode == PlaceRebind && definition < at &&
                         lexical_word_slot(facts, words, names[definition].declaration, role) &&
-                        saved_indexed_extent(words, replacement.input) == 8:UInt64) {
+                        saved_word_position(words, replacement.input)) {
                         (definition <- replacement.input):void
                     }
                 } else { if (inspect_conditional(nodes, tree.revision, tree.used, at, branch)) {
                     yes_site <- arm_position_site(nodes, tree, facts, branch.consequent, role)
                     no_site <- arm_position_site(nodes, tree, facts, branch.alternative, role)
-                    yes_extent <- saved_tail_extent(facts, places, words, yes_site, role)
-                    no_extent <- saved_tail_extent(facts, places, words, no_site, role)
-                    saved_extent <- if (yes_extent != 0:UInt64) { yes_extent } else { no_extent }
-                    if (saved_extent != 0:UInt64) {
-                        plan_saved_arm(names, facts, words, branch.consequent, yes_site, role, yes_extent)
-                        plan_saved_arm(names, facts, words, branch.alternative, no_site, role, no_extent)
-                    };
-                    (definition <- no_node()):void
+                    yes_saved <- plan_saved_position(facts, places, words, yes_site, branch.consequent, true)
+                    no_saved <- plan_saved_position(facts, places, words, no_site, branch.alternative, true)
+                    definition <- no_node()
+                    if (yes_saved || no_saved) {
+                        if (!yes_saved) { plan_word_arm(names, facts, words, branch.consequent, yes_site) }
+                        if (!no_saved) { plan_word_arm(names, facts, words, branch.alternative, no_site) };
+                        (definition <- if (yes_saved) { branch.consequent } else { branch.alternative }):void
+                    }
                 } }
             } } }
-            if (definition < at && facts[definition].owner == role) {
-                saved_extent <- saved_indexed_extent(words, definition)
-                if (saved_extent == 0:UInt64 && names[at].scope == role) {
-                    (saved_extent <- indexed_receipt_extent(facts, places, words, definition, role)):void
-                }
-            }
-            if (saved_extent != 0:UInt64) {
-                words[at] <- make SavedIndexed { target_owner <- role; extent <- saved_extent };
+            if (definition < at && plan_saved_position(facts, places, words, definition, at, names[at].scope == role)) {
                 (commands <- commands + 16:UInt64):void
             }
         }

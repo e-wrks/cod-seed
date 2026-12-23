@@ -5546,11 +5546,6 @@ class LLVMEmission {
       if (const auto *offset = std::get_if<Offset>(&target_)) return offset->bytes;
       return emitter.integer(UINT64_MAX);
     }
-    static std::optional<PreparedLoan> expression_result(LLVMEmission &e, const Expression &source) {
-      auto *position = e.emit_expression(source, Projection::regional_position);
-      if (!e.reachable()) return {};
-      return PreparedLoan(e.selected_owner(source), Offset{position});
-    }
     static std::optional<PreparedLoan> returned_formal(LLVMEmission &e, const Expression &source) {
       const auto &expr = ungrouped_expression(source);
       if (expr.kind != Expression::Kind::name) return {};
@@ -5616,6 +5611,43 @@ class LLVMEmission {
       implementation_gap(expr.at, "a managed argument without a checked target locator for " + type_name(fact.type));
     }
   };
+  const ReferenceSlot &regional_scalar_slot(const Expression &expr) {
+    const auto &input = ungrouped_expression(expr);
+    const auto &fact = checked_.at(&input);
+    if (input.kind == Expression::Kind::name && fact.binding) {
+      const auto *slot = bindings_.at(*fact.binding).reference();
+      if (slot && !slot->may_be_direct && !std::holds_alternative<LexicalOwner>(slot->owner) &&
+          scalar_type(slot->type) && slot->type == fact.type) return *slot;
+    }
+    implementation_gap(input.at, "a scalar selection without a regional slot");
+  }
+  // All continuing arms select the same regional scalar layout. Only
+  // the position varies at the IR join. Keep its owner and extent with
+  // it at each delivery, including the result of updating a live slot.
+  std::optional<TargetLocator> select_regional_scalar(const Expression &expr) {
+    using K = Expression::Kind;
+    const auto &fact = checked_.at(&expr);
+    if (!scalar_type(fact.type) || !fact.view || fact.nullable_view || fact.owners.size() != 1)
+      implementation_gap(expr.at, "a regional expression without a required scalar target");
+    if (expr.kind == K::name) return select_target(regional_scalar_slot(expr));
+    if (expr.kind == K::rebind) {
+      const auto &slot = regional_scalar_slot(fact.argument(expr, 0));
+      const auto selected = select_regional_scalar(fact.argument(expr, 1));
+      if (!selected) return {};
+      b_.CreateStore(selected->offset, slot.offset);
+      return selected;
+    }
+    if (expr.kind == K::conditional || expr.kind == K::block) {
+      auto *position = emit_expression(expr, Projection::regional_position);
+      if (!reachable()) return {};
+      auto *owner = selected_owner(expr);
+      return TargetLocator{owner, position, graph_size(graph_target_layout(fact.type), owner)};
+    }
+    const auto selected = PreparedLoan::select(*this, expr);
+    if (!selected) return {};
+    return TargetLocator{selected->owner(), selected->position(*this),
+                         graph_size(graph_target_layout(fact.type), selected->owner())};
+  }
   void require_present(llvm::Value *offset, const Location &at) {
     auto *present = block("loan.present"), *absent = block("loan.absent");
     b_.CreateCondBr(b_.CreateICmpEQ(offset, integer(UINT64_MAX)), absent, present);
@@ -6515,11 +6547,19 @@ class LLVMEmission {
           ? bindings_.at(*input.binding).reference() : nullptr;
       // An indexed selection and each copy keep the supplying region's
       // offset. The destination slot's checked type supplies its extent.
-      const bool selected_result = !loan->may_be_direct && input.scalar_selection_result(origin.kind);
-      if (selected_result || input.regional_inline_element || (prior && !prior->may_be_direct &&
+      if (!loan->may_be_direct && input.scalar_selection_result(origin.kind)) {
+        const auto target = select_regional_scalar(origin);
+        if (!target) return nullptr;
+        if (const auto saved = saved_reference_owner_slots_.find(*binding.binding + 1);
+            saved != saved_reference_owner_slots_.end())
+          b_.CreateStore(target->owner, saved->second);
+        receive_owner(*loan, target->owner);
+        b_.CreateStore(target->offset, loan->offset);
+        return empty_scalar();
+      }
+      if (input.regional_inline_element || (prior && !prior->may_be_direct &&
           !std::holds_alternative<LexicalOwner>(prior->owner) && program_->bits_payload(loan->type))) {
-        const auto selected = selected_result ? PreparedLoan::expression_result(*this, origin)
-                                              : PreparedLoan::select(*this, origin);
+        const auto selected = PreparedLoan::select(*this, origin);
         if (!selected) return nullptr;
         if (const auto saved = saved_reference_owner_slots_.find(*binding.binding + 1);
             saved != saved_reference_owner_slots_.end())
@@ -7345,23 +7385,8 @@ class LLVMEmission {
     // only to the reached tail. A departing arm has no position.
     if (projection == Projection::regional_position && fact.type != Type::never &&
         expr.kind != K::conditional && expr.kind != K::block) {
-      if (expr.kind == K::rebind) {
-        const auto destination = prepare_assignment_destination(expr);
-        if (!reachable()) return nullptr;
-        const auto *slot = std::get_if<OffsetSlot>(&destination);
-        if (!slot) implementation_gap(expr.at, "a regional rebind without an offset slot");
-        auto *position = emit_expression(fact.argument(expr, 1), projection);
-        if (!reachable()) return nullptr;
-        b_.CreateStore(position, slot->slot);
-        return position;
-      }
-      if (expr.kind == K::name && fact.binding) {
-        const auto *slot = bindings_.at(*fact.binding).reference();
-        if (!slot || slot->may_be_direct || std::holds_alternative<LexicalOwner>(slot->owner))
-          implementation_gap(expr.at, "a conditional input without a regional position");
-      }
-      const auto selected = PreparedLoan::select(*this, expr);
-      return selected ? selected->position(*this) : nullptr;
+      const auto target = select_regional_scalar(expr);
+      return target ? target->offset : nullptr;
     }
     if (fact.builtin == BuiltinOperation::host_argument_count)
       return discard ? empty_scalar() : pack(host_argument_count(), Type::uint64);
