@@ -184,8 +184,13 @@ shadowed handler.
 different chain heads obscure the entire prefix. Both booters rejected
 the report at the first call. A caller installing 65 around both calls
 and printing its own units afterwards obtained **73 73 65**. The trusted
-seed ran the original with **73 73**. The booter correction is pending.
-Keep the seed's execution and restoration behavior as a comparison.
+seed ran the original with **73 73**. The booter now checks
+[Units.cod](../workloads/level-2/installation-scopes/Units.cod) under its
+own bindings. For scalar needs that the prefix leaves open, check each
+relevant callable once per identity before publishing its family's needs.
+Keep the original prefix available to consumers requiring a particular
+activation. The [join controls](../workloads/level-2/installation-scopes/README.md#definite-scalar-effect-supply)
+compare both checked drivers with the seed.
 
 ### Binding availability and activation
 
@@ -299,7 +304,12 @@ propagates outstanding needs. No runtime snapshot is needed.
 both booters rejected both variants at `demo()`. An outer caller installing
 65 around that call and printing its own units afterwards got the expected
 traces followed by 65. The trusted seed ran both variants directly.
-The booter's extra incoming requirement remains to be removed.
+The [scalar controls](../workloads/level-2/installation-scopes/supply.py)
+now exercise both drains without 65. A delayed block starts behind its
+own prefix barrier. The checker can prove a local installation there, a
+binding that survives registration, or a later installation proved for
+the pending action. Keep borrowed targets and selected activations
+subject to their own checks.
 
 ### Installation scope
 

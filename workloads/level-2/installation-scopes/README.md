@@ -75,3 +75,37 @@ a deferred block. See [defer destination and repetition](../../../design/Cleanup
 * Registration into a draining scope, a delayed read of an expired
   loop index and a supplier-delayed read of a callback parameter
   must all fail before publication.
+
+## Definite scalar effect supply
+
+[Units.cod](Units.cod) prints `73 73`. Changing the installation of
+`@tax` in the true arm to a replacement of `@units` with 78 gives
+`73 78`. An incoming 65 should be unnecessary in both programs.
+Removing the initial 73 in the second program leaves a missing path.
+The checked drivers must reject that caller. See CoD v0.8.2
+[incoming bindings](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#incoming-bindings-and-checked-departures)
+and [effect supply at joins](../../../design/CallEntry.md#effect-supply-at-joins).
+
+Run [supply.py](supply.py) with the same driver paths after selfcheck.
+
+```sh
+python3 -B workloads/level-2/installation-scopes/supply.py
+```
+
+* A wildcard can install 78 and resume the case scan. Both Boolean
+  arms read 78 and the following read also sees 78. A full scope
+  restores its own incoming bindings before the scan resumes.
+* When the operand of the installation throws, the handler and the
+  following read still see 73. A pending return reaches the cleanup
+  even if it cannot reach the following read.
+* Insert a deferred block reading `@units` immediately after the
+  prepared call in Invoice, then install 79 after the caller prints 73.
+  A supplier drain gives `78 81 73 79 81`. A local callback drain gives
+  `78 81 81 81 73`. The checked drivers also compare caller and entry
+  defaults at a single call site. The seed does not translate these
+  defaults or check the missing-supply controls.
+* At both a loop and a callback, fail each registration in turn.
+  Normal execution gives `91 78 78`, the first failure gives `86 91`,
+  and the second gives `86 91 73`. Omitting 73 must fail checking
+  because an earlier action may still be pending. See
+  [effect supply during cleanup](../../../design/Cleanup.md#effect-supply-during-cleanup).

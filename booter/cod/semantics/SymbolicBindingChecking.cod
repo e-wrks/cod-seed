@@ -1,3 +1,16 @@
+using "./../syntax/ParserStorage.cod" {
+    AstRow, AstSlot { Occupied }, ExprPayload { CaseFallthrough }, is_scope_block,
+    inspect_conditional, ConditionalSites, inspect_case, CaseSites, inspect_case_arm, CaseArmSites,
+    inspect_protected, ProtectedSites, GuardClauseSyntax { CleanupClause }, DeferSyntax { DeferCall },
+    completion_syntax, CompletionSyntax { ReturnCompletion, BreakCompletion, ContinueCompletion },
+    LogicalSites, inspect_logical, LogicalSyntax { LogicalAnd, LogicalOr },
+    RhsEvaluation { ConditionalRhs, SkipsRhs, TakesRhs },
+}
+using "./OperandChecking.cod" {
+    case_end_reachability, case_guard_behavior, case_guard_declines, case_guard_tests,
+    case_body_use, case_match_kind, matches_case_arm, misses_case_arm,
+}
+using "./CompletionChecking.cod" callable_return;
 using "./../syntax/ParserStorage.cod" { cap_qualifier, owned_callable_definition }
 using "./ArgumentReceiving.cod" { InputSteps, CheckedInput { SymbolInput } };
 using "./NameResolution.cod" ParameterReception { EnterInputs };
@@ -347,8 +360,353 @@ data SymbolUse {
     direct:bool,
     supplied:bool,
     command_body:bool,
+    analyse:bool, available:bool, preparation_need:bool,
+    arrival:ScalarSupply, pending:UInt64, drain_supplied:bool,
 }
 array SymbolUses[UInt64]:SymbolUse;
+
+# One canonical scalar need at a time. A position in SymbolUses belongs
+# to the expression that consumes the proof, or to the transfer target
+# that joins arrivals. A callable never inherits its definition context.
+data ScalarExits {
+    failure:ScalarSupply, leaving:ScalarSupply,
+    first_action:UInt64, last_action:UInt64,
+}
+
+func observe_supply(nodes:const ExprNodes in N, names:const NameBindings in B, views:const SuppliedViews in V, sites:const CompletionSites in X,
+    need:const SymbolNeed in K, uses:SymbolUses in U, caller:UInt64, first:UInt64, last:UInt64, incoming:ScalarSupply, exits:ScalarExits in E)
+    -> void ∀[const owner N, const owner B, const owner V,
+        const owner X, const owner K, owner U, owner E] {
+    ref call = make DirectCallSites { callee <- no_node(); arguments <- no_node() }
+    val event <- 0:UInt8
+    val target <- no_node()
+    val transfer <- ReturnCompletion
+    val scan <- false
+    val invocation <- OrdinaryInvocation
+    for (at in first .. last + 1:UInt64) {
+        if (sites[at].event != skipped_operand()) {
+            if (uses[at].caller == caller && incoming == (Supplied:ScalarSupply)) {
+                (uses[at].available <- true):void
+            }
+            # A delayed failure belongs to the drain. Don't treat an argument
+            # as delayed just because its receiving invocation is deferred.
+            if (sites[at].delayed_action == sites[last].delayed_action && sites[at].registration == no_node()) {
+                event <- sites[at].event
+                target <- names[at].declaration
+                transfer <- completion_syntax(nodes, at)
+                scan <- case nodes[at:AstRow] of {
+                    Occupied { val syntax <- node, } -> case syntax.payload of { CaseFallthrough -> true; _ -> false };
+                    _ -> false
+                }
+                if (scan || transfer == BreakCompletion || transfer == ContinueCompletion || transfer == ReturnCompletion ||
+                    event == callable_return()) {
+                    if ((scan || transfer == BreakCompletion) && target < need.root) {
+                        (uses[target].arrival <- merge_supply(uses[target].arrival, incoming)):void
+                    };
+                    (exits.leaving <- merge_supply(exits.leaving, incoming)):void
+                }
+                invocation <- inspect_invocation(nodes, need.revision, need.root + 1:UInt64, at, call)
+                if (event == possible_failure() || event == definite_failure() || checked_route(sites, at) == OpenCheckedRoute ||
+                    ((invocation == OrdinaryInvocation || invocation == EffectfulInvocation) &&
+                        !prepared_native_scalars_only(views, at) && invocation_reached(nodes, sites, at, need.root + 1:UInt64, need.revision))) {
+                    (exits.failure <- merge_supply(exits.failure, incoming)):void
+                }
+            }
+        }
+    }
+}
+
+func join_exits(exits:ScalarExits in E, inner:const ScalarExits in J, restore:bool, incoming:ScalarSupply)
+    -> void ∀[owner E, const owner J] {
+    if (inner.failure != (Unreached:ScalarSupply)) {
+        (exits.failure <- merge_supply(exits.failure, if (restore) { (incoming) } else { (inner.failure) })):void
+    }
+    if (inner.leaving != (Unreached:ScalarSupply)) {
+        (exits.leaving <- merge_supply(exits.leaving, if (restore) { (incoming) } else { (inner.leaving) })):void
+    }
+}
+
+# Concatenate only obligations for the same lexical drain. No occurrence
+# from a path without a registration is added to the other path's list.
+func append_actions(uses:SymbolUses in U, paths:ScalarExits in E, first:UInt64, last:UInt64)
+    -> void ∀[owner U, owner E] {
+    if (first == no_node()) return;
+    if (paths.last_action == no_node()) {
+        (paths.first_action <- first):void
+    } else {
+        (uses[paths.last_action].pending <- first):void
+    };
+    (paths.last_action <- last):void
+}
+
+# Only a successful registration reaches the pending chain. A possible
+# earlier drain ends the proof from a subsequent installation. In particular
+# failure of a repeat can drain an earlier registration at that same site.
+func follow_sequence(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    facts:const OperandFacts in F, views:const SuppliedViews in V, sites:const CompletionSites in X,
+    need:const SymbolNeed in K, uses:SymbolUses in U, caller:UInt64, first:UInt64, head:UInt64, kind:SequenceSyntax,
+    incoming:ScalarSupply, exits:ScalarExits in E) -> ScalarSupply ∀[const owner N, const owner B, const owner W, const owner F, const owner V,
+        const owner X, const owner K, owner U, owner E] {
+    val supply <- incoming
+    val link <- head
+    val begin <- first
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    ref action = make DeferSites { operand <- no_node(); invocation <- no_node(); clauses <- no_node() }
+    ref step = make ScalarExits {
+        failure <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        first_action <- no_node(); last_action <- no_node()
+    }
+    val at <- 0:UInt64
+    val shape <- DeferBody
+    for (unused in 0:UInt64 .. need.root) {
+        if (link == no_node() || supply == (Unreached:ScalarSupply)) return supply;
+        if (inspect_sequence_entry(nodes, need.revision, need.root + 1:UInt64, link, entry) != kind)
+            return Unsupplied:ScalarSupply;
+        at <- entry.item
+        step.failure <- (Unreached:ScalarSupply)
+        step.leaving <- (Unreached:ScalarSupply)
+        step.first_action <- no_node()
+        step.last_action <- no_node()
+        supply <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+            begin, at, supply, step)
+        join_exits(exits, step, false, supply)
+        if (step.failure != (Unreached:ScalarSupply) || step.leaving != (Unreached:ScalarSupply)) {
+            exits.first_action <- no_node();
+            (exits.last_action <- no_node()):void
+        }
+        if (supply != (Unreached:ScalarSupply)) {
+            append_actions(uses, exits, step.first_action, step.last_action)
+            shape <- inspect_defer(nodes, need.revision, need.root + 1:UInt64, at, action)
+            if ((shape == DeferCall || shape == DeferBody) && !names[at].repeated_defer) {
+                append_actions(uses, exits, at, at)
+            }
+            if (supply == (Supplied:ScalarSupply)) {
+                while (exits.first_action != no_node()) {
+                    uses[exits.first_action].drain_supplied <- true;
+                    (exits.first_action <- uses[exits.first_action].pending):void
+                };
+                (exits.last_action <- no_node()):void
+            }
+        }
+        begin <- link + 1:UInt64;
+        (link <- work[link].next):void
+    }
+    return supply
+}
+
+func follow_case(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    facts:const OperandFacts in F, views:const SuppliedViews in V, sites:const CompletionSites in X,
+    need:const SymbolNeed in K, uses:SymbolUses in U, caller:UInt64, first:UInt64, at:UInt64, choice:const CaseSites in A,
+    incoming:ScalarSupply, exits:ScalarExits in E) -> ScalarSupply ∀[const owner N, const owner B, const owner W, const owner F, const owner V,
+        const owner X, const owner K, owner U, owner E, const owner A] {
+    val used <- need.root + 1:UInt64
+    val scan <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+        first, choice.subject, incoming, exits)
+    val joined <- (Unreached:ScalarSupply)
+    ref link = make UInt64 { no_node() }
+    if (!first_sequence_entry(nodes, need.revision, used, choice.items, BlockSequence, link)) return Unsupplied:ScalarSupply;
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    ref arm = make CaseArmSites { pattern <- no_node(); guard <- no_node(); body <- no_node(); arrow <- 0:UInt64 }
+    val item <- 0:UInt64
+    val matched <- 0:UInt64
+    val test <- incoming
+    val behavior <- 0:UInt64
+    val start <- choice.subject
+    val result <- incoming
+    val resume <- incoming
+    while (link != no_node()) {
+        if (inspect_sequence_entry(nodes, need.revision, used, link, entry) != BlockSequence ||
+            !inspect_case_arm(nodes, need.revision, used, entry.item, arm)) return Unsupplied:ScalarSupply;
+        item <- entry.item
+        matched <- case_match_kind(facts, item)
+        if (matched != misses_case_arm()) {
+            # A wildcard has no pattern site. The preceding link (or
+            # subject for the first arm) still bounds its guard.
+            start <- if (entry.previous == no_node()) { (choice.subject) } else { (entry.previous) }
+            if (arm.pattern != no_node()) { (start <- arm.pattern):void }
+            test <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+                start + 1:UInt64, arm.guard, scan, exits)
+            if (matched == matches_case_arm()) { (scan <- (Unreached:ScalarSupply)):void }
+            behavior <- case_guard_behavior(facts, item)
+            if (behavior == case_guard_declines() || behavior == case_guard_tests()) {
+                (scan <- merge_supply(scan, test)):void
+            }
+            if (case_body_use(facts, item) != 0:UInt8) {
+                if (arm.guard != no_node()) { (start <- arm.guard):void }
+                result <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+                    start + 1:UInt64, arm.body, test, exits)
+                joined <- merge_supply(joined, result)
+                resume <- uses[item].arrival
+                if (resume != (Unreached:ScalarSupply)) {
+                    (scan <- merge_supply(scan, if (is_scope_block(nodes, arm.body)) { (test) } else { (resume) })):void
+                }
+            }
+        };
+        (link <- work[link].next):void
+    }
+    if (case_end_reachability(facts, at) != 0:UInt8) { (joined <- merge_supply(joined, scan)):void }
+    return merge_supply(joined, uses[at].arrival)
+}
+
+func follow_protected(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    facts:const OperandFacts in F, views:const SuppliedViews in V, sites:const CompletionSites in X,
+    need:const SymbolNeed in K, uses:SymbolUses in U, caller:UInt64, first:UInt64, group:const ProtectedSites in A,
+    incoming:ScalarSupply, exits:ScalarExits in E) -> ScalarSupply ∀[const owner N, const owner B, const owner W, const owner F, const owner V,
+        const owner X, const owner K, owner U, owner E, const owner A] {
+    val used <- need.root + 1:UInt64
+    ref inner = make ScalarExits {
+        failure <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        first_action <- no_node(); last_action <- no_node()
+    }
+    val normal <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+        first, group.body, incoming, inner)
+    val arrival <- inner.failure
+    ref link = make UInt64 { no_node() }
+    if (!first_sequence_entry(nodes, need.revision, used, group.clauses, ClauseSequence, link)) return Unsupplied:ScalarSupply;
+    ref clause = make GuardClauseSites { target <- no_node(); previous <- no_node() }
+    ref caught = make HandlerSites { binding <- no_node(); body <- no_node() }
+    val form <- HandlerClause
+    val handled <- incoming
+    val all <- incoming
+    val start <- 0:UInt64
+    val cleaned <- incoming
+    while (link != no_node()) {
+        form <- inspect_guard_clause(nodes, need.revision, used, link, clause)
+        if (form == HandlerClause) {
+            if (!inspect_handler(nodes, need.revision, used, clause.target, caught)) return Unsupplied:ScalarSupply;
+            handled <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+                caught.binding + 1:UInt64, caught.body, arrival, inner);
+            (normal <- merge_supply(normal, handled)):void
+        } else {
+            if (form != CleanupClause) return Unsupplied:ScalarSupply;
+            # Pending exits reach finally but cannot reach its successor.
+            all <- merge_supply(normal, merge_supply(inner.failure, inner.leaving))
+            start <- if (clause.previous == no_node()) { (group.body) } else { (clause.previous) }
+            cleaned <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+                start + 1:UInt64, clause.target, all, exits)
+            if (cleaned == (Unreached:ScalarSupply)) return Unreached:ScalarSupply;
+            if (normal != (Unreached:ScalarSupply) && cleaned == (Supplied:ScalarSupply)) {
+                (normal <- cleaned):void
+            }
+        };
+        (link <- work[link].next):void
+    }
+    join_exits(exits, inner, false, incoming)
+    return normal
+}
+
+func continuing_supply(sites:const CompletionSites in X, at:UInt64, normal:ScalarSupply)
+    -> ScalarSupply ∀[const owner X] {
+    if (!can_continue(sites, at)) return Unreached:ScalarSupply;
+    return normal
+}
+
+func follow_supply(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    facts:const OperandFacts in F, views:const SuppliedViews in V, sites:const CompletionSites in X,
+    need:const SymbolNeed in K, uses:SymbolUses in U, caller:UInt64, first:UInt64, expression:UInt64,
+    incoming:ScalarSupply, exits:ScalarExits in E) -> ScalarSupply ∀[const owner N, const owner B, const owner W, const owner F, const owner V,
+        const owner X, const owner K, owner U, owner E] {
+    if (expression == no_node() || incoming == (Unreached:ScalarSupply)) return incoming;
+    val used <- need.root + 1:UInt64
+    val at <- ungrouped(nodes, need.revision, used, expression)
+    if (at >= used) return Unsupplied:ScalarSupply;
+    val normal <- incoming
+    ref link = make UInt64 { no_node() }
+    ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() }
+    ref choice = make CaseSites { subject <- no_node(); items <- no_node() }
+    ref group = make ProtectedSites { body <- no_node(); clauses <- no_node(); discarded <- false }
+    ref deferred = make DeferSites { operand <- no_node(); invocation <- no_node(); clauses <- no_node() }
+    ref logical = make LogicalSites { left_operand <- no_node(); right_operand <- no_node(); right_evaluation <- ConditionalRhs }
+    val operation <- inspect_logical(nodes, need.revision, used, at, logical)
+    if (block_sequence(nodes, need, at, link)) {
+        ref inner = make ScalarExits {
+            failure <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+            first_action <- no_node(); last_action <- no_node()
+        }
+        normal <- follow_sequence(nodes, names, work, facts, views, sites, need, uses, caller,
+            first, link, BlockSequence, incoming, inner)
+        val restore <- is_scope_block(nodes, at)
+        join_exits(exits, inner, restore, incoming)
+        if (restore) { (normal <- incoming):void } else {
+            if (normal != (Unreached:ScalarSupply)) {
+                append_actions(uses, exits, inner.first_action, inner.last_action)
+            }
+        }
+        return continuing_supply(sites, expression, normal)
+    }
+    if (inspect_conditional(nodes, need.revision, used, at, branch)) {
+        val tested <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+            first, branch.test, incoming, exits)
+        val yes <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+            branch.test + 1:UInt64, branch.consequent, tested, exits)
+        val no <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+            branch.consequent + 1:UInt64, branch.alternative, tested, exits);
+        return continuing_supply(sites, expression, merge_supply(yes, no))
+    }
+    if (operation == LogicalAnd || operation == LogicalOr) {
+        normal <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+            first, logical.left_operand, incoming, exits)
+        if (logical.right_evaluation != SkipsRhs) {
+            val right <- follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+                logical.left_operand + 1:UInt64, logical.right_operand, normal, exits);
+            (normal <- if (logical.right_evaluation == TakesRhs) { right } else { merge_supply(normal, right) }):void
+        }
+        return continuing_supply(sites, expression, normal)
+    }
+    if (inspect_defer(nodes, need.revision, used, at, deferred) == DeferBody) {
+        # Check the block under its own control links. Additional supply
+        # at the registration's drain is applied only to that action.
+        ref delayed = make ScalarExits {
+            failure <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+            first_action <- no_node(); last_action <- no_node()
+        }
+        follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+            first, deferred.operand, incoming, delayed):void
+        observe_supply(nodes, names, views, sites, need, uses, caller,
+            at, at, incoming, exits)
+        return continuing_supply(sites, expression, incoming)
+    }
+    if (inspect_case(nodes, need.revision, used, at, choice)) {
+        normal <- follow_case(nodes, names, work, facts, views, sites, need, uses, caller,
+            first, at, choice, incoming, exits)
+        return continuing_supply(sites, expression, normal)
+    }
+    if (inspect_protected(nodes, need.revision, used, at, group)) {
+        normal <- follow_protected(nodes, names, work, facts, views, sites, need, uses, caller,
+            first, group, incoming, exits)
+        return continuing_supply(sites, expression, normal)
+    }
+    # Operand sites precede their operation. Its installation is not
+    # available to its own inputs or to an exceptional exit.
+    observe_supply(nodes, names, views, sites, need, uses, caller,
+        first, at, incoming, exits)
+    if (installation_of(views, at, need)) { (normal <- (Supplied:ScalarSupply)):void }
+    return continuing_supply(sites, expression, normal)
+}
+
+func complete_supply(nodes:const ExprNodes in N, names:const NameBindings in B, work:const NameWork in W,
+    facts:const OperandFacts in F, views:const SuppliedViews in V, sites:const CompletionSites in X,
+    need:const SymbolNeed in K, uses:SymbolUses in U, caller:UInt64) -> void ∀[const owner N, const owner B, const owner W, const owner F, const owner V,
+        const owner X, const owner K, owner U] {
+    ref exits = make ScalarExits {
+        failure <- (Unreached:ScalarSupply); leaving <- (Unreached:ScalarSupply)
+        first_action <- no_node(); last_action <- no_node()
+    }
+    if (caller == need.root) {
+        ref head = make UInt64 { no_node() }
+        if (first_module_item(nodes, need.revision, need.root + 1:UInt64, need.root, head)) {
+            follow_sequence(nodes, names, work, facts, views, sites, need, uses, caller,
+                0:UInt64, head, ModuleSequence, (Unsupplied:ScalarSupply), exits):void
+        }
+        return
+    }
+    ref method = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false }
+    if (inspect_callable(nodes, need.revision, need.root + 1:UInt64, caller, method) == ModuleCallable) {
+        follow_supply(nodes, names, work, facts, views, sites, need, uses, caller,
+            method.signature + 1:UInt64, method.body, (Unsupplied:ScalarSupply), exits):void
+    }
+}
+
 
 # An installation in the called operation covers a callback only if every
 # reference to that formal has a checked synchronous entry under it. Unknown
@@ -428,12 +786,25 @@ func scoped_symbol_supply(nodes:const ExprNodes in N, names:const NameBindings i
     # after all installations of the transferring invocation have gone.
     if (work[at].tail_invocation && !preparing) return false;
     val outline <- sites[at].supplied_body;
+    val delayed <- sites[at].delayed_action;
+    val registration <- if (preparing) { no_node() } else { (sites[at].registration) };
+    val drain_action <- if (delayed == no_node()) { (registration) } else { (delayed) };
+    if (need.need_kind == ScalarNeed && (outline != no_node() || delayed != no_node())) {
+        # Both body entries have a prefix barrier. A new installation
+        # inside the body is available even if the caller had none.
+        need.point <- at;
+        if (prefix_supplies(names, work, views, sites, need, no_node())) return true;
+        if (delayed < need.root) {
+            need.point <- delayed;
+            if (prefix_supplies(names, work, views, sites, need, no_node())) return true
+        }
+    }
     if (outline != no_node()) {
         # A completed installation earlier in this activation is still
         # live whenever this exit runs. The invocation reads the current
         # binding, including any intervening shadow in a helper.
-        if (outline >= views.size || sites[at].delayed_action != no_node() ||
-            sites[at].registration != no_node()) return false;
+        if (outline >= views.size || (need.need_kind != ScalarNeed &&
+            (delayed != no_node() || sites[at].registration != no_node()))) return false;
         val opening <- case views[outline] of {
             OrdinaryHereBody { val call <-, } -> call;
             _ -> no_node()
@@ -448,7 +819,8 @@ func scoped_symbol_supply(nodes:const ExprNodes in N, names:const NameBindings i
                 _ -> false
             }))
             return false;
-        if (case views[outline] of {
+        # The receiver has returned before its supplier drains.
+        if ((drain_action >= need.root || !names[drain_action].supplier_defer) && case views[outline] of {
             OrdinaryHereBody { val imported_formal <-, } ->
                 supplies_callback_view(interfaces, count, imported_formal, need);
             _ -> false
@@ -715,7 +1087,9 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
     };
     ref uses = make SymbolUses(used, make SymbolUse {
         caller <- no_node(); next_call <- no_node(); next_preparation <- no_node();
-        direct <- false; supplied <- false; command_body <- false
+        direct <- false; supplied <- false; command_body <- false;
+        analyse <- false; available <- false; preparation_need <- false;
+        arrival <- (Unreached:ScalarSupply); pending <- no_node(); drain_supplied <- false
     });
     ref callers = make UInt64Rows(used, no_node());
     val header <- no_node();
@@ -793,10 +1167,12 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
                                 SymbolInput { val module <-, val identity <-, } |
                                     same_path_policy(policy_module, policy_symbol, home, module, identity) -> {
                                     caller <- enclosing_callable(nodes, names, names[at].scope);
-                                    if (input >= ready_inputs || !scoped_symbol_supply(nodes, names, work, views, sites, need, at, interfaces, count,
-                                            caller, entry, command_default, true)) {
+                                    if (input >= ready_inputs) {
                                         (direct <- true):void
-                                    }
+                                    } else { if (!scoped_symbol_supply(nodes, names, work, views, sites, need, at, interfaces, count,
+                                            caller, entry, command_default, true)) {
+                                        (uses[at].preparation_need <- true):void
+                                    } }
                                 };
                                 _ -> {}
                             }
@@ -805,7 +1181,7 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
                     _ -> {}
                 }
             };
-            if (direct || family < root || preparation < root) {
+            if (direct || uses[at].preparation_need || family < root || preparation < root) {
                 caller <- enclosing_callable(nodes, names, names[at].scope);
                 uses[at].caller <- caller;
                 uses[at].direct <- direct;
@@ -815,6 +1191,9 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
                 # reusable bodies still contribute to their family's needs.
                 uses[at].supplied <- (output && caller == root) ||
                     scoped_symbol_supply(nodes, names, work, views, sites, need, at, interfaces, count, caller, entry, command_default, false);
+                if (need_kind == ScalarNeed && caller <= root && (!uses[at].supplied || uses[at].preparation_need)) {
+                    (uses[caller].analyse <- true):void
+                }
                 # A borrowed requirement cannot enter the one-word
                 # procedure capture path. Admit locally supplied loans.
                 if (direct && !uses[at].supplied && (case views[at] of {
@@ -831,13 +1210,32 @@ func check_symbol_family(nodes:const ExprNodes in N, names:const NameBindings in
                 };
             }
         }
+        # Children precede their callable. All of its observations are now
+        # known, and a single proof serves every uncovered use.
+        if (uses[at].analyse) {
+            complete_supply(nodes, names, work, facts, views, sites, need, uses, at)
+        }
     };
+    if (uses[root].analyse) {
+        complete_supply(nodes, names, work, facts, views, sites, need, uses, root)
+    }
     ref queue = make UInt64Rows(used, no_node());
     ref pending = make UInt64 { 0:UInt64 };
     # Keep the earliest unsupplied module-body use for command composition.
     # Ordinary reusable callables still publish their own requirement.
     ref module_use = make UInt64 { no_node() };
+    val action <- no_node();
     for (at in 0:UInt64 .. root) {
+        if (need_kind == ScalarNeed && uses[at].caller <= root) {
+            action <- if (sites[at].delayed_action < root) { (sites[at].delayed_action) } else { (sites[at].registration) }
+            if (!work[at].tail_invocation && (uses[at].available || (action < root && uses[action].drain_supplied))) {
+                (uses[at].supplied <- true):void
+            }
+            if (uses[at].preparation_need && !uses[at].available) {
+                uses[at].direct <- true;
+                (uses[at].supplied <- false):void
+            }
+        }
         if (uses[at].direct && !record_symbol_use(nodes, names, uses, mode_families, queue, pending, module_use, at, root, revision))
             return at
     };

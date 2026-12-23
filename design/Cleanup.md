@@ -197,6 +197,16 @@ both booters produced **70 71 91** for the prepared call and **70 71 17**
 for the block. The ordinary call skipped the target check. The seed
 stopped at the `here` declaration.
 
+For [scalar supply](CallEntry.md#effect-supply-for-defer), the booter
+links fixed pending actions in the current sequence. An ordinary group
+can pass these obligations to its enclosing sequence. A full scope
+drains its own actions. A possible earlier departure prevents credit
+from a later installation on the normal path alone. Repeated registrations
+can use an existing surviving binding. When only later installations
+might supply them, the checker conservatively retains the incoming
+requirement. The [two failure controls](../workloads/level-2/installation-scopes/supply.py)
+exercise both a range and a supplied group.
+
 ### Linking defer records
 
 In the [LLVM command emitter](../booter/shared/native/llvm/cod_llvm_commands.c),
