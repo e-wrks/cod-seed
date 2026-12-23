@@ -89,7 +89,7 @@ is one consumer of that distinction.
 ## Nested construction
 
 The [scoped planner](CallEntry.md#capturing-a-nullable-binding) writes a
-local sum alternative with an imported alternative in its payload.
+sum alternative with another alternative in its payload.
 
 ```cod
 (captures[count].source <- make SupplierOwner {
@@ -106,19 +106,30 @@ if it has an identical `owner_site` field.
 **Resolve nested initializers through the ordinary field path.** Keep the
 outer destination decision separate from lookup inside its fields.
 In [name resolution](../booter/cod/semantics/NameResolution.cod), preserve
-the outer `inline_sum_initializer` decision. Once a local or imported
-alternative binds, use `resolve_record_initializer` with inline fields
-enabled for both. For each builtin field transfer, give its input the
-field context and restore the previous context afterwards. Apply the same
+the outer `inline_sum_initializer` decision. Once an alternative binds,
+use `resolve_record_initializer` with inline fields enabled. For each
+builtin field transfer, give its input the field context and restore
+the previous context afterwards. Apply the same
 rule through intervening products. Preserve visibility, shadowing,
 placement checks, field rebinding and user-defined transfers.
 
 [Field preparation](../booter/cod/semantics/CaseSchemas.cod) passes the
 declared field type to `prepare_bits_construction`. Check the selected
-declaration against the local or published schema, then reuse
+declaration against the schema in the
+[selected view](ModuleWorlds.md#no-cross-module-semantics), then reuse
 [operand checking](../booter/cod/semantics/OperandChecking.cod) for the
 field inputs. Lower the checked selections directly. This needs no
 second name search, extra traversal or compiler-generated binding.
+
+Use that same constructor check for a direct argument and for a
+[bits transfer](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#payload-transfer-and-place-selection)
+through an existing `ref`. The caller lends the fresh sum to the
+[reader](ModuleWorlds.md#no-cross-module-semantics) for the call. For
+`a <- make Slot { site <- 41:UInt64 }`, check the current writable
+target of `a` and prepare `BitsPlaceTransfer` as for a writable formal.
+Keep the binding. An earlier reference to that target must also read
+41. Rebinding `a` with `=` would leave the earlier reference on the
+old value. Preserve the selected transfer method when one applies.
 
 **Coverage and delivery.** At [823394b](https://github.com/e-wrks/cod-seed/blob/823394b4a2d6962c5428c3bf12750b699e362010/booter/cod/object/ScopedObjectPlan.cod#L137-L146)
 the booter reused the outer flag and skipped constructor lookup for
@@ -132,8 +143,9 @@ selfcheck. In the reduced caller, preserve the first slot (17), add 40
 to the controller site (1) and read the owner word site unchanged (59).
 The direct and named initializers must both give `17 41 59`.
 Keep diagnostics for an unrelated sum, a shadowed name, a wrong field
-or a mistyped input. Admission of a construction at a call site, in a
-loop, with explicit placement or as an array fill remains separate.
+or a mistyped input. Verify direct arguments and local writes separately
+from field initialization. Repeated construction, explicit placement
+and array fills retain their own admission checks.
 
 ## Initialization and live reuse
 

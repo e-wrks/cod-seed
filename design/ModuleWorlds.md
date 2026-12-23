@@ -52,6 +52,66 @@ The booter shares [non-ASCII predicates](../booter/library/pcl/Characters.cod)
 with pcl and keeps a direct ASCII path. A profile update needs agreement
 between both readers and the library on boundary characters.
 
+## No cross-module semantics
+
+**Adopted for the seed, the booter and the planned `e-wrks/cod` compiler.**
+Every use is checked in one module world. There is no cross-module call,
+construction, transfer or other semantic operation. The types available
+to semantic checking must make it impossible to distinguish a local
+declaration from an imported one.
+
+Consider a caller that selects the same function twice. `Types.cod`
+exports the sum `Source` and a function `read` that borrows a readonly
+`Source` and returns the site of a `Slot`. `Relay.cod` selects `read`
+with `using` and re-exports it unchanged.
+
+```cod
+using "./Types.cod" Source { Slot, Blank };
+using "./Types.cod" read;
+using "./Relay.cod" read as relay;
+```
+
+`read(make Slot { site <- 41:UInt64 })` must give **41**. Replacing
+`read` with `relay` must preserve that result. Both names designate one
+definition with the same interpretation and permissions. The call
+checker needs the readonly formal and the selected sum.
+
+* **Form the module world.** Apply lexical scope, shadowing,
+  [selection permissions](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Modules.md#public-selectors)
+  and the ordered contributions to the [receiving view](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Modules.md#a-type-in-the-receiving-module-world).
+  Preserve [declaration identity](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Modules.md#declaration-identities)
+  through aliases and re-exports. Give every visible binding the same
+  interface to its declaration, interpretation and effective permissions.
+* **Check the use.** Pass only the facts the operation needs. Use opaque
+  identities for equality and the selected view for lookup. Keep the
+  defining and publishing module IDs, import path and any local/imported
+  tag out of these types. A raw table index with a reserved value for
+  local definitions would leak the same distinction. Exclude access to
+  the underlying tables and helpers that could recover it. Diagnostics
+  use the site to recover [both spellings and the UUID](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Modules.md#method-identities-in-error-reports)
+  separately. Keep native entry selection in execution preparation.
+* **Prepare the fused world.** Retain each checked operation with its
+  selected interpretation. Each body keeps the world in which its uses
+  were resolved. Share equivalent results where their dependencies agree.
+  The [two parcel prices](#what-a-shared-lookup-can-lose) must still be
+  **130** and **100**. A shared UUID cannot erase a private conformance
+  or make it visible to another caller.
+
+Use the [existing semantic graph](SemanticGraph.md#what-a-command-may-change).
+Narrow the inputs at each producer and consumer together and remove
+the old route-dependent branches. Existing tables can stay behind that
+interface. This requires neither a copy of every definition nor an
+additional graph walk.
+
+**Migration is open.** On [both ab0cf0e booters](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/booter/cod/semantics/NameResolution.cod#L8620-L8661)
+declaration and provider checks rejected both fresh arguments at `Slot`.
+Only the direct selection emitted and ran. Swapping aliases moved the
+failure with the route. Naming the argument first worked for both.
+The trusted seed translated both fresh forms. Start with the reader's
+signature and share the constructor check with [nested fields and
+bits transfers](BackingAndConstruction.md#nested-construction). Apply
+the same boundary to all remaining checks in both compilers.
+
 ## What a shared lookup can lose
 
 In [Published](../workloads/level-2/type-qualified/public/parcel/local/Published.cod),

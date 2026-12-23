@@ -21,10 +21,17 @@ executable needs the body too.
 | Producer | Evidence for the next consumer | Mistake to avoid |
 | --- | --- | --- |
 | Source and module visit | Retained spelling, site, syntax role, [definition and selected view](ModuleWorlds.md) | Leaving a borrowed token in a completed visit |
-| Interface formation | All visible declared signatures, including callable kind, modes, owners and constraints | Dropping a candidate because its body has no lowering yet |
+| Interface formation | All visible declared signatures, including callable kind, modes, owners and constraints, through [one module-world interface](ModuleWorlds.md#no-cross-module-semantics) | Dropping a candidate because its body has no lowering yet |
 | Call checking | [Selected identity and substitutions](Selection.md), [sending and receiving](CallEntry.md), dependencies on outstanding proofs | Choosing a fallback because an inferred result is pending |
 | Body and flow checks | Required result, effect, lifetime and cleanup evidence at the use | Treating an in-progress recursive visit as proof |
 | Emission | The checked operation, representation, control edges and native entry needed here | Repeating resolution from source or requiring an LLVM session for a source check |
+
+Keep provenance with the records used to form worlds and report
+diagnostics. Give semantic consumers only the selected view and the
+facts needed for this judgment. A signature, schema or body proof can
+be pending for any declaration. Record that dependency explicitly.
+Never infer availability from the route to a binding, the command
+being run or the existence of generated code.
 
 Represent alternatives with distinct payloads as alternatives in the
 implementation types. For example a written default request has a site and
@@ -50,7 +57,7 @@ when a concrete dependency needs it. Persistent stage caching also needs
 evidence of valid reuse and a workload that benefits.
 
 For example, [published family rows](../booter/docs/ModuleGraph.md#checking-imported-fixed-ordinary-overloads)
-can supply checked shapes and origins to many calls. Each call still has
+can supply checked shapes and identities to many calls. Each call still has
 its own operands and ranking. Stop an exact identity lookup once the
 result is fixed. Do not apply that stopping rule to an overload search
 where another applicable method could change the answer.

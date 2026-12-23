@@ -10,7 +10,7 @@ to generated code.
 | --- | --- |
 | [Shared semantic graph](SemanticGraph.md) | What can checking add without changing the call a different command executes? |
 | [Compiler storage](CompilerStorage.md) | Which IDs and loans survive a nested visit or a table replacement? |
-| [Module worlds](ModuleWorlds.md) | Which definition did the caller select, and when is its value ready? |
+| [Module worlds](ModuleWorlds.md) | Which interpretation did the caller select, and [what can the checker see](ModuleWorlds.md#no-cross-module-semantics)? |
 | [Method selection](Selection.md) | Which binders can be solved, and what proves a requirement stronger? |
 | [Scalar values](ScalarValues.md) | Where does a numeral acquire its type, and when can conversion fail? |
 | [Array counts and iteration](ArrayIteration.md) | Which axis supplies the count and what survives until the next visit? |
@@ -65,6 +65,11 @@ Defer an optimization when it adds cases that make correctness harder to
 establish or failures harder to diagnose. Revisit it when a workload shows
 a material cost and the alternative preserves the same observable results,
 diagnostics and cleanup.
+
+**Forbid [cross-module semantics](ModuleWorlds.md#no-cross-module-semantics).**
+Check every use in its module world. Enforce the boundary through compiler
+types so semantic checks cannot distinguish imported and local definitions.
+Preserve the selected interpretations in the fused world.
 
 **Before CoD 2.0, do not develop or enable any optimization that depends
 on escape analysis.** This applies to the seed, the booter and the planned
@@ -158,7 +163,8 @@ progress and run details. Routine helper changes need no separate note.
 
 When work on `e-wrks/cod` begins, start its `design/` directory with the
 decisions from this collection that still apply to production callers.
-Carry the [pre-2.0 restriction](#correctness-during-bootstrap), the
+Carry the [module-world boundary](ModuleWorlds.md#no-cross-module-semantics),
+the [pre-2.0 restriction](#correctness-during-bootstrap), the
 [managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation),
 the [restriction on offset sources](OwnerRelativeReferences.md#sources-of-managed-offsets),
 the [required target layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target),
