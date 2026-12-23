@@ -18,7 +18,7 @@ to generated code.
 | [Call entry](CallEntry.md) | What survives rebinding and cleanup, and [which symbols are supplied after a branch](CallEntry.md#effect-supply-at-joins)? |
 | [Checking composed actions](ComposedActions.md) | How can a correct scalar answer hide selection of the wrong receiver or owner? |
 | [Result destinations](Results.md) | Which activation receives a return, a transfer or feedback? |
-| [Cleanup and failures](Cleanup.md) | Which result, body exception and deferred failures survive the drain? |
+| [Cleanup and failures](Cleanup.md) | [Which scope drains repeated registrations](Cleanup.md#defer-destination-and-repetition), and which results and failures survive? |
 | [Owner-relative references](OwnerRelativeReferences.md) | How can a pending write and a later read share one owner yet reach different targets after growth? |
 | [Backing and construction](BackingAndConstruction.md) | How are [nested initializers](BackingAndConstruction.md#nested-construction) checked, when is storage ready and what can a manager recycle? |
 | [Backing growth](BackingGrowth.md) | How can a suspended caller find its row after growth or a failed reservation? |

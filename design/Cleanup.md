@@ -69,6 +69,75 @@ after the drain, report the allocation or extent failure to the enclosing
 handler and release all unpublished obligations exactly once. This is
 distinct from successfully aggregating a member that reports exhaustion.
 
+## Defer destination and repetition
+
+The supplier below prints 73 before either deferred print of 95. Change
+only the callback braces to `once() {{ ... }}` and the order becomes
+**95 95 73**. The same loop registers twice in both programs.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+proc once(here body() -> void) -> void { body() }
+proc demo() -> void {
+    once() {
+        for (i in 0 .. 2) { defer { behave @print(95:UInt64) } }
+    }
+    behave @print(73:UInt64)
+}
+demo();
+```
+
+**Which full scope drains the action?** Use the lexical scope and checked
+callback attachment. A direct registration in a single-brace `here` body
+belongs to the supplier's nearest enclosing full scope, including through
+forwarding. A single-brace loop body shares its enclosing scope. A
+double-brace callback or an intervening `{{ ... }}` drains its own
+registrations before it exits.
+Apply CoD v0.8.2 [callback scope](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#effect-installations-in-here-callbacks)
+and [loop body scope](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Iteration.md#loop-body-scope).
+
+**Can the site register again in that activation?** Use this answer to
+choose fixed or per-visit record storage. A full scope entered afresh on
+each visit can have one fixed registration per activation. A loop inside
+that scope can still register many actions with the same drain. Decide
+the destination independently of repetition and the form of `defer`.
+
+* In the booter, use [name resolution](../booter/cod/semantics/NameResolution.cod)
+  and [completion checking](../booter/cod/semantics/CompletionChecking.cod)
+  to establish the destination once. Use it for collection of failures,
+  `record_registration` and [callback planning](../booter/cod/object/HereObjectPlan.cod).
+  Borrow the supplier's head cell only for registrations that reach that
+  drain. Preserve local captures for work that runs in the callback.
+  Check access, lifetime and [symbol supply](CallEntry.md#effect-supply-at-joins)
+  where each operand or body actually executes.
+* Reuse the [existing registration and drain](../booter/cod/object/ModuleLowering.cod)
+  for both forms. Prepare call arguments at registration and evaluate
+  deferred blocks at drain. Link an entry only after preparation and
+  record acquisition succeed. A failed second registration leaves the
+  first pending. Drain fixed and repeated entries together in reverse
+  registration order. Release each dynamic record once, after its last
+  use, including any pending failure. Preserve the [checks on an active drain](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#contexts-for-deferred-declarations).
+* The [trusted seed](../seed/lang_llvm.hh) already carries a supplier
+  destination and distinguishes fixed from repeated records. Keep its
+  execution as a comparison under the same [registration rules](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#deferred-registration-and-execution).
+
+### Linking defer records
+
+In the [LLVM command emitter](../booter/shared/native/llvm/cod_llvm_commands.c),
+call `cod_llvm_supply_exception_site` after validating each of
+`COD_LLVM_DEFER_RECORD` and `COD_LLVM_DEFER_FREE`. Either call into the
+runtime can pull in the object that requires the [program's site function](../booter/shared/runtime/cod_lang_runtime.h).
+The helper supplies it once per module. Keep this dependency with the
+commands so every scope uses the same link path.
+
+A fixed deferred print of 71 followed by a print of 73, `return;` and an
+unreachable loop registering 95 must give **73 71**. The mixed drain can
+emit a conditional free even when no allocation survives. Covering only
+allocation misses this object. Check hosted execution and independently
+link both bitcode and direct object output without an unrelated array
+operation that might supply the function.
+
 ## Route the failure without losing the original
 
 Prefer [compiler-local handler scopes and direct edges](#keeping-the-original-exception-live)
@@ -167,3 +236,11 @@ block worked. The same missing dependency affected a single-brace callback
 with a deferred block. Adding an unrelated array read to that caller
 hid the fault. Check the standalone link and execution with the minimal
 caller when reviewing repeated registrations.
+
+At [e0024f4](https://github.com/e-wrks/cod-seed/blob/e0024f418f555f2c80ed169476d76f177980ba23/booter/shared/native/llvm/cod_llvm_commands.c#L2061-L2077)
+both booters still missed the site function for the [single-brace example](#defer-destination-and-repetition)
+and the [free-only object](#linking-defer-records). Supplying only the
+existing site function during diagnosis restored **73 95 95** and **73 71**.
+The double-brace variant stopped earlier in [completion checking](https://github.com/e-wrks/cod-seed/blob/e0024f418f555f2c80ed169476d76f177980ba23/booter/cod/semantics/CompletionChecking.cod#L3099-L3119).
+The seed gave both expected callback orders. The link and destination
+corrections are pending separately.

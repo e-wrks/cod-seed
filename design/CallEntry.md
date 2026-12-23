@@ -214,9 +214,10 @@ checking. An unattached ordinary group inherits its enclosing context.
   its arguments at registration.
 * [Lowering](../booter/cod/object/ModuleLowering.cod) uses the checked
   full scope to group installations by symbol and restore them on exit.
-  An outline or delayed action can execute that scope. Keep the original
-  invocation and [defer destination](Cleanup.md#three-independent-pieces-of-state)
-  when a callback or a loop registers work with the supplier.
+  An outline or delayed action can execute that scope. Preserve the
+  supplying invocation and [defer destination](Cleanup.md#defer-destination-and-repetition)
+  through forwarding. Decide separately whether the site can register
+  more than once before that scope drains.
 
 See the [controls and limits](../workloads/level-2/installation-scopes/README.md).
 
