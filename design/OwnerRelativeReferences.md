@@ -53,7 +53,8 @@ needed to identify it and find its current backing.
 
 Use `std::variant` in the C++ seed and sum types in the CoD booter to
 express mutually exclusive alternatives. A managed locator cannot accept
-a `ResolvedAddress` or omit the target layout. A rebind
+a `ResolvedAddress` or omit the target layout. Restrict the
+[sources of offsets](#sources-of-managed-offsets) by type. A rebind
 requires a `ReferenceSlot`. Permission to rebind a formal alone does not
 expose its slot to another caller. Apply the [capture decision](CallEntry.md#stored-selections-and-live-slots)
 to both scoped handlers and synchronous `here` bodies. A source owner
@@ -290,6 +291,49 @@ owners. Its private carrier need not have the width or null encoding of a
 stored edge. Respect [native borrowed locations](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/NativeInterop.md#borrowed-locations)
 when crossing a C boundary.
 
+### Sources of managed offsets
+
+**Never derive a managed offset from an absolute address.** This applies
+even when the base is known and unchanged. If [cleanup moves the backing](Results.md#returning-a-managed-reference),
+subtracting the new base from the old address loses the selection.
+Even without growth a receiver can mistake an offset for an address.
+Given a formal `a:UInt64 in O` holding 41, bind
+`ptr k:UInt64 in O = if (true) { a } else { a }`. At
+[0fce719](https://github.com/e-wrks/cod-seed/commit/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb)
+both booters took the null arm at both region widths. The join delivered
+an offset. [Pointer reception](https://github.com/e-wrks/cod-seed/blob/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb/booter/cod/object/ModuleLowering.cod#L6472-L6505)
+subtracted the base again. The seed gave 41. Initializing `k` directly
+from `a` gave 41 on all three drivers.
+
+**Adopted for all managed reference paths.** Keep offset construction
+inside these operations on the existing [typed selection](#layout-belongs-to-the-selected-target).
+
+* Placement supplies the reserved position. An inline projection adds
+  the checked byte displacement once and supplies the projected layout.
+  An indexed projection still reads the header and checks bounds.
+* Selecting a [live slot](CallEntry.md#stored-selections-and-live-slots)
+  reads its current position. Reading a [stored edge](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Regions.md#graph-edges-and-backing-movement)
+  decodes its position under the actual backing format. A store encodes
+  the checked position. These operations may resolve the slot or edge
+  cell itself. They need no address for the selected target.
+* Forwarding preserves the locator. A join takes the reached selection.
+  Keep the actual owner and physical layout through absence. Check
+  access, lifetime and owner compatibility at each receiving boundary.
+
+In the booter let the checked `WordPosition` alternative identify the
+position source. In the seed let `PreparedLoan` deliver the corresponding
+`TargetLocator`. Require the complete selection at managed save and
+forwarding interfaces. Keep raw command slots and LLVM operands inside
+emission. Provide no constructor or adapter from a raw word, unclassified
+operand or `ResolvedAddress`. Resolve only for an immediate access.
+
+Migrate producers and consumers together and delete the old reverse
+conversions. Include copies, rebinding, aliases, captures, projections,
+stored edges, ordinary and generated calls, deferred arguments, returns
+and individual view components. Diagnose missing evidence at the use.
+The [native and static contracts](#how-to-interpret-a-location) stay separate.
+This requires no new pass, runtime tag or calling convention.
+
 ### Layout belongs to the selected target
 
 In [SavedField](../workloads/level-2/array-element-loan/SavedField.cod),
@@ -456,11 +500,8 @@ entry is too early to resolve a target for later use.
   Preserve explicit absence under the same owner for a nullable
   selection. Share a proved owner context across arguments while
   keeping their selections independent.
-* Give offsets and resolved addresses distinct compiler types, including
-  the slots naming them in lowering. Limit offset construction to checked
-  placement, selection and forwarding. A raw word, an LLVM value of
-  unknown origin or a `ResolvedAddress` cannot fill the offset field.
-  Never recover an offset by subtracting a new base from a saved address.
+* Give [offsets and resolved addresses](#sources-of-managed-offsets)
+  distinct compiler types, including the slots naming them in lowering.
 * Preserve the locator through entry, forwarding, returned loans, captures
   of a selection and [deferred calls](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/ResultsAndCleanup.md#deferred-registration-and-execution).
   For live access carry the `ReferenceSlot` and select its current contents
@@ -631,8 +672,8 @@ In the lexical caller, insert `const ref local = rank` before
 The retained `local` must then read **41**. Planning only the arguments
 left the earlier selection pointing into the old backing in both compilers.
 Follow the checked initializers and replacement sources, including copies
-of indexed loans. A null pointer keeps the owner association and has no
-address to convert into a locator.
+of indexed loans. A null pointer keeps the owner and layout with an
+absent position.
 
 At [e753b3b](https://github.com/e-wrks/cod-seed/commit/e753b3bb3e51cb031656896ccbebf4f7dd71ed59)
 passing a copy of rank made the seed lose its placement evidence while
@@ -802,13 +843,13 @@ and [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Regio
 
 In `NameResolution.bind_caps`, `caps.heads = heads` must leave the array
 header locator that `complete_cap` will read. With a received word record,
-save the selected record before preparing the replacement. Resolve it
-again after preparation. In the lexical span, convert a copy of the new
-selection to an offset for the field. The expression still delivers
-the selected array. The booter uses `adapt_array_field` on both sides
-of this boundary for required arrays. The zero-backing path for fixed
-managed arrays remains to be removed. The packed path already translates
-its own graph edge.
+save the record locator before preparing the replacement. Resolve the
+field for the store after preparation. In the lexical span, store the
+new array's offset directly and deliver the same selection as the
+expression result. The booter's [adapt_array_field at 0fce719](https://github.com/e-wrks/cod-seed/blob/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb/booter/cod/object/ModuleLowering.cod#L7192-L7215)
+still converts through an address for required arrays. Migrate the
+readers and writers together, removing that conversion and the fixed
+managed array fallback. Preserve the packed graph edge encoding.
 
 For `ref recipient:const String in G`, the procedure can rebind its
 own slot and can only read the target. When entry supplies a locator,

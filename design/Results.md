@@ -103,6 +103,72 @@ distinct. The inner conversion requires a read and retains its ordinary
 [checked exception](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/BuiltinModules.md#standard-exceptions-and-output).
 See [required accesses when discarding](OwnerRelativeReferences.md#required-accesses-when-discarding).
 
+## Returning a managed reference
+
+The program must print **73 78 59 59**. The selected cell initially
+holds 41. Cleanup grows the backing and writes 59 to that same cell.
+The returned pointer and the original reference must both observe 59.
+See CoD v0.8.0 [callable results](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/ResultsAndCleanup.md#establishing-a-callable-result)
+and [scalar reception](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/ResultsAndCleanup.md#scalar-result-reception).
+
+```cod
+default UInt64
+using symbol "std:io" @print
+region Store {}
+array Growth[UInt64]:UInt8
+proc advance(a:UInt64 in O) -> void forall[owner O] {
+    const ref more = make Growth(1048576, 7:UInt8) in O
+    assert more[1048575] == 7:UInt8
+    a <- 59:UInt64
+    behave @print(78:UInt64)
+}
+proc moving(a:UInt64 in O) -> ptr UInt64 in O forall[owner O] {
+    behave @print(73:UInt64)
+    return case true of {
+        true -> { try { a } finally { advance(a) } }
+        false -> { a }
+    }
+}
+proc demo() -> void {
+    own region r:Store <- make region(32 -> ptr_bits) {}
+    const ref x = make UInt64 in r { 41:UInt64 }
+    ptr kept:UInt64 in r = moving(x)
+    case kept of {
+        null -> { behave @print(91:UInt64) }
+        ref seen:UInt64 in r -> { behave @print(seen:UInt64) }
+    }
+    behave @print(x:UInt64)
+}
+demo();
+```
+
+**Adopted for the seed and booter.** A borrowed return requests the same
+[selection as reference initialization](#reference-initialization-and-rebinding)
+at the root of its operand. Propagate that request through each
+[continuing branch](#borrowed-branch-results) and protected tail. Save
+the reached locator once before leaving the protected body. Carry it
+through cleanup and pending return, dropping it if another completion
+replaces this one. A write through another binding remains visible.
+Rebinding the source slot cannot change the saved selection.
+
+Use the same [typed offset sources](OwnerRelativeReferences.md#sources-of-managed-offsets)
+for a borrowed argument, a wrapper returning a call and each borrowed
+[result component](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/ResultsAndCleanup.md#structural-results-and-receiving-lists).
+On normal delivery, [the caller's use](#discard-and-reception) determines
+whether to forward the locator, read through it or discard it. Only
+the read resolves the target. An independent value return still saves
+its bits before cleanup.
+
+**Open at [0fce719](https://github.com/e-wrks/cod-seed/commit/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb).**
+With the [movement observer](../workloads/level-3/fixity-expressions/observe_move.c)
+the seed and both booters produced **73 78 91 59** at both region widths.
+The [booter](https://github.com/e-wrks/cod-seed/blob/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb/booter/cod/object/ModuleLowering.cod#L12846-L12858)
+and [seed](https://github.com/e-wrks/cod-seed/blob/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb/seed/lang_llvm.hh#L8066-L8085)
+subtracted the new base from an address resolved before the move. Binding
+the same case to `const ref k` and then returning `k` worked. So did
+`try { return a } finally { advance(a) }`. Reuse the existing selection
+path directly without introducing a temporary binding.
+
 ## Borrowed branch results
 
 In the [saved field caller](../workloads/level-2/array-element-loan/expressions.py),

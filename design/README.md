@@ -78,8 +78,10 @@ and [arrays](OwnerRelativeReferences.md#managed-array-storage).
 **Never prepare absolute addresses for managed references.** Retain a
 [typed owner-relative selection](OwnerRelativeReferences.md#no-early-address-preparation)
 or the live binding slot required by the operation. Resolve an address
-only for immediate access. Enforce this through the compiler types at
-each preparation and forwarding boundary.
+only for immediate access. **Never derive a managed offset from an
+absolute address**, even if the base is unchanged. Restrict
+[offset sources](OwnerRelativeReferences.md#sources-of-managed-offsets) by type
+throughout preparation, forwarding and [return](Results.md#returning-a-managed-reference).
 
 **Make [discard and reception](Results.md#discard-and-reception) exclusive
 in the compiler types.** Only `Receive` carries a result projection.
@@ -110,7 +112,7 @@ Only the relative position can be absent.
 [managed captures](CallEntry.md#stored-selections-and-live-slots) use a
 `ReferenceSlot` to follow the supplying binding, including a
 [nullable slot](CallEntry.md#capturing-a-nullable-binding). Use a
-`TargetLocator` for a saved present target.
+`TargetLocator` for a saved selection, including permitted absence.
 
 **Keep the array index type out of element storage and reference decisions.**
 Enforce the [separation through compiler types](ArrayIteration.md#index-types-and-element-representation).
@@ -158,6 +160,7 @@ When work on `e-wrks/cod` begins, start its `design/` directory with the
 decisions from this collection that still apply to production callers.
 Carry the [pre-2.0 restriction](#correctness-during-bootstrap), the
 [managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation),
+the [restriction on offset sources](OwnerRelativeReferences.md#sources-of-managed-offsets),
 the [required target layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target),
 the [slot permission rule](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot),
 the [branch result rule](Results.md#borrowed-branch-results),
