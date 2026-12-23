@@ -109,7 +109,7 @@ the destination independently of repetition and the form of `defer`.
   `record_registration` and [callback planning](../booter/cod/object/HereObjectPlan.cod).
   Borrow the supplier's head cell only for registrations that reach that
   drain. Preserve local captures for work that runs in the callback.
-  Check access, lifetime and [symbol supply](CallEntry.md#effect-supply-at-joins)
+  Check access, lifetime and [symbol supply](CallEntry.md#effect-supply-for-defer)
   where each operand or body actually executes.
 * Reuse the [existing registration and drain](../booter/cod/object/ModuleLowering.cod)
   for both forms. Prepare call arguments at registration and evaluate
@@ -131,6 +131,35 @@ body of that registration can use the supplier's frame directly.
 [The two reads](../workloads/level-2/installation-scopes/README.md#which-scope-runs-the-work)
 in one callback observe 41 before leaving the nested scope and 43 after
 the supplier's write. Both use the same source binding.
+
+### Effect supply during cleanup
+
+Suppose a supplier installs 73 for `@units`. Inside a `try`, a loop
+registers `defer { behave @print(@units) }` twice, then the supplier
+installs 78. The catch handles a failed registration. If both succeed,
+the blocks print **78 78**. If the first fails, neither block runs. If
+the second fails, the first block still prints **73**. Removing 73 now
+requires an incoming binding even though the normal path installs 78.
+The same outcomes hold for two visits to a single-brace `here` body.
+The [registration observer](../workloads/level-2/installation-scopes/observe_defer.c)
+can select either failure.
+
+For [delayed uses](CallEntry.md#effect-supply-for-defer), reuse the
+[checked destination](#defer-destination-and-repetition) and the existing
+[per-symbol join](CallEntry.md#effect-supply-at-joins). A binding in the
+owning scope or a still-active ancestor can prove availability throughout
+the drain. A receiver's temporary binding can supply an argument in a
+single-brace callback but expires before the supplier drains. Restore
+inner full scopes before checking subsequent actions.
+
+Merge only paths reaching this action with a successful registration
+pending. Other paths contribute `Unreached` for this action alone.
+Include returns and failures after registration. A later installation
+can supply the use only on paths where it succeeds before that use.
+Share the queue's branch choices with the lifetime check. Repetition
+alone neither proves nor rules out supply. This needs no per-visit
+expansion or separate control-flow graph. See CoD v0.8.2
+[call-path binding checks](https://github.com/e-wrks/cod-lang/blob/v0.8.2/design/SymbolicDynamicScope.md#call-path-binding-checks).
 
 ### Linking defer records
 

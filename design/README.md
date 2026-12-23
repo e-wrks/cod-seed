@@ -93,8 +93,10 @@ throughout preparation, forwarding and [return](Results.md#returning-a-managed-r
 
 **Prove [effect supply](CallEntry.md#effect-supply-at-joins) per canonical
 symbol.** Use existing control-flow and scope facts to check every path
-reaching a use. Keep proof of availability separate from the identity of
-the active installation.
+reaching a use. For [deferred work](CallEntry.md#effect-supply-for-defer),
+check argument preparation at registration and actual execution at the
+[owning drain](Cleanup.md#effect-supply-during-cleanup). Keep proof of
+availability separate from the identity of the active installation.
 
 **Make [discard and reception](Results.md#discard-and-reception) exclusive
 in the compiler types.** Only `Receive` carries a result projection.

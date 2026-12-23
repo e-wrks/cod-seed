@@ -173,7 +173,7 @@ or search from entry for each read.
   that continue after cleanup for the following use.
 * Restore the previous bindings on full-scope exit. Respect the existing
   [installation scope](#installation-scope), argument preparation,
-  [deferred execution](Cleanup.md#three-independent-pieces-of-state)
+  [deferred execution](#effect-supply-for-defer)
   and [replay](#dynamic-symbol-replay) points.
 
 Supply proves availability alone. Two arms can install different handlers.
@@ -187,6 +187,53 @@ the report at the first call. A caller installing 65 around both calls
 and printing its own units afterwards obtained **73 73 65**. The trusted
 seed ran the original with **73 73**. The booter correction is pending.
 Keep the seed's execution and restoration behavior as a comparison.
+
+### Effect supply for defer
+
+In [Invoice](../workloads/level-2/installation-scopes/Invoice.cod), put
+these two registrations together at the start of the callback.
+
+```cod
+defer record(@units);
+defer { record(@units) };
+```
+
+Append `effect @units <- 79:UInt64` after the last `record(@units)` in
+`demo`. Expect **78 81 73 79 81**. The block runs first at exit and
+reads the supplier's 79. The call still prints the argument prepared
+under the receiver's 81. Change only the callback to `invoice() {{ ... }}`
+and expect **78 81 81 81 73**. Both actions now run before the receiver
+returns. The inner scope has already restored 81.
+
+**Prove each use at its execution point.** Apply the same
+[per-symbol check](#effect-supply-at-joins) to direct reads and helper
+calls under CoD v0.8.2 [deferred registration and execution](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#deferred-registration-and-execution).
+
+* At registration, check the callable and prepare each argument once
+  under the active bindings. A later installation cannot supply an
+  earlier argument. Keep this answer separate from the requirements of
+  entering the saved callable, even when both share a call site.
+* At the [owning drain](Cleanup.md#effect-supply-during-cleanup), check
+  the invocation's current-context requirements and each reached use in
+  delayed code. If `show()` reads `@units`, both `defer show()` and
+  `defer { show() }` need it there. Apply installations inside delayed
+  code in execution order.
+  Preserve [replay](#dynamic-symbol-replay) from the selected activation.
+  Keep owner, access and lifetime proofs separate.
+
+Use the [completion links](../booter/cod/semantics/CompletionChecking.cod)
+for `registration` on the deferred invocation and `delayed_action` on
+delayed code. Start the block with the proof that survives to its drain.
+Keep the registration prefix out of the block. A callback or a repeated
+site alone cannot invalidate that proof. Record supply in `SymbolUses`
+before the [family check](../booter/cod/semantics/SymbolicBindingChecking.cod)
+propagates outstanding needs. No runtime snapshot is needed.
+
+**Coverage.** At [dde7bb2](https://github.com/e-wrks/cod-seed/blob/dde7bb2b3e6732cb7cfb4a3d774e66ad4131f4cc/booter/cod/semantics/SymbolicBindingChecking.cod#L423-L474)
+both booters rejected both variants at `demo()`. An outer caller installing
+65 around that call and printing its own units afterwards got the expected
+traces followed by 65. The trusted seed ran both variants directly.
+The booter's extra incoming requirement remains to be removed.
 
 ### Installation scope
 
