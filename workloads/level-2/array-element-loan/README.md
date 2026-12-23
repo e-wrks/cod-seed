@@ -229,3 +229,22 @@ readonly, type, owner and independent-value refusals.
 ```sh
 python3 workloads/level-2/array-element-loan/regional_pointers.py
 ```
+
+### Scoped handlers reading regional fields
+
+The [scoped field workload](scoped_fields.py) installs a local procedure
+that reads a regional field or a present-arm binding. After clearing the
+original pointer, growing the region and writing through the array, the
+arm still reads 59. A null arm prints 91 without entering the handler.
+A live reference rebound between calls gives 59 then 41. The adjacent
+cells, two-owner and shared-owner controls check width and placement.
+
+CoD v0.8.0 [Direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Calls.md#direct-lexical-access)
+and [Graph edges and backing movement](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Regions.md#graph-edges-and-backing-movement)
+govern the [captured slot and target](../../../design/CallEntry.md#capturing-a-nullable-binding).
+Run both booters for handler execution and readonly refusals. The seed
+runs the corresponding supplier reads and reports unsupported captures.
+
+```sh
+python3 workloads/level-2/array-element-loan/scoped_fields.py
+```

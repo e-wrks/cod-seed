@@ -277,6 +277,23 @@ will read at access. In the seed use the existing slot and owner binding
 for that activation. Share one context per proved owner within each
 activation while keeping the captured slots distinct.
 
+**Scoped implementation.** The scoped planner selects a controller
+for a checked local region acquisition or transfer. It keeps the existing
+owner word for an incoming view. Installation and entry use the same
+projection of the planned source. Each role contributes one owner entry
+for the captured fields. After borrowing the frame slots, entry selects
+the backing only for incoming views. The handler reloads a live reference
+on every call. Clearing the original pointer leaves the present arm's
+slot unchanged.
+
+The [scoped field workload](../workloads/level-2/array-element-loan/scoped_fields.py)
+varies controller identity independently of field width. Two fields in
+one region produce 100 from 59 and 41. Distinct regions produce 72
+from 59 and 13. An earlier attempt to pass an inline owner alternative
+by reference stopped at an unsupported sum projection during bootstrap.
+The scoped code matches the same alternatives directly. Direct pointer
+capture and the seed's regional handler admission remain separate limits.
+
 ### Dynamic symbol replay
 
 Two activations can install different bindings for the same symbol.

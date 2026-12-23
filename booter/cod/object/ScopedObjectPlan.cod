@@ -24,7 +24,9 @@ using "./../semantics/OperandChecking.cod" {
 };
 using "./../semantics/CompletionChecking.cod" { CompletionSites, skipped_operand };
 using "./NativeCommands.cod" slot;
-using "./LexicalSpanPlan.cod" { LexicalSpanSites, WordPositions, captured_position_owner };
+using "./HereObjectPlan.cod" HereOwnerStorage { CapturedOwnerWord, CapturedRegionController };
+using "./AggregateObjectPlan.cod" ObjectAggregateSites;
+using "./LexicalSpanPlan.cod" { regional_field_owner, LexicalSpanSites, WordPositions, captured_position_owner };
 using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { IncomingProcedureCall, NamedProcedureActivation, NamedProcedureCall } };
 
 # The incoming scalar range lives either in the producer's published
@@ -59,10 +61,10 @@ export data ScopedObjectSite {
 export array ScopedObjectSites[UInt64]:ScopedObjectSite;
 
 # The supplying declaration indexes the checked position and layout.
-# Owner entries borrow the shared chain and select a backing on entry.
+# The supplier and handler borrow the same controller or incoming owner view.
 export data ScopedSource =
     SupplierSlot { place:UInt64, guard_use:UInt64, } |
-    SupplierOwner { role:UInt64, chain:UInt64, };
+    SupplierOwner { storage:HereOwnerStorage, };
 export data ScopedCapture { source:ScopedSource, next:UInt64, }
 export array ScopedCaptures[UInt64]:ScopedCapture;
 
@@ -96,13 +98,6 @@ func capturable_word(facts:const OperandFacts in F, place:UInt64) -> bool ∀[co
          kind == source_product_loan() || kind == product_kind() || placed_product_capture(facts, place))
 }
 
-export func scoped_word(captures:const ScopedCaptures in R, at:UInt64) -> UInt64 ∀[const owner R] {
-    return case captures[at].source of {
-        SupplierSlot { val place <-, } -> slot(place)
-        SupplierOwner { val chain <-, } -> slot(chain)
-    }
-}
-
 func link_capture(rows:ScopedObjectSites in R, captures:ScopedCaptures in R,
     count:UInt64 in C, handler:UInt64) -> void ∀[owner R, owner C] {
     captures[count].next <- rows[handler].first_capture
@@ -130,20 +125,36 @@ func capture_source_word(names:const NameBindings in B, facts:const OperandFacts
     return add_slot(rows, captures, count, handler, place, if (guarded) { use } else { no_node() })
 }
 
-func capture_owner_word(nodes:const ExprNodes in N, names:const NameBindings in B,
+func capture_owner_word(places:const ObjectAggregateSites in A, nodes:const ExprNodes in N, names:const NameBindings in B,
     facts:const OperandFacts in F, rows:ScopedObjectSites in R, captures:ScopedCaptures in R,
     count:UInt64 in C, handler:UInt64, owner_site:UInt64, used:UInt64) -> bool
-    ∀[const owner N, const owner B, const owner F, owner R, owner C] {
+    ∀[const owner A, const owner N, const owner B, const owner F, owner R, owner C] {
     if (owner_site == no_node()) return true;
     if (owner_site >= used) return false;
     if (owner_site == handler || enclosing_callable(nodes, names, names[owner_site].scope) == handler ||
         rows[owner_site].owner_seen_by == handler) return true;
-    val chain <- facts[owner_site].owner_chain;
-    if (chain == no_node() || count >= captures.size) return false;
-    captures[count].source <- make SupplierOwner { role <- owner_site; chain <- chain }
+    if (count >= captures.size) return false;
+    if (regional_field_owner(places, owner_site)) {
+        (captures[count].source <- make SupplierOwner {
+            storage <- make CapturedRegionController { owner_site <- owner_site }
+        }):void
+    } else {
+        if (facts[owner_site].owner_chain == no_node()) return false;
+        (captures[count].source <- make SupplierOwner {
+            storage <- make CapturedOwnerWord { owner_site <- owner_site }
+        }):void
+    }
     rows[owner_site].owner_seen_by <- handler
     link_capture(rows, captures, count, handler)
     return true
+}
+
+# Lexical procedure handles capture only the handle slot.
+export func lexical_handle_word(captures:const ScopedCaptures in R, at:UInt64) -> UInt64 ∀[const owner R] {
+    return case captures[at].source of {
+        SupplierSlot { val place <-, } -> slot(place)
+        SupplierOwner -> no_node()
+    }
 }
 
 func capture_lexical_handle(rows:ScopedObjectSites in R, captures:ScopedCaptures in R,
@@ -151,7 +162,7 @@ func capture_lexical_handle(rows:ScopedObjectSites in R, captures:ScopedCaptures
     val word <- slot(place);
     val capture <- rows[scope].first_capture;
     for (unused in 0:UInt64 .. rows[scope].captures) {
-        if (scoped_word(captures, capture) == word) return true;
+        if (lexical_handle_word(captures, capture) == word) return true;
         (capture <- captures[capture].next):void
     };
     return add_slot(rows, captures, count, scope, place, no_node())
@@ -160,11 +171,11 @@ func capture_lexical_handle(rows:ScopedObjectSites in R, captures:ScopedCaptures
 export func prepare_scoped_objects(nodes:const ExprNodes in N, tree:const ParseResult in T,
     names:const NameBindings in B, links:const NameWork in L, facts:const OperandFacts in F,
     sites:const CompletionSites in X, views:const SuppliedViews in V,
-    spans:const LexicalSpanSites in P, positions:const WordPositions in W,
+    spans:const LexicalSpanSites in P, positions:const WordPositions in W, places:const ObjectAggregateSites in A,
     interfaces:const ModuleInterfaces in I, needs:const SymbolRequirementRows in V, need_count:UInt64,
     home:UInt64, base:UInt64, rows:ScopedObjectSites in R, captures:ScopedCaptures in R, inputs:ScalarInputs in R) -> UInt64
     ∀[const owner N, const owner T, const owner B, const owner L, const owner F, const owner X, const owner V,
-        const owner P, const owner W, const owner I, owner R] {
+        const owner P, const owner W, const owner A, const owner I, owner R] {
     val used <- tree.used;
     val revision <- tree.revision;
     ref handler = make ScopedProcedureSites { head <- no_node(); signature <- no_node(); body <- no_node() };
@@ -329,15 +340,15 @@ export func prepare_scoped_objects(nodes:const ExprNodes in N, tree:const ParseR
                 if (place >= used) return site;
                 if (enclosing_callable(nodes, names, names[place].scope) != scope) {
                     actual_owner <- captured_position_owner(facts, spans, positions, place)
-                    if (!capture_owner_word(nodes, names, facts, rows, captures, count, scope, actual_owner, used) ||
+                    if (!capture_owner_word(places, nodes, names, facts, rows, captures, count, scope, actual_owner, used) ||
                         !capture_source_word(names, facts, rows, captures, count, scope, place, site)) return site
                 }
             };
             actual_owner <- if (facts[site].owner_chain != no_node() || placed_product_capture(facts, site)) {
                 (facts[site].owner)
             } else { no_node() };
-            if (!capture_owner_word(nodes, names, facts, rows, captures, count, scope, actual_owner, used) ||
-                !capture_owner_word(nodes, names, facts, rows, captures, count, scope, facts[site].allocation_owner, used)) return site
+            if (!capture_owner_word(places, nodes, names, facts, rows, captures, count, scope, actual_owner, used) ||
+                !capture_owner_word(places, nodes, names, facts, rows, captures, count, scope, facts[site].allocation_owner, used)) return site
         }
     };
     return no_node()
