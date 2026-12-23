@@ -243,6 +243,25 @@ already cover this pair. Both booters also reject the single `Line` in
 loses the brand where [the scalar result copy](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L20204-L20218)
 preserves identity and backing. The seed delivers `Line`.
 
+**Saving an independent result.** Consider a local `x` holding 17 in
+`if (flag) { try { x } finally { (x <- 7:UInt32):void } } else { 19:UInt32 }`.
+A value receiver needs **17 19**. Reading the selected place after
+cleanup gives **7 19**. This holds for an unannotated `val` too, so
+[the literal context](ScalarValues.md#declared-result-context-in-branches)
+alone cannot establish when to read.
+
+[Operand checking](../booter/cod/semantics/OperandChecking.cod) keeps
+independent receipt and the mode for retaining an arm's place in separate
+bits of the same byte. The value request reaches body and handler tails
+through nested guards. It survives clearing the place mode at a protected
+expression. A retained selection or a provisional argument still follows
+its own route. [Lowering](../booter/cod/object/ModuleLowering.cod) converts
+independent values at arm preparation. [Seed emission](../seed/lang_llvm.hh)
+uses the checked join type when it saves a value or delivers a PHI input.
+[The replay](../workloads/level-2/tail-transfer/branches.py) checks snapshots,
+replacement returns and equal and distinct brands. Callable result inference
+and proof of required delivery are separate checks.
+
 ## Discard and reception
 
 This procedure must print **91**. The standalone `p;` supplies no value

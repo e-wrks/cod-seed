@@ -6860,7 +6860,8 @@ class LLVMEmission {
   llvm::Value *emit_joined_bits(const Expression &join, const Expression &arm) {
     const auto &fact = checked_.at(&arm);
     const auto source = checked_.at(&join).scalar_value_join ? result_source(fact) : Projection::value;
-    return emit_projected_value(arm, source);
+    auto *value = emit_projected_value(arm, source);
+    return reachable() ? convert_result(join, arm, value, &CheckedOperation::type) : nullptr;
   }
   llvm::Value *emit_case_scope(const Expression &body) {
     const auto arguments = prepare_arguments(body);
@@ -7156,6 +7157,8 @@ class LLVMEmission {
               auto *value = b_.CreateExtractValue(result, 0);
               if (projects && checked_.at(&body).borrowed_result && !discard)
                 value = load_place(checked_address(view_address(value), body, body.at), body);
+              if (receipt && receipt->projection == Projection::value)
+                value = convert_result(expr, body, value, &CheckedOperation::type);
               incoming.emplace_back(value, b_.GetInsertBlock());
               b_.CreateBr(join);
             } else if (resumes) b_.CreateBr(next);

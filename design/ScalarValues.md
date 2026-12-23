@@ -92,6 +92,17 @@ and 99 otherwise. It gave **99 99** for the branch tails and **71 73**
 for separate explicit returns. Correct this loss before admitting more
 mixed numeric results.
 
+**Bootstrap coverage.** [The price replay](../workloads/level-2/tail-transfer/README.md#declared-scalar-branch-results)
+compares selected literals, already rounded values, the typed alternatives
+and a deferred observer. [Name resolution](../booter/cod/semantics/NameResolution.cod)
+marks the declared or annotated destination once. The reverse result-use
+traversal in [operand checking](../booter/cod/semantics/OperandChecking.cod)
+carries it to the contributing tails, including a value break addressed
+to its own case. [Seed extraction](../seed/lang_seed_bodies.hh) keeps
+the numeric type on suspended arm and group work. In particular an inner
+ordinary group resumes with that context. A full scope still infers
+its own result. The seed continues to require payload-free case breaks.
+
 ## Implementation and limits
 
 Trace [seed scalar operations](../seed/lang_scalar_operations.hh) and

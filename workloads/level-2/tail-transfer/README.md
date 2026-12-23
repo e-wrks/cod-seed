@@ -23,6 +23,35 @@ the bare 42 is discarded. Both an empty body and this one must fail at
 the declaration before the caller can run. See [CoD v0.7.1, Establishing
 a callable result](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#establishing-a-callable-result).
 
+### Declared scalar branch results
+
+[The branch replay](branches.py) keeps the two calls from Missing and
+replaces the price definition. Under [CoD v0.8.2 literal typing](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Source.md#numeric-inference-and-text-literals),
+a declared Float64 result preserves **16777217 16777219** under
+`default Float32`. A deferred observer recognizes the prepared results
+and returns **71 73**. An earlier Float32 local, an explicit Float32
+annotation or an independently inferred full scope gives **16777216 16777220**.
+
+The [conversion rules](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Storage.md#numeric-conversions)
+allow UInt32 and Float32 to meet at Float64. In the call trace
+**51 81 16777217 52 81 19**, 51 and 52 identify the selected producer
+and 81 marks cleanup. A nested `try` saves 17 even when its finalizer
+sets the local to 7. The same check with a named `Line` preserves its
+identity. Substituting `Column` must reject.
+
+Run from a built checkout. Each booter checks declarations, provider
+generation, bitcode, object and hosted execution. The replay links
+both native outputs independently and requires negative cases to
+leave the output directory empty. The trusted seed runs valid examples
+except those using value-bearing case breaks.
+
+```sh
+python3 -B workloads/level-2/tail-transfer/branches.py \
+    build/bin/cod-seed build/bin/cod-booter build/checked/bin/cod-booter
+```
+
+### Missing and replaced results
+
 [The focused replay](missing.py) also checks a function tail, explicit
 return, unconditional cleanup and explicit tail transfer. Each gives
 42 twice. With `defer { if (flag) return 42 }` the first call delivers

@@ -1019,11 +1019,22 @@ func with_array_slot_alias(flags:UInt64, enabled:bool) -> UInt64 {
 # Bytes 1 through 7 retain the independent arm and case codes. A new
 # scan starts with unknown presence and preserves the result-read bit.
 export func arm_result_mode(facts:const OperandFacts in F, at:UInt64) -> UInt64 ∀[const owner F] {
-    return facts[at].case_flags / 256:UInt64 % 256:UInt64
+    return facts[at].case_flags / 256:UInt64 % 4:UInt64
 }
 
 func set_arm_result(facts:OperandFacts in F, at:UInt64, code:UInt64) -> void ∀[owner F] {
-    (facts[at].case_flags <- with_operand_code(facts[at].case_flags, 256:UInt64, code)):void
+    val flags <- facts[at].case_flags - arm_result_mode(facts, at) * 256:UInt64;
+    (facts[at].case_flags <- flags + code * 256:UInt64):void
+}
+
+# Bit 10 records a value destination independently of the arm's place
+# mode. An unannotated val needs a snapshot but supplies no literal type.
+func needs_value_result(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
+    return facts[at].case_flags / 1024:UInt64 % 2:UInt64 != 0:UInt64
+}
+
+func request_value_result(facts:OperandFacts in F, at:UInt64) -> void ∀[owner F] {
+    if (at < facts.size) { (facts[at].case_flags <- with_operand_flag(facts[at].case_flags, 1024:UInt64, true)):void }
 }
 
 export func case_item_status(facts:const OperandFacts in F, at:UInt64) -> UInt64 ∀[const owner F] {
@@ -20329,6 +20340,20 @@ func join_scope_result(facts:OperandFacts in F, scope:UInt64, kind:UInt8, identi
     return merge_result(facts, scope, kind, identity, module)
 }
 
+# Only independent plain numbers can join by lossless conversion.
+# A borrowed selection needs the same nominal type and storage on both paths.
+func join_numeric_values(facts:OperandFacts in F, at:UInt64, arm:UInt64) -> UInt8 ∀[owner F] {
+    val left <- facts[at].kind
+    val right <- facts[arm].kind
+    if (!builtin_numeric_kind(left) || !builtin_numeric_kind(right) ||
+        facts[at].reception == nullable_ptr() || facts[arm].reception == nullable_ptr() ||
+        retained_result_use(facts, at)) return unproved_result_contract();
+    val common <- common_numeric_kind(left, right)
+    if (common == 0:UInt8) return unproved_result_contract();
+    set_result(facts, at, common)
+    return 0:UInt8
+}
+
 func merge_arm_result(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64, arm:UInt64, discard:bool) -> UInt8
     ∀[const owner N, owner F] {
     val kind <- facts[arm].kind;
@@ -20343,7 +20368,7 @@ func merge_arm_result(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UI
         copy_fact(facts, at, arm);
         return 0:UInt8;
     } else {};
-    if (!same_operand_type(facts, at, arm)) return unproved_result_contract();
+    if (!same_operand_type(facts, at, arm)) return join_numeric_values(facts, at, arm);
     val left <- facts[at].reception;
     val right <- facts[arm].reception;
     val nullable <- left == nullable_ptr() || right == nullable_ptr();
@@ -21684,7 +21709,12 @@ func merge_guard_result(nodes:const ExprNodes in N, facts:OperandFacts in F, at:
     val kind <- facts[arm].kind;
     if (discard && (scalar_kind(kind) || immutable_text_kind(kind)))
         return merge_result(facts, at, void_result(), 0:UInt64, 0:UInt64);
-    if (arm_result_mode(facts, at) == 0:UInt8 || !scalar_kind(kind)) return merge_result(facts, at, kind, facts[arm].identity, facts[arm].identity_module);
+    if (!scalar_kind(kind)) return merge_result(facts, at, kind, facts[arm].identity, facts[arm].identity_module);
+    if (arm_result_mode(facts, at) == 0:UInt8) {
+        if (facts[at].kind != 0:UInt8 && !same_operand_type(facts, at, arm)) return join_numeric_values(facts, at, arm);
+        set_bits_result(facts, at, arm)
+        return 0:UInt8
+    }
     if (facts[arm].reception == nullable_ptr() && discarded_result_mode(facts, at) == 0:UInt64)
         return unproved_nonnull_borrow();
     # A native result slot can hold either bits or a target. A guard with
@@ -41783,8 +41813,21 @@ func pass_selection_request(facts:OperandFacts in F, parent:UInt64, child:UInt64
     else { (facts[child].position_argument <- facts[parent].position_argument):void }
 }
 
-func inherit_result_use(facts:OperandFacts in F, parent:UInt64, child:UInt64, retain:bool) -> void ∀[owner F] {
+# A written numeric destination reaches only the selected result tails.
+# Keep a nearer annotation and leave the inputs of arithmetic and calls alone.
+func pass_value_context(links:NameWork in L, facts:OperandFacts in F, parent:UInt64, child:UInt64) -> void ∀[owner L, owner F] {
+    if (child >= links.size || parent >= links.size) return;
+    if (needs_value_result(facts, parent)) { request_value_result(facts, child) }
+    val context <- links[parent].integer_context
+    if (context != DeclaredIntegerResult && context != AnnotatedIntegerContext) return;
+    if (links[child].integer_context != NoIntegerContext && links[child].integer_context != PeerIntegerContext) return;
+    links[child].integer_context <- context
+    if (context == AnnotatedIntegerContext) { (links[child].scalar_backing <- links[parent].scalar_backing):void }
+}
+
+func inherit_result_use(links:NameWork in L, facts:OperandFacts in F, parent:UInt64, child:UInt64, retain:bool) -> void ∀[owner L, owner F] {
     if (child == no_node()) return;
+    pass_value_context(links, facts, parent, child)
     if (retain) { pass_selection_request(facts, parent, child) };
     set_arm_result(facts, child, arm_result_mode(facts, parent));
     discard_result(facts, child, discarded_result_mode(facts, parent));
@@ -41832,16 +41875,17 @@ func is_braced_statement_guard(nodes:const ExprNodes in N, branch:const Conditio
 # Carry discard through parentheses, a grouping block's tail and the
 # normal arms of a guard. Argument and arithmetic operands and independent
 # invocations still establish results required by their own operations.
-func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in B, links:NameWork in L,
     facts:OperandFacts in F, at:UInt64, used:UInt64, revision:UInt64) -> void
-    ∀[const owner N, const owner B, const owner L, owner F] {
+    ∀[const owner N, const owner B, owner L, owner F] {
     if (local_reference_input(links, at)) { request_selection(facts, at) }
     # Nullable receipt requests a selection without changing array_use.
     ref local = make LocalBindingSites {
         binding <- no_node(); initializer <- no_node(); mode <- ValueLocal; declaration_const <- false
     }
-    if (inspect_local_binding(nodes, revision, used, at, local) && local.mode == PointerLocal) {
-        request_selection(facts, local.initializer)
+    if (inspect_local_binding(nodes, revision, used, at, local)) {
+        if (local.mode == PointerLocal) { request_selection(facts, local.initializer) }
+        if (local.mode == ValueLocal) { request_value_result(facts, local.initializer) }
     }
     val retain <- retained_result_use(facts, at) || facts[at].position_argument != no_node();
     ref test_loop = make WhileSites { condition <- no_node(); body <- no_node() };
@@ -41857,6 +41901,7 @@ func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in 
     };
     ref arm = make CaseArmSites { pattern <- no_node(); guard <- no_node(); body <- no_node(); arrow <- 0:UInt64; };
     if (inspect_case_arm(nodes, revision, used, at, arm)) {
+        pass_value_context(links, facts, links[at].arm_case, arm.body)
         pass_selection_request(facts, links[at].arm_case, arm.body);
         set_arm_result(facts, arm.body, 1:UInt8);
         return;
@@ -41867,6 +41912,8 @@ func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in 
             pass_selection_request(facts, at, branch.consequent)
             pass_selection_request(facts, at, branch.alternative)
         };
+        pass_value_context(links, facts, at, branch.consequent)
+        pass_value_context(links, facts, at, branch.alternative)
         set_arm_result(facts, branch.consequent, conditional_arm_result());
         set_arm_result(facts, branch.alternative, conditional_arm_result());
         if (is_statement_operand(facts, at) && is_braced_statement_guard(nodes, branch, used, revision)) {
@@ -41897,12 +41944,17 @@ func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in 
                     return
                 }
                 ReturnValue -> {
-                    if (names[at].scope < facts.size && placed_word_loan(facts, names[at].scope) &&
-                        completion_operand(nodes, revision, used, at, payload)) { request_selection(facts, payload) }
+                    if (names[at].scope < facts.size && completion_operand(nodes, revision, used, at, payload)) {
+                        if (placed_word_loan(facts, names[at].scope)) { request_selection(facts, payload) }
+                        if (scalar_kind(facts[names[at].scope].kind) && facts[names[at].scope].reception == independent_value()) {
+                            request_value_result(facts, payload)
+                        }
+                    }
                     return
                 }
                 BreakValue -> {
                     if (completion_operand(nodes, revision, used, at, payload)) {
+                        pass_value_context(links, facts, names[at].declaration, payload)
                         pass_selection_request(facts, names[at].declaration, payload)
                     }
                     return
@@ -41923,36 +41975,42 @@ func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in 
         (facts[actual].position_argument <- at):void
         return
     }
-    if (!retain && discarded_result_mode(facts, at) == 0:UInt64 && arm_result_mode(facts, at) == 0:UInt8) return;
+    if (!retain && !needs_value_result(facts, at) && links[at].integer_context != DeclaredIntegerResult && links[at].integer_context != AnnotatedIntegerContext &&
+        discarded_result_mode(facts, at) == 0:UInt64 && arm_result_mode(facts, at) == 0:UInt8) return;
     ref child = make UInt64 { no_node() };
     val grouped <- inspect_group(nodes, revision, used, at, child) == ParenthesizedExpression;
     if (grouped || (!is_scope_block(nodes, at) && block_tail(nodes, revision, used, at, child))) {
-        inherit_result_use(facts, at, child, retain && !grouped);
+        inherit_result_use(links, facts, at, child, retain && !grouped);
         return;
     };
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node(); };
     if (inspect_sequence_entry(nodes, revision, used, at, entry) == BlockSequence) {
-        inherit_result_use(facts, at, entry.item, retain);
+        inherit_result_use(links, facts, at, entry.item, retain);
         return;
     };
     ref protected = make ProtectedSites { body <- no_node(); clauses <- no_node(); discarded <- false; };
     if (inspect_protected(nodes, revision, used, at, protected)) {
+        # A value destination reads the body or handler before finally
+        # can change the selected local. Keep the demand for nested tries.
+        if (!retain && needs_value_result(facts, at)) {
+            set_arm_result(facts, at, 0:UInt8)
+        }
         # A standalone protected initializer or rebind has no enclosing
         # arm. Preserve the actual suppliers until merge_guard_result.
         if (retain && arm_result_mode(facts, at) == 0:UInt64) { set_arm_result(facts, at, 1:UInt8) };
-        inherit_result_use(facts, at, protected.body, retain);
-        inherit_result_use(facts, at, protected.clauses, retain);
+        inherit_result_use(links, facts, at, protected.body, retain);
+        inherit_result_use(links, facts, at, protected.clauses, retain);
         return;
     };
     ref clause = make GuardClauseSites { target <- no_node(); previous <- no_node(); };
     val mode <- inspect_guard_clause(nodes, revision, used, at, clause);
     if (mode == HandlerClause || mode == CleanupClause) {
-        inherit_result_use(facts, at, clause.previous, retain);
-        if (mode == HandlerClause) { inherit_result_use(facts, at, clause.target, retain); } else {};
+        inherit_result_use(links, facts, at, clause.previous, retain);
+        if (mode == HandlerClause) { inherit_result_use(links, facts, at, clause.target, retain); } else {};
         return;
     };
     ref handler = make HandlerSites { binding <- no_node(); body <- no_node(); };
-    if (inspect_handler(nodes, revision, used, at, handler)) { inherit_result_use(facts, at, handler.body, retain); } else {};
+    if (inspect_handler(nodes, revision, used, at, handler)) { inherit_result_use(links, facts, at, handler.body, retain); } else {};
     return;
 }
 
@@ -43093,6 +43151,10 @@ export proc check_module_operands(source:const SourceBytes in S,
                 if (report.diagnostic != 0:UInt8) return false
             }
         };
+        if ((form == ModuleCallable || form == LexicalCallable) && callable.function_form &&
+            scalar_kind(facts[at].kind) && facts[at].reception == independent_value()) {
+            request_value_result(facts, callable.body)
+        }
     };
     if (members.brand_methods.size != 0:UInt64 || members.local_knowhow_first < members.knowhow_count) {
         bind_brand_contracts(nodes, links, facts, interfaces, members,
