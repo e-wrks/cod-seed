@@ -6504,6 +6504,23 @@ class LLVMEmission {
         b_.CreateStore(selected.position, loan->offset);
         return empty_scalar();
       }
+      const auto &origin = ungrouped_expression(initializer);
+      const auto &input = checked_.at(&origin);
+      const auto *prior = origin.kind == Expression::Kind::name && input.binding
+          ? bindings_.at(*input.binding).reference() : nullptr;
+      // An indexed selection and each copy keep the supplying region's
+      // offset. The destination slot's checked type supplies its extent.
+      if (input.regional_inline_element || (prior && !prior->may_be_direct &&
+          !std::holds_alternative<LexicalOwner>(prior->owner) && program_->bits_payload(loan->type))) {
+        const auto selected = PreparedLoan::select(*this, origin);
+        if (!selected) return nullptr;
+        if (const auto saved = saved_reference_owner_slots_.find(*binding.binding + 1);
+            saved != saved_reference_owner_slots_.end())
+          b_.CreateStore(selected->owner(), saved->second);
+        receive_owner(*loan, selected->owner());
+        b_.CreateStore(selected->position(*this), loan->offset);
+        return empty_scalar();
+      }
       const auto selected = checked_.at(&initializer).type == Type::null_ref
           ? SelectedPlace{null_pointer(), selected_owner(declaration)} : prepare_reference(initializer);
       if (!reachable()) return nullptr;

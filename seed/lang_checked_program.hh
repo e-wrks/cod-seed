@@ -280,8 +280,8 @@ struct CheckedOperation {
   bool initializes_raw_element = false;
   // A checked element address or one of its inline fields. No fixed storage ID proves its identity.
   bool indexed_target = false;
-  // An inline scalar selected under its regional owner retains a byte offset.
-  bool regional_scalar_element = false;
+  // A regional inline element or a field within it supplies a byte offset.
+  bool regional_inline_element = false;
   // The result may retain a ptr carrier even if the current target is present.
   bool nullable_view = false;
   std::uint64_t integer = 0;
@@ -499,8 +499,8 @@ inline const std::array<Form, 3> &intrinsic_selector_abstractions() {
 struct ArrayElement {
   const Type &type;
   PlaceKind storage;
-  bool retains_scalar(bool regional) const {
-    return regional && storage == PlaceKind::value && scalar_type(type);
+  bool retains_inline(bool regional, bool bits_product) const {
+    return regional && storage == PlaceKind::value && (scalar_type(type) || bits_product);
   }
 };
 

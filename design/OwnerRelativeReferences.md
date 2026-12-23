@@ -909,13 +909,29 @@ The ordinary CoD word, a full-width C field and an independent value
 keep their existing call routes. A regional formal uses the regional
 layout at access.
 
-**Still open.** The seed uses fixed storage in these lexical controls.
+### Saved projection receipt
+
+In the [receipt checks](../workloads/level-2/array-element-loan/receipt.py)
+the trusted seed used to keep a pointer to the second regional row.
+Copying it preserved the same obsolete pointer after growth. For a
+regional inline scalar or bits product, take the selected position from
+the existing indexed operation. An inline field carries its displacement
+under that same owner. Use the existing prepared loan for receipt and
+copy its position to each local reference slot. The checked slot type
+determines how many bytes to resolve. The field selection needs no
+named intermediate row. A stored edge is a different operation.
+
+At both regional pointer widths, the saved row, its copy and the
+selected field observe the later write of 59. Writing 23 through the
+selection changes the original and preserves the neighboring fields
+and the next row. The lexical seed controls still use fixed storage.
+
+**Still open.** The seed uses fixed storage in the lexical controls.
 Keep the remaining placement and forwarding migration in both compilers
 separate from the local booter path. The checked drivers still refuse whole
 C rows at emission and a second whole CoD row binding from a saved row
 at checking. Forwarding a saved whole row remains incomplete. A nullable
-receipt of a narrow field in the booter and a regional indexed row or
-field retained across growth in the seed can still lose the target.
+receipt of a narrow field in the booter can still lose the target.
 
 ## Reviewing a change
 

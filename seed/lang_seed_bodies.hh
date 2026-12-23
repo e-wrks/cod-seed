@@ -8267,7 +8267,8 @@ class BodyExtraction {
       op.owners = array.owners;
       op.regional_storage = array.owners.size() == 1 &&
           owner_placement(*array.owners.begin()) == OwnerPlacement::region;
-      op.regional_scalar_element = slot.retains_scalar(op.regional_storage);
+      op.regional_inline_element = slot.retains_inline(op.regional_storage,
+          slot.type.kind == Type::product && declarations().bits_payload(slot.type));
       op.read_only = array.read_only;
       if (slot.storage != PlaceKind::value) {
         expect(op.regional_storage, expr.at, "seed needs the actual regional owner of a reference array");
@@ -8893,7 +8894,7 @@ class BodyExtraction {
               selected.regional_storage;
         }();
         binding.retained_regional_target = text_type(type) || regional_array || retained_call_result ||
-            retained_selection || regional_reference_field || selected.regional_scalar_element ||
+            retained_selection || regional_reference_field || selected.regional_inline_element ||
             (selection.kind == Kind::make_object &&
              ((type.kind == Type::product && selected.regional_storage) ||
               (scalar_type(type) && (selected.regional_storage || selected.extent_allocator))));
@@ -10837,6 +10838,7 @@ class BodyExtraction {
                expr.at, "seed needs an established placement for this reference-bearing product field");
         op.regional_storage = *placement == OwnerPlacement::region;
       } else if (base.prepared_reference) op.prepared_reference = CheckedOperation::ProjectReference{base.projects_region()};
+      op.regional_inline_element = base.regional_inline_element && !member.stores_target();
       op.view = op.indexed_target = true;
       op.read_only = base.read_only || (member.stores_target() ? member.readonly_target() : readonly_field(member));
       op.fixed_binding = base.read_only || (member.direct_text_place() ? readonly_field(member) : member.source->fixed_binding);
