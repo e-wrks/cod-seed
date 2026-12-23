@@ -83,6 +83,22 @@ cannot excuse a missing result. At 6e99350 [scope checking](https://github.com/e
 leaves cases and protected expressions open, and [the diagnostic](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/CompletionChecking.cod#L3631-L3649)
 can be suppressed by a recorded return alone.
 
+The booter now asks for the end of a required procedure explicitly in
+[completion checking](../booter/cod/semantics/CompletionChecking.cod).
+Work back from the ordinary end. A reachable return that may survive
+cleanup keeps the question open, as does an unresolved path. Either
+prevents a static refusal even beside a proved normal end. An escaping
+failure contributes no normal end. The separate checks for feedback
+and a caller's suffix still need only one proved normal route.
+
+The literal test must itself complete. Both arms undergo operand
+checking. When the selected arm departs, [lowering](../booter/cod/object/ModuleLowering.cod)
+uses the same literal decision to avoid reviving execution through the
+unused arm. The [replay](../workloads/level-2/tail-transfer/missing.py)
+covers the six rows above, including both function controls. This
+diagnostic leaves unproved paths such as loops and delayed blocks open.
+It supplies no inference evidence for an omitted result.
+
 ## Inferring void from normal completion
 
 In this function the `case` supplies an integer to `n`. The following

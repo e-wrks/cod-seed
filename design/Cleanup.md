@@ -430,6 +430,22 @@ construct that consumes it.
   follows its own destination. A handler or finalizer can run after
   an abrupt body.
 
+For the booter's [required procedure check](Results.md#proving-normal-completion),
+prepare the next scan and the case successor separately. A nested
+case supplies its own destinations. Summarize each finalizer under
+its enclosing destinations before checking the protected body. Only
+a resuming path keeps the previous destination. A replacement such
+as a break can therefore cancel a return even when the return alone
+would have left the result question open.
+
+Store each handler's path and each finalizer's replacement in the
+existing completion sites. A definite throw uses its selected handler
+and the chain of finalizers up to the handler body's boundary. The
+handler already accounts for its own cleanup. Missing evidence keeps
+the path open. [The two-handler replay](../workloads/level-2/tail-transfer/missing.py)
+checks both clause orders and a conditional return on the way to the
+selected handler.
+
 In the booter, apply the same reachability and replacement checks to
 [breaks](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/OperandChecking.cod#L21425-L21451) and [scans](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/OperandChecking.cod#L20697-L20731)
 before crediting [completion](https://github.com/e-wrks/cod-seed/blob/6e99350885460024daf24aff3168d04bcc2551d5/booter/cod/semantics/CompletionChecking.cod#L1873-L1924).

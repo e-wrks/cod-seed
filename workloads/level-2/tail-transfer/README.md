@@ -20,8 +20,8 @@ and `build/checked/bin/cod-booter --run`.
 
 [Missing](Missing.cod) tries to catch a missing result. In this procedure
 the bare 42 is discarded. Both an empty body and this one must fail at
-the declaration before the caller can run. See [CoD v0.7.1, Establishing
-a callable result](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/ResultsAndCleanup.md#establishing-a-callable-result).
+the declaration before the caller can run. See [CoD v0.8.2, Establishing
+a callable result](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#establishing-a-callable-result).
 
 ### Declared scalar branch results
 
@@ -58,9 +58,21 @@ return, unconditional cleanup and explicit tail transfer. Each gives
 42 and the second reaches the handler for 91. An uncalled procedure
 whose only statement is an infinite loop can stay in the program.
 
+The [procedure completion examples](../../../design/Results.md#proving-normal-completion)
+vary only the body of `price`. A dead return, a discarded case value and
+a return cancelled by an unconditional case break all require a diagnostic
+at the declaration. A conditional break in `finally` gives **91 42**.
+An inner case break resumes the protected body before the outer cleanup,
+giving **71 78 91 71 78 42**. Both orders of two catches check that only
+the selected handler can deliver a result. An intervening finalizer can
+still return first, giving **42 91**. The unselected arm of a literal
+conditional must still pass operand checking.
+
 Run from the build checkout. Each booter checks declarations, providers,
-bitcode, object and hosted execution. The trusted seed links only the
-supported positive controls, excluding explicit tail transfer.
+bitcode, object and hosted execution. Rejected clients must leave the
+output directory empty. The replay links both emitted forms separately.
+The trusted seed links only the supported positive controls, excluding
+explicit tail transfer, the scan examples and case breaks with payloads.
 
 ```sh
 for driver in build/bin/cod-seed build/bin/cod-booter build/checked/bin/cod-booter
