@@ -93,7 +93,10 @@ even when the assignment result is discarded.
 **Keep [rebinding permission](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot)
 on the destination slot.** Exclude it from the types used to decide
 target storage and reference representation. Fixed and rebindable slots
-use the same owner, offset and layout mechanism.
+use the same owner, offset and layout mechanism. For [`ptr` initialization
+and rebinding](OwnerRelativeReferences.md#pointer-initialization-and-rebinding),
+require the target owner and physical layout even when the pointer is
+null. Only the relative position can be absent.
 
 **Distinguish live bindings from saved references by type.** For
 [managed captures](CallEntry.md#stored-selections-and-live-slots) use a

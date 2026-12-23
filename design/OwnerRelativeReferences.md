@@ -162,6 +162,60 @@ supersede delivery. A grouped result still requests a value. See
 [borrowed results](Results.md#borrowed-branch-results) and
 [the field checks](../workloads/level-2/array-element-loan/regional_fields.py).
 
+### Pointer initialization and rebinding
+
+In the [regional field caller](../workloads/level-2/array-element-loan/regional_fields.py),
+start with `CoDUInt32In32Null`. Select row 2, clear the pointer and then
+select row 1.
+
+```cod
+ptr opt:UInt32 in r = rows[2].item
+opt = null
+opt = rows[1].item
+```
+
+After growth, write 59 to `rows[1].item`. The present arm must read 59.
+Writing 23 through that arm must update row 1 and preserve its neighbors.
+Expect **59 7 23 19 41**, just as for initialization from row 1. Omit the
+last statement and the null arm gives **91 7 59 19 41**. CoD v0.8.0
+[binding and access](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#binding-access-and-placement)
+preserves the declared owner and access across the clear.
+
+**Adopted for the seed and booter.** Use the same checked
+[reference reception](Results.md#reference-initialization-and-rebinding)
+for initialization and rebinding. Make only the relative position optional
+in a managed pointer selection. The compiler type must require the actual
+target owner binding and physical layout in both states.
+
+```text
+managed pointer selection = (OwnerBinding, physical layout, position)
+position = Absent | Present(relative byte offset)
+```
+
+* Keep the owner and layout on the live `ReferenceSlot` and on any saved
+  selection. Clearing the slot changes only its position to `Absent`.
+  A null literal takes its contract from the destination. A named pointer
+  supplies its own contract even when absent. Check compatibility before
+  installation. Diagnose missing evidence at the use.
+* For a present target use the existing `TargetLocator`. Accept the same
+  checked field selection directly or through a name. Require the proved
+  physical layout even when the owner is inferred. A readonly projection
+  still selects the original field. Grouping that requests a value stays
+  independent. Forward the selected offset directly. Resolve it only at
+  access, after checking presence.
+* In the booter reuse [SavedIndexed](../booter/cod/object/LexicalSpanPlan.cod)
+  for the proved regional scalar slot even when its initializer is null.
+  In the seed keep the checked layout with [PreparedLoan](../seed/lang_llvm.hh)
+  through delivery. Preserve each existing runtime encoding of absence.
+  This requires no extra pass, runtime tag or owner record.
+
+**Counterexamples at [a11b07f](https://github.com/e-wrks/cod-seed/commit/a11b07f1c5dc340d33bdd56b2e7dfdded577753e).**
+Both booters rejected the final assignment even without the clear. A
+named pointer to the same field worked. The seed preserved row 1 through
+a move. With a readonly array view and inferred owner, both booters
+silently read 41 after the array wrote 59. Check that the retained read
+sees 59 and that a write through the readonly view is refused.
+
 ### How to interpret a location
 
 | Target owner | Retained representation |

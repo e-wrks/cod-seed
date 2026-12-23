@@ -120,10 +120,17 @@ from the branch. The second request comes from the existing slot even
 when the assignment's own result is discarded. Apply this rule through
 `case`, `if` and their nested producers.
 
-* Under CoD v0.7.3 [scalar result reception](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/ResultsAndCleanup.md#scalar-result-reception),
+For a [managed `ptr`](OwnerRelativeReferences.md#pointer-initialization-and-rebinding),
+both operations receive a selection with a required owner and layout.
+Check a named source's type, owner, access, lifetime and layout even when
+it supplies absence. Clearing a pointer never reads the old target.
+An assignment result keeps the selection just installed, including
+absence, independently of later changes to either slot.
+
+* Under CoD v0.8.0 [scalar result reception](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/ResultsAndCleanup.md#scalar-result-reception),
   a fresh `ref` can also materialize independent bits in its lexical
   owner. Those bits cannot supply a rebind.
-* For [reference assignment](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Storage.md#reference-assignment-and-swap),
+* For [reference assignment](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#reference-assignment-and-swap),
   identify the [live slot](CallEntry.md#stored-selections-and-live-slots) once.
   Check [rebinding permission](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot)
   on the destination. Check the selection against the slot's fixed target
