@@ -81,6 +81,12 @@ or the live binding slot required by the operation. Resolve an address
 only for immediate access. Enforce this through the compiler types at
 each preparation and forwarding boundary.
 
+**Make [discard and reception](Results.md#discard-and-reception) exclusive
+in the compiler types.** Only `Receive` carries a result projection.
+`Discard` adds no address resolution or target read. Preserve the
+[accesses required by the operation](OwnerRelativeReferences.md#required-accesses-when-discarding),
+its effects and cleanup.
+
 **Bind physical layout to the owner and offset.** A [managed locator](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target)
 must require all three in its compiler type. Use that layout for both
 the extent check and the access. Preserve it across copies, captures,

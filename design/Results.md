@@ -29,13 +29,13 @@ the `MissingReturnError` path. Keep cleanup capable of supplying or
 replacing a result. An infinite loop alone gives no evidence of fallthrough.
 
 Use a [caller-provided logical destination](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/ConstructionAndAcquisition.md#caller-provided-result-destinations)
-(H-571) for every result kind. This leaves a scalar free to travel in a
+(H-571) for each received result. This leaves a scalar free to travel in a
 register. In LLVM, separate [evaluated bits and typed places](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/SymbolicDynamicScope.md#evaluated-bits-and-storage-places)
 (H-257). A read produces an SSA value that later writes cannot change.
 Addressable targets still need their owner and selected location.
 Keep the prepared result private until [cleanup](Cleanup.md)
-settles the completion. Save bits at preparation. Save a borrow's selected
-target and access then, and read through it at reception. Transfer custody
+settles the completion. Save bits at preparation. Save a borrow's selection
+and access then. Read through it only for a value receiver. Transfer custody
 of an owning result once or discharge it on abandonment.
 
 For receiving lists select existing destinations at the prescribed time,
@@ -47,6 +47,61 @@ for independent value outputs (H-593). A general snapshot or a chosen
 field order would invent an overlap guarantee. Multiple nonconflicting
 reads may share a target. Binding distinct slots to the same target does
 not itself access that target's payload.
+
+## Discard and reception
+
+This procedure must print **91**. The standalone `p;` supplies no value
+to a consumer. Replacing it with `p:void` or `for (i in 0 .. 1) { p }`
+must leave the result unchanged.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+region Store {}
+proc demo() -> void {
+    own region r:Store <- make region(32 -> ptr_bits) {}
+    ptr p:UInt64 in r = null;
+    p;
+    behave @print(91:UInt64)
+}
+demo();
+```
+
+**Adopted for the seed and booter.** Represent the consumer's request
+as one of two alternatives in the existing result reception path.
+Match that request before resolving a target or loading its contents.
+
+| Result use | What the consumer can request |
+| --- | --- |
+| `Discard` | No destination or projection. Discard adds no target address lookup, presence check or payload read. |
+| `Receive` | The existing projection for that use. A value receiver can request a read. A receiver of a managed borrow takes the [complete selection](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target), including permitted absence. |
+
+Only the `Receive` alternative can enter the result delivery helper.
+Require its value projection for a result read. Remove interfaces that
+allow a discard flag alongside a projection or a bare result slot.
+In the seed replace the independent discard flag on [expression emission](../seed/lang_llvm.hh)
+with this choice. In the booter use a sum type in [lowering](../booter/cod/object/ModuleLowering.cod).
+Derive it from the [checked result use](../booter/cod/semantics/OperandChecking.cod)
+and the actual statement or tail receiver. Preserve the existing checks
+for each discard context. This needs no extra pass or runtime tag.
+
+Apply the same rule to [implicit and explicit discard](https://github.com/e-wrks/cod-lang/blob/v0.8.0/design/SymbolicDynamicScope.md#void-inference-and-explicit-discard),
+[loop bodies without feedback](https://github.com/e-wrks/cod-lang/blob/v0.8.0/design/RangedForAndGenerators.md#loop-bodies-with-no-result-receiver)
+and [omitted components](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/ResultsAndCleanup.md#receiving-destinations-and-overlap).
+Propagate the use only along normal result paths, including grouping
+tails, continuing arms and value breaks to their destination. A call
+or full scope establishes its own result contract. Preserve its required
+storage, effects, departures and [cleanup](Cleanup.md). Release a dropped
+owning result exactly once.
+
+**Counterexample at [0fce719](https://github.com/e-wrks/cod-seed/commit/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb).**
+The first booter printed 91. The [seed sequence](https://github.com/e-wrks/cod-seed/blob/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb/seed/lang_llvm.hh#L4157-L4163)
+requested a value and discard together. The [name read](https://github.com/e-wrks/cod-seed/blob/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb/seed/lang_llvm.hh#L7699-L7702)
+made the linked program raise `NullPointerException`. Explicit discard
+printed 91 but still tried to resolve the absent position. Keep `(p:UInt64):void`
+distinct. The inner conversion requires a read and retains its ordinary
+[checked exception](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/BuiltinModules.md#standard-exceptions-and-output).
+See [required accesses when discarding](OwnerRelativeReferences.md#required-accesses-when-discarding).
 
 ## Borrowed branch results
 

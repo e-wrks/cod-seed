@@ -407,6 +407,33 @@ for matching owners, valid loans, layout and safe publication. Keep a
 located refusal until the replacement can preserve the operation.
 The [implementation map](#implementation-map) records incomplete paths.
 
+### Required accesses when discarding
+
+Use [typed result reception](Results.md#discard-and-reception) in both
+compilers. A discarded result gives the consumer no reason to resolve
+an address. Each operand still has its own use.
+
+* For `a[idx()]:void`, evaluate the array and coordinate once in order.
+  Keep the header access and bounds check. An index of 9 into three
+  elements must still fail. On success, omit the final element address
+  and load when only the discarded result would need them.
+* For `x <- 19`, resolve the destination for the write. Skip the read
+  back for a discarded result. For `(x = y):void`, the slot still
+  [receives the selection](Results.md#reference-initialization-and-rebinding).
+  Store the position once. Do not resolve the installed target to
+  produce an unused assignment result.
+* For a call returning a borrow, preserve the selection through callee
+  cleanup. After normal completion, `borrow(x):void` needs no target
+  address. `val n <- borrow(x)` reads the target then.
+  `const ref keep = borrow(x)` retains the locator for a later access.
+
+At [0fce719](https://github.com/e-wrks/cod-seed/commit/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb)
+the seed and first booter both resolved the unused borrowed scalar
+after cleanup. The booter already skipped that lookup for
+`defer borrow(x)` but performed it in `defer { borrow(x):void }`.
+Preserve their different [argument preparation times](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/ResultsAndCleanup.md#deferred-registration-and-execution)
+while sharing the discard rule.
+
 ### No early address preparation
 
 [SharedLoan](../workloads/level-2/argument-defaults/SharedLoan.cod) calls
