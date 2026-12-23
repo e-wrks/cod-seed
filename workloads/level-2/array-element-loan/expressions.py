@@ -59,6 +59,10 @@ def control_flow(seed):
     for layout in ('CoD', 'C'):
         for flag in (True, False):
             label = layout+str(flag)
+            restricted = (sample(layout, 'UInt8', CHOICE, flag)
+                          .replace('ref spare =', 'ref spare:const UInt8 =')
+                          .replace('    alias <- 23:UInt8\n', ''))
+            yield label+'Restricted', restricted, ('59' if flag else '41')+' 7 59 19 7 41', int(not seed)
             text = sample(layout, 'UInt8', traced, flag).replace('proc demo(', test+'proc demo(')
             yield label+'Trace', text, ('71 73 '+FIRST if flag else '71 79 '+SECOND), int(not seed)
             for left in (True, False):
@@ -90,7 +94,49 @@ def rebind_input(seed):
         yield layout+'GroupBranch', sample(layout, 'UInt8', '('+CHOICE+')'), COPY, int(not seed)
 
 
+def direct_arms(seed):
+    for layout in ('CoD', 'C'):
+        for tag, yes, no in (
+            ('Left', 'rows[1].item', 'spare'),
+            ('Right', 'chosen', 'rows[2].item'),
+            ('Both', 'rows[1].item', 'rows[2].item'),
+        ):
+            for flag in (True, False):
+                label = layout+tag+str(flag)
+                text = sample(layout, 'UInt8', f'if (flag) {{ {yes} }} else {{ {no} }}', flag)
+                expected = FIRST if flag else SECOND
+                yield label, text, expected, int(not seed)
+                if seed and layout == 'CoD':
+                    yield label+'Moved', regional(text, 32), expected, 1
+
+
+def lexical_cell(layout, expr, flag):
+    return (sample(layout, 'UInt8', expr, flag)
+            .replace('    ref spare = rows[2].item', '    val other <- 31:UInt8\n    ref spare = other')
+            .replace('    spare = rows[0].item\n', '')
+            .replace('    behave @print(rows[1].tag', '    behave @print(other:UInt64)\n    behave @print(rows[1].tag'))
+
+
+def mixed_cells(seed):
+    for tag, expr, flag, trace in (
+        ('WordFirst', CHOICE, True, '59 31 7 23 19 7 41'),
+        ('WordSecond', CHOICE, False, '31 23 7 59 19 7 41'),
+        ('WordSlot', 'spare = chosen', True, '59 31 7 23 19 7 41'),
+        ('WordInput', 'chosen = spare', True, '31 23 7 59 19 7 41'),
+    ):
+        yield tag, lexical_cell('CoD', expr, flag), trace, int(not seed)
+
+
 def refusals():
+    for tag, expr in [('Choice', CHOICE), ('Slot', 'spare = chosen'), ('Input', 'chosen = spare')]:
+        yield 'Packed'+tag, lexical_cell('C', expr, True), 'ref alias ='
+        foreign = (sample('C', 'UInt32', expr)
+                   .replace('proc demo(', 'region Storage {}\nproc demo(')
+                   .replace('    ref spare = rows[2].item',
+                            '    own region r:Storage <- make region {}\n    ref spare = make UInt32 in r { 31:UInt32 }')
+                   .replace('    spare = rows[0].item\n', ''))
+        yield 'Foreign'+tag, foreign, 'ref alias ='
+
     for layout in ('C', 'CoD'):
         text = sample(layout, 'UInt8', CHOICE)
         for target in ('chosen', 'spare'):
@@ -106,4 +152,7 @@ if __name__ == '__main__':
     for path in sys.argv[1:] or ['build/bin/cod-seed', 'build/bin/cod-booter', 'build/checked/bin/cod-booter']:
         tool = Path(path).resolve()
         seed = tool.name == 'cod-seed'
-        verify_cases(tool, [*cases(seed), *control_flow(seed), *rebind_input(seed)], refusals())
+        valid = [*cases(seed), *control_flow(seed), *rebind_input(seed)]
+        valid.extend(mixed_cells(seed))
+        valid.extend(direct_arms(seed))
+        verify_cases(tool, valid, refusals())

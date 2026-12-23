@@ -977,6 +977,22 @@ C UInt8 control, a word store of 23 used to clear the following 19,
 7 and 41 even without growth. Carry the proved layout with the common
 owner through receipt. A departing arm supplies no position.
 
+In the booter, the existing arm merge checks the nominal type, access,
+layout and owner. For a direct receiving loan, the position plan reads
+the already selected tail of each continuing block. It records the
+physical extent for the arm and the conditional. Only the reached
+tail supplies an offset. A compatible lexical word input must have a
+proved word slot under that owner. Matching scalar types alone cannot
+establish that a packed byte field is a word. Check the result extent
+against each continuing producer before delivery. A rebind copies one
+position to the slot and to the receiving expression. A later name
+change cannot redirect the resulting loan.
+
+Keep case-expression results, live captures, place aliases and
+general combinations with unproved suppliers separate. The selected
+arm controls cover named fields, with immediate reads and independent
+grouping as separate operations.
+
 ## Reviewing a change
 
 Start with the existing results from the [array](../workloads/level-2/array-element-loan/README.md) and

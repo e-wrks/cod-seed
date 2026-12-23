@@ -3,7 +3,7 @@ using "./../semantics/NameResolution.cod" { NameBindings, NameWork, local_refere
 using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { PreparedNativeOperand, PreparedObjectNativeHere } };
 using "./../semantics/OperandChecking.cod" {
     GenericOperand { GenericProductProjection, GenericTemporary }, discarded_result_mode, storage_locator_operand, placed_word_loan, placed_scalar_loan_bytes, loan_scalar_width, borrowed_reception, ordinary_argument_value, scalar_u64,
-    OperandFacts, is_statement_operand, scalar_kind, uses_c_record_storage, source_array_loan, source_product_loan, product_kind, borrowed_ref, independent_value,
+    OperandFacts, is_statement_operand, scalar_kind, has_byte_place, region_scalar_bytes, uses_c_record_storage, source_array_loan, source_product_loan, product_kind, borrowed_ref, independent_value,
     present_target, absent_target, never_result, local_place, scalar_u8, array_slot_alias, array_slot_loan, outbound_array_loan,
     OwnerRequirement { ManagedAllocator, LexicalAllocator }, native_callback_lexical_owner,
 };
@@ -13,7 +13,8 @@ using "./../syntax/ParserStorage.cod" {
     ExprPayload { ModuleItem, Publication, PublishOperations, DefaultPublicSet },
     inspect_callable, CallableSites, CallableSyntax { CEntry, ModuleCallable },
     inspect_invocation, DirectCallSites, InvocationSyntax { OrdinaryInvocation },
-    inspect_sequence_entry, SequenceEntry, SequenceSyntax { ArgumentSequence }, first_sequence_entry,
+    inspect_sequence_entry, SequenceEntry, SequenceSyntax { ArgumentSequence, BlockSequence }, first_sequence_entry,
+    ConditionalSites, inspect_conditional, block_tail,
     CaseSites, inspect_case, case_pattern, CasePatternSyntax { ReferenceCaseTarget },
     signature_formals, inspect_local_binding, reserves_storage, LocalBindingSites, LocalMode { ReferenceLocal, PointerLocal, ValueLocal },
     inspect_assignment, AssignmentSites, AssignmentSyntax { PlaceTransfer, PlaceRebind, AugmentedPlaceTransfer },
@@ -164,10 +165,82 @@ func lexical_row_bytes(word_stride:UInt64) -> UInt64 {
     return word_stride * 8:UInt64
 }
 
+# A direct loan and an arm tail use the same proof. The receiver
+# determines placement. Only the checked field layout determines width.
+func indexed_receipt_extent(facts:const OperandFacts in F, places:const ObjectAggregateSites in A,
+    words:const WordPositions in W, site:UInt64, role:UInt64) -> UInt64 ∀[const owner F, const owner A, const owner W] {
+    if (site >= places.size || facts[site].owner != role) return 0:UInt64;
+    val row <- no_node()
+    val field_extent <- 0:UInt64
+    case places[site] of {
+        ProjectRecordField { val receiver <-, val scalar_bytes <-, } | scalar_bytes != 0:UInt64 -> {
+            row <- receiver;
+            (field_extent <- indexed_field_extent(facts[site].kind, false)):void
+        }
+        ProjectBitsField { val receiver <-, val byte_offset <-, } -> {
+            row <- receiver;
+            (field_extent <- indexed_field_extent(facts[site].kind, byte_offset)):void
+        }
+        IndexArray { val array <-, val stride <-, } | facts[array].owner == role &&
+            (facts[site].kind == source_product_loan() || facts[site].kind == product_kind()) &&
+            !uses_c_record_storage(facts, site) -> { return lexical_row_bytes(stride) }
+        _ -> { return 0:UInt64 }
+    }
+    if (row >= site || facts[row].owner != role ||
+        (facts[row].kind != source_product_loan() && facts[row].kind != product_kind())) return 0:UInt64;
+    if (saved_indexed_extent(words, row) != 0:UInt64 || case places[row] of {
+        IndexArray { val array <-, } -> facts[array].owner == role
+        _ -> false
+    }) return field_extent;
+    return 0:UInt64
+}
+
+# A lexical word can supply the other position only if its actual slot
+# uses a full word. An incoming role or a packed cell needs its own proof.
+export func lexical_word_slot(facts:const OperandFacts in F, words:const WordPositions in W,
+    declaration:UInt64, role:UInt64) -> bool ∀[const owner F, const owner W] {
+    return declaration < words.size && role < words.size && facts[role].passes_owner == 0:UInt8 &&
+        !facts[role].borrowed_view_owner && facts[declaration].reception == borrowed_ref() &&
+        placed_scalar_loan_bytes(facts, declaration) != 0:UInt64 && !has_byte_place(facts, declaration) &&
+        region_scalar_bytes(facts, declaration) == 0:UInt64 &&
+        case words[declaration] of { WordReference { val target_owner <-, } -> target_owner == role; _ -> false }
+}
+
+# Only the last expression of a continuing arm supplies a selection.
+# The ordinary block lowering still evaluates all preceding statements.
+func arm_position_site(nodes:const ExprNodes in N, tree:const ParseResult in T, facts:const OperandFacts in F,
+    arm:UInt64, role:UInt64) -> UInt64 ∀[const owner N, const owner T, const owner F] {
+    if (arm >= tree.used || facts[arm].kind == never_result() || facts[arm].owner != role) return no_node();
+    ref tail = make UInt64 { no_node() }
+    if (!block_tail(nodes, tree.revision, tree.used, arm, tail)) return arm;
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() }
+    if (inspect_sequence_entry(nodes, tree.revision, tree.used, tail, entry) != BlockSequence) return no_node();
+    return entry.item
+}
+
+func plan_saved_arm(names:const NameBindings in B, facts:const OperandFacts in F, words:WordPositions in W,
+    arm:UInt64, site:UInt64, role:UInt64, extent:UInt64) -> void ∀[const owner B, const owner F, owner W] {
+    if (site >= words.size) return;
+    if (extent != 0:UInt64) {
+        (words[arm] <- make SavedIndexed { target_owner <- role; extent <- extent }):void
+    } else { if (lexical_word_slot(facts, words, names[site].declaration, role)) {
+        (words[arm] <- make SavedIndexed { target_owner <- role; extent <- 8:UInt64 }):void
+    } }
+}
+
+func saved_tail_extent(facts:const OperandFacts in F, places:const ObjectAggregateSites in A, words:const WordPositions in W,
+    site:UInt64, role:UInt64) -> UInt64 ∀[const owner F, const owner A, const owner W] {
+    val extent <- saved_indexed_extent(words, site)
+    if (extent == 0:UInt64) return indexed_receipt_extent(facts, places, words, site, role);
+    if (reference_owner(words, site) != role) return 0:UInt64;
+    return extent
+}
+
 export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseResult in T, links:const NameWork in L,
     names:const NameBindings in B, facts:const OperandFacts in F, places:const ObjectAggregateSites in A,
     cases:const ConstructorCaseFacts in C, spans:LexicalSpanSites in P, words:WordPositions in W, commands:UInt64 in D)
     -> void ∀[const owner N, const owner T, const owner L, const owner B, const owner F, const owner A, const owner C, owner P, owner W, owner D] {
+    ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() }
     ref choice = make CaseSites { subject <- no_node(); items <- no_node() }
     ref binding = make LocalBindingSites {
         binding <- no_node(); initializer <- no_node(); mode <- ValueLocal; declaration_const <- false
@@ -179,8 +252,10 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
     }
     val role <- no_node()
     val saved_extent <- 0:UInt64
-    val row <- no_node()
-    val field_extent <- 0:UInt64
+    val yes_site <- no_node()
+    val no_site <- no_node()
+    val yes_extent <- 0:UInt64
+    val no_extent <- 0:UInt64
     val transfer_mode <- PlaceTransfer:AssignmentSyntax
     val arm <- no_node()
     val base <- no_node()
@@ -407,42 +482,33 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
             } else { if (local_reference_input(links, at) && facts[at].call_definition == no_node() &&
                 scalar_kind(facts[at].kind)) {
                 transfer_mode <- inspect_assignment(nodes, tree.revision, tree.used, at, replacement)
-                if (transfer_mode == PlaceTransfer || transfer_mode == AugmentedPlaceTransfer) {
-                    # Return the pre-input position only to a direct loan.
-                    (definition <- replacement.destination):void
-                }
+                if (transfer_mode == PlaceTransfer || transfer_mode == AugmentedPlaceTransfer ||
+                    transfer_mode == PlaceRebind) {
+                    # A transfer keeps its destination. A rebind returns
+                    # the position just stored in the compatible slot.
+                    definition <- replacement.destination
+                    if (transfer_mode == PlaceRebind && definition < at &&
+                        lexical_word_slot(facts, words, names[definition].declaration, role) &&
+                        saved_indexed_extent(words, replacement.input) == 8:UInt64) {
+                        (definition <- replacement.input):void
+                    }
+                } else { if (inspect_conditional(nodes, tree.revision, tree.used, at, branch)) {
+                    yes_site <- arm_position_site(nodes, tree, facts, branch.consequent, role)
+                    no_site <- arm_position_site(nodes, tree, facts, branch.alternative, role)
+                    yes_extent <- saved_tail_extent(facts, places, words, yes_site, role)
+                    no_extent <- saved_tail_extent(facts, places, words, no_site, role)
+                    saved_extent <- if (yes_extent != 0:UInt64) { yes_extent } else { no_extent }
+                    if (saved_extent != 0:UInt64) {
+                        plan_saved_arm(names, facts, words, branch.consequent, yes_site, role, yes_extent)
+                        plan_saved_arm(names, facts, words, branch.alternative, no_site, role, no_extent)
+                    };
+                    (definition <- no_node()):void
+                } }
             } } }
             if (definition < at && facts[definition].owner == role) {
                 saved_extent <- saved_indexed_extent(words, definition)
-                if (saved_extent == 0:UInt64 && names[at].scope == role && definition < places.size) {
-                    row <- no_node()
-                    field_extent <- 0:UInt64
-                    case places[definition] of {
-                        ProjectRecordField { val receiver <-, val scalar_bytes <-, } | scalar_bytes != 0:UInt64 -> {
-                            row <- receiver;
-                            (field_extent <- indexed_field_extent(facts[definition].kind, false)):void
-                        }
-                        ProjectBitsField { val receiver <-, val byte_offset <-, } -> {
-                            row <- receiver;
-                            (field_extent <- indexed_field_extent(facts[definition].kind, byte_offset)):void
-                        }
-                        IndexArray { val array <-, val stride <-, } | facts[array].owner == role &&
-                            (facts[definition].kind == source_product_loan() || facts[definition].kind == product_kind()) &&
-                            !uses_c_record_storage(facts, definition) -> {
-                            (saved_extent <- lexical_row_bytes(stride)):void
-                        }
-                        _ -> {}
-                    }
-                    # A field can select directly from an indexed row or
-                    # through a previously saved CoD row in the same owner.
-                    if (row < definition && facts[row].owner == role &&
-                        (facts[row].kind == source_product_loan() || facts[row].kind == product_kind()) &&
-                        (saved_indexed_extent(words, row) != 0:UInt64 || case places[row] of {
-                            IndexArray { val array <-, } -> facts[array].owner == role
-                            _ -> false
-                        })) {
-                        (saved_extent <- field_extent):void
-                    }
+                if (saved_extent == 0:UInt64 && names[at].scope == role) {
+                    (saved_extent <- indexed_receipt_extent(facts, places, words, definition, role)):void
                 }
             }
             if (saved_extent != 0:UInt64) {

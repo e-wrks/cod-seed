@@ -132,3 +132,24 @@ The runner also checks refusals before publication in each driver mode.
 ```sh
 python3 workloads/level-2/array-element-loan/receipt.py
 ```
+
+## Saved field expressions
+
+Run [expressions.py](expressions.py) after the regular build and
+selfcheck. A conditional borrows one of two named fields. A rebind
+returns the new selection. Both original names then change and the
+backing grows. The first selection sees 59 and writes 23 to row one.
+The second sees 41 and updates row two. The intervening bytes and
+next tag must survive. Grouping the rebind retains an independent 41.
+These follow [CoD v0.7.3 binding, access and placement](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Storage.md#binding-access-and-placement).
+
+The trace prints 71 once for the test and either 73 or 79 for the
+reached arm. The indexed input prints 67 once and a write through
+the rebound name gives 37 before either name changes. A return in
+place of an arm can leave before any growth. Use the move observer
+for the checked lexical clients and for the regional seed clients
+at both pointer widths. The lexical seed controls stay fixed.
+
+```sh
+python3 workloads/level-2/array-element-loan/expressions.py
+```
