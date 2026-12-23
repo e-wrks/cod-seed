@@ -291,8 +291,12 @@ varies controller identity independently of field width. Two fields in
 one region produce 100 from 59 and 41. Distinct regions produce 72
 from 59 and 13. An earlier attempt to pass an inline owner alternative
 by reference stopped at an unsupported sum projection during bootstrap.
-The scoped code matches the same alternatives directly. Direct pointer
-capture and the seed's regional handler admission remain separate limits.
+The scoped code matches the same alternatives directly. During planning
+each branch names the imported storage alternative before copying it
+into the local supplier entry. At 823394b the booter could not bind
+that constructor inside the local sum construction. The temporary is
+a compiler value and adds no descriptor slot. Direct pointer capture
+and the seed's regional handler admission remain separate limits.
 
 ### Dynamic symbol replay
 
