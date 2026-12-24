@@ -898,14 +898,20 @@ In [Token.cod](../workloads/level-2/sum-arguments/Token.cod), the array
 and a constructed delimiter can belong to the same lexical activation.
 Independent roles can carry the same owner with different access views.
 The array uses its span. The fixed delimiter's view retains the allocation
-chain with no span. When the signature shares one role between the
-array and a bits sum, settle the sum's direct convention with the
-signature, in either parameter order. The shared owner input still
-carries the array view. Require evidence for a fixed sum at each such
-call, including forwarding. An indexed sum there remains a located
-bootstrap limit. Two indexed rows can share a placement view. A fixed
-sum and an indexed row cannot both use one adaptive view that requires
-incompatible interpretations of their positions.
+chain with no span. A single role can also serve both arguments. The same
+reader can receive two fixed targets, two indexed rows or one of each
+in either order. Mutating the fixed target to 29 and the indexed one
+to 59 during growth must give 2959 or 5929 in the corresponding order.
+
+Check the actual owner once per role against all its arguments. Settle
+the ordinary carrier in the signature before assigning the sum inputs.
+If no other input carries the role, its first readonly bits sum can
+do so. Each remaining readonly bits sum receives its own storage view
+through the existing owner word convention. Count that word in the
+published parameters, call and entry. On forwarding use the view of
+the selected input, even when the next signature changes parameter
+order. The array, word or other record retains its own access through
+the original carrier.
 
 ### Lexical slots and caller storage
 

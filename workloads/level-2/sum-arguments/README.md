@@ -98,4 +98,7 @@ has no observed move. The variants also check a borrowed array formal,
 reader selection through a re-export, distinct nominal types, index type,
 readonly access and [Token](Token.cod) with both parameter orders.
 See [retaining an indexed row](../../../design/OwnerRelativeReferences.md#retaining-an-indexed-row)
-for the fixed sum convention when it shares an array's owner role.
+for how a single role can serve a fixed sum and an indexed row. The
+relay gives **1941** and **4119**. Changing both targets while growing
+storage gives **71 73 2959** and **71 73 5929**. A failed coordinate
+still gives **71 81** in either order.

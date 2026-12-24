@@ -117,7 +117,7 @@ using "./../semantics/OperandChecking.cod" { local_dotted_recipe, generic_member
 using "./../semantics/OperandChecking.cod" borrowed_member_result;
 using "./../semantics/OperandChecking.cod" { storage_locator_operand, region_scalar_bytes, product_loan_result, placed_scalar_loan_bytes };
 using "./../semantics/OperandChecking.cod" caller_storage_result;
-using "./../semantics/OperandChecking.cod" RowAccess { ConstructedSumAccess, IndexedRowAccess, ForwardedRowAccess, DirectSumAccess };
+using "./../semantics/OperandChecking.cod" RowAccess { ConstructedSumAccess, IndexedRowAccess, ForwardedRowAccess };
 using "./../semantics/OperandChecking.cod" OwnerRequirement { ManagedAllocator, LexicalAllocator, OwnerPlacement };
 using "./../semantics/OperandChecking.cod" requires_regional_owner;
 using "./../semantics/OperandChecking.cod" GenericOperand { FactoryInvocation, GenericInvocation, GenericTemporary, GenericStorageInvocation, UnprovedWordInvocation, LocalActionArgument, FirstActionResult, SecondActionResult };
@@ -1552,6 +1552,12 @@ func inline_displacement(code:NativeCommands in C, plan:NativePlan in P, state:L
     return displacement
 }
 
+# Additional sum inputs share the role's actual owner, but carry
+# their own view for access, including the direct alternative.
+func input_storage_view(facts:const OperandFacts in F, formal:UInt64) -> bool ∀[const owner F] {
+    return facts[formal].row_access == (ForwardedRowAccess:RowAccess) && facts[formal].owner_chain != no_node()
+}
+
 func prepare_loan_operand(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, argument:UInt64, actual:UInt64)
@@ -1602,7 +1608,13 @@ func prepare_loan_operand(nodes:const ExprNodes in N, names:const NameBindings i
             return true
         }
     }
-    if (facts[argument].owner_chain != no_node()) { prepare_call_owner(nodes, facts, code, plan, state, argument) }
+    if (facts[argument].owner_chain != no_node()) {
+        if (declaration < facts.size && input_storage_view(facts, declaration)) {
+            emit(code, plan, copy_word(), slot(facts[argument].owner_chain), slot(facts[declaration].owner_chain))
+        } else {
+            prepare_call_owner(nodes, facts, code, plan, state, argument)
+        }
+    }
     return true
 }
 
@@ -1787,12 +1799,8 @@ func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
         return
     };
     if (facts[argument].kind == source_sum_target() && facts[argument].reception == borrowed_ref() &&
-        (facts[argument].row_access == (ConstructedSumAccess:RowAccess) ||
-         facts[argument].row_access == (DirectSumAccess:RowAccess))) {
-        val sum_formal <- names[actual].declaration
-        if (!(names[actual].kind == formal_binding() && sum_formal < actual &&
-            facts[sum_formal].row_access == (DirectSumAccess:RowAccess)) &&
-            !fixed_sum_input(nodes, names, facts, state, actual)) {
+        facts[argument].row_access == (ConstructedSumAccess:RowAccess)) {
+        if (!fixed_sum_input(nodes, names, facts, state, actual)) {
             plan.node <- actual
             plan.diagnostic <- native_unsupported()
             return
@@ -7261,6 +7269,9 @@ func direct_record_controller(facts:const OperandFacts in F, code:NativeCommands
     ∀[const owner F, owner C, owner P, const owner R] {
     val span <- lexical_record_controller(facts, code, plan, state, at);
     if (span != no_node()) return span;
+    if (input_storage_view(facts, at)) {
+        return received_word_controller(state.word_positions, at)
+    }
     val role <- reference_owner(state.word_positions, at)
     if (role != no_node()) return word_controller(facts, code, plan, state, role);
     return region_controller(state, facts[at].owner)
@@ -13588,7 +13599,8 @@ func resolve_retained_aggregate(facts:const OperandFacts in F, code:NativeComman
                 nullable_storage_range_from(facts, code, plan, state, owner_site,
                     direct_record_controller(facts, code, plan, state, origin), slot(at), size32, size64, false)
             } else {
-                resolve_storage_range_from(facts, code, plan, state, owner_site,
+                resolve_storage_range_from(facts, code, plan, state,
+                    if (input_storage_view(facts, origin)) { origin } else { owner_site },
                     direct_record_controller(facts, code, plan, state, origin), slot(at), size32, size64)
             }
         };
@@ -15946,6 +15958,8 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
 
 func formal_owner_word(facts:const OperandFacts in F, formal:UInt64) -> UInt64 ∀[const owner F] {
     if (facts[formal].passes_owner == 0:UInt8) return no_node();
+    if (input_storage_view(facts, formal))
+        return facts[formal].owner_chain;
     return facts[facts[formal].owner].owner_chain;
 }
 
@@ -16098,7 +16112,8 @@ func receive_formals(nodes:const ExprNodes in N, links:const NameWork in L, fact
             if (region_role(nodes, facts[formal].owner)) {
                 emit(code, plan, copy_word(), slot(facts[formal].owner), descriptor_load(code, plan, slot(chain), 0:UInt64))
             } else {
-                receive_word_owner(facts, code, plan, state, facts[formal].owner, slot(chain))
+                receive_word_owner(facts, code, plan, state,
+                    if (chain == facts[formal].owner_chain) { formal } else { (facts[formal].owner) }, slot(chain))
             };
             (index <-:+ 1:UInt64):void;
         };

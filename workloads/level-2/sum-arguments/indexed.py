@@ -66,6 +66,7 @@ proc demo() -> void {{
 
 
 def clients():
+    yield from mixed_inputs()
     results = dict(write='71 73 59', forward='71 73 59', rebind='71 73 41',
                    bounds='71 81', tag='71 73 0', pick='41')
     for route in ('local', 'beside', 'direct', 'via'):
@@ -79,9 +80,73 @@ def clients():
                     files, entry = client(route, kind == 'product', width, variant)
                     yield f'{route}-{kind}-{width}-{variant}', files, entry, expected
 
+def mixed_inputs():
+    # Both loans keep their own live targets across the last argument.
+    for variant in ('write', 'bounds'):
+        files, code = client('via', False, 0, variant)
+        reader = files['Read.cod'].replace('dummy:UInt64', 's:const Row in O, dummy:UInt64')
+        files['Read.cod'] = reader.replace('return case r', 'val a <- case r').replace(
+            '\n}', """
+    val b <- case s of { Present { val n <-, } -> n; Absent -> 0:UInt64 }
+    return a * 100:UInt64 + b
+}""")
+        entry = code.replace('    ref rows =', '    ref held = make Present { n <- 19:UInt64 }\n    ref rows =')
+        entry = entry.replace(WRITE, 'held <- make Present { n <- 29:UInt64 }\n        ' + WRITE)
+        for order, pair, result in [('xy', 'held, rows[coord()]', '2959'), ('yx', 'rows[coord()], held', '5929')]:
+            expected = '71 81' if variant == 'bounds' else '71 73 ' + result
+            yield f'mixed-{order}-0-{variant}', files, entry.replace(CALL, f'read({pair}, {{'), expected
+
+
+def relay_inputs():
+    # A receives the array view and a separate fixed target. At read
+    # the fixed target needs its own view again, in either written order.
+    source = """default UInt64
+using symbol "std:io" @print
+data Row = Present { n:UInt64, } | Absent {};
+array Rows[UInt64]:Row
+func read(x:const Row in L, y:const Row in R) -> UInt64 forall[const owner L, const owner R] {
+    val a <- case x of { Present { val n <-, } -> n; Absent -> 0:UInt64 }
+    val b <- case y of { Present { val n <-, } -> n; Absent -> 0:UInt64 }
+    return a * 100:UInt64 + b
+}
+func relay(x:const Row in A, rows:const Rows in A) -> UInt64 forall[const owner A] {
+    return read(x, rows[1:UInt64])
+}
+proc demo() -> void {
+    ref rows = make Rows(2:UInt64, make Absent)
+    rows[0:UInt64] <- make Present { n <- 17:UInt64 }
+    rows[1:UInt64] <- make Present { n <- 41:UInt64 }
+    const ref held = make Present { n <- 19:UInt64 }
+    behave @print(relay(held, rows))
+}
+demo();
+"""
+    for order, code, trace in [('xy', source, '1941'),
+                               ('yx', source.replace('read(x, rows[1:UInt64])', 'read(rows[1:UInt64], x)'), '4119')]:
+        yield 'separate-' + order, {}, code, trace
+        shared = code.replace('Row in R', 'Row in L').replace('const owner L, const owner R', 'const owner L')
+        yield 'shared-' + order, {}, shared, trace
+
+    # One signature accepts all four placement combinations, including
+    # when a final scalar loan carries the role's ordinary storage view.
+    reader = source.split('func relay')[0].replace('Row in R', 'Row in L').replace(
+        'const owner L, const owner R', 'const owner L')
+    setup = 'proc demo()' + source.split('proc demo()')[1].split('    behave @print')[0]
+    setup += """    const ref other = make Present { n <- 23:UInt64 }
+    val marker <- 1:UInt64
+"""
+    pairs = ('held, rows[1:UInt64]', 'rows[1:UInt64], held', 'held, other', 'rows[0:UInt64], rows[1:UInt64]')
+    for tag, extra, result in [('pair', '', '1941 4119 1923 1741'), ('third', ', marker', '1942 4120 1924 1742')]:
+        head = reader
+        if extra:
+            head = reader.replace('Row in L) ->', 'Row in L, marker:const UInt64 in L) ->').replace(
+                '100:UInt64 + b', '100:UInt64 + b + marker')
+        calls = ''.join(f'    behave @print(read({pair}{extra}))\n' for pair in pairs)
+        yield 'shared-' + tag, {}, head + setup + calls + '}\ndemo();\n', result
 
 
 def controls():
+    yield from relay_inputs()
     for product, kind in ((False, 'sum'), (True, 'product')):
         _, pick = client('local', product, 0, 'pick')
         other = 'data Other ' + ('{ n:UInt64, }' if product else '= Also { n:UInt64, } | None {};')
