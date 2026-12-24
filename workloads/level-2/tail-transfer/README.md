@@ -126,8 +126,37 @@ cover prefixes, returned calls, discards, branches and deferred calls.
 A helper with an independent case or try arm breaks a cycle in either
 declaration order. Removing that evidence must stop publication.
 Two arguments print **17 19** in order and the callee prints **36**.
-The booters also check that a discarded use cannot give an omitted
-scalar function a void contract.
+In `ScalarDiscard`, `leaf():void` discards the inferred `UInt64`.
+The caller prints **91**. Receiving that same result as a Boolean must
+fail at the use.
+
+### Inferring scalar results
+
+Run [inferred.py](inferred.py) from a built checkout using each driver.
+
+```sh
+python3 -B workloads/level-2/tail-transfer/inferred.py build/bin/cod-seed
+python3 -B workloads/level-2/tail-transfer/inferred.py build/bin/cod-booter
+python3 -B workloads/level-2/tail-transfer/inferred.py build/checked/bin/cod-booter
+```
+
+The [result rule](../../../design/Results.md#inferring-scalar-results-from-normal-completion)
+applies to a definition even when no one calls it. Compare 54 pairs
+with and without a written contract. Both booters must agree across
+declarations, providers, hosted execution and independent bitcode and
+object links. The trusted seed skips both partial-return spellings.
+The booters must print **42 91** there.
+
+- When both `price` and `leaf` omit their results, `tag(leaf())` selects
+  **1** for `UInt8` and **2** for `UInt64` in either declaration order.
+- The joined `UInt32` and `Float32` values must select the `Float64`
+  overload. Preserve **16777217** without rounding it through `Float32`.
+- A deferred replacement of `7:UInt32` by `9:UInt64` gives **9 9**.
+  A pattern requiring `UInt32` must fail at the pattern. The binder
+  alone supplies no evidence.
+- A recursive arm needs an independent delivery. Compare both arm
+  orders with an unused self reference and an unreachable anchor.
+  Refusals must leave the output directory empty.
 
 ## Preparing a transfer
 

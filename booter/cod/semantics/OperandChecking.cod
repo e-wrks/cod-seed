@@ -24,7 +24,7 @@ using "./ArgumentReceiving.cod" { InputSteps, CheckedInput { ConstantInput, Symb
 using "./../graph/ModuleExportStorage.cod" InputOperation;
 using "./ArgumentReceiving.cod" { input_expression, published_input, reserve_steps };
 using "./../syntax/ParserStorage.cod" parameter_default_first;
-using "./NameResolution.cod" { control_prefix, input_instruction, ParameterReception { EnterInputs } };
+using "./NameResolution.cod" { control_prefix, input_instruction, ParameterReception { EnterInputs, ExcludedReturn } };
 using "./../graph/ModuleExportStorage.cod" InputOperation { UnavailableInput, InputNumber, InputSymbol, InputName, InputArithmetic, InputIndex, InputStore };
 using "./NameResolution.cod" { labelled_send, projected_send, sent_parameter, requested_input,
     SendOrder { PendingImportedSend, ProjectedSend, SentOperand, RequestedInput } };
@@ -770,14 +770,13 @@ func mark_omitted_callable_result(facts:OperandFacts in F, at:UInt64) -> void �
     (facts[at].operation_checks <- with_operand_flag(facts[at].operation_checks, 4194304:UInt64, true)):void
 }
 
-# A no-value proc has a known call shape. Its definition still owes
-# independent evidence before it can be published.
-export func needs_void_evidence(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
-    return (operand_has_omitted_result(facts, at) && facts[at].kind != void_result()) ||
-        facts[at].case_flags / 4096:UInt64 % 2:UInt64 != 0:UInt64
+# The call shape alone cannot prove an independent normal delivery.
+# Keep that obligation until this producer's result path is proved.
+export func needs_result_evidence(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
+    return facts[at].case_flags / 4096:UInt64 % 2:UInt64 != 0:UInt64
 }
 
-func require_proc_evidence(facts:OperandFacts in F, at:UInt64, needed:bool) -> void ∀[owner F] {
+func require_result_evidence(facts:OperandFacts in F, at:UInt64, needed:bool) -> void ∀[owner F] {
     (facts[at].case_flags <- with_operand_flag(facts[at].case_flags, 4096:UInt64, needed)):void
 }
 
@@ -1290,7 +1289,7 @@ export func action_receiver_loan() -> UInt8 { return 47:UInt8 }
 export func stored_action_loan() -> UInt8 { return 48:UInt8 }
 # The selected producer is call_definition. This use can wait for a
 # no-value contract but supplies no independent result evidence.
-export func pending_void_call() -> UInt8 { return 103:UInt8 }
+export func pending_call_result() -> UInt8 { return 103:UInt8 }
 export func stateless_receiver() -> UInt8 { return 101:UInt8 }
 export func static_function_value() -> UInt8 { return 90:UInt8 }
 # Operand facts also carry the name checker's nominal brand kinds.
@@ -3981,7 +3980,7 @@ func check_signature(nodes:const ExprNodes in N, names:const NameBindings in B, 
                 names[definition].declaration == definition && links[definition].next_method == no_node() &&
                 links[definition].active == no_node()) {
                 only_void(facts, definition);
-                require_proc_evidence(facts, definition, true);
+                require_result_evidence(facts, definition, true);
                 return
             };
             if (source_only && !module_callable) { only_void(facts, definition); return }
@@ -3990,6 +3989,7 @@ func check_signature(nodes:const ExprNodes in N, names:const NameBindings in B, 
             names[definition].declaration == definition && links[definition].next_method == no_node() &&
             links[definition].active == no_node()) {
             mark_omitted_callable_result(facts, definition);
+            require_result_evidence(facts, definition, true);
             return
         }
     };
@@ -13619,7 +13619,7 @@ func check_direct_call(source:const SourceBytes in S,
     if (!source_only && (formatting || (case views[definition] of { ObjectTextRelay -> true; _ -> false })) &&
         !prepared_formatting_method(views, enclosing_callable(nodes, names, names[at].scope)))
         return unproved_text_receiver();
-    val pending <- operand_has_omitted_result(facts, definition);
+    val pending <- operand_has_omitted_result(facts, definition) && !scalar_kind(facts[definition].kind);
     val explicit_tail <- call_clause(nodes, at);
     if (explicit_tail != no_node()) {
         val supplied_issue <- bind_explicit_owners(source, nodes, names, links, facts, owners, definition,
@@ -13768,7 +13768,7 @@ func check_direct_call(source:const SourceBytes in S,
                 set_result(facts, at, never_result());
                 return 0:UInt8
             };
-            if (pending) { set_result(facts, at, pending_void_call()) }
+            if (pending) { set_result(facts, at, pending_call_result()) }
             else { copy_fact(facts, at, definition) };
             if (facts[definition].kind == type_witness()) {
                 diagnostic <- substitute_witness(links, facts, definition, at, first_actual, order);
@@ -20305,7 +20305,7 @@ func check_sequence_item(nodes:const ExprNodes in N, facts:OperandFacts in F, at
     val kind <- void_result();
     # A waiting call can satisfy a no-value sequence position only once
     # its producer is proved. Leave that dependency on the call itself.
-    if (declares_callable || facts[expression].kind == pending_void_call() ||
+    if (declares_callable || facts[expression].kind == pending_call_result() ||
         (is_statement_operand(facts, expression) && facts[expression].reception == nullable_ptr())) {
         only_void(facts, at);
         return
@@ -20451,7 +20451,23 @@ func complete_conditional_integer(nodes:const ExprNodes in N, facts:OperandFacts
     return 0:UInt8
 }
 
-func check_conditional(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64,
+# A direct recursive call supplies no independent evidence. Its sibling
+# can prepare the arm, subject to the final producer contract below.
+func complete_recursive_arm(nodes:const ExprNodes in N, facts:OperandFacts in F, scope:UInt64,
+    arm:UInt64, other:UInt64, used:UInt64, revision:UInt64) -> void ∀[const owner N, owner F] {
+    if (scope >= used || !operand_has_omitted_result(facts, scope) ||
+        facts[arm].kind != void_result() || !scalar_kind(facts[other].kind)) return;
+    ref tail = make UInt64 { no_node() };
+    ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
+    if (is_scope_block(nodes, arm) || !block_tail(nodes, revision, used, arm, tail) ||
+        inspect_sequence_entry(nodes, revision, used, tail, entry) != BlockSequence ||
+        facts[entry.item].kind != pending_call_result() || facts[entry.item].call_definition != scope) return;
+    set_bits_result(facts, entry.item, other);
+    set_bits_result(facts, tail, other);
+    set_bits_result(facts, arm, other)
+}
+
+func check_conditional(nodes:const ExprNodes in N, facts:OperandFacts in F, scope:UInt64, at:UInt64,
     branch:const ConditionalSites in C, used:UInt64, revision:UInt64) -> UInt8
     ∀[const owner N, owner F, const owner C] {
     val condition <- branch.test;
@@ -20464,6 +20480,8 @@ func check_conditional(nodes:const ExprNodes in N, facts:OperandFacts in F, at:U
         set_result(facts, at, pending_return_operand());
         return 0:UInt8
     };
+    complete_recursive_arm(nodes, facts, scope, yes, other, used, revision);
+    complete_recursive_arm(nodes, facts, scope, other, yes, used, revision);
     val yes_text <- static_string(facts, yes);
     val other_text <- static_string(facts, other);
     if ((yes_text && (other_text || facts[other].kind == never_result())) ||
@@ -22288,12 +22306,26 @@ func check_view_result(nodes:const ExprNodes in N, names:const NameBindings in B
     return 0:UInt8
 }
 
+# A scalar delivery supplies its checked type independently of the caller.
+# A remaining fallthrough is checked at the invocation's own destination.
+func contribute_scalar(facts:OperandFacts in F, definition:UInt64, source:UInt64) -> UInt8 ∀[owner F] {
+    if (facts[definition].kind == 0:UInt8) {
+        set_bits_result(facts, definition, source);
+        return 0:UInt8
+    };
+    if (same_operand_type(facts, definition, source)) return 0:UInt8;
+    return join_numeric_values(facts, definition, source)
+}
+
 func check_callable_tail(nodes:const ExprNodes in N, names:const NameBindings in B, facts:OperandFacts in F,
     definition:UInt64, callable:const CallableSites in C, used:UInt64, revision:UInt64) -> UInt8
     ∀[const owner N, const owner B, owner F, const owner C] {
-    if (!callable.function_form || operand_has_omitted_result(facts, definition) ||
-        facts[definition].kind == never_result()) return 0:UInt8;
+    if (!callable.function_form || facts[definition].kind == never_result()) return 0:UInt8;
     val kind <- facts[callable.body].kind;
+    if (operand_has_omitted_result(facts, definition)) {
+        if (scalar_kind(kind)) return contribute_scalar(facts, definition, callable.body);
+        return 0:UInt8
+    };
     if (kind == 0:UInt8) return unproved_result_contract();
     if (facts[definition].kind == lexical_record_result() && kind != never_result()) return wrong_return_type();
     if ((facts[definition].reception == nullable_ptr() || placed_loan_result(facts, definition)) &&
@@ -22333,6 +22365,23 @@ func validate_return(nodes:const ExprNodes in N, names:const NameBindings in B, 
         ref handler = make ScopedProcedureSites { head <- no_node(); signature <- no_node(); body <- no_node() };
         if (!inspect_scoped_procedure(nodes, revision, used, scope, handler)) return unproved_result_contract();
         (result_site <- handler.head):void
+    };
+    if (operand_has_omitted_result(facts, result_site) && value < at && scalar_kind(facts[value].kind)) {
+        val kind <- result_kind(nodes, facts, value, true);
+        if (!scalar_kind(kind)) return wrong_return_type();
+        if (facts[value].call_definition == result_site) {
+            # A direct recursive delivery waits for the final join, even
+            # when an earlier return could already prepare arithmetic.
+            set_result(facts, value, pending_call_result());
+            return 0:UInt8
+        };
+        if (case links[at].receiving of { ExcludedReturn -> true; _ -> false }) return 0:UInt8;
+        val before <- control_prefix(links, at);
+        while (before < at && names[before].scope == scope) {
+            if (facts[before].kind == never_result()) return 0:UInt8;
+            before <- control_prefix(links, before)
+        };
+        return contribute_scalar(facts, result_site, value)
     };
     val diagnostic <- validate_declared_return(nodes, names, links, facts, arguments, result_site, value, at, used, revision);
     if (diagnostic == 0:UInt8 && value < at && facts[result_site].reception == independent_value() &&
@@ -22394,7 +22443,7 @@ func validate_declared_return(nodes:const ExprNodes in N, names:const NameBindin
     facts:OperandFacts in F, arguments:const TypeKeys in T, result_site:UInt64, value:UInt64, return_site:UInt64,
     used:UInt64, revision:UInt64) -> UInt8
     ∀[const owner N, const owner B, const owner L, owner F, const owner T] {
-    if (value != no_node() && facts[value].kind == pending_void_call()) {
+    if (value != no_node() && facts[value].kind == pending_call_result()) {
         if (operand_has_omitted_result(facts, result_site) || facts[result_site].kind == void_result()) return 0:UInt8;
         return wrong_return_type()
     };
@@ -23894,7 +23943,7 @@ func check_range_result(nodes:const ExprNodes in N, names:const NameBindings in 
 
 func check_explicit_discard(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64, operand:UInt64) -> UInt8
     ∀[const owner N, owner F] {
-    if (facts[operand].kind == pending_void_call() || selector_value(facts[operand].kind) ||
+    if (facts[operand].kind == pending_call_result() || selector_value(facts[operand].kind) ||
         ((facts[operand].kind == source_array_loan() || facts[operand].kind == string_brand_type()) &&
             facts[operand].reception == borrowed_ref()) ||
         borrowed_member_result(facts, operand)) {
@@ -26867,7 +26916,7 @@ data GenericCallWork {
     const ref requests:GenericBodyRequests,
     const ref owners:GenericOwnerMappings,
     const ref inherited:InheritedClaimChoices,
-    const ref deferred_here:DeferredHereSites,
+    const ref operand_ranges:OperandRangeSites,
     module:UInt64,
     calls:UInt64,
     bindings:UInt64,
@@ -26878,8 +26927,14 @@ data GenericCallWork {
     regional_roles:bool,
 }
 
-data DeferredHereSite { supplier:UInt64, count:UInt64 }
-array DeferredHereSites[UInt64]:DeferredHereSite;
+data OperandRangeSite {
+    supplier:UInt64, count:UInt64,
+    producer:UInt64, next_producer:UInt64,
+    # Follow one already resolved dependency. While active this link
+    # names the suspended range to resume after the producer is checked.
+    dependency:UInt64, scheduled:bool,
+}
+array OperandRangeSites[UInt64]:OperandRangeSite;
 
 # Count written positions when scheduling a call. Only inline bodies need
 # receiver preparation or a deferred range of their own.
@@ -40193,7 +40248,8 @@ func check_operand(source:const SourceBytes in S,
                     if (names[at].scope == no_node()) return 0:UInt8;
                     set_result(facts, at, scalar_bool());
                     if (names[at].kind == return_owner_pattern() ||
-                        (names[at].kind == return_pattern_binding() && !is_scope_block(nodes, names[at].scope))) {
+                        (names[at].kind == return_pattern_binding() && !is_scope_block(nodes, names[at].scope) &&
+                         names[at].guard_site == no_node())) {
                         return apply_return_pattern(nodes, names, selected, facts, at, used, revision, source_only)
                     };
                     return 0:UInt8
@@ -40832,7 +40888,7 @@ func check_operand(source:const SourceBytes in S,
     if (inspect_protected(nodes, revision, used, at, protected))
         return check_try_result(nodes, links, facts, at, used, revision, protected);
     ref branches = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node(); };
-    if (inspect_conditional(nodes, revision, used, at, branches)) return check_conditional(nodes, facts, at, branches, used, revision);
+    if (inspect_conditional(nodes, revision, used, at, branches)) return check_conditional(nodes, facts, names[at].scope, at, branches, used, revision);
     ref arm = make CaseArmSites { pattern <- no_node(); guard <- no_node(); body <- no_node(); arrow <- 0:UInt64; };
     if (inspect_case_arm(nodes, revision, used, at, arm))
         return prepare_case_arm(nodes, names, links, facts, at, used, revision, arm);
@@ -41284,6 +41340,11 @@ proc finish_inferred_return_patterns(source:const SourceBytes in S,
     ∀[const owner S, const owner N, const owner B, owner L, const owner E, owner F, const owner I, const owner J,
         owner O, const owner X, const owner H, owner M, const owner A, owner C, const owner D, owner Q, owner R] {
     val first <- names[scope].declaration;
+    if (!is_scope_block(nodes, scope)) {
+        ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+        if (inspect_callable(nodes, revision, used, scope, callable) != ModuleCallable) return operand_problem(report, scope, invalid_operand_tree());
+        (first <- names[callable.signature].guarded_local_link):void
+    };
     val test <- first;
     ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() };
     ref tail = make SequenceEntry { previous <- no_node(); item <- no_node() };
@@ -41311,7 +41372,7 @@ proc finish_inferred_return_patterns(source:const SourceBytes in S,
             if (!finish_pending_block(nodes, links, facts, branch.consequent, used, revision))
                 return operand_problem(report, test, invalid_operand_tree());
             facts[conditional].kind <- 0:UInt8;
-            diagnostic <- check_conditional(nodes, facts, conditional, branch, used, revision);
+            diagnostic <- check_conditional(nodes, facts, names[conditional].scope, conditional, branch, used, revision);
             if (diagnostic != 0:UInt8) return operand_problem(report, conditional, diagnostic)
         };
         test <- names[test].guarded_local_link
@@ -41598,7 +41659,7 @@ proc check_operand_range(source:const SourceBytes in S,
     val scalar_failure <- false;
     val sole <- no_node();
     ref recovery_sites = make ReturnRecoverySites(0:UInt64, make UnplannedReturn {});
-    const ref deferred_here = generic.deferred_here;
+    const ref operand_ranges = generic.operand_ranges;
     ref argument = make UInt64 { no_node() };
     val supplier_arguments <- no_node();
     val supplier <- no_node();
@@ -41610,10 +41671,14 @@ proc check_operand_range(source:const SourceBytes in S,
             (enclosing_case <- no_node()):void
         };
         if (at == past) return true;
-        if (at < deferred_here.size && deferred_here[at].supplier != no_node() &&
-            deferred_here[at].supplier != entered_supplier) {
-            if (deferred_here[at].supplier >= past) return operand_problem(report, at, invalid_operand_tree());
-            at <- deferred_here[at].supplier + 1:UInt64;
+        if (first == 0:UInt64 && past == used && at < operand_ranges.size && operand_ranges[at].producer < used) {
+            (at <- operand_ranges[at].producer + 1:UInt64):void;
+            continue
+        };
+        if (at < operand_ranges.size && operand_ranges[at].supplier != no_node() &&
+            operand_ranges[at].supplier != entered_supplier) {
+            if (operand_ranges[at].supplier >= past) return operand_problem(report, at, invalid_operand_tree());
+            at <- operand_ranges[at].supplier + 1:UInt64;
             if (at == past) return true
         };
         if (statement != no_node() && (at == statement ||
@@ -41684,19 +41749,19 @@ proc check_operand_range(source:const SourceBytes in S,
                         !raw_operand_use_is_valid(nodes, links, facts, at, used, revision)) {
                         (diagnostic <- raw_place_use_required()):void
                     };
-                    if (diagnostic == 0:UInt8 && at < deferred_here.size && deferred_here[at].count != 0:UInt64) {
+                    if (diagnostic == 0:UInt8 && at < operand_ranges.size && operand_ranges[at].count != 0:UInt64) {
                         supplier_arguments <- case views[at] of { BoundGenericCall { val arguments <-, } -> arguments; _ -> no_node() };
                         if (!first_sequence_entry(nodes, revision, used, supplier_arguments, ArgumentSequence, argument))
                             return operand_problem(report, at, invalid_operand_tree());
                         # Each forward occupies a slot but only inline bodies have extents.
-                        for (unused in 0:UInt64 .. deferred_here[at].count) {
+                        for (unused in 0:UInt64 .. operand_ranges[at].count) {
                             if (argument == no_node()) return operand_problem(report, at, invalid_operand_tree());
                             supplier <- ordinary_argument_value(nodes, used, revision, argument);
                             if (generic_forward(views, supplier, at) == no_node()) {
                                 if (positional_generic_supplier(views, supplier, false) != at)
                                     return operand_problem(report, argument, wrong_argument_count());
                                 supplier_start <- here_supply_first_node(nodes, supplier);
-                                if (supplier_start >= supplier || deferred_here[supplier_start].supplier != supplier)
+                                if (supplier_start >= supplier || operand_ranges[supplier_start].supplier != supplier)
                                     return operand_problem(report, supplier, invalid_operand_tree());
                                 if (!check_operand_range(source, visits, visit_count, catalog, export_count, default_count,
                                     nodes, names, links, selected, facts, interfaces,
@@ -41784,7 +41849,8 @@ proc check_operand_range(source:const SourceBytes in S,
                             set_result(facts, pending_arm, pending_return_operand());
                             (resume <- pending_arm + 1:UInt64):void
                         };
-                        if (names[at].runtime_state == ObservesReturnValue && is_scope_block(nodes, at)) {
+                        if (names[at].runtime_state == ObservesReturnValue &&
+                            (is_scope_block(nodes, at) || operand_has_omitted_result(facts, at))) {
                             if (!finish_inferred_return_patterns(source, visits, visit_count, catalog, export_count, default_count,
                                 nodes, names, links, selected, facts, interfaces,
                                 published, spellings, spelling_used, local_interfaces, local_count, owners, fields, views, members, schemas, cases, demand, generic, call_targets, sends, input_steps, report,
@@ -42118,7 +42184,7 @@ func collect_result_path(nodes:const ExprNodes in N, names:const NameBindings in
     if (completion_syntax(nodes, at) == ReturnCompletion &&
         completion_operand(nodes, revision, used, at, child)) {
         val delivers <- child == no_node() || (if (child_scope == no_node()) {
-            facts[child].kind == void_result()
+            facts[child].kind == void_result() || scalar_kind(facts[child].kind)
         } else { facts[child].kind != never_result() });
         (paths[at].returns_result <- path_returns_result(paths, child) ||
             (path_normal(paths, child) && delivers)):void;
@@ -42235,7 +42301,7 @@ func collect_result_path(nodes:const ExprNodes in N, names:const NameBindings in
     if (checked_direct_invocation(nodes, links, revision, used, at, call)) {
         # A pending producer cannot supply its own normal prefix.
         val callee <- facts[at].call_definition
-        if (callee < used && needs_void_evidence(facts, callee)) return;
+        if (callee < used && needs_result_evidence(facts, callee)) return;
         # An immediate child needs evidence of delivery from an entered call.
         if (child_scope == no_node()) { append_result_path(paths, at, call.arguments, no_node()); };
         return
@@ -42360,10 +42426,11 @@ func record_omitted_void_need(nodes:const ExprNodes in N, names:const NameBindin
 }
 
 func apply_omitted_void_use(facts:OperandFacts in F, site:UInt64, callee:UInt64) -> void ∀[owner F] {
-    if (facts[site].kind == pending_void_call() && operand_has_omitted_result(facts, callee) &&
-        facts[callee].kind == void_result()) {
+    if (facts[site].kind == pending_call_result() && operand_has_omitted_result(facts, callee) &&
+        (facts[callee].kind == void_result() || scalar_kind(facts[callee].kind))) {
         # Keep prepared actuals and their loan evidence.
-        (facts[site].kind <- void_result()):void
+        if (scalar_kind(facts[callee].kind)) { set_bits_result(facts, site, callee) }
+        else { (facts[site].kind <- void_result()):void }
     }
 }
 
@@ -42385,11 +42452,11 @@ proc complete_omitted_results(nodes:const ExprNodes in N, names:const NameBindin
     for (at in 0:UInt64 .. tree.used) {
         scope <- names[at].scope;
         if (scope < tree.used) {
-            if (needs_void_evidence(facts, scope)) {
+            if (needs_result_evidence(facts, scope)) {
                 collect_result_path(nodes, names, links, facts, views, paths, at, no_node(), tree.used, tree.revision)
             } else {
                 parent <- names[scope].scope;
-                if (parent < tree.used && needs_void_evidence(facts, parent) && is_scope_block(nodes, scope) &&
+                if (parent < tree.used && needs_result_evidence(facts, parent) && is_scope_block(nodes, scope) &&
                     ordinary_result_scope(views, scope)) {
                     collect_result_path(nodes, names, links, facts, views, paths, at, scope, tree.used, tree.revision)
                 }
@@ -42436,19 +42503,25 @@ proc validate_omitted_results(nodes:const ExprNodes in N, names:const NameBindin
         definition <- no_node(); head <- no_node(); outer_return <- no_node(); child <- no_node();
         child_return <- no_node(); action <- no_node(); action_body <- no_node(); normal_test <- no_node()
     };
+    val caller <- no_node();
     for (at in 0:UInt64 .. tree.used) {
-        if (needs_void_evidence(facts, at)) {
+        caller <- names[at].scope;
+        if (caller < tree.used && facts[at].call_definition == caller && operand_has_omitted_result(facts, caller) &&
+            scalar_kind(facts[at].kind) && !same_operand_type(facts, at, caller))
+            return operand_problem(report, at, unproved_result_contract());
+        if (needs_result_evidence(facts, at)) {
             if (inspect_callable(nodes, tree.revision, tree.used, at, sites) != ModuleCallable ||
                 !find_signature_clause(nodes, tree.revision, tree.used, sites.signature, SignatureHead, head))
                 return operand_problem(report, at, invalid_operand_tree());
             body <- sites.body;
             kind <- facts[body].kind;
-            if (sites.function_form && kind != void_result() && kind != never_result())
-                return operand_problem(report, head,
-                    if (scalar_kind(kind)) { value_tail_in_void_function() } else { unproved_result_contract() });
-            if (((!sites.function_form || kind == void_result()) && paths[body].normal) || paths[body].returns_result) {
-                if (!sites.function_form) { require_proc_evidence(facts, at, false) };
-                (facts[at].kind <- void_result()):void
+            if (sites.function_form && kind != void_result() && kind != never_result() && !scalar_kind(kind))
+                return operand_problem(report, head, unproved_result_contract());
+            if ((paths[body].normal && (if (scalar_kind(facts[at].kind)) {
+                sites.function_form && scalar_kind(kind)
+            } else { !sites.function_form || kind == void_result() })) || paths[body].returns_result) {
+                require_result_evidence(facts, at, false);
+                if (!scalar_kind(facts[at].kind)) { (facts[at].kind <- void_result()):void }
             } else {
                 if (!record_omitted_void_need(nodes, names, facts, views, at, head, body, need,
                     tree.used, tree.revision)) {
@@ -42463,6 +42536,8 @@ proc validate_omitted_results(nodes:const ExprNodes in N, names:const NameBindin
             }
         }
     };
+    # Widen an explicit return only after the last delivery has joined.
+    ref returned = make UInt64 { no_node() };
     # One outstanding producer can qualify a route in the late query.
     # Multiple distinct producers leave only independent routes available.
     val callee <- no_node();
@@ -42471,6 +42546,24 @@ proc validate_omitted_results(nodes:const ExprNodes in N, names:const NameBindin
     val receiver <- no_node();
     val previous <- no_node();
     for (site in 0:UInt64 .. tree.used) {
+        scope <- names[site].scope;
+        if (scope < tree.used && operand_has_omitted_result(facts, scope) &&
+            completion_syntax(nodes, site) == ReturnCompletion &&
+            completion_operand(nodes, tree.revision, tree.used, site, returned)) {
+            if (scalar_kind(facts[scope].kind)) {
+                if (returned == no_node() || facts[returned].kind == void_result())
+                    return operand_problem(report, site, wrong_return_type());
+                if (scalar_kind(facts[returned].kind) && !same_operand_type(facts, returned, scope) &&
+                    !widens_number(facts[returned].kind, facts[scope].kind))
+                    return operand_problem(report, returned, wrong_return_type());
+                if (widens_number(facts[returned].kind, facts[scope].kind)) {
+                    (facts[site].arithmetic_argument_kind <- facts[scope].kind):void
+                }
+            } else {
+                if (returned < site && scalar_kind(facts[returned].kind))
+                    return operand_problem(report, returned, wrong_return_type())
+            }
+        };
         callee <- facts[site].call_definition;
         if (callee < tree.used) {
             apply_omitted_void_use(facts, site, callee);
@@ -43250,7 +43343,7 @@ export proc check_module_operands(source:const SourceBytes in S,
             if (callable.function_form && callable.body != no_node() && facts[at].reception == nullable_ptr()) {
                 set_arm_result(facts, callable.body, 1:UInt8)
             };
-            if (needs_void_evidence(facts, at)) { (omitted_results <- omitted_results + 1:UInt64):void };
+            if (needs_result_evidence(facts, at)) { (omitted_results <- omitted_results + 1:UInt64):void };
             if (form == ModuleCallable &&
                 transfer_name(source, nodes, definition_name(nodes, tree.revision, tree.used, at))) {
                 if (!supported_transfer_signature(nodes, links, facts, at, tree.used, tree.revision))
@@ -43306,22 +43399,46 @@ export proc check_module_operands(source:const SourceBytes in S,
     ref selection = make CaseSites { subject <- no_node(); items <- no_node(); };
     ref entry = make SequenceEntry { previous <- no_node(); item <- no_node() };
     ref void_result_clause = make UInt64 { no_node() };
-    const ref deferred_here = make DeferredHereSites(if (has_deferred_here) { tree.used } else { 0:UInt64 },
-        make DeferredHereSite { supplier <- no_node(); count <- 0:UInt64 });
+    val producer <- no_node();
+    const ref operand_ranges = make OperandRangeSites(if (has_deferred_here || omitted_results != 0:UInt64) { tree.used } else { 0:UInt64 },
+        make OperandRangeSite { supplier <- no_node(); count <- 0:UInt64; producer <- no_node(); next_producer <- no_node(); dependency <- no_node(); scheduled <- false });
+    ref dependency_call = make DirectCallSites { callee <- no_node(); arguments <- no_node() };
+    val dependency <- no_node();
+    val suspended <- no_node();
     val supplied_call <- no_node();
     val start <- no_node();
     for (offset in 0:UInt64 .. tree.used) {
         at <- tree.used - 1:UInt64 - offset;
+        if (omitted_results != 0:UInt64 && operand_has_omitted_result(facts, at) &&
+            inspect_callable(nodes, tree.revision, tree.used, at, callable) == ModuleCallable) {
+            start <- callable.signature + 1:UInt64;
+            if (start >= at) return operand_problem(report, at, invalid_operand_tree());
+            operand_ranges[start].producer <- at;
+            operand_ranges[start].next_producer <- producer;
+            producer <- start;
+            if (callable.function_form) { request_value_result(facts, callable.body) }
+        };
+        if (producer <= at && names[at].scope == operand_ranges[producer].producer &&
+            inspect_invocation(nodes, tree.revision, tree.used, at, dependency_call) == OrdinaryInvocation &&
+            names[dependency_call.callee].kind == callable_binding()) {
+            dependency <- names[dependency_call.callee].declaration;
+            if (dependency < tree.used && dependency != names[at].scope && operand_has_omitted_result(facts, dependency) &&
+                inspect_callable(nodes, tree.revision, tree.used, dependency, callable) == ModuleCallable) {
+                start <- callable.signature + 1:UInt64;
+                if (operand_ranges[producer].dependency == no_node()) { (operand_ranges[producer].dependency <- start):void }
+                else { if (operand_ranges[producer].dependency != start) { (operand_ranges[producer].dependency <- tree.used):void } }
+            }
+        };
         if (has_deferred_here) {
             supplied_call <- positional_generic_supplier(views, at, true);
             if (supplied_call != no_node()) {
                 if (generic_forward(views, at, supplied_call) == no_node()) {
                     start <- here_supply_first_node(nodes, at);
-                    if (start >= at || deferred_here[start].supplier != no_node())
+                    if (start >= at || operand_ranges[start].supplier != no_node())
                         return operand_problem(report, at, invalid_operand_tree());
-                    (deferred_here[start].supplier <- at):void
+                    (operand_ranges[start].supplier <- at):void
                 };
-                (deferred_here[supplied_call].count <- deferred_here[supplied_call].count + 1:UInt64):void
+                (operand_ranges[supplied_call].count <- operand_ranges[supplied_call].count + 1:UInt64):void
             }
         };
         if (links[at].next < tree.used &&
@@ -43367,14 +43484,42 @@ export proc check_module_operands(source:const SourceBytes in S,
     ref mappings = make GenericOwnerMappings(owner_capacity, make GenericOwnerMapping { role <- no_node(); actual <- no_node() });
     const ref generic = make GenericCallWork {
         rejected_bound <- no_node():InterfaceRow;
-        requests = requests; owners = mappings; inherited = inherited; deferred_here = deferred_here;
+        requests = requests; owners = mappings; inherited = inherited; operand_ranges = operand_ranges;
         module <- module; calls <- 0:UInt64; bindings <- 0:UInt64; inherited_used <- 0:UInt64;
         field_capacity <- 0:UInt64; lexical_fields <- imported_field_requirements; stateless_roles <- false; regional_roles <- false
     };
-    val ready <- check_operand_range(source, visits, visit_count, catalog, export_count, default_count,
-        nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local, local_count, owners, fields, views,
-        members, schemas, cases, demand, generic, call_targets, sends, input_steps, report, recovery, alternatives,
-        0:UInt64, tree.used, tree.used, tree.revision, no_node(), no_node(), no_node());
+    # The signature pass is complete. Check omitted bodies before their
+    # consumers and skip these exact intervals in the ordinary module walk.
+    val ready <- true;
+    while (producer != no_node() && ready) {
+        start <- producer;
+        producer <- operand_ranges[producer].next_producer;
+        if (operand_ranges[start].scheduled) { continue };
+        while (start != no_node() && ready) {
+            if (!operand_ranges[start].scheduled) {
+                operand_ranges[start].scheduled <- true;
+                dependency <- operand_ranges[start].dependency;
+                operand_ranges[start].dependency <- suspended;
+                if (dependency < tree.used && !operand_ranges[dependency].scheduled) {
+                    suspended <- start;
+                    start <- dependency;
+                    continue
+                }
+            };
+            ready <- check_operand_range(source, visits, visit_count, catalog, export_count, default_count,
+                nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local, local_count, owners, fields, views,
+                members, schemas, cases, demand, generic, call_targets, sends, input_steps, report, recovery, alternatives,
+                start, operand_ranges[start].producer + 1:UInt64, tree.used, tree.revision, no_node(), no_node(), no_node());
+            start <- operand_ranges[start].dependency
+        };
+        (suspended <- no_node()):void
+    };
+    if (ready) {
+        (ready <- check_operand_range(source, visits, visit_count, catalog, export_count, default_count,
+            nodes, names, links, selected, facts, interfaces, published, spellings, spelling_used, local, local_count, owners, fields, views,
+            members, schemas, cases, demand, generic, call_targets, sends, input_steps, report, recovery, alternatives,
+            0:UInt64, tree.used, tree.used, tree.revision, no_node(), no_node(), no_node())):void;
+    };
     if (recovery.rejected != 0:UInt64) {
         if (!ready) {
             recovery.operand_past <- report.node;

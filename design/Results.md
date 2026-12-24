@@ -250,6 +250,28 @@ contract. In the last row, reject `n:UInt32` at the pattern. A return of
 Use the same [scalar result check](#joining-scalar-branch-results) for
 separate returns, full scopes and value-producing branches.
 
+**Bootstrap coverage.** The [paired examples](../workloads/level-2/tail-transfer/README.md#inferring-scalar-results)
+exercise ordinary named functions and explicit procedure returns.
+The [booter](../booter/cod/semantics/OperandChecking.cod) accumulates
+typed deliveries on the definition. It checks independent scalar arms
+and validates the surviving route separately. A literal-excluded return
+or one after a proved noncontinuing prefix still needs a compatible
+operand. It cannot widen a different return. A prepared result that
+cleanup can inspect participates in the join before replacement.
+
+For a fixed delayed block, seal a bound return pattern only after
+checking the independent deliveries. A read of the binder waits for
+that pattern. Keep the callable's initialized locals on the scope and
+the waiting tests on the signature. Preserve the ordinary proof of
+normal delivery through cleanup.
+
+The [seed](../seed/lang_seed_bodies.hh) reuses the scalar join for
+ordinary results and full scopes. It can prepare recursive arithmetic
+from an earlier typed return when the final type agrees, including
+nominal identity. A change to that prepared type hits a translation
+limit. Partial returns and the existing procedure statement-tail
+limit remain separate. The booter owns the diagnostics.
+
 **Observed limits at b525492.** Both booters reject the opening call at
 5:25 with code 4. With no calls the [final check](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L42279-L42300)
 rejects the scalar tail at 3:6 with code 17. Writing `return 42:UInt8`

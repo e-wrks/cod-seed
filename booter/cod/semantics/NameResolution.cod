@@ -93,7 +93,7 @@ using "./../syntax/ParserStorage.cod" DeclarationSyntax {
     ProcedureSymbolDeclaration, ProcedureFamilySymbolDeclaration, HereSymbolDeclaration, PositionalHereSymbolDeclaration, NamedRegion, LexicalRecordDeclaration,
 };
 using "./../syntax/ParserStorage.cod" {
-    ProcedureTypeSites, inspect_procedure_type, FunctionValueTypeSites, inspect_function_value_type, module_item_publication,
+    omits_callable_result, ProcedureTypeSites, inspect_procedure_type, FunctionValueTypeSites, inspect_function_value_type, module_item_publication,
     ScopedProcedureSites, inspect_scoped_procedure, SignatureSyntax { ScopedProcedureHead },
 };
 using "./../syntax/ParserStorage.cod" CallableSyntax {
@@ -160,7 +160,7 @@ using "./../syntax/ParserStorage.cod" {
     IndexSites, inspect_index_selection, FieldSelectionSites, inspect_field_selection,
     SumArmSites, inspect_sum_arm,
     LogicalSites, inspect_logical,
-    ungrouped,
+    ungrouped, boolean_literal, BooleanSyntax { LiteralTrue, LiteralFalse },
     local_resource_name, inspect_default_set, BulkSelectionSites, inspect_bulk_selection,
     TypeApplicationSites, GenericProductSites, inspect_type_application, inspect_generic_product, type_list_count,
     type_parameter_default, type_parameter_bound, required_type_argument_count, type_item_modes,
@@ -319,6 +319,7 @@ export data ParameterReception =
     # A local transfer and each enclosing ordinary statement list need
     # successful completion of the preceding statements in that list.
     ControlPrefix { previous:UInt64, } |
+    ExcludedReturn {} |
     # A method's substitutions are independent of this applied head.
     CapImplementation { parameter:UInt64, } |
     # Syntax marks belong to the definition. Entry work belongs to
@@ -849,6 +850,7 @@ data NameState {
     handoff:UInt64,
     control_target:UInt64,
     control_prefix:UInt64,
+    excluded_return_scope:UInt64,
     case_arm:UInt64,
     receiving_arm:UInt64,
     diagnostic:UInt8,
@@ -1837,7 +1839,7 @@ func resolve_bound_value(source:const SourceBytes in S, nodes:const ExprNodes in
     if (kind == local_binding() && bindings[declaration].guard_site != no_node()) {
         val test <- bindings[declaration].guard_site;
         if (bindings[test].kind == return_pattern_binding() && bindings[test].declaration == declaration &&
-            is_scope_block(nodes, bindings[test].scope)) {
+            bindings[test].guard_site != no_node()) {
             (bindings[test].runtime_state <- ReadsObservedValue:LocalRuntimeState):void
         }
     };
@@ -3054,7 +3056,9 @@ func resolve_list_items(source:const SourceBytes in S, nodes:const ExprNodes in 
                 (state.inline_field_input <- entry.item):void
             }
         };
-        if (kind == BlockSequence && entry.previous != no_node() && local_loop_target(nodes, state.control_target)) {
+        if (kind == BlockSequence && entry.previous != no_node() &&
+            (local_loop_target(nodes, state.control_target) ||
+             omitted_pattern_head(nodes, state.scope_node, state.syntax_used, state.syntax_revision) < state.syntax_used)) {
             if (prefix != no_node()) {
                 (work[entry.previous].receiving <- make ControlPrefix { previous <- prefix }):void
             }
@@ -5431,6 +5435,15 @@ func resolve_binary_operands(source:const SourceBytes in S, nodes:const ExprNode
     resolve_child_expression(source, nodes, bindings, work, state, at, operands.right_operand);
 }
 
+# The signature owns the first waiting pattern. The callable row itself
+# keeps its declaration and initialized locals independently.
+func omitted_pattern_head(nodes:const ExprNodes in N, scope:UInt64, used:UInt64, revision:UInt64) -> UInt64 ∀[const owner N] {
+    ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
+    if (inspect_callable(nodes, revision, used, scope, callable) == ModuleCallable &&
+        omits_callable_result(nodes, revision, used, callable.signature)) return callable.signature;
+    return no_node()
+}
+
 func resolve_returning_pattern(source:const SourceBytes in S, nodes:const ExprNodes in N,
     bindings:NameBindings in B, work:NameWork in W, state:NameState in R, at:UInt64) -> void
     ∀[const owner S, const owner N, owner B, owner W, owner R] {
@@ -5485,6 +5498,12 @@ func resolve_returning_pattern(source:const SourceBytes in S, nodes:const ExprNo
             if (previous == no_node()) { (bindings[scope].declaration <- at):void }
             else { (bindings[previous].guarded_local_link <- at):void };
             (state.returning_tail <- at):void
+        } else {
+            val head <- omitted_pattern_head(nodes, scope, state.syntax_used, state.syntax_revision);
+            if (head < state.syntax_used) {
+                bindings[at].guarded_local_link <- bindings[head].guarded_local_link;
+                (bindings[head].guarded_local_link <- at):void
+            }
         };
         bindings[scope].runtime_state <- ObservesReturnValue:LocalRuntimeState;
         return
@@ -5560,7 +5579,8 @@ func resolve_conditional(source:const SourceBytes in S, nodes:const ExprNodes in
         declare_name(source, nodes, bindings, work, state,
             binder_name(nodes, state.syntax_revision, state.syntax_used, binding), binding, local_binding(), duplicate_binding());
         if (state.diagnostic != 0:UInt8) return;
-        if (is_scope_block(nodes, state.scope_node)) {
+        if (is_scope_block(nodes, state.scope_node) ||
+            omitted_pattern_head(nodes, state.scope_node, state.syntax_used, state.syntax_revision) < state.syntax_used) {
             bindings[condition.index].guard_site <- at;
             (bindings[at].kind <- inferred_return_guard()):void
         }
@@ -5568,6 +5588,9 @@ func resolve_conditional(source:const SourceBytes in S, nodes:const ExprNodes in
     mark_conditional_integer(nodes, work, consequent.index, state.syntax_used, state.syntax_revision);
     val outer_path <- state.owner_path
     state.owner_path <- condition.index * 3:UInt64
+    val outer_exclusion <- state.excluded_return_scope;
+    val truth <- boolean_literal(nodes, state.syntax_used, ungrouped(nodes, state.syntax_revision, state.syntax_used, condition.index));
+    if (truth == LiteralFalse) { (state.excluded_return_scope <- state.scope_node):void };
     state.guard <- consequent.index;
     resolve_child_expression(source, nodes, bindings, work, state, at, consequent);
     if (state.diagnostic == 0:UInt8) {
@@ -5578,13 +5601,16 @@ func resolve_conditional(source:const SourceBytes in S, nodes:const ExprNodes in
         state.used <- prior_used;
         (state.first <- prior_first):void
     };
+    state.excluded_return_scope <- outer_exclusion;
     val yes <- state.effect_prefix;
     if (state.diagnostic == 0:UInt8) {
         state.owner_path <- condition.index * 3:UInt64 + 1:UInt64
+        if (truth == LiteralTrue) { (state.excluded_return_scope <- state.scope_node):void };
         state.guard <- alternative.index;
         state.effect_prefix <- incoming;
         mark_conditional_integer(nodes, work, alternative.index, state.syntax_used, state.syntax_revision);
         resolve_child_expression(source, nodes, bindings, work, state, at, alternative);
+        (state.excluded_return_scope <- outer_exclusion):void
     };
     state.owner_path <- outer_path
     if (state.effect_prefix != yes) {
@@ -7077,6 +7103,11 @@ func resolve_expression(source:const SourceBytes in S, nodes:const ExprNodes in 
                         reject_name(state, at, unsupported_tail_destination());
                         return
                     };
+                    if (state.excluded_return_scope == state.scope_node) {
+                        (work[at].receiving <- make ExcludedReturn {}):void
+                    } else { if (state.control_prefix != no_node()) {
+                        (work[at].receiving <- make ControlPrefix { previous <- state.control_prefix }):void
+                    } };
                     work[state.scope_node].has_return_operand <- true;
                     resolve_return_operand(source, nodes, bindings, work, state, value.index);
                     return;
@@ -11649,7 +11680,7 @@ func resolve_nested_callable(source:const SourceBytes in S, nodes:const ExprNode
         effect_prefix <- no_node();
         indexed_read_binding <- no_node(); indexed_transfer_binding <- no_node(); indexed_names_resolved <- false;
         delayed <- no_node(); supplier_delay <- no_node(); returning_tail <- no_node(); guard <- no_node(); finalizer <- no_node(); loop_arm <- false; repeated <- false;
-        here_group <- false; handoff <- no_node(); control_target <- no_node(); control_prefix <- no_node(); case_arm <- no_node();
+        here_group <- false; handoff <- no_node(); control_target <- no_node(); control_prefix <- no_node(); excluded_return_scope <- no_node(); case_arm <- no_node();
         receiving_arm <- no_node(); diagnostic <- 0:UInt8;
         failed_node <- no_node(); enclosing_defer <- no_node();
     };
@@ -13657,7 +13688,7 @@ export func resolve_module_names_recovering(caps:CapTable in H, source:const Sou
         effect_prefix <- no_node();
         indexed_read_binding <- no_node(); indexed_transfer_binding <- no_node(); indexed_names_resolved <- false;
         delayed <- no_node(); supplier_delay <- no_node(); returning_tail <- no_node(); guard <- no_node(); finalizer <- no_node(); loop_arm <- false; repeated <- false;
-        here_group <- false; handoff <- no_node(); control_target <- no_node(); control_prefix <- no_node(); case_arm <- no_node();
+        here_group <- false; handoff <- no_node(); control_target <- no_node(); control_prefix <- no_node(); excluded_return_scope <- no_node(); case_arm <- no_node();
         receiving_arm <- no_node(); diagnostic <- 0:UInt8;
         failed_node <- no_node(); enclosing_defer <- no_node();
     };

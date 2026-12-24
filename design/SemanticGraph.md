@@ -126,6 +126,24 @@ also depends on it. Keep the existing delayed input handling for a
 prepared call. The [replay](../workloads/level-2/tail-transfer/README.md#pending-void-calls)
 checks both declaration orders and argument effects.
 
+**Bootstrap coverage for scalar results.** While preparing result uses,
+record the operand ranges for eligible omitted definitions, including
+uncalled definitions. Follow a single uniquely bound dependency first.
+For `price() { tag(leaf()) }`, the range link schedules `leaf`.
+Ordinary operand checking selects `tag` using the completed argument.
+Each scheduled range is skipped in the enclosing module walk. A
+recursive edge cannot restart an active range. Check any provisional
+recursive operand against the joined result before publication.
+
+Keep the producer's outstanding normal-completion obligation separate
+from its scalar type. A typed dependency alone cannot prove a normal
+exit through a cycle. A caller can use a completed proof in the existing
+[completion check](../booter/cod/semantics/CompletionChecking.cod).
+The trusted seed can collect a fresh selected definition ahead of its
+cursor. Its completed result is shared by later calls, while arguments
+and effects still belong to each invocation. See the
+[scalar examples](../workloads/level-2/tail-transfer/README.md#inferring-scalar-results).
+
 ## When to visit again
 
 Start with the missing fact and the consumer that could observe it. Record

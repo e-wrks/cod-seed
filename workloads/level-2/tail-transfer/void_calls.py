@@ -38,6 +38,10 @@ def producers():
 
 
 def uses():
+    yield "ScalarDiscard", header + """func leaf() { 42:UInt64 }
+proc demo() -> void { leaf():void; behave @print(91:UInt64) }
+demo();
+""", "91"
     for tag, expr in [
         ("Tail", "choose(false)"), ("Discard", "choose(false):void"),
         ("Return", "return choose(false)"), ("If", "if (true) { choose(false) } else { {} }"),
@@ -100,10 +104,6 @@ def refusals():
 func {second}() {{ return {first}() }}
 behave @print(91:UInt64);
 """, 3, 4
-    yield "ScalarDiscard", header + """func leaf() { 42:UInt64 }
-proc demo() -> void { leaf():void; behave @print(91:UInt64) }
-demo();
-""", 3, 17
 
 
 def verify(driver):

@@ -783,10 +783,12 @@ class BodyExtraction {
     std::unique_ptr<CompletedCallOwners> owners = {};
     std::optional<size_t> native_slot = {};
   };
+  struct RecursiveResultUse { size_t method; };
   struct ValueReturn {
     const Expression *site;
-    std::variant<Type, ScopeResultUse> source;
+    std::variant<Type, ScopeResultUse, RecursiveResultUse> source;
     bool applied_in_pattern = false;
+    bool excluded = false;
   };
   struct SupplierReturn {
     const Expression *site;
@@ -951,6 +953,8 @@ class BodyExtraction {
   std::map<std::pair<size_t, OwnerPlacement>, size_t> product_initializers_;
   std::map<std::pair<size_t, OwnerPlacement>, size_t> sum_initializers_;
   std::deque<BoundBody> bodies_;
+  class ExecutableBinding;
+  ExecutableBinding *binding_ = nullptr;
   std::vector<Expr> caller_default_operands_;
   std::vector<LocalDefinition> local_definitions_;
   struct AmbientCall {
@@ -1444,7 +1448,7 @@ class BodyExtraction {
         method.type_parameters.empty() && !method.scope_inputs;
   }
 
-  void require_callable_body(size_t method_id, const Location &at, bool allow_omitted_void) const {
+  void require_callable_body(size_t method_id, const Location &at, bool allow_omitted_result) const {
     const auto &method = this->method(method_id);
     const auto &source = *method.source;
     const auto unsupported_view = [&](const Type &type) {
@@ -1470,7 +1474,7 @@ class BodyExtraction {
             bits_completion_result(declarations_.declarations_, method.result) ||
             (method.result.mode == ResultMode::value && !source.c_linkage && method.here.empty() &&
              fixed_function_value(*method.result.type)) :
-            allow_omitted_void && !source.c_linkage && method.here.empty() && method.result.mode == ResultMode::value),
+            allow_omitted_result && !source.c_linkage && method.here.empty() && method.result.mode == ResultMode::value),
            at, "seed needs a fixed ordinary callable body");
   }
 
@@ -1573,8 +1577,8 @@ class BodyExtraction {
     return demand_body(id->second, at, std::move(placements));
   }
 
-  size_t select_body(size_t method, const Location &at, bool allow_omitted_void = false) {
-    require_callable_body(method, at, allow_omitted_void);
+  size_t select_body(size_t method, const Location &at, bool allow_omitted_result = false) {
+    require_callable_body(method, at, allow_omitted_result);
     return demand_body(method, at);
   }
 
@@ -2119,6 +2123,7 @@ class BodyExtraction {
     };
     struct ConditionalBlock {
       ConditionalStatement statement;
+      size_t first_return;
       SymbolBindings supplies;
       const Expression *outer_return_operand;
       const CheckedOperation *then_result = nullptr;
@@ -2190,7 +2195,7 @@ class BodyExtraction {
 
     bool awaits_return_pattern(const Expression &test) const {
       if (test.kind != Kind::return_test || test.binding.empty()) return false;
-      if (deferred_binding_limit_ && open_scope_result()) return true;
+      if (deferred_binding_limit_ && !result_contract().type && (open_scope_result() || !body_.outline)) return true;
       if (!inspects_supplier_return() || supplier_result().type) return false;
       const auto &supplier = extraction_.bodies_.at(body_.outline->supplier);
       return supplier.outline && supplier.outline->direct_scope();
@@ -5938,7 +5943,7 @@ class BodyExtraction {
       }
       if (form_.kind == Form::Kind::function && definition.source->kind != Form::Kind::function)
         fail(expr.at, "a function cannot invoke a procedure");
-      const bool allow_omitted_void = (deferred || intermediate_statement || site == CallSite::value ||
+      const bool allow_omitted_result = (deferred || intermediate_statement || site == CallSite::value ||
                                        site == CallSite::discarded) &&
           !region_receiver && !expr.has_here_body() && !prepared_first && !operator_method;
       const auto here_actuals = has_group_default ? std::vector<const Expression *>{}
@@ -5963,7 +5968,7 @@ class BodyExtraction {
         for (const auto *operand : operands) actuals.push_back(operand->type);
         method_id = extraction_.specialize(module_, method_id, actuals, expr.at);
       }
-      extraction_.require_callable_body(method_id, expr.at, allow_omitted_void);
+      extraction_.require_callable_body(method_id, expr.at, allow_omitted_result);
       const auto &target = extraction_.method(method_id);
       const auto parameters = target.input_parameters();
       OrdinaryLoans loans;
@@ -6027,15 +6032,27 @@ class BodyExtraction {
         edge.family = selected;
       edge.owners = call_allocators(target, loans);
       if (!target.result.type) {
-        // A dependent expression needs its selected operation during binding.
-        // Only a no-value result is supported here. Check the actual result
-        // at seal, without rebuilding inputs or selecting the call again.
+        // A consumed argument must have its own type before the enclosing
+        // operation is selected. Keep the already prepared actuals here.
         if (!deferred && (!intermediate_statement || !result_contract().type)) {
+          const auto established = extraction_.binding_->selected_result(callee);
           if (!result_contract().type) body_.pending_void_exit = &expr.at;
-          edge.result_destination = Type{Type::void_type};
+          op.type = established.value_or(Type{Type::void_type});
+          if (!established && callee == id_) {
+            // A checked earlier delivery can prepare a recursive operand.
+            // Seal requires exactly this type before publishing the use.
+            if (return_operand_ != &expr) {
+              for (const auto &delivery : body_.value_returns) {
+                const auto *type = std::get_if<Type>(&delivery.source);
+                if (!delivery.excluded && type && scalar_type(*type)) {
+                  op.type = *type;
+                  break;
+                }
+              }
+            }
+          } else if (!established) edge.result_destination = Type{Type::void_type};
           body_.calls.push_back(std::move(edge));
           op.callee = callee;
-          op.type = Type::void_type;
           return op;
         }
         if (edge.deferred_to_supplier) require_supplier_defer_arguments(expr, op);
@@ -11494,7 +11511,7 @@ class BodyExtraction {
         record_scope_return(expr, *expr.children.front());
         return true;
       }
-      if (open_scope_result()) {
+      if (open_scope_result() || (unknown_result && !body_.outline && !expr.children.empty())) {
         if (expr.children.empty()) {
           if (result_guarded_) guarded_returns_.push_back({&expr, Type::void_type});
           else if (delayed_supplier_body()) body_.value_returns.push_back({&expr, Type::void_type});
@@ -11508,7 +11525,9 @@ class BodyExtraction {
         return_operand_ = outer;
         auto &returns = result_guarded_ || pending_patterns_.size() != pending_before
             ? guarded_returns_ : body_.value_returns;
-        returns.push_back({&expr, result.type});
+        if (&returns == &body_.value_returns && result.callee == id_)
+          returns.push_back({&expr, RecursiveResultUse{body_.instance.method}});
+        else returns.push_back({&expr, result.type});
         if (scalar_type(result.type) || result.type == Type::void_type)
           record_replay_departure({ReplayCompletion::returned}, replay_paths_);
         else if (result.type != Type::never) record_open_replay_departure();
@@ -11604,7 +11623,7 @@ class BodyExtraction {
       pending_patterns_.push_back({&expr, std::move(visible), supplied_, catches_, before_iterations_,
                                    protected_depth_, deferred_binding_limit_, discarded});
       const bool observing_supplier = inspects_supplier_return();
-      if (delayed_supplier_body() || observing_supplier)
+      if (delayed_supplier_body() || observing_supplier || !body_.outline)
         pending_patterns_[ordinal].prepared_return = collect_delayed_pattern_return(expr);
       // The postponed arm is in the active drain. Its independent result
       // evidence is ready, while its entered exits still depend on the match.
@@ -12636,7 +12655,8 @@ class BodyExtraction {
           expr.children.size() == 1 &&
           (result.type ? result.mode == ResultMode::value &&
                          (scalar_type(*result.type) || *result.type == Type::void_type || *result.type == Type::never)
-                       : open_scope_result() && (expr.kind == Kind::return_value || direct_scope_body()));
+                       : (open_scope_result() || !body_.outline) &&
+                         (expr.kind == Kind::return_value || direct_scope_body() || !body_.outline));
     }
 
     static Type bind_scalar_return(BoundBody &body, const ResultContract &contract, ScalarReturn returned, const Type &type,
@@ -13169,6 +13189,14 @@ class BodyExtraction {
       return op;
     }
 
+    // Retain the operand check for a literal-excluded return without
+    // letting it determine the type of a different path.
+    void finish_arm_returns(const Expression &test, bool positive, size_t first) {
+      if (body_.outline || result_contract().type || boolean_literal(test) != !positive) return;
+      for (size_t i = first; i < body_.value_returns.size(); ++i)
+        body_.value_returns[i].excluded = true;
+    }
+
     CheckedOperation bind_conditional_arms(const Expression &expr, bool returning, bool discard_result,
                                            bool discard_guard, const Type *result_context = nullptr) {
       const auto &test = *expr.children.front();
@@ -13190,7 +13218,10 @@ class BodyExtraction {
       auto after_test = supplied_;
       auto before_arms = replay_paths_;
       const auto bind_arm = [&](const Expression &arm) -> const CheckedOperation & {
-        return extract(arm, discard_result, false, OperandUse::expression, result_context);
+        const auto first = body_.value_returns.size();
+        const auto &answer = extract(arm, discard_result, false, OperandUse::expression, result_context);
+        finish_arm_returns(test, &arm == expr.children[1].get(), first);
+        return answer;
       };
       const auto &yes = possible ? bind_arm(*expr.children[1]) : unselected_arm();
       scopes_.pop_back();
@@ -13215,6 +13246,20 @@ class BodyExtraction {
     CheckedOperation join_conditional_arms(const Expression &expr, const CheckedOperation &yes,
                                            const CheckedOperation &no, SymbolBindings after_yes,
                                            ReplayPaths yes_paths, bool discard_result) {
+      if (!discard_result && !result_contract().type && !body_.outline) {
+        // A pending direct self call contributes no type at a choice.
+        const auto complete_arm = [&](const Expression &arm, const Type &other) {
+          if (!scalar_type(other)) return;
+          const auto &tail = case_guard_result(arm);
+          if (tail.kind != Kind::call) return;
+          auto &call = body_.instance.operations.at(&tail);
+          if (call.callee != id_ || call.type != Type::void_type) return;
+          call.type = other;
+          body_.instance.operations.at(&arm).type = other;
+        };
+        if (yes.type == Type::void_type) complete_arm(*expr.children[1], no.type);
+        if (no.type == Type::void_type) complete_arm(*expr.children[2], yes.type);
+      }
       if (!discard_result && (yes.type == Type::boolean || no.type == Type::boolean)) {
         const auto remember_guard_result = [&](ReplayPaths &paths, const Expression &arm) {
           const auto in_guard = [&](const ReplayPath &path) {
@@ -14462,7 +14507,7 @@ class BodyExtraction {
         operation.type = Type::never;
         return operation;
       }();
-      if (direct_scope_body() && !result_contract().type && expr.kind == Kind::return_tail) {
+      if ((direct_scope_body() || !body_.outline) && !result_contract().type && expr.kind == Kind::return_tail) {
         const auto &value = *expr.children.front();
         if (implicit_scope_call(value)) {
           record_scope_return(expr, value);
@@ -15112,7 +15157,7 @@ class BodyExtraction {
     void enter_protected_block(ProtectedBlock state) {
       const auto &block = enter_protected_clause(state);
       const bool deferred = state.statement->kind == Kind::deferred;
-      if (deferred && open_scope_result()) discarded_defer_block_ = &block;
+      if (deferred && (open_scope_result() || (!body_.outline && !result_contract().type))) discarded_defer_block_ = &block;
       enter_block(block, deferred, std::move(state));
     }
 
@@ -15156,7 +15201,7 @@ class BodyExtraction {
     void enter_conditional_block(ConditionalStatement condition) {
       const auto *outer = return_operand_;
       if (inferred_conditional_return(condition)) return_operand_ = condition.site;
-      ConditionalBlock state{condition, supplied_, outer, nullptr, replay_paths_};
+      ConditionalBlock state{condition, body_.value_returns.size(), supplied_, outer, nullptr, replay_paths_};
       const auto &test = *condition.site->children.front();
       if (test.kind == Kind::return_test) {
         require_executable_expression(test);
@@ -15217,7 +15262,9 @@ class BodyExtraction {
                                                             bool final) {
       const auto condition = state.statement;
       const auto &statement = *condition.site;
+      finish_arm_returns(*statement.children.front(), !state.then_result, state.first_return);
       if (!state.then_result) {
+        state.first_return = body_.value_returns.size();
         if (statement.children.front()->kind == Kind::return_test) scopes_.pop_back();
         state.then_result = &arm;
         // Start the alternate arm with the supplies established by the test.
@@ -16385,7 +16432,7 @@ class BodyExtraction {
     }
   }
 
-  CallCompletions::Completed complete_call_exits() {
+  CallCompletions::Completed complete_call_exits(const CompletedResults &results) {
     SymbolBindings categories;
     const auto add_categories = [&](const ReplayDepartures &departures) {
       for (const auto &[exit, paths] : departures)
@@ -16440,7 +16487,9 @@ class BodyExtraction {
       const auto captures = body.completes_captured_here() ? std::span<const size_t>(body.outline->here_sources)
                                                          : std::span<const size_t>{};
       body_rules.push_back({first, rules.size(), body.here_exit_calls, captures});
-      if (body.pending_void_exit)
+      // A scalar already has an independent typed delivery. A provisional
+      // void shape still owes an actual normal exit through the dependency.
+      if (body.pending_void_exit && completed_result(body, results).type == Type::void_type)
         void_checks.emplace_back(body.pending_void_exit, completion_guards_.test({{id}, {{CallExit::normal}}}));
       if (body.pending_bottom_exit)
         bottom_checks.emplace_back(body.pending_bottom_exit,
@@ -16474,7 +16523,7 @@ class BodyExtraction {
             return body.pending_bottom_exit || body.pending_void_exit || (body.void_fallthrough && *body.void_fallthrough &&
                 completed_result(body, results).type != Type::void_type);
           }))
-        return complete_call_exits();
+        return complete_call_exits(results);
       return {};
     }
     const auto loans = complete_native_loans(executable);
@@ -16588,7 +16637,7 @@ class BodyExtraction {
         foreign_callers.push_back({call.supplier ? body.outline->supplier : id, std::move(input)});
       }
     }
-    auto completions = complete_call_exits();
+    auto completions = complete_call_exits(results);
     const auto apply_edges = [&](std::vector<BodyDependencies::ReplayEdge> &edges) {
       if (std::ranges::none_of(edges, [](const auto &edge) { return edge.input.drain.has_value(); })) {
         std::erase_if(edges, [&](const auto &edge) { return !completions.reached(edge.input.guard); });
@@ -17022,6 +17071,7 @@ class BodyExtraction {
     CompletedResults results_;
     size_t next_ = 0;
     std::set<size_t> visited_ahead_;
+    std::set<size_t> active_;
     std::vector<std::pair<size_t, Frame::PendingReturnBindings>> pending_patterns_;
 
     const CompletedResult &result(size_t id) const {
@@ -17082,7 +17132,9 @@ class BodyExtraction {
     }
 
     void collect(size_t id) {
+      active_.insert(id);
       auto binding = resume_values(id, Frame::collect_body(extraction_, id, true));
+      active_.erase(id);
       auto *patterns = std::get_if<Frame::PendingReturnBindings>(&binding);
       if (!patterns) return;
       const auto &body = extraction_.bodies_[id];
@@ -17125,7 +17177,27 @@ class BodyExtraction {
     }
 
   public:
-    explicit ExecutableBinding(BodyExtraction &extraction) : extraction_(extraction) {}
+    explicit ExecutableBinding(BodyExtraction &extraction) : extraction_(extraction) {
+      extraction_.binding_ = this;
+    }
+
+    ~ExecutableBinding() { extraction_.binding_ = nullptr; }
+
+    std::optional<Type> selected_result(size_t id) {
+      const auto &body = extraction_.bodies_[id];
+      if (active_.contains(id)) return std::nullopt;
+      if (!results_.contains(body.instance.method)) {
+        collect_fresh(id);
+        for (const auto group : body.result_groups) collect_fresh(group);
+        for (const auto action : body.result_actions) {
+          collect_fresh(action);
+          complete_return_children(action);
+        }
+        complete_return_children(id);
+        extraction_.complete_result(id, results_);
+      }
+      return result(id).operand_type();
+    }
 
     void collect_reached_bodies(ManagerReach &manager_reach) {
       do {
@@ -17327,6 +17399,8 @@ class BodyExtraction {
 
   Type returned_type(const ValueReturn &returned, const CompletedResults &results) const {
     if (const auto *type = std::get_if<Type>(&returned.source)) return *type;
+    if (const auto *call = std::get_if<RecursiveResultUse>(&returned.source))
+      return results.at(call->method).operand_type();
     const auto child = std::get<ScopeResultUse>(returned.source).child;
     const auto found = results.find(bodies_.at(child).instance.method);
     if (found == results.end())
@@ -17348,7 +17422,9 @@ class BodyExtraction {
       values.push_back(std::move(type));
       last = &site.at;
     };
-    for (const auto &returned : body.value_returns) add_return(*returned.site, returned_type(returned, results));
+    for (const auto &returned : body.value_returns)
+      if (!returned.excluded && !std::holds_alternative<RecursiveResultUse>(returned.source))
+        add_return(*returned.site, returned_type(returned, results));
     for (const auto group : body.result_groups)
       for (const auto &returned : bodies_[group].supplier_returns) add_return(*returned.site, returned.type);
     for (const auto action : body.result_actions)
@@ -17358,7 +17434,7 @@ class BodyExtraction {
     const auto common = values.size() == 1 ? std::optional{values.front()} : common_value_type(values);
     expect(common.has_value(), *last, "full-scope returns have no unique lossless common result");
     if (void_exit)
-      implementation_gap(void_exit->at, "seed needs a value on every normal full-scope exit");
+      implementation_gap(void_exit->at, "seed needs a value on every normal result path");
     return {ResultContract{common}, true};
   }
 
@@ -17379,11 +17455,15 @@ class BodyExtraction {
         complete_result(scope->child, results);
       }
     }
-    if (body.outline && body.outline->direct_scope()) {
+    if (!body.outline || body.outline->direct_scope()) {
       for (const auto action : body.result_actions)
         for (const auto &returned : bodies_[action].value_returns)
           if (const auto *scope = std::get_if<ScopeResultUse>(&returned.source)) complete_result(scope->child, results);
-      results.emplace(method, complete_scope_result(body, results));
+      const auto result = complete_scope_result(body, results);
+      if (!body.outline)
+        expect(result.may_complete_normally, this->method(method).source->at,
+               "seed needs independent evidence of a normal result");
+      results.emplace(method, result);
       return;
     }
     bool normal_void_exit = body.void_exit;
@@ -17496,15 +17576,24 @@ class BodyExtraction {
         validate_publication(*site, *body.instance.operations.at(site).installs_handler);
       for (const auto &returned : body.value_returns) {
         if (returned.applied_in_pattern) continue;
+        if (returned.excluded && !transfers_value(returned_type(returned, results), *body.instance.result.type))
+          implementation_gap(returned.site->at, "seed needs an admitted value transfer");
         const bool void_tail = returned.site->kind == Expression::Kind::return_tail &&
             returned_type(returned, results) == Type::void_type;
         add_operation(body.instance, *returned.site,
                       void_tail ? CheckedOperation{} : value_return(*body.instance.result.type));
-        if (void_tail) body.instance.operations.at(body.outline->source->body.get()).type = Type::void_type;
+        if (void_tail && body.outline) body.instance.operations.at(body.outline->source->body.get()).type = Type::void_type;
       }
       for (const auto &pending : body.case_returns)
         apply_case_return(body.instance, pending, cases.at({i, pending.site}));
       for (const auto &call : body.calls) {
+        if (call.callee == i && !call.pending_inputs && results.contains(body.instance.method)) {
+          auto &operand = body.instance.operations.at(call.site);
+          const auto &final_type = *body.instance.result.type;
+          if (operand.type == Type::void_type) operand.type = final_type;
+          else if (operand.type != final_type)
+            implementation_gap(call.site->at, "seed needs an unchanged recursive operand type");
+        }
         if (call.result_destination) {
           const auto type = results.at(bodies_[call.callee].instance.method).operand_type();
           const auto &destination = *call.result_destination;
