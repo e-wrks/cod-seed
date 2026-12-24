@@ -2,6 +2,8 @@
 
 The C++ seed translates trusted CoD source into LLVM IR and C provider declarations. It builds the first CoD-written booter. That booter checks its own source and builds a successor that can run CoD programs.
 
+The [production build](https://github.com/e-wrks/cod/blob/main/design/Bootstrap.md) starts with a separate seed written in Lean 4. This repository preserves the earlier tools, workloads and evidence. Neither tool is needed to build production.
+
 ## Build on Linux x86-64
 
 From a clone with Git symlinks enabled, run the following commands at the repository root. The host needs Bash, GNU Make 4.3 or newer, curl, tar with bzip2, sha256sum and flock.

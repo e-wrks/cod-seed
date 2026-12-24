@@ -25,7 +25,7 @@ to generated code.
 | [Graph transfer](GraphTransfer.md) | Which operation writes through a binding, and which one maps a cycle? |
 | [Stored graphs](StoredGraphs.md) | What must a new build verify before lending a saved root? |
 | [Native providers](NativeBoundary.md) | What crosses a C call, and who disposes of the resource? |
-| [Bootstrap and production](BootstrapAndProduction.md) | Which build choices carry over to the first production compiler? |
+| [Bootstrap and production](BootstrapAndProduction.md) | What does booter self-compilation demonstrate? Where does production start? |
 
 The linked [CoD v0.7.1 specification](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/README.md) governs the
 examples. The notes collect implementation choices by caller, including
@@ -51,9 +51,9 @@ The [workloads](../workloads/) carry the executable examples and replay instruct
   produced it. For current engineering guidance, link the maintained topic.
   Before retiring an older account, check that the decision, evidence,
   limits and open questions can still be found. Preserve published versions.
-* [Production plans](BootstrapAndProduction.md#agreed-production-direction)
-  explain the bootstrap side of the [production roadmap](https://github.com/e-wrks/cod-lang/blob/main/design/ProductionCompilerRoadmap.md).
-  Follow [production engineering](https://github.com/e-wrks/cod/blob/main/design/README.md) for the greenfield compiler.
+* [Bootstrap evidence](BootstrapAndProduction.md#current-bootstrap) describes what this pair builds.
+  Follow the [production handoff](https://github.com/e-wrks/cod/blob/main/design/Bootstrap.md)
+  for the separate Lean seed and CoD compiler.
 
 ## Correctness during bootstrap
 
@@ -276,8 +276,9 @@ progress and run details. Routine helper changes need no separate note.
 ## Starting the production compiler
 
 The [greenfield plan](BootstrapAndProduction.md#production-greenfield-development)
-retires extraction. Use this list to check coverage against independently
-confirmed production decisions. Review the [prohibition on module identity](ModuleWorlds.md#no-module-identity),
+retires extraction. The [Lean seed](https://github.com/e-wrks/cod/blob/main/design/Bootstrap.md)
+builds production independently of this repository. Use this list to check
+coverage against independently confirmed production decisions. Review the [prohibition on module identity](ModuleWorlds.md#no-module-identity),
 the [layout input rule](BackingAndConstruction.md#inputs-to-layout-selection),
 the [module-world boundary](ModuleWorlds.md#no-cross-module-semantics),
 the [pre-2.0 restriction](#correctness-during-bootstrap), the
