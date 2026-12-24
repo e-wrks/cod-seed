@@ -278,6 +278,15 @@ and refused `it.offset` even with the marker removed. The seed and
 the reader beside the type gave **17 41**. A constant reader gave
 **71 71** in all three drivers with the same factory and calls.
 
+**Bootstrap coverage.** The [component callers](../workloads/level-2/booter-cli/view-components.py)
+exercise a one-word scalar slot on the live receiver, including a
+branded offset, reversed labels and an update visible to the next
+reader. Declaration-only providers supply the same checked shape.
+The [split reader](../workloads/level-3/reader-adapters/trials/split.sh)
+checks actual owners and movement for the existing two-role loans.
+An explicit local annotation against a selected view and a new
+factory declaring that selected result remain separate limits.
+
 #### Other uses of selected declarations
 
 Apply the same boundary to every consumer, including brand backing,

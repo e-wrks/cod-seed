@@ -72,7 +72,7 @@ using "./GenericInterfaces.cod" { action_member_recipe, product_method };
 using "./../syntax/ParserStorage.cod" { ReceiverLocalSites, ReceiverSignatureSites, inspect_receiver_local, inspect_receiver_signature };
 using "./NameResolution.cod" action_local_binding;
 using "./NameResolution.cod" function_local_binding;
-using "./NativeDeclarations.cod" { paired_view_header, published_view_slot, view_slot_position };
+using "./NativeDeclarations.cod" { view_shape_header, paired_view_roles, paired_view_header, published_view_slot, view_slot_position };
 using "./NameResolution.cod" { lexical_record_type, lexical_argument_at, lexical_record_type_argument, type_parameter_binding, generic_abstract_binding };
 using "./../syntax/ParserStorage.cod" { FunctionLocalSites, inspect_function_local, fixed_reference_local };
 using "./../syntax/ParserStorage.cod" owned_callable_definition;
@@ -22111,14 +22111,49 @@ func check_lexical_record_reception(nodes:const ExprNodes in N, names:const Name
     return 0:UInt8
 }
 
+# A val component borrows a single slot of this live receiver. Its type
+# and qualifiers are independent of any loans in neighboring components.
+func check_view_value(type_kind:UInt8, offset:UInt64, words:UInt64, receiver_readonly:bool,
+    field_readonly:bool, fixed:bool, access:UInt8 in A) -> UInt8 ∀[owner A] {
+    if (words != 0:UInt64 && offset >= words) return 0:UInt8;
+    access <- if (receiver_readonly || field_readonly || fixed) { 1:UInt8 } else { 0:UInt8 }
+    return declared_scalar(type_kind)
+}
+
+func record_view_value(facts:OperandFacts in F, at:UInt64, receiver:UInt64, type_kind:UInt8,
+    type_visit:UInt64, identity:UInt64, readonly:bool, fixed:bool, offset:UInt64, words:UInt64,
+    source_only:bool) -> UInt8 ∀[owner F] {
+    ref access = make UInt8 { 0:UInt8 }
+    val kind <- check_view_value(type_kind, offset, words, facts[receiver].target_readonly != 0:UInt8,
+        readonly, fixed, access)
+    # A deferred shape can establish the source type, never a physical slot.
+    if (kind == 0:UInt8 || (!source_only && words == 0:UInt64)) return unsupported_lexical_record_layout();
+    set_fact(facts, at, kind, borrowed_ref(), facts[receiver].owner, identity, 0:UInt8)
+    facts[at].identity_module <- type_visit
+    facts[at].target_readonly <- access
+    facts[at].word_offset <- offset
+    facts[at].selection <- receiver
+    return 0:UInt8
+}
+
 func project_imported_view(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
     facts:OperandFacts in F, rows:const ModuleInterfaces in I, count:UInt64, spellings:const SourceBytes in I,
     at:UInt64, receiver:UInt64, name:UInt64, used:UInt64, revision:UInt64, source_only:bool)
     -> UInt8 ∀[const owner S, const owner N, const owner B, owner F, const owner I] {
-    val head <- paired_view_header(rows, count, facts[receiver].identity_module, facts[receiver].identity);
+    val head <- view_shape_header(rows, count, facts[receiver].identity_module, facts[receiver].identity);
     if (head == no_node()) return unsupported_lexical_record_layout();
     val field <- published_view_slot(source, nodes, name, used, rows, spellings, head);
     if (field >= count:InterfaceRow) return unknown_product_field();
+    if (rows[field].field_mode == ExplicitValueFormal) {
+        return case rows[field].payload of {
+            LexicalRecordComponent { val fixed <-, } -> record_view_value(facts, at, receiver,
+                rows[field].value_kind, rows[field].type_module, rows[field].type_identity,
+                rows[field].target_readonly != 0:UInt8, fixed, rows[field].object_offset,
+                rows[head:InterfaceRow].object_words, source_only);
+            _ -> unsupported_lexical_record_layout()
+        }
+    }
+    if (!paired_view_roles(rows, head)) return unsupported_lexical_record_layout();
     val role <- view_slot_position(rows, field);
     val site <- no_node();
     if (role < 1:UInt64 || role > 2:UInt64 || rows[field].field_mode != ReferenceFormal ||
@@ -22148,11 +22183,14 @@ func project_imported_view(source:const SourceBytes in S, nodes:const ExprNodes 
     return 0:UInt8
 }
 
-func check_lexical_record_field(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
+func project_view_field(source:const SourceBytes in S, nodes:const ExprNodes in N, names:const NameBindings in B,
     links:const NameWork in L, selected:const SelectedExports in E, facts:OperandFacts in F, views:const SuppliedViews in V,
+    rows:const ModuleInterfaces in I, count:UInt64, spellings:const SourceBytes in I,
     at:UInt64, receiver:UInt64, name:UInt64, used:UInt64, revision:UInt64, source_only:bool)
-    -> UInt8 ∀[const owner S, const owner N, const owner B, const owner L, const owner E, owner F, const owner V] {
-    if (facts[receiver].identity_module != 0:UInt64) return unsupported_lexical_record_layout();
+    -> UInt8 ∀[const owner S, const owner N, const owner B, const owner L, const owner E, owner F, const owner V, const owner I] {
+    if (facts[receiver].identity_module != 0:UInt64)
+        return project_imported_view(source, nodes, names, facts, rows, count, spellings,
+            at, receiver, name, used, revision, source_only);
     ref declaration = make DeclarationSites {
         name <- no_node(); parent_type <- no_node(); entries <- no_node(); value_type <- no_node();
         index_type <- no_node(); owner_name <- no_node(); readonly <- false; nullable <- false
@@ -22179,39 +22217,40 @@ func check_lexical_record_field(source:const SourceBytes in S, nodes:const ExprN
     ref type = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- no_node() };
     if (!array_component && (marker >= used || !describe_type(nodes, names, selected, marker, 0:UInt64, revision, used, type)))
         return unproved_operand();
-    val value <- formal.mode == ExplicitValueFormal;
+    if (formal.mode == ExplicitValueFormal)
+        return record_view_value(facts, at, receiver, type.kind, type.defining_module, type.identity,
+            field.readonly, formal_binding_is_fixed(nodes, revision, used, component), facts[component].word_offset,
+            facts[facts[receiver].identity].product_words, source_only);
     val kind <- declared_scalar(type.kind);
-    val owner_site <- facts[receiver].owner;
-    if (!value) {
-        if (field.owner_name >= used) return invalid_operand_tree();
-        val role <- lexical_record_type_argument(nodes, annotation, names[field.owner_name].declaration, used, revision);
-        if (role >= used) return invalid_operand_tree();
-        owner_site <- text_call_view_owner(names, facts, result, role);
-        if (array_component) {
-            if (facts[component].array_intrinsic) {
-                copy_fact(facts, at, component);
-                (facts[at].owner <- owner_site):void
-            } else {
-                val array_issue <- record_array_slot_loan(facts, views, component, at, owner_site, used);
-                if (array_issue != 0:UInt8) return array_issue
-            };
-            facts[at].selection <- component;
-            if (facts[receiver].target_readonly != 0:UInt8) { (facts[at].target_readonly <- 1:UInt8):void };
-            facts[at].array_slot <- no_node();
-            return 0:UInt8
+    if (field.owner_name >= used) return invalid_operand_tree();
+    val role <- lexical_record_type_argument(nodes, annotation, names[field.owner_name].declaration, used, revision);
+    if (role >= used) return invalid_operand_tree();
+    val owner_site <- text_call_view_owner(names, facts, result, role);
+    if (array_component) {
+        if (facts[component].array_intrinsic) {
+            copy_fact(facts, at, component);
+            (facts[at].owner <- owner_site):void
+        } else {
+            val array_issue <- record_array_slot_loan(facts, views, component, at, owner_site, used);
+            if (array_issue != 0:UInt8) return array_issue
         };
-        if (type.kind == builtin_string()) { (kind <- string_kind()):void };
-        if (type.kind == builtin_c_string()) { (kind <- c_string_kind()):void };
-        if (type.kind == record_type()) { (kind <- source_product_loan()):void }
+        facts[at].selection <- component;
+        facts[at].word_offset <- facts[component].word_offset;
+        if (facts[receiver].target_readonly != 0:UInt8) { (facts[at].target_readonly <- 1:UInt8):void };
+        facts[at].array_slot <- no_node();
+        return 0:UInt8
     };
+    if (type.kind == builtin_string()) { (kind <- string_kind()):void };
+    if (type.kind == builtin_c_string()) { (kind <- c_string_kind()):void };
+    if (type.kind == record_type()) { (kind <- source_product_loan()):void }
     if (kind == 0:UInt8) return unproved_operand();
     val reception <- if (formal.mode == PointerFormal) { nullable_ptr() } else { borrowed_ref() };
     set_fact(facts, at, kind, reception, owner_site, type.identity, 0:UInt8);
     facts[at].identity_module <- type.defining_module;
     facts[at].scalar_backing <- links[marker].scalar_backing;
-    facts[at].target_readonly <- if (facts[receiver].target_readonly != 0:UInt8 || field.readonly ||
-        (value && formal_binding_is_fixed(nodes, revision, used, component))) { 1:UInt8 } else { 0:UInt8 };
+    facts[at].target_readonly <- if (facts[receiver].target_readonly != 0:UInt8 || field.readonly) { 1:UInt8 } else { 0:UInt8 };
     facts[at].selection <- component;
+    facts[at].word_offset <- facts[component].word_offset;
     if (kind == source_product_loan()) {
         mark_storage_locator_operand(facts, at);
         if (!source_only) { require_owner(facts, owner_site, OwnerPlacement:OwnerRequirement) }
@@ -40794,11 +40833,8 @@ func check_operand(source:const SourceBytes in S,
             if (facts[receiver].kind == lexical_record_result()) { (facts[at].kind <- lexical_view_place()):void };
             return 0:UInt8
         };
-        if (facts[receiver].kind == lexical_view_place() && facts[receiver].identity_module != 0:UInt64)
-            return project_imported_view(source, nodes, names, facts, interfaces, published, spellings,
-                at, receiver, field.field, used, revision, source_only);
         if (facts[receiver].kind == lexical_view_place())
-            return check_lexical_record_field(source, nodes, names, links, selected, facts, views,
+            return project_view_field(source, nodes, names, links, selected, facts, views, interfaces, published, spellings,
                 at, receiver, field.field, used, revision, source_only);
         if (shallow_spare_selector(links, at)) {
             if (facts[receiver].kind == never_result()) {
