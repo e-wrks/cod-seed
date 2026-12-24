@@ -46,7 +46,7 @@ needed to identify it and find its current backing.
 
 | Responsibility | What the compiler must preserve |
 | --- | --- |
-| `OwnerBinding` | The checked association with an actual owner and the means to resolve targets there. A caller can supply this context once for several parameters. |
+| `OwnerBinding` | The checked association with an actual owner and the means to resolve targets there. Give [identity and storage access](#reference-identity-and-absent-targets) distinct typed projections of this binding. A caller can supply this context once for several parameters. |
 | `ReferenceSlot` | The location of a binding in S with the checked owner binding for O and the physical layout needed to interpret its current selection. A slot can be rebound only as its contract allows. |
 | `TargetLocator` | One selected target under O, independent of later changes to the source slot. Its type requires the [actual owner, relative offset and physical layout](#layout-belongs-to-the-selected-target) together. Preserve access, initialization and lifetime evidence for each view. |
 | `ResolvedAddress` | A native address confined to the immediate access. Each new access resolves its locator against the current base. |
@@ -96,18 +96,56 @@ or longer lifetime. A null `ptr` retains its owner and selects no target.
 
 ### Reference identity and absent targets
 
-After `ptr p:UInt64 = null in here`, `p is null` must be true. Under
+Clearing a pointer must give the same selection as starting it empty
+in the same owner.
+
+```cod
+val a <- 17:UInt64
+ptr p:UInt64 in here = a;
+(p = null):void;
+ptr q:UInt64 = null in here
+```
+
+The tests `p is null`, `p is null in here`, `null in here is p`,
+`p is p` and `p is q` must all be true. Under
 [CoD v0.8.3 reference identity](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Source.md#symbolic-tokens-and-operations),
 `is` and `is not` compare the actual owners and selected targets,
 including absence. Clearing `p` preserves its owner and layout.
 
-Use the ordinary checked operands. For each side, supply any
+**Adopted for the seed, booter and planned production compiler.**
+Give owner identity and the storage controller distinct compiler types.
+Project both from the existing `OwnerBinding` as needed. Comparison
+accepts the actual owner identity. The controller locates the current
+backing for access and cannot stand in for that identity. Two formal
+owner positions can denote one actual owner. Use the established
+owner comparison when the answer depends on the invocation.
+
+Use the same operand check for a pair and a null test. A bare null
+takes its owner context from the other operand. An explicitly
+qualified null keeps its owner. Reject two context-free nulls and
+independent values without storage. For each side, supply any
 [checked constructor case](ExecutionPreparation.md#optional-constructor-cases-and-aggregate-operations)
 needed to recognize a stored product reference or a nullable stored
 field. `NoConstructorCase` says only that this evidence is absent.
 It establishes neither a null target nor permission to use the operand.
 Keep the local and formal binding checks, access, reservation, owner
-and presence rules. Preserve the branch facts from a successful test.
+and presence rules.
+
+* Different actual owners compare unequal even for two nulls.
+  Thus `p is not null in s` can be true while `p` is empty.
+  Grant a presence fact only when the test proves it for a stable
+  selection in its own owner.
+* In one owner, two absent selections compare equal. If only one
+  is absent, the pair compares unequal. Interpret absence in each
+  [storage representation](#how-to-interpret-a-location).
+* Present selections in one owner compare equal exactly when they
+  denote the same target, including the subobject. A record and its first
+  field can start at the same byte. Equal payloads in distinct cells
+  also give no identity evidence. Preserve layout for interpreting
+  each selection. Access qualifiers alone cannot distinguish targets.
+
+[Save each selection at operand completion](ExecutionPreparation.md#comparing-saved-reference-selections).
+Apply `is not` by negating the result once.
 
 At [f0cb345](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/semantics/OperandChecking.cod#L37557-L37602)
 both booters indexed an empty table for `p is null` even in declaration
@@ -115,9 +153,15 @@ checking. Adding an unused region allowed emission and hosted execution
 while declaration and C provider checks still failed. An unrelated
 record formal hid the failure in all five commands because
 [plan demand differs](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/graph/ModuleGraph.cod#L5360-L5383).
-Check the bare test, reversed operands and a cleared pointer. In the
-isolated trial `p is p` still reached a located booter limitation.
-The trusted seed evaluated it as true. Track that coverage separately.
+
+With that formal present, the [6c8cffd operand check](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/booter/cod/semantics/OperandChecking.cod#L37645-L37749)
+accepted the first three tests but rejected `p is p` with code 1.
+The scalar pair reached a check requiring a present product loan.
+The trusted seed gave **true, false, false, true, false**. Its
+[owner selection](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/seed/lang_llvm.hh#L2478-L2490)
+compared a [lexical span controller](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/seed/lang_llvm.hh#L353-L364)
+with the enclosing lexical owner. Starting both pointers empty hid
+the discrepancy.
 
 ### Owners of view components
 

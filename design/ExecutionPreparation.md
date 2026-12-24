@@ -179,6 +179,57 @@ ten successes and one refusal. All 46 successes matched hosted execution
 on independent bitcode and object links. This isolated trial tested
 the guards only. The typed interfaces and paired verification remain open.
 
+### Comparing saved reference selections
+
+The right operand can move the backing after the left selects a
+target. Both selections below still denote `a`. Expect **71 41**.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+array Growth[UInt64]:UInt8
+proc demo() -> void {
+    val a <- 17:UInt64
+    ptr p:UInt64 = a
+    if ({ p } is {
+        behave @print(71:UInt64)
+        const ref more = make Growth(1048576:UInt64, 7:UInt8)
+        assert more[1048575:UInt64] == 7:UInt8;
+        p
+    }) { behave @print(41:UInt64) } else { behave @print(91:UInt64) }
+}
+demo();
+```
+
+Apply the [reference identity rule](OwnerRelativeReferences.md#reference-identity-and-absent-targets)
+to both operands. Evaluate once, left to right. If the left completes,
+save its actual owner and selection before starting the right.
+Preserve effects, departures and cleanup even when the owners are
+known to differ. A rebind on the right cannot change the saved left
+selection.
+
+Reuse the booter's [`WordPosition`](../booter/cod/object/LexicalSpanPlan.cod)
+and the seed's [`TargetLocator` selected from a `ReferenceSlot`](../seed/lang_llvm.hh).
+Keep the actual owner and physical layout even when the offset is
+absent. Use the existing [owner and locator comparisons](../booter/cod/object/ModuleLowering.cod)
+for compatible representations. Keep proved fixed places in their
+direct representation.
+Comparison needs no payload read or managed address resolution.
+Ordinary checks on the way to a target still apply. This requires
+no extra traversal, runtime identity table or change to the calling
+convention.
+
+**Coverage at [6c8cffd](https://github.com/e-wrks/cod-seed/commit/6c8cffd9e00a5a7ca128e8c5422f73649495ea55).**
+Both booters rejected the scalar pair. The seed gave **71 41** with
+eight elements and index seven. With [one observed move](../workloads/level-3/fixity-expressions/observe_move.c)
+it gave **71 91** because [emission](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/seed/lang_llvm.hh#L6384-L6414)
+compared two resolved addresses. Saving `ptr kept:UInt64 = p` before
+growth and testing `kept is p` afterward preserved **71 41**.
+Check the same distinction for a [regional row field](../workloads/level-2/array-element-loan/RegionalField.cod)
+at both backing widths. Rebind `p` on the right to another row with
+equal bits. A tail of `kept` must compare equal and a tail of the
+rebound `p` must compare unequal.
+
 ### View fields with an empty aggregate plan
 
 Give `Cursor[owner L, owner P]` a readonly source in L and a writable
