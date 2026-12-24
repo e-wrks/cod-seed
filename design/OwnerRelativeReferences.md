@@ -129,13 +129,14 @@ or a raw machine word. Preserve the distinction until emission.
 
 | Consumer | Required input |
 | --- | --- |
-| Owner tests, return owner patterns and the owner part of reference identity | Actual identity of the live owner bound in this invocation. |
+| Owner tests and return owner patterns | Actual identity of the live owner bound in this invocation. |
 | Backing lookup, width selection and resolving a managed target | Storage controller for the proved placement. Interpret the saved offset with its physical layout at access. |
 | [Capture and forwarding](ExecutionPreparation.md#capturing-and-forwarding-actual-owners) | The binding for each required role. Retain the live slot or saved selection when the operation also uses a target. |
 
 Apply [proved owner relations](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/ResultsAndCleanup.md#receiving-and-testing-an-owner)
-where they hold. Otherwise compare the actual identities supplied at
-entry. Different formal positions can share one owner. Calling `same`
+where they hold. An owner test or return owner pattern can otherwise
+compare the actual identities supplied at entry. Different formal
+positions can share one owner. Calling `same`
 with two distinct cells in one activation gives **41 41 17**. Recursive
 activations can bind the same role to different owners. Owner equality
 alone establishes neither target equality nor additional access,
@@ -177,8 +178,13 @@ The tests `p is null`, `p is null in here`, `null in here is p`,
 including absence. Clearing `p` preserves its owner and layout.
 
 **Adopted for the seed, booter and planned production compiler.**
-Use the [actual owner comparison](#actual-owner-identity-and-storage-access)
-before comparing selected targets. An owner-only test needs no target.
+The [working specification](https://github.com/e-wrks/cod-lang/blob/main/spec/Source.md#reference-identity)
+changes the admission rule. The booter must reject `p is q` and `p is not q`
+without static proof of one actual owner. This includes an unknown
+relationship, even if a particular call supplies one owner twice. An
+[owner-name test](#actual-owner-identity-and-storage-access) remains
+available. In `L is R && p is q` the right operand has the proof it needs.
+The C++ seed translates admitted uses in trusted sources.
 
 Use the same operand check for a pair and a null test. A bare null
 takes its owner context from the other operand. An explicitly
@@ -191,8 +197,8 @@ It establishes neither a null target nor permission to use the operand.
 Keep the local and formal binding checks, access, reservation, owner
 and presence rules.
 
-* Different actual owners compare unequal even for two nulls.
-  Thus `p is not null in s` can be true while `p` is empty.
+* Require the same proof for typed or qualified nulls. For `p is not null in s`
+  prove that p's owner is s even if p is empty.
   Grant a presence fact only when the test proves it for a stable
   selection in its own owner.
 * In one owner, two absent selections compare equal. If only one
@@ -206,6 +212,14 @@ and presence rules.
 
 [Save each selection at operand completion](ExecutionPreparation.md#comparing-saved-reference-selections).
 Apply `is not` by negating the result once.
+
+**Coverage before [decision #160](https://github.com/e-wrks/cod-lang/issues/160).**
+With the checked [4b2cc69 booter](https://github.com/e-wrks/cod-seed/commit/4b2cc69eb96580f0ef63fd087d84bec8eeec479d),
+the guarded comparison returned true for one target and false for two
+targets or two owners. Removing the guard still compiled. Comparing two
+absent pointers from separate owners returned false. Both unguarded
+cases now require static rejection. Keep the [v0.8.3 observations](../workloads/level-2/array-element-loan/README.md#comparing-scalar-reference-selections)
+separate from evidence for the new rule.
 
 At [f0cb345](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/semantics/OperandChecking.cod#L37557-L37602)
 both booters indexed an empty table for `p is null` even in declaration

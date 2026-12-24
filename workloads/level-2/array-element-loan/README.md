@@ -289,6 +289,11 @@ python3 -B workloads/level-2/array-element-loan/discarded.py
 
 ### Comparing scalar reference selections
 
+These observations cover v0.8.3. Under the [revised rule](../../../design/OwnerRelativeReferences.md#reference-identity-and-absent-targets),
+independent formal owners require proof of equality before reference
+comparison. Mixed-owner null comparisons become static errors. The
+existing runtime results below do not demonstrate that rejection.
+
 Under [CoD v0.8.3 reference identity](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Source.md#symbolic-tokens-and-operations),
 clearing a pointer keeps its owner. The five tests in [identity.py](identity.py)
 compare the cleared selection with contextual and qualified null, itself

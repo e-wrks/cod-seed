@@ -265,9 +265,11 @@ demo();
 Apply the [reference identity rule](OwnerRelativeReferences.md#reference-identity-and-absent-targets)
 to both operands. Evaluate once, left to right. If the left completes,
 save its actual owner and selection before starting the right.
-Preserve effects, departures and cleanup even when the owners are
-known to differ. A rebind on the right cannot change the saved left
-selection.
+Preserve effects, departures and cleanup for admitted comparisons.
+A rebind on the right cannot change the saved left selection.
+The [new static requirement](https://github.com/e-wrks/cod-lang/issues/160)
+excludes unproved owner equality before emission. An explicit owner test
+can still branch at runtime.
 
 Reuse the booter's [`WordPosition`](../booter/cod/object/LexicalSpanPlan.cod)
 and the seed's [`TargetLocator` selected from a `ReferenceSlot`](../seed/lang_llvm.hh).
@@ -280,7 +282,8 @@ Ordinary checks on the way to a target still apply. This requires
 no extra traversal, runtime identity table or change to the calling
 convention.
 
-The [scalar identity workload](../workloads/level-2/array-element-loan/README.md#comparing-scalar-reference-selections)
+Under [v0.8.3](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Source.md#symbolic-tokens-and-operations),
+the [scalar identity workload](../workloads/level-2/array-element-loan/README.md#comparing-scalar-reference-selections)
 exercises the retained selection on both sides of a comparison. In the
 [seed](../seed/lang_llvm.hh) a named lexical slot supplies its actual
 owner separately from the offset. A branch joining placed scalar loans
