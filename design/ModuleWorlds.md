@@ -52,6 +52,58 @@ The booter shares [non-ASCII predicates](../booter/library/pcl/Characters.cod)
 with pcl and keeps a direct ASCII path. A profile update needs agreement
 between both readers and the library on boundary characters.
 
+## No module identity
+
+**Do not assign identity to a module or introduce a concept of module
+identity.** This prohibition applies throughout the seed, the booter
+and the planned `e-wrks/cod` compiler, including module world formation.
+
+Consider `rows[0] <- prior`. The array element is `Row` and the caller
+binds `const ref prior = make Prior { value <- 41:UInt64 }` through a
+renamed re-export of `Row`. Reading `rows[0].value` must give **41**,
+just as it does with the constructor inline. A second
+definition of `Row` with identical fields at the same source position in
+another file must fail this copy. Dropping the module half of a pair
+and comparing declaration positions alone would conflate the two types.
+
+* A package has its package UUID. A [module world](https://github.com/e-wrks/cod-lang/blob/v0.8.3/docs/Glossary.md#module-world-and-tls-world)
+  determines which bindings and interpretations are available. Resolve
+  names there. Preserve the chosen view, permissions and diagnostic sites.
+  A source path locates input. A visit row lets the compiler schedule
+  initialization once. Neither supplies identity. Never turn a path,
+  its hash or a visit index into a substitute module identifier.
+* **Compare concrete nominal types by type UUID alone.** Give equality
+  only the two opaque type identities. A compact reference is valid when
+  it denotes the same canonical UUID record across all aliases in its
+  table. Resolve it to the defining UUID before combining independent
+  tables. Remove `identity_module`. Exclude module and site pairs, names,
+  package qualifiers, availability and layout from this comparison. Keep the
+  existing [member type and structural rules](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#declaration-identities).
+* Check the [indexed value transfer](#other-uses-of-selected-declarations)
+  separately with the selected bits schema, a ready source and a writable
+  destination. Reuse the actual layout and owner of each operand. A UUID
+  match grants no access and supplies no [layout guarantee](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#compatibility-checksums).
+
+**At the definition.** Follow [CoD v0.8.3](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#stable-uuid-derivation).
+For a top-level type use `D(P, "type", filename, name)` directly. Take
+the full package-relative filename from the original declaration.
+Never allocate a UUID for the file, even as an intermediate. A relay
+keeps the type UUID. The package UUID stays stable across this change.
+Rebuild dependent interfaces. Use a compatible reader or migrate
+persisted data carrying [earlier keys](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Modules.md#stable-uuid-derivation).
+
+**Migration remains open.** At `ff329f2` the [seed](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/seed/lang_modules.hh#L359-L371)
+and [booter](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/booter/cod/graph/DefinitionIds.cod#L60-L79)
+still store module UUIDs. Retire them and the
+[origin checks](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/booter/cod/semantics/CaseSchemas.cod#L6226-L6255)
+as their consumers migrate. Use the existing [seed nominal IDs](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/seed/lang_checked_program.hh#L978-L990)
+and [booter declaration records](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/booter/cod/graph/DefinitionStorage.cod#L3-L11).
+Replace the [seed’s general comparison](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/seed/lang_syntax.hh#L329-L335)
+where it compares nominal types by name and schema index.
+The [named copy](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/booter/cod/semantics/OperandChecking.cod#L26516-L26536)
+still fails on the first booter for the alias above. The fresh and
+indexed sources both give **41**.
+
 ## No cross-module semantics
 
 **Adopted for the seed, the booter and the planned `e-wrks/cod` compiler.**
@@ -85,9 +137,9 @@ checker needs the readonly formal and the selected sum.
   interface to its declaration, interpretation and effective permissions.
 * **Check the use.** Pass only the facts the operation needs. Use opaque
   identities for equality and the selected view for lookup. Keep the
-  defining and publishing module IDs, import path and any local/imported
-  tag out of these types. A raw table index with a reserved value for
-  local definitions would leak the same distinction. Exclude access to
+  [declaration origin](#no-module-identity), import path and any
+  local/imported tag out of these types. A raw table index with a reserved
+  value for local definitions would leak the same distinction. Exclude access to
   the underlying tables and helpers that could recover it. Diagnostics
   use the site to recover [both spellings and the UUID](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Modules.md#method-identities-in-error-reports)
   separately. Keep native entry selection in execution preparation.

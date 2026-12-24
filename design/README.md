@@ -66,6 +66,12 @@ establish or failures harder to diagnose. Revisit it when a workload shows
 a material cost and the alternative preserves the same observable results,
 diagnostics and cleanup.
 
+**Forbid [module identity](ModuleWorlds.md#no-module-identity).**
+Never assign an identity to a module, even during module world formation.
+The module world determines availability. Compare concrete nominal types
+by type UUID alone. Keep source locations, visit rows and layouts out of
+that comparison.
+
 **Forbid [cross-module semantics](ModuleWorlds.md#no-cross-module-semantics).**
 Only module world formation may distinguish imported and local declarations.
 Restrict [each check](ModuleWorlds.md#inputs-to-semantic-checks) to
@@ -217,7 +223,8 @@ progress and run details. Routine helper changes need no separate note.
 
 When work on `e-wrks/cod` begins, start its `design/` directory with the
 decisions from this collection that still apply to production callers.
-Carry the [module-world boundary](ModuleWorlds.md#no-cross-module-semantics),
+Carry the [prohibition on module identity](ModuleWorlds.md#no-module-identity),
+the [module-world boundary](ModuleWorlds.md#no-cross-module-semantics),
 the [pre-2.0 restriction](#correctness-during-bootstrap), the
 [managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation),
 the [restriction on offset sources](OwnerRelativeReferences.md#sources-of-managed-offsets),

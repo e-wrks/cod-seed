@@ -62,7 +62,10 @@ the release. None of the following requires a new bootstrap command.
   it. Start both with [verified bitcode and Clang at O1](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#two-commands-from-the-first-milestone).
   Further optimization modes and cross-builds belong to `cfe`.
 * **Module worlds.** From the first milestone, both commands must
+  [forbid module identity](ModuleWorlds.md#no-module-identity) and
   [exclude cross-module semantics by type](ModuleWorlds.md#no-cross-module-semantics).
+  Resolve availability in the module world. Compare concrete nominal
+  types by their UUIDs alone, including across separately built packages.
   Keep the selection route outside semantic checking, [execution preparation,
   lowering and code generation](ExecutionPreparation.md#lowering-checked-operations),
   including when reusing package data. Carry the decision into
