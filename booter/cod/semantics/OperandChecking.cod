@@ -34,7 +34,7 @@ using "./../graph/ModuleExportStorage.cod" OrderLinks;
 using "./../graph/ModuleExportStorage.cod" { builder_result_interface, InterfacePayload { BuilderPair, DisplayPair } };
 using "./NativeDeclarations.cod" linked_argument_count;
 using "./../graph/ModuleExportStorage.cod" { SymbolNeedKind { ScalarNeed, HereNeed } };
-using "./NativeDeclarations.cod" { published_procedure_symbol_shape, SuppliedView { HereSymbolInstallation, DynamicHereCall, LocalProcedureActivation, LocalProcedureCall } };
+using "./NativeDeclarations.cod" { published_procedure_symbol_shape, SuppliedView { HereSymbolInstallation, DynamicHereCall, LocalProcedureActivation, LocalProcedureCall, ActiveProcedureCall, ActiveHandlerCall, LocalHandlerActivation } };
 using "./DeclarationTypes.cod" { qualified_scalar_entry, qualified_contract, storage_ancestor };
 using "./NameResolution.cod" imported_qualified_use;
 using "./../syntax/ParserStorage.cod" { collection_membership_call, ExprPayload { QualifiedTarget } };
@@ -18068,6 +18068,11 @@ export func prepare_imported_calls(source:const SourceBytes in S, spellings:cons
     });
     val invocation <- InvalidCallSyntax;
     val activation_name <- no_node();
+    val installation_scope <- no_node()
+    ref inline_handler = make ScopedProcedureSites { head <- no_node(); signature <- no_node(); body <- no_node() }
+    ref inline_head = make SignatureSites {
+        previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
+    }
     ref binary = make BinarySites {
         left_operand <- no_node(); right_operand <- no_node(); operator_at <- 0:UInt64; arithmetic <- Addition; relation <- Equal
     };
@@ -18103,11 +18108,22 @@ export func prepare_imported_calls(source:const SourceBytes in S, spellings:cons
                 }
             };
             prepare_text_installation(nodes, supplied, at, used, revision);
+            if (inspect_scoped_procedure(nodes, revision, used, at, inline_handler)) {
+                installation_scope <- names[at].scope
+                if (installation_scope >= used || inspect_signature(nodes, revision, used, inline_handler.head, inline_head) != ScopedProcedureHead)
+                    return operand_problem(report, at, unproved_call_target());
+                supplied[at] <- make LocalHandlerActivation {
+                    identity <- names[inline_head.name].declaration; previous <- links[installation_scope].first_procedure_installation
+                };
+                (links[installation_scope].first_procedure_installation <- at):void
+            }
             activation_name <- procedure_activation_name(nodes, revision, used, at);
             if (activation_name < at) {
                 if (names[activation_name].kind == procedure_symbol_binding()) {
-                    if (!prepare_local_activation(nodes, names, links, supplied, at, activation_name, used, revision))
-                        return operand_problem(report, at, unproved_call_target())
+                    if (names[at].scope >= used ||
+                        !prepare_local_activation(nodes, names, links, supplied, at, activation_name, used, revision))
+                        return operand_problem(report, at, unproved_call_target());
+                    (links[names[at].scope].first_procedure_installation <- at):void
                 } else {
                     if (!prepare_named_procedure_use(nodes, names, selected, contracts, interface_count, supplied,
                         visits, visit_count, used, revision, source_only, at, activation_name, true, no_node()))
@@ -18171,7 +18187,58 @@ func prepare_local_activation(nodes:const ExprNodes in N, names:const NameBindin
         !callable_formals(nodes, revision, used, method, parameter) || parameter != no_node() ||
         !find_signature_clause(nodes, revision, used, body.signature, ThrowsSignatureClause, failure) ||
         failure != no_node()) return false;
-    views[at] <- make LocalProcedureActivation { identity <- identity; method <- method; shape <- shape };
+    views[at] <- make LocalProcedureActivation {
+        identity <- identity; method <- method; shape <- shape; previous <- links[names[at].scope].first_procedure_installation
+    };
+    return true
+}
+
+# Only preceding installations in still enclosing scopes can contribute.
+# A named method has one checked shape but each occurrence saves its own
+# bindings. An inline handler needs one specific body and capture layout.
+func prepare_active_procedure(nodes:const ExprNodes in N, names:const NameBindings in B,
+    links:const NameWork in L, views:SuppliedViews in V, at:UInt64, identity:UInt64, arguments:UInt64,
+    used:UInt64) -> bool ∀[const owner N, const owner B, const owner L, owner V] {
+    val scope <- names[at].scope
+    val handler <- no_node()
+    val method <- no_node()
+    val shape <- 0:UInt8
+    val installation <- no_node()
+    while (scope < used) {
+        installation <- links[scope].first_procedure_installation
+        while (installation != no_node()) {
+            if (installation >= at) return false;
+            case views[installation] of {
+                LocalProcedureActivation { val declared <- identity, val entry <- method, val kind <- shape, val previous <-, } -> {
+                    if (declared == identity) {
+                        if (handler != no_node() || (method != no_node() && (method != entry || shape != kind))) return false;
+                        method <- entry;
+                        (shape <- kind):void
+                    };
+                    (installation <- previous):void
+                }
+                LocalHandlerActivation { val declared <- identity, val previous <-, } -> {
+                    if (declared == identity) {
+                        if (handler != no_node() || method != no_node()) return false;
+                        (handler <- installation):void
+                    };
+                    (installation <- previous):void
+                }
+                _ -> { return false }
+            }
+        }
+        if (!is_scope_block(nodes, scope)) { break };
+        (scope <- names[scope].scope):void
+    }
+    if (method < used) {
+        if (arguments != no_node()) return false;
+        (views[at] <- make ActiveProcedureCall {
+            identity <- identity; method <- method; shape <- shape; replay <- invocation_replays_capture(nodes, at)
+        }):void
+    }
+    if (handler < used) {
+        (views[at] <- make ActiveHandlerCall { identity <- identity; handler <- handler }):void
+    }
     return true
 }
 
@@ -18179,7 +18246,8 @@ func prepare_local_procedure_call(nodes:const ExprNodes in N, names:const NameBi
     links:const NameWork in L, views:SuppliedViews in V, at:UInt64, callee:UInt64, arguments:UInt64,
     used:UInt64, revision:UInt64) -> bool ∀[const owner N, const owner B, const owner L, owner V] {
     val selected <- selected_scoped_handler(nodes, names, links, callee, used, revision);
-    if (selected >= at) return true;
+    if (selected >= at)
+        return prepare_active_procedure(nodes, names, links, views, at, names[callee].declaration, arguments, used);
     case views[selected] of {
         LocalProcedureActivation { val method <-, val shape <-, } -> {
             if (arguments != no_node() || enclosing_callable(nodes, names, names[selected].scope) !=
@@ -39270,6 +39338,10 @@ func check_operand(source:const SourceBytes in S,
                 only_void(facts, at);
                 return 0:UInt8
             };
+            ActiveProcedureCall { val method <-, val shape <-, } -> {
+                facts[at].call_definition <- method;
+                return check_niladic_procedure_call(nodes, names, facts, at, shape, no_node())
+            };
             LocalProcedureCall { val method <-, val shape <-, } -> {
                 facts[at].call_definition <- method;
                 return check_niladic_procedure_call(nodes, names, facts, at, shape, no_node())
@@ -40869,7 +40941,11 @@ func check_operand(source:const SourceBytes in S,
     if (invocation == EffectfulInvocation) {
         if (invocation_replays_capture(nodes, at)) return unsupported_scoped_procedure();
         val handler <- if (source_only) { symbolic_handler } else {
-            selected_scoped_handler(nodes, names, links, call.callee, used, revision)
+            if (at >= views.size) return unproved_call_target();
+            case views[at] of {
+                ActiveHandlerCall { val target <- handler, } -> target
+                _ -> selected_scoped_handler(nodes, names, links, call.callee, used, revision)
+            }
         };
         val symbol_problem <- check_symbolic_call(nodes, names, links, selected, facts, at, call.callee, call.arguments,
             handler, used, revision)

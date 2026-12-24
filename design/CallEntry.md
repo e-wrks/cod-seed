@@ -408,11 +408,33 @@ and lowering. No new dispatch mechanism is needed.
   slots and [return and failure destinations](Cleanup.md#outward-returns-during-cleanup).
   Recursive entries at one source site have distinct activations.
 
-**Coverage.** At [dde7bb2](https://github.com/e-wrks/cod-seed/blob/dde7bb2b3e6732cb7cfb4a3d774e66ad4131f4cc/booter/cod/semantics/NameResolution.cod#L11657-L11680)
-the seed gave both expected traces. Both booters refused replay and
-failed to lower current-context invocation. Even an unrelated conditional
-installation could hide a prior binding. Keep these checking limits
-separate from the runtime choice of handler.
+**Bootstrap implementation.** [Operand preparation](../booter/cod/semantics/OperandChecking.cod)
+links already encountered procedure installations within each lexical
+scope. Keep a proved exact selection first. Otherwise, at the call,
+consider only candidates in the still enclosing scopes of this callable.
+A later installation, an unrelated callable and a completed inner scope
+cannot contribute. The checked call identifies either a common named
+method and shape or one inline handler. Different named activations of
+that method still have different snapshots. [Object planning](../booter/cod/object/ScopedObjectPlan.cod)
+uses the live descriptor for the former and the checked handler with
+its live frame for the latter.
+
+[Supply checking](../booter/cod/semantics/SymbolicBindingChecking.cod)
+must independently establish a local installation on all reaching paths
+for these calls. Keep the same per-symbol paths for references, views and
+`here` needs through joins and drains. Apply the local loan check after
+this proof. Installing a `here` exit does not execute the departures in
+its body. A real departure before the installation still matters to any
+pending action.
+
+[Binding comparisons](../workloads/level-2/installation-scopes/bindings.py)
+include the rates above, independent recursion, changes of target and
+absent paths. The booters at 857e77b lost the named selection after
+the branch. They already handled the view controls. A mixture of inline
+and named candidates without a proved exact selection remains outside
+the bootstrap profile, even when an earlier shadow could be ruled out
+with more precise reachability. Keep this limit separate from the
+language rule and from the one-word capture limit for incoming loans.
 
 ### Effect supply for defer
 

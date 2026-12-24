@@ -159,3 +159,27 @@ A failed advance or later test or selection after registration can skip
 the normal installation. The same body ending in a break never calls
 advance. With two registrations before that break and a handler supplying
 82, failure of the second attempt prints `10 20 30 91 82`.
+
+## Availability and the active binding
+
+[bindings.py](bindings.py) uses the [same supply proof](../../../design/CallEntry.md#binding-availability-and-activation)
+for the current symbol at a use or at the drain of a successfully registered
+action. Compare the two calls to `demo`, first with false and then with true.
+Moving a deferred write to `@cell` across the conditional installation must
+preserve `59 41 17 59`. An installed null pointer has a binding. Omitting the
+installation on one path leaves an unsatisfied requirement.
+
+For the same named method, `perform @step()` must observe the rate saved
+by the active installation (17 or 41). `behave @step()` uses 59 each time.
+The caller must see 59 again after replay. Recursive entries check that
+separate activations at one source location give 41 then 17.
+
+See CoD v0.8.2 [procedure call forms](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#procedure-call-forms),
+[incoming bindings](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#incoming-bindings-and-checked-departures)
+and [deferred execution](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/ResultsAndCleanup.md#deferred-registration-and-execution).
+Run from the bootstrap root after selfcheck.
+
+```sh
+python3 -B workloads/level-2/installation-scopes/bindings.py \
+    build/bin/cod-seed build/bin/cod-booter build/checked/bin/cod-booter
+```

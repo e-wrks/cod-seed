@@ -200,7 +200,7 @@ def verify(driver):
     verify_cases(driver, tests, {})
 
 
-def verify_cases(driver, tests, probes):
+def verify_cases(driver, tests, probes, diagnostics=None):
     trusted = driver.name == 'cod-seed'
     with TemporaryDirectory() as folder:
         home = Path(folder)
@@ -221,7 +221,9 @@ def verify_cases(driver, tests, probes):
                              ['--emit-bc', source, bc], [source, obj], ['--run', source]]:
                     result = run([driver, *args], cwd=home, capture_output=True, text=True, timeout=20)
                     if trace is None:
-                        assert result.returncode == 1 and 'scalar symbol supply is unproved' in result.stderr, (name, result)
+                        error = (diagnostics or {}).get(name, 'scalar symbol supply is unproved')
+                        assert result.returncode == 1 and error in result.stderr, (name, result)
+                        assert source.name+':' in result.stderr, (name, result)
                         assert not result.stdout and not any(out.iterdir()), (name, result)
                     else:
                         assert result.returncode == 0 and not result.stderr, (name, result)
