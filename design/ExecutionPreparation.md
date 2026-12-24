@@ -117,6 +117,68 @@ Migration of other operations remains open. Migrate each producer with
 its consumers. Reuse existing plans and dependency edges without
 another resolver, graph walk or runtime flag.
 
+### Optional constructor cases and aggregate operations
+
+An unrelated loan can require word placement in a scope where an
+ordinary [bits product](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#bits-payloads)
+already has a checked layout. Writing the middle field must print
+**7 59 19** with or without the loan of `n`.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+data Cell { left:UInt64, value:UInt64, right:UInt64 }
+proc demo() -> void {
+    val n <- 0:UInt64
+    const ref live = n
+    ref row = make Cell { value <- 41:UInt64; left <- 7:UInt64; right <- 19:UInt64 }
+    ref mid = row.value
+    mid <- 59:UInt64
+    behave @print(row.left)
+    behave @print(row.value)
+    behave @print(row.right)
+}
+demo();
+```
+
+**Adopted for the seed, booter and planned production compiler.**
+Confine raw lookup to the existing preparation step for each use.
+Give [reference identity checks](OwnerRelativeReferences.md#reference-identity-and-absent-targets),
+placement and emission only the checked alternatives they consume.
+Keep the tables and unchecked indices out of those decisions.
+
+In the booter, `cases.size` bounds the syntax prefix of both
+[`ConstructorCaseFact`](../booter/cod/semantics/CaseSchemas.cod) and
+[`ObjectAggregateOperation`](../booter/cod/object/AggregateObjectPlan.cod)
+tables. Appended layout recipes have their own indices. Check syntax
+membership before reading a row, including a linked construction or
+receiving binding. For an optional lookup outside that domain, supply
+`NoConstructorCase` or `NoObjectAggregateOperation` without indexing.
+Neither alternative carries a site. If an operation requires layout
+evidence that preparation cannot supply, diagnose it at the use.
+
+Preserve independently proved placement. For an ordinary braced product
+without explicit placement, the checked product kind and nonzero
+`product_words` can establish the word layout directly. Check for
+array headers only on a matching record operation. Give the
+[name emitter](../booter/cod/object/ModuleLowering.cod) the proved
+extent from the binding so it never needs to look up the construction
+again. Here the three lexical words occupy 24 bytes. Keep the actual
+layout for backed records and C storage. Reuse the existing walk,
+emitter and calling convention without allocating a plan for every body.
+
+**Evidence at [f0cb345](https://github.com/e-wrks/cod-seed/commit/f0cb345b85e574c2d1995defdcb9eedca8c80cbb).**
+Both booters passed declaration and C provider checks, then indexed
+an empty table in [word placement](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/object/LexicalSpanPlan.cod#L126-L161).
+Allowing the ordinary construction exposed the next lookup at the
+binding in `array_record_construction`. Guarding placement exposed
+[extent selection](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/object/ModuleLowering.cod#L6411-L6438).
+The combined trial restored **7 59 19**. Across 59 callers without
+views it recovered 36 executions and 12 located diagnostics, preserving
+ten successes and one refusal. All 46 successes matched hosted execution
+on independent bitcode and object links. This isolated trial tested
+the guards only. The typed interfaces and paired verification remain open.
+
 ### View fields with an empty aggregate plan
 
 Give `Cursor[owner L, owner P]` a readonly source in L and a writable
@@ -141,23 +203,9 @@ and [its live slot](OwnerRelativeReferences.md#owners-of-view-components)
 through ordinary field emission. A borrowed product can require its
 own target without any inline product operation at the projection.
 
-**Make absent entries impossible to index.** Confine raw plan lookup
-to preparation. Check membership in the syntax sites before reading
-either table. In the booter, `cases.size` bounds the syntax prefix of
-the [aggregate plan](../booter/cod/object/AggregateObjectPlan.cod).
-Later rows can hold layout recipes. Total capacity cannot prove that a
-syntax site has an entry.
-
-Give each placement decision only the relevant checked alternative of
-`ObjectAggregateOperation` or [`ConstructorCaseFact`](../booter/cod/semantics/CaseSchemas.cod).
-For an optional lookup outside its domain, supply
-`NoObjectAggregateOperation` or
-`NoConstructorCase` without reading a row. Neither carries an index.
-Keep the tables and unchecked site numbers out of those consumers.
-Apply the same boundary to dependent lookups such as a construction
-or receiving binding. Absence contributes no placement evidence.
-Preserve independently proved word positions. Diagnose missing required
-layout at the use. Keep the existing walk and calling convention.
+Apply the [same typed lookup rule](#optional-constructor-cases-and-aggregate-operations)
+to inline, indexed and formal placement. An absent entry supplies no
+placement evidence. Preserve the checked word position and actual owner.
 
 At [f0cb345](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/object/ModuleLowering.cod#L18533-L18560)
 both booters accepted declaration and provider checks, then tried to

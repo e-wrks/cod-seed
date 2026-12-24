@@ -94,6 +94,31 @@ Preserve [slot and target permissions](https://github.com/e-wrks/cod-lang/blob/v
 separately. Sharing a context grants no allocation authority, stronger access
 or longer lifetime. A null `ptr` retains its owner and selects no target.
 
+### Reference identity and absent targets
+
+After `ptr p:UInt64 = null in here`, `p is null` must be true. Under
+[CoD v0.8.3 reference identity](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Source.md#symbolic-tokens-and-operations),
+`is` and `is not` compare the actual owners and selected targets,
+including absence. Clearing `p` preserves its owner and layout.
+
+Use the ordinary checked operands. For each side, supply any
+[checked constructor case](ExecutionPreparation.md#optional-constructor-cases-and-aggregate-operations)
+needed to recognize a stored product reference or a nullable stored
+field. `NoConstructorCase` says only that this evidence is absent.
+It establishes neither a null target nor permission to use the operand.
+Keep the local and formal binding checks, access, reservation, owner
+and presence rules. Preserve the branch facts from a successful test.
+
+At [f0cb345](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/semantics/OperandChecking.cod#L37557-L37602)
+both booters indexed an empty table for `p is null` even in declaration
+checking. Adding an unused region allowed emission and hosted execution
+while declaration and C provider checks still failed. An unrelated
+record formal hid the failure in all five commands because
+[plan demand differs](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/graph/ModuleGraph.cod#L5360-L5383).
+Check the bare test, reversed operands and a cleared pointer. In the
+isolated trial `p is p` still reached a located booter limitation.
+The trusted seed evaluated it as true. Track that coverage separately.
+
 ### Owners of view components
 
 A [view formal](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#lexical-records)
