@@ -230,6 +230,54 @@ The trusted seed gave **41 41** with either spelling. The
 [live guard example](ScalarValues.md#checking-enum-cases) shows why
 grouping cannot repair a borrowed case.
 
+#### Selecting a view component
+
+In `Types.cod`, deliver the components of a [CoD v0.8.3 lexical record](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#lexical-records)
+in reverse declaration order.
+
+```cod
+export view Cursor { val marker:UInt8, val offset:UInt64 }
+export func cursor(n:UInt64) -> Cursor {
+    return { n -> offset, 7:UInt8 -> marker }
+}
+```
+
+In the entry, select `cursor` and `Cursor` and call this reader on
+two fresh results, initialized with 17 and 41 respectively.
+
+```cod
+func read(view it:const Cursor) -> UInt64 { return it.offset }
+```
+
+Expect **17 41** beside the declaration, through direct selection
+and through a renamed re-export. The [result labels](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/ResultsAndCleanup.md#lexical-record-results)
+identify the slots. Reading `it.marker` must give **7 7**. A distinct
+same-shaped `Cursor` still fails the formal's nominal type check.
+
+**Use one operand check for view components.** The seed uses the
+same facts for trusted translation. The booter and the planned
+production compiler enforce the contract.
+
+* Prepare the existing view shape even when its defining file contains
+  declarations alone. Use the ordinary operand demand for an exported
+  view. An unrelated function body must have no effect on field access.
+* Resolve the label once on the receiver's concrete type. Locate the
+  component rows after the shape's actual parameter count. Supply the mode,
+  substituted type and scalar backing, access and [slot layout](BackingAndConstruction.md#inputs-to-layout-selection)
+  through an input type that hides declaration origin. Report an unknown
+  label at the use. Keep any calling convention for two borrowed owners
+  out of general component lookup.
+* Follow the [owner requirements of the component](OwnerRelativeReferences.md#owners-of-view-components).
+  Preserve the checked slot offset for reads and updates. Lowering uses
+  that offset directly. Keep the binding evidence needed for rebinding.
+  Reuse the existing operand facts and layout preparation.
+
+**Baseline at [1607ce4](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/semantics/OperandChecking.cod#L40797-L40803).**
+Both booters sent the selected type to a [two-owner reference check](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/semantics/NativeDeclarations.cod#L8208-L8240)
+and refused `it.offset` even with the marker removed. The seed and
+the reader beside the type gave **17 41**. A constant reader gave
+**71 71** in all three drivers with the same factory and calls.
+
 #### Other uses of selected declarations
 
 Apply the same boundary to every consumer, including brand backing,
@@ -238,7 +286,6 @@ exception fields, sum patterns, cap ancestry and generic array layout.
 | Use | Facts the checker needs |
 | --- | --- |
 | Indexed value transfer `rows[0] <- prior` | Nominal element identity, [bits classification](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#bits-payloads) and layout, a ready source and a writable destination. Check bounds before evaluating the source and retain the destination owner and position. |
-| Reading `it.offset` on a [lexical record](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#lexical-records) | Selected component, mode, type, access and layout. A `val` component needs no loan role. A borrowed component needs its actual owner. |
 | Implementing [knowhow](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Modules.md#selecting-knowhow-implementations) `Bounds[Parcel]` | The selected head, all required operations and permission to implement them. World formation interprets `import` and `using`. The checker requires the grant and checks both `low` and `high`. |
 
 **Remaining limits at ab0cf0e.** Both booters refused the

@@ -94,6 +94,36 @@ Preserve [slot and target permissions](https://github.com/e-wrks/cod-lang/blob/v
 separately. Sharing a context grants no allocation authority, stronger access
 or longer lifetime. A null `ptr` retains its owner and selects no target.
 
+### Owners of view components
+
+A [view formal](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#lexical-records)
+borrows the caller's live slots. The [checked component mode](ModuleWorlds.md#selecting-a-view-component)
+determines which owner evidence to use.
+
+* For `val offset:UInt64`, the receiver supplies the slot and its
+  lifetime. No additional owner argument is needed. Preserve a place
+  until the use requests a value. Check write access on both the
+  receiver and the component. With a writable formal, storing 59 through the
+  first cursor must leave the caller reading **59 41** from the two
+  cursors.
+* For `ref` and `ptr`, the slot belongs to the record and the target
+  belongs to the actual owner bound to the component's role. Use the
+  existing [selection and layout](#layout-belongs-to-the-selected-target).
+  Keep the slot offset distinct from a managed target's byte offset.
+  An absent `ptr` retains the owner and layout. A readonly receiver
+  also restricts writes through a derived loan. A fixed binding alone
+  prevents [rebinding](#rebinding-permission-belongs-to-the-slot) and
+  leaves the target's own access intact.
+
+At [1607ce4](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/graph/ModuleGraph.cod#L5546-L5562),
+a view with a borrowed tree on either side of `val offset:UInt64`
+exposed a second failure. With only declarations in the provider,
+both booters rejected `it.after.atom` in declaration and C provider
+checks while accepting emission. Adding an unrelated function
+made both checks pass. Require the same component evidence before
+[publishing the shape](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/graph/ModuleGraph.cod#L5947-L5950)
+in each command.
+
 ### Rebinding permission belongs to the slot
 
 In the [regional field caller](../workloads/level-2/array-element-loan/receipt.py),

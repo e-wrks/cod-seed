@@ -85,6 +85,11 @@ by type to the resulting checked operations and prepared inputs. Remove
 access to origin through tables and helpers as each consumer migrates.
 Preserve the selected interpretations in the fused world.
 
+**Check [view components](ModuleWorlds.md#selecting-a-view-component)
+through the receiver's checked type and slot layout.** A `val` uses
+the live record slot. A borrowed component also requires its
+[actual target owner](OwnerRelativeReferences.md#owners-of-view-components).
+
 **Before CoD 2.0, do not develop or enable any optimization that depends
 on escape analysis.** This applies to the seed, the booter and the planned
 production compiler, including optimized builds. A measured speedup does
