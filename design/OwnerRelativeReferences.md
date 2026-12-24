@@ -124,6 +124,40 @@ made both checks pass. Require the same component evidence before
 [publishing the shape](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/graph/ModuleGraph.cod#L5947-L5950)
 in each command.
 
+### Binding actual owners of a view
+
+The view declares O in its [first parameter position](ModuleWorlds.md#declared-owner-positions-in-a-view).
+The factory supplies O through its second input, `b`.
+
+```cod
+view Cursor[owner O] { val offset:UInt64, const ref dest:Tree in O }
+func cursor(a:const Tree in L, ref b:Tree in P) -> Cursor[P] forall[const owner L, owner P] {
+    return { b -> dest, a.atom -> offset }
+}
+proc read(view it:Cursor[P], other:const Tree in P) -> void forall[owner P] {
+    it.dest.atom <- it.offset
+}
+```
+
+With `h.item.atom` equal to 17 and `g.other.atom` equal to 59 in distinct
+regions, receive `view it := cursor(h.item, g.other)`. After
+`read(it, g.item)`, expect **17** in `g.other.atom`. Reversing the sends
+to `cursor(g.other -> b, h.item -> a)` preserves the result. Reject
+`read(it, h.item)` even though the body never reads `other`. Both
+[f0cb345 booters](https://github.com/e-wrks/cod-seed/commit/f0cb345b85e574c2d1995defdcb9eedca8c80cbb)
+agree beside the declaration. The [published factory and reader checks](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/semantics/OperandChecking.cod#L18501-L18544)
+still required two positions.
+
+Reuse the selected signature's formal-to-actual correspondence for each
+declared role. Evaluate arguments in written order. Check shared roles
+when their inputs are ready. Carry the resulting bindings through
+[fresh delivery and forwarding](Results.md#delivering-a-fresh-view-result).
+Keep each [component selection](#owners-of-view-components), layout and
+access independent even when the controller can be shared. Check the
+writable path to the target separately from the caller's allocation
+authority for that role. Preserve the existing calling convention.
+A single role needs one binding and no additional runtime table.
+
 ### Rebinding permission belongs to the slot
 
 In the [regional field caller](../workloads/level-2/array-element-loan/receipt.py),

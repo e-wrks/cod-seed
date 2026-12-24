@@ -92,7 +92,10 @@ the live record slot. A borrowed component also requires its
 Use the same [resolved view type](ModuleWorlds.md#resolving-a-view-annotation)
 for explicit bindings and result declarations. Check actual owners
 separately from nominal identity and share [fresh result delivery](Results.md#delivering-a-fresh-view-result)
-across labelled returns and forwarding.
+across labelled returns and forwarding. Resolve zero, one and two
+[declared owner positions](ModuleWorlds.md#declared-owner-positions-in-a-view)
+uniformly. Bind [actual owners](OwnerRelativeReferences.md#binding-actual-owners-of-a-view)
+at the call. Two positions may share one owner.
 
 **Before CoD 2.0, do not develop or enable any optimization that depends
 on escape analysis.** This applies to the seed, the booter and the planned

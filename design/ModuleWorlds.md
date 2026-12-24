@@ -333,6 +333,46 @@ Defining the factory beside the caller exposed a second gate at the
 A body containing only a throw still failed at the [declared result](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/semantics/OperandChecking.cod#L3533-L3549).
 Check that signature even for an unused producer.
 
+#### Declared owner positions in a view
+
+In the [parser reader](../workloads/level-3/reader-adapters/trials/split.sh),
+place the input bytes in the parsing region with the session and issue.
+A reader using `Input[P,P]` must advance the offset to **1**. The two
+declared positions share one actual owner. Declare `Input[owner P]`
+and put all three components in P. Expect the same advance.
+
+**Resolve zero, one and two owner parameters through the same path.**
+Apply [CoD v0.8.3 owner roles](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#lexical-records)
+in trusted seed translation and in the booter and planned production
+compiler. Apply the [view annotation check](#resolving-a-view-annotation)
+to each of these independent examples.
+
+| Declaration | Use | Required correspondence |
+| --- | --- | --- |
+| `view Cursor` | `Cursor` | No owner argument. |
+| `view Cursor[owner O]` | `Cursor[P]` | Every loan in O uses the owner supplied for P. |
+| `view Cursor[owner L, owner R]` | `Cursor[P,P]` | Keep both positions and require the same actual owner. |
+| The same two-parameter declaration | `Cursor[S,P]` | Bind independently. The actual owners may coincide. |
+
+During world formation retain each parameter's kind, declaration
+position and evidence of writable targets for that role. Use the
+ordinary name resolver to check argument count and resolve each
+argument by kind. In `Cursor[C, owner O]` the sole owner occupies
+position two. Reuse the [existing shape and component rows](../booter/cod/graph/ModuleExportStorage.cod)
+for operand checks. Compare nominal types by [type UUID](#no-module-identity)
+and check the substitution separately. Start component lookup after all
+declared parameters.
+Pass only declared positions to [actual owner binding](OwnerRelativeReferences.md#binding-actual-owners-of-a-view).
+An absent position must be impossible to query. A missing binding for
+a required position is an error.
+
+At [f0cb345](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/semantics/NameResolution.cod#L10254-L10301)
+the early summary discarded a single role. Its writable flag for the
+last parameter also assumed position two. Both booters ran the single-role
+parser beside its declaration but refused the exported factory. Even an
+empty reader could fail at the [selected type use](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/semantics/NameResolution.cod#L2278-L2304).
+Retain the same parameter evidence through renaming and re-export.
+
 #### Other uses of selected declarations
 
 Apply the same boundary to every consumer, including brand backing,
