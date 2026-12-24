@@ -6381,29 +6381,111 @@ class LLVMEmission {
     auto *order = unpack(value, domain);
     return pack(b_.CreateICmpEQ(order, llvm::ConstantInt::get(order->getType(), code)), Type::boolean);
   }
+  // A controller locates storage. Only the actual owner participates in
+  // identity, even when two ways of naming a word use different controllers.
+  struct ActualOwner { llvm::Value *identity; };
+  struct IdentitySelection {
+    ActualOwner owner;
+    llvm::Value *position, *direct, *absent;
+  };
+  IdentitySelection select_identity(const Expression &source) {
+    using K = Expression::Kind;
+    const auto &expr = ungrouped_expression(source);
+    const auto &fact = checked_.at(&expr);
+    const auto relative = [&](ActualOwner owner, llvm::Value *offset) -> IdentitySelection {
+      return {owner, offset, b_.getFalse(), b_.CreateICmpEQ(offset, integer(UINT64_MAX))};
+    };
+    if (expr.kind == K::null_ref) return relative({selected_owner(expr)}, integer(UINT64_MAX));
+    if (scalar_type(fact.type)) {
+      if (expr.kind == K::block && !expr.receiving) {
+        const std::span<const Expr> items(expr.children);
+        sequence(items.first(items.size() - 1), Discard{});
+        return reachable() ? select_identity(*items.back()) : IdentitySelection{};
+      }
+      if (expr.kind == K::name && fact.binding) {
+        if (const auto *loan = bindings_.at(*fact.binding).reference()) {
+          auto *position = loan_position(*loan);
+          if (const auto *lexical = std::get_if<LexicalOwner>(&loan->owner))
+            return relative({owner_identity(lexical->role, expr.at)}, position);
+          if (loan->may_be_direct) {
+            auto *direct = b_.CreateIsNull(loan_controller(*loan));
+            auto *absent = b_.CreateICmpEQ(position, b_.CreateSelect(direct, integer(0), integer(UINT64_MAX)));
+            return {{owner_identity(*fact.owners.begin(), expr.at)}, position, direct, absent};
+          }
+          return relative({selected_owner(expr)}, position);
+        }
+      }
+      if (expr.kind == K::symbol && fact.symbol && program_->symbols.at(*fact.symbol).word_reference()) {
+        auto *cell = symbols_.at(*fact.symbol);
+        const auto word = current_word(b_.CreateLoad(cell->getValueType(), cell, "identity.word"));
+        auto *position = b_.CreateExtractValue(word.payload, 0);
+        auto *direct = b_.CreateIsNotNull(b_.CreateExtractValue(word.payload, 1));
+        return {{word.owner}, position, direct, b_.CreateIsNull(position)};
+      }
+      // Use the same result request as a retained loan. The reached
+      // producer saves its position before a finally can change the slot.
+      if (fact.scalar_selection_result(expr.kind) && !fact.selection_sources.empty()) {
+        std::optional<Projection> common;
+        for (const auto id : fact.selection_sources) {
+          const auto *slot = bindings_.at(id).reference();
+          if (slot && slot->may_be_direct)
+            implementation_gap(expr.at, "a scalar identity join with a dynamic placement");
+          const auto use = !slot ? Projection::target : std::holds_alternative<LexicalOwner>(slot->owner)
+              ? Projection::lexical_position : Projection::regional_position;
+          if (common && *common != use)
+            implementation_gap(expr.at, "a scalar identity join with different placements");
+          common = use;
+        }
+        if (*common != Projection::target) {
+          const auto target = select_managed_scalar(expr, *common);
+          return target ? relative({selected_owner(expr)}, target->offset) : IdentitySelection{};
+        }
+      }
+      if (fact.regional_inline_element || fact.regional_borrowed_result ||
+          (fact.regional_storage && (expr.kind == K::field || expr.kind == K::index))) {
+        const auto target = PreparedLoan::select(*this, expr);
+        return target ? relative({target->owner()}, target->position(*this)) : IdentitySelection{};
+      }
+      if (fact.callee && fact.borrowed_result) {
+        const auto *callee = lexical_span_layouts_.frame(program_->instances.at(*fact.callee).method);
+        if (callee && callee->scalar_result) {
+          const auto target = select_managed_scalar(expr, Projection::lexical_position);
+          return target ? relative({selected_owner(expr)}, target->offset) : IdentitySelection{};
+        }
+      }
+    }
+    if (fact.type.kind == Type::abstract_type) {
+      auto *storage = emit_expression(expr, Projection::slot);
+      if (!reachable()) return {};
+      auto *owner = selected_owner(expr);
+      auto *edge = load_graph_edge(storage, owner);
+      return {{owner}, edge, b_.getFalse(), b_.CreateIsNull(edge)};
+    }
+    const auto place = prepare_reference(source);
+    if (!reachable()) return {};
+    return {{place.owner}, b_.CreatePtrToInt(place.address, b_.getInt64Ty()), b_.getTrue(),
+            b_.CreateIsNull(place.address)};
+  }
   llvm::Value *emit_reference_identity(const Expression &expr, bool discard) {
     const auto &fact = checked_.at(&expr);
-    const auto prepare_identity = [&](const Expression &operand) -> SelectedPlace {
-      const auto &selection = checked_.at(&operand);
-      if (selection.type.kind != Type::abstract_type) return prepare_reference(operand);
-      auto *storage = emit_expression(operand, Projection::slot);
-      if (!reachable()) return {};
-      auto *owner = selected_owner(operand);
-      return {load_graph_edge(storage, owner), owner};
-    };
-    const auto left = prepare_identity(fact.argument(expr, 0));
+    const auto left = select_identity(fact.argument(expr, 0));
     if (!reachable()) return nullptr;
-    const auto right = prepare_identity(fact.argument(expr, 1));
-    if (!reachable()) return nullptr;
+    auto *equal = left.absent;
+    if (fact.builtin == BuiltinOperation::identity) {
+      const auto right = select_identity(fact.argument(expr, 1));
+      if (!reachable()) return nullptr;
+      if (discard) return empty_scalar();
+      const auto &a = fact.arguments[0].type, &b = fact.arguments[1].type;
+      auto *same_target = b_.CreateAnd(left.absent, right.absent);
+      // The first field and its enclosing object can start at the same byte.
+      if (a == b || (text_type(a) && text_type(b))) {
+        auto *same_place = b_.CreateAnd(b_.CreateICmpEQ(left.direct, right.direct),
+                                        b_.CreateICmpEQ(left.position, right.position));
+        same_target = b_.CreateOr(same_target, same_place);
+      }
+      equal = b_.CreateAnd(b_.CreateICmpEQ(left.owner.identity, right.owner.identity), same_target);
+    }
     if (discard) return empty_scalar();
-
-    const auto &left_type = fact.arguments[0].type, &right_type = fact.arguments[1].type;
-    // Concrete enclosing objects and their differently typed fields can share
-    // an address. String and CString are two views of the same text storage.
-    const bool same_storage_type = left_type == right_type || (text_type(left_type) && text_type(right_type));
-    auto *same_target = same_storage_type ? b_.CreateICmpEQ(left.address, right.address)
-        : b_.CreateAnd(b_.CreateIsNull(left.address), b_.CreateIsNull(right.address));
-    auto *equal = b_.CreateAnd(b_.CreateICmpEQ(left.owner, right.owner), same_target);
     if (expr.text == "is not") equal = b_.CreateNot(equal);
     return pack(equal, Type::boolean);
   }
@@ -7787,7 +7869,9 @@ class LLVMEmission {
       return read ? load_place(checked_address(address, expr, expr.at), expr) : address;
     }
     case K::unary: case K::binary: {
-      if (fact.builtin == BuiltinOperation::identity) return emit_reference_identity(expr, discard);
+      if (fact.builtin == BuiltinOperation::identity ||
+          (fact.builtin == BuiltinOperation::null_test && scalar_type(fact.arguments.front().type)))
+        return emit_reference_identity(expr, discard);
       if (expr.text == "&&" || expr.text == "||") {
         auto *left = emit_expression(*expr.children[0]);
         if (!reachable()) return nullptr;

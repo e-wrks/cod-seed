@@ -15,7 +15,7 @@ using "./../semantics/SymbolicBindingChecking.cod" { SymbolRequirementRows, Symb
 using "./../graph/ModuleExportStorage.cod" { BackedLayout, InterfacePayload { DisplayPair } };
 using "./../semantics/OperandChecking.cod" { CallTarget, CallTargets, owner_parameter };
 using "./../semantics/OperandChecking.cod" {
-    static_function_value, bounded_owner, CallableEvidence { OwnerTest, SessionRoot, SessionAccess, ProductMethod, ReceiptInvocation, UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DirectTailInvocation, DisplayPairInvocation, DerivedEqualityInvocation, ProjectionComparison }
+    static_function_value, bounded_owner, CallableEvidence { OwnerTest, ScalarIdentity, SessionRoot, SessionAccess, ProductMethod, ReceiptInvocation, UnaryFunctionValue, SelectedFunctionValue, FunctionValueInvocation, DirectTailInvocation, DisplayPairInvocation, DerivedEqualityInvocation, ProjectionComparison }
 };
 using "./../semantics/NameResolution.cod" { enclosing_callable, implicit_receiver_binding, named_member_call_head };
 using "./../semantics/OperandChecking.cod" scalar_rune;
@@ -125,7 +125,7 @@ using "./LexicalSpanPlan.cod" {
     LexicalSpanSites, LexicalSpanSite, prepare_lexical_span, place_lexical_records,
     WordPositions, WordPosition { NoWordPosition, WordReference, SavedIndexed, SavedRow },
     IndexedCell { IndexedByte, IndexedFourBytes, IndexedWord }, has_saved_position, saved_word_position,
-    word_record, stored_word_owner, local_product_bytes, whole_word_slot, reference_owner, fixed_product_word, incoming_word_owner, prepare_word_positions,
+    word_record, stored_word_owner, local_product_bytes, whole_word_slot, selection_word_slot, reference_owner, fixed_product_word, incoming_word_owner, prepare_word_positions,
     received_word_controller, bind_word_controller, scalar_loan_bytes, regional_field_owner,
     local_lexical_span, moving_lexical_owner, callback_span_owner, prepare_callback_spans,
 };
@@ -447,6 +447,7 @@ data LoweringState {
     const ref here_owners:const HereOwnerCaptures,
     const ref here_relays:const HereSlotRelays,
     const ref aggregates:const ObjectAggregateSites,
+    object_sites:UInt64,
     const ref action_tag_routes:const ActionTagRoutes,
     const ref dbmr_operations:const DbmrOperationPlans,
     const ref exceptions:const ObjectExceptionSites,
@@ -9004,7 +9005,7 @@ func lower_saved_index(nodes:const ExprNodes in N, names:const NameBindings in B
     if (names[input].declaration < input &&
         (has_saved_position(state.word_positions, names[input].declaration) ||
          (name_syntax(nodes, state.syntax_used, input) == OrdinaryName &&
-          whole_word_slot(facts, state.word_positions, names[input].declaration, facts[input].owner)))) {
+          selection_word_slot(facts, state.word_positions, names[input].declaration, facts[input].owner)))) {
         lower_identity_locator(names, code, plan, state, input)
         return
     }
@@ -9012,7 +9013,7 @@ func lower_saved_index(nodes:const ExprNodes in N, names:const NameBindings in B
     val displacement <- 0:UInt64
     val small <- 0:UInt64
     val wide <- 0:UInt64
-    case state.aggregates[input] of {
+    if (input < state.object_sites) { case state.aggregates[input] of {
         ProjectRecordField { val receiver <-, val offset <-, val offset32 <-, val offset64 <-, val scalar_bytes <-, } -> {
             if (scalar_bytes == 0:UInt64) { plan.node <- input; plan.diagnostic <- native_unsupported(); return }
             row <- receiver
@@ -9027,7 +9028,7 @@ func lower_saved_index(nodes:const ExprNodes in N, names:const NameBindings in B
             (wide <- displacement):void
         }
         _ -> {}
-    }
+    } }
     if (row == input && has_saved_position(state.word_positions, input)) {
         # A join or transfer returns the position. A direct field still
         # needs its displacement, including an unbraced break operand.
@@ -9037,7 +9038,9 @@ func lower_saved_index(nodes:const ExprNodes in N, names:const NameBindings in B
     if (row != input && (has_saved_position(state.word_positions, row) ||
         regional_root_slot(nodes, names, facts, state, row))) {
         lower_identity_locator(names, code, plan, state, row)
-    } else { case state.aggregates[row] of {
+    } else {
+        if (row >= state.object_sites) { plan.node <- input; plan.diagnostic <- native_unsupported(); return }
+        case state.aggregates[row] of {
         IndexArray { val array <-, val index <-, val stride <-, val byte_stride <-, val backed_stride <-, } -> {
             lower_array_index(nodes, names, links, interfaces, facts, sites, code, plan, state, row,
                 array, index, stride, byte_stride, backed_stride, true)
@@ -13984,12 +13987,73 @@ func compare_owned_locators(code:NativeCommands in C, plan:NativePlan in P, stat
     position(code, plan, state, done);
 }
 
+# Identity owns a snapshot of the selection, never a payload read.
+# A proved incoming role names the actual owner even on a lexical call.
+type ActualOwnerWord =: UInt64
+data IdentitySelection { owner_word:ActualOwnerWord, position:UInt64, }
+
+func lower_identity_word(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
+    input:UInt64, role:UInt64, compare_owner:bool, result:IdentitySelection in D) -> void
+    ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
+      owner C, owner P, owner R, owner D] {
+    if (facts[input].kind == null_literal()) {
+        emit(code, plan, word_constant(), slot(input), 0:UInt64)
+    } else { if (has_saved_position(state.word_positions, input)) {
+        lower_saved_index(nodes, names, links, interfaces, facts, sites, code, plan, state, input)
+    } else { if ((names[input].kind == local_binding() || names[input].kind == formal_binding()) &&
+        names[input].declaration < input) {
+        lower_identity_locator(names, code, plan, state, input)
+    } else {
+        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input)
+    } } }
+    if (!state.live || plan.diagnostic != 0:UInt8) return;
+    result.position <- slot(input)
+    if (compare_owner) {
+        (result.owner_word <- lower_owner_identity(nodes, facts, code, plan, state, role):ActualOwnerWord):void
+    }
+}
+
 func lower_reference_identity(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R,
     at:UInt64, binary:const BinarySites in Q) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R, const owner Q] {
+    ref first = make IdentitySelection { owner_word <- no_node():ActualOwnerWord; position <- no_node() }
+    ref second = make IdentitySelection { owner_word <- no_node():ActualOwnerWord; position <- no_node() }
+    if (facts[at].kind == never_result()) {
+        lower_identity_word(nodes, names, links, interfaces, facts, sites, code, plan, state,
+            binary.left_operand, no_node(), false, first)
+        if (state.live && plan.diagnostic == 0:UInt8) {
+            lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, binary.right_operand)
+        }
+        return
+    }
+    val dynamic <- false
+    case facts[at].callable of {
+        ScalarIdentity { val left <-, val right <-, } -> {
+            (dynamic <- left != right && facts[at].constant_value == 0:UInt8):void
+            lower_identity_word(nodes, names, links, interfaces, facts, sites, code, plan, state,
+                binary.left_operand, left, dynamic, first)
+            if (!state.live || plan.diagnostic != 0:UInt8) return;
+            lower_identity_word(nodes, names, links, interfaces, facts, sites, code, plan, state,
+                binary.right_operand, right, dynamic, second)
+            if (!state.live || plan.diagnostic != 0:UInt8) return;
+            if (dynamic) {
+                compare_owned_locators(code, plan, state, at, first.owner_word:UInt64, first.position,
+                    second.owner_word:UInt64, second.position, binary.relation == Equal)
+            } else { if (left == right) {
+                command(code, plan, compare_words(), slot(at), first.position, second.position,
+                    if (binary.relation == Equal) { equal_words() } else { unequal_words() })
+            } else {
+                emit(code, plan, word_constant(), slot(at), facts[at].value_bits)
+            } }
+            return
+        }
+        _ -> {}
+    }
     if (case facts[at].callable of { OwnerTest -> true; _ -> false }) {
         val a <- record_controller(facts, code, plan, state, facts[binary.left_operand].owner)
         val b <- record_controller(facts, code, plan, state, facts[binary.right_operand].owner)
@@ -18794,7 +18858,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         here = here;
         here_owners = here_owners;
         here_relays = here_relays;
-        aggregates = aggregates;
+        aggregates = aggregates; object_sites <- object_sites;
         action_tag_routes = action_tag_routes;
         dbmr_operations = dbmr_operations;
         exceptions = exceptions;

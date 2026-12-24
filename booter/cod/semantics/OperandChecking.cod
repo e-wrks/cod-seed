@@ -220,7 +220,7 @@ using "./../SourceAccess.cod" same_bytes;
 using "./../syntax/ParserStorage.cod" AstSlot { Vacant, Occupied };
 using "./../syntax/ParserStorage.cod" ExprPayload {
     IntegerLiteral, TypedIntegerLiteral, DecimalLiteral, CheckedTypeAssertion, NameReference, Call, EmptyCall, ExplicitArgument, ReturnValue, ReturnVoid, RangeHeader, CursorOperation, SelectorRangeHeader, WhileLoop, RangeLoop, BoundedRangeExpression, SliceExpression, Parenthesized,
-    BooleanLiteral, TextLiteral, NullLiteral, DiscardedExpression, Rebind, BreakValue, BreakVoid, CaseFallthrough,
+    BooleanLiteral, TextLiteral, NullLiteral, DiscardedExpression, ReferenceIdentity, Rebind, BreakValue, BreakVoid, CaseFallthrough,
     CaseFailure, RaiseValue, RaisePending, NamedThrow, PredicateAssertion, ReturningCondition,
     ScopedProcedureDefinition, BindSymbolEffect, BlockItem, LabelledResult, LexicalRecordBinding,
 };
@@ -440,6 +440,8 @@ export data CallableEvidence = NoCallableEvidence {} |
     OwnerConflict { a:UInt64, b:UInt64, c:UInt64, d:UInt64, } |
     OwnerBound { first:UInt64, second:UInt64, } |
     WrittenUnion { prior:UInt64, role:UInt64, } |
+    NullableIdentityInput {} |
+    ScalarIdentity { left:UInt64, right:UInt64, } |
     OwnerTest { left:UInt64, right:UInt64, different:bool, } |
     SessionRoot { home:UInt64, destination:UInt64, source:UInt64, } |
     SessionAccess { home:UInt64, key:UInt64, target:UInt64, } |
@@ -37564,7 +37566,7 @@ func retained_regional_loan_owner(names:const NameBindings in B, facts:const Ope
     if (names[operand].kind != local_binding() || declaration >= operand || holder >= declaration ||
         facts[operand].kind != source_product_loan() || facts[operand].reception != borrowed_ref() ||
         facts[operand].target_presence != present_target() || facts[operand].reservation != no_node()) return no_node();
-    if (!(case cases[declaration] of {
+    if (declaration >= cases.size || !(case cases[declaration] of {
         StoredRecordCaseReceiver -> true;
         RegionalRootBorrow -> true;
         _ -> action_record_result(facts, declaration)
@@ -37642,6 +37644,37 @@ func stored_identity_operand(names:const NameBindings in B, facts:const OperandF
     return false
 }
 
+func matches_identity_field(field:const ConstructorCaseFact in C, nullable:bool) -> bool ∀[const owner C] {
+    return case field of {
+        StoredProductReference { val optional <- nullable, } -> !nullable || optional
+        StoredArrayField { val optional <- nullable, } -> nullable && optional
+        _ -> false
+    }
+}
+
+# Only the optional case projection indexes the syntax prefix. A scalar
+# loan and a local pointer need no aggregate plan.
+func stored_identity_field(cases:const ConstructorCaseFacts in C, site:UInt64, nullable:bool) -> bool ∀[const owner C] {
+    if (site < cases.size) return matches_identity_field(cases[site], nullable);
+    return matches_identity_field(make NoConstructorCase, nullable)
+}
+
+# Mark the particular checked use. Capturing the supplying slot for
+# identity permits neither a payload read nor any other use of the slot.
+func mark_identity_input(names:const NameBindings in B, facts:OperandFacts in F, site:UInt64) -> void
+    ∀[const owner B, owner F] {
+    if (names[site].kind == formal_binding() && facts[site].reception == nullable_ptr() &&
+        case facts[site].callable of { NoCallableEvidence -> true; _ -> false }) {
+        (facts[site].callable <- make NullableIdentityInput):void
+    }
+}
+
+func identity_word(facts:const OperandFacts in F, site:UInt64) -> bool ∀[const owner F] {
+    return facts[site].kind == null_literal() ||
+        (scalar_kind(facts[site].kind) && borrowed_reception(facts[site].reception) &&
+         facts[site].owner < facts.size && facts[site].reservation == no_node())
+}
+
 func check_reference_identity(nodes:const ExprNodes in N, names:const NameBindings in B, facts:OperandFacts in F,
     cases:const ConstructorCaseFacts in C, at:UInt64, left:UInt64, right:UInt64, negated:bool,
     used:UInt64, revision:UInt64) -> UInt8
@@ -37658,7 +37691,37 @@ func check_reference_identity(nodes:const ExprNodes in N, names:const NameBindin
     }
     val left_null <- facts[left].kind == null_literal();
     val right_null <- facts[right].kind == null_literal();
-    if (left_null && right_null) return unproved_operand();
+    if (left_null && right_null && facts[left].owner == no_node() && facts[right].owner == no_node())
+        return unproved_operand();
+    if (facts[left].kind == never_result() || facts[right].kind == never_result()) {
+        if ((facts[left].kind != never_result() && !identity_word(facts, left)) ||
+            (facts[right].kind != never_result() && !identity_word(facts, right))) return unproved_operand();
+        set_result(facts, at, never_result())
+        return 0:UInt8
+    }
+    if (identity_word(facts, left) && identity_word(facts, right)) {
+        if (!left_null && !right_null && (facts[left].kind != facts[right].kind ||
+            loan_scalar_width(facts[left].kind) == 0:UInt64)) return unproved_operand();
+        val a <- if (left_null && facts[left].owner == no_node()) { facts[right].owner } else { facts[left].owner }
+        val b <- if (right_null && facts[right].owner == no_node()) { facts[left].owner } else { facts[right].owner }
+        if (a >= used || b >= used) return unproved_owner();
+        set_result(facts, at, scalar_bool())
+        facts[at].callable <- make ScalarIdentity { left <- a; right <- b }
+        mark_identity_input(names, facts, left)
+        mark_identity_input(names, facts, right)
+        if (a == b) {
+            # A qualified null in another owner proves no local presence.
+            if (left_null != right_null) { (facts[at].selection <- if (left_null) { right } else { left }):void }
+        } else { if (prove_distinct_null_owner(nodes, a, b)) {
+            facts[at].constant_value <- 1:UInt8;
+            (facts[at].value_bits <- if (negated) { 1:UInt64 } else { 0:UInt64 }):void
+        } else {
+            if (!owner_parameter(nodes, a) || !owner_parameter(nodes, b)) return unproved_owner();
+            require_owner(facts, a, OwnerPlacement:OwnerRequirement)
+            require_owner(facts, b, OwnerPlacement:OwnerRequirement)
+        } }
+        return 0:UInt8
+    }
     if (!left_null && !right_null) {
         if (facts[left].kind == stateless_receiver() && facts[right].kind == stateless_receiver()) {
             if (names[left].kind != local_binding() || names[right].kind != local_binding() ||
@@ -37696,8 +37759,7 @@ func check_reference_identity(nodes:const ExprNodes in N, names:const NameBindin
         };
         if (facts[left].owner != no_node() && facts[left].owner == facts[right].owner &&
             facts[left].identity == facts[right].identity && facts[left].identity_module == facts[right].identity_module &&
-            (case cases[left] of { StoredProductReference -> true; _ -> false } ||
-             case cases[right] of { StoredProductReference -> true; _ -> false }) &&
+            (stored_identity_field(cases, left, false) || stored_identity_field(cases, right, false)) &&
             stored_identity_operand(names, facts, cases, left) && stored_identity_operand(names, facts, cases, right)) {
             set_result(facts, at, scalar_bool())
             facts[at].selection <- left
@@ -37725,11 +37787,7 @@ func check_reference_identity(nodes:const ExprNodes in N, names:const NameBindin
     };
     val literal <- if (left_null) { left } else { right };
     val reference <- if (left_null) { right } else { left };
-    val stored_field <- case cases[reference] of {
-        StoredArrayField { val nullable <-, } -> nullable;
-        StoredProductReference { val nullable <-, } -> nullable;
-        _ -> false
-    }
+    val stored_field <- stored_identity_field(cases, reference, true)
     if ((!stored_field && names[reference].kind != local_binding() && names[reference].kind != formal_binding()) ||
         !borrowed_reception(facts[reference].reception) || facts[reference].reservation != no_node())
         return unproved_operand();
@@ -42291,6 +42349,15 @@ func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in 
         (Vacant) -> { return; };
         (Occupied { val syntax <- node, }) -> {
             case syntax.payload of {
+                ReferenceIdentity { val operands <-, } -> {
+                    if (!published_syntax_id(nodes, revision, at, operands.left_operand) ||
+                        !published_syntax_id(nodes, revision, at, operands.right_operand)) return;
+                    request_selection(facts, operands.left_operand.index)
+                    request_selection(facts, operands.right_operand.index)
+                    set_arm_result(facts, operands.left_operand.index, 1:UInt8)
+                    set_arm_result(facts, operands.right_operand.index, 1:UInt8)
+                    return
+                }
                 Rebind -> {
                     # The slot receives a selection even in a discarded statement.
                     if (inspect_assignment(nodes, revision, used, at, replacement) == PlaceRebind &&

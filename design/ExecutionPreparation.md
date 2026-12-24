@@ -280,6 +280,20 @@ Ordinary checks on the way to a target still apply. This requires
 no extra traversal, runtime identity table or change to the calling
 convention.
 
+The [scalar identity workload](../workloads/level-2/array-element-loan/README.md#comparing-scalar-reference-selections)
+exercises the retained selection on both sides of a comparison. In the
+[seed](../seed/lang_llvm.hh) a named lexical slot supplies its actual
+owner separately from the offset. A branch joining placed scalar loans
+requests a position from the reached arm, including before cleanup.
+The [booter](../booter/cod/semantics/OperandChecking.cod) requests a
+selection at the two operand sites. A checked nullable formal can supply
+that particular synchronous comparison through its live slot. This
+permission establishes no payload access. The [emitter](../booter/cod/object/ModuleLowering.cod)
+receives an actual owner word when the checked roles need a runtime
+comparison. Equal roles still require comparing the two targets.
+The distinct owner-only tests and external text paths above remain
+separate work.
+
 **Coverage at [6c8cffd](https://github.com/e-wrks/cod-seed/commit/6c8cffd9e00a5a7ca128e8c5422f73649495ea55).**
 Both booters rejected the scalar pair. The seed gave **71 41** with
 eight elements and index seven. With [one observed move](../workloads/level-3/fixity-expressions/observe_move.c)

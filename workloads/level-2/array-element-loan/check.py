@@ -222,7 +222,7 @@ def verify(driver):
     verify_cases(driver, [*cases(), *lexical_growth(), *coordinates(seed), *byte_cells(seed)], [*rejected(), *invalid_coordinates()])
 
 
-def verify_cases(driver, valid, invalid):
+def verify_cases(driver, valid, invalid, *, link_object=False):
     seed = driver.name == 'cod-seed'
     with TemporaryDirectory() as tmp:
         home = Path(tmp)
@@ -240,11 +240,12 @@ def verify_cases(driver, valid, invalid):
                 run([driver, '--translate', source, '--emit-bc', out / 'app.bc'], cwd=tmp, check=True)
             else:
                 checked(driver, source, out, expected)
-            run([CLANG, '-O1', out / 'app.bc', RUNTIME, '-Wl,--wrap=mremap', 'move.o',
-                 '-o', 'app'], cwd=tmp, check=True)
-            r = run([home / 'app'], cwd=tmp, capture_output=True, text=True, timeout=20)
-            assert r.returncode == 0 and r.stdout.split() == expected.split(), (name, r)
-            assert r.stderr.splitlines() == ['large move'] * moves, (name, r)
+            for image in (['app.bc', 'app.o'] if link_object and not seed else ['app.bc']):
+                run([CLANG, '-O1', out / image, RUNTIME, '-Wl,--wrap=mremap', 'move.o',
+                     '-o', 'app'], cwd=tmp, check=True)
+                r = run([home / 'app'], cwd=tmp, capture_output=True, text=True, timeout=20)
+                assert r.returncode == 0 and r.stdout.split() == expected.split(), (name, image, r)
+                assert r.stderr.splitlines() == ['large move'] * moves, (name, image, r)
             print(name, expected, 'moves', moves)
         if not seed:
             for name, text, site in invalid:

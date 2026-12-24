@@ -286,3 +286,35 @@ the temporary binding inside the loop.
 ```sh
 python3 -B workloads/level-2/array-element-loan/discarded.py
 ```
+
+### Comparing scalar reference selections
+
+Under [CoD v0.8.3 reference identity](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Source.md#symbolic-tokens-and-operations),
+clearing a pointer keeps its owner. The five tests in [identity.py](identity.py)
+compare the cleared selection with contextual and qualified null, itself
+and a second pointer. All five print 41, with or without an unrelated
+aggregate formal. Two nulls passed to different formal roles give 41 when
+the actual owner is shared and 91 when it differs. A negative comparison
+against another owner's null still permits a null exception on a later read.
+
+The movement tests print 71 while evaluating the right operand. In each
+moving run the [observer](../../level-3/fixity-expressions/observe_move.c)
+must report one large move. The saved left selection compares equal to a
+kept alias after rebinding and unequal to a different row with the same
+payload. The two region widths exercise CoD and C field layouts. The
+smaller twin must give the same answer without a large move.
+
+Run from the repository root after selfcheck, optionally passing a driver
+path to run just one stage.
+
+```sh
+python3 -B workloads/level-2/array-element-loan/identity.py
+```
+
+The two booters check declarations, providers, both emission paths and
+hosted execution. Independent bitcode and object links each run with the
+observer. The trusted seed translates the supported clients to bitcode.
+Its current capture limits exclude the two nullable formal callbacks
+and the installed procedure capturing input loans. The booter refusals
+check independent values, unqualified nulls without a peer, grouping
+that requests a value and a write through a readonly target.
