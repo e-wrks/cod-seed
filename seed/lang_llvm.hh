@@ -1183,8 +1183,8 @@ class LLVMEmission {
     return emit_managed_claim_dispatch(expr, manager, owner, discriminator, count);
   }
 
-  template <typename Emit>
-  llvm::Value *with_managed_scope(const Expression &expr, Emit emit) {
+  template <typename Result = llvm::Value *, typename Emit>
+  Result with_managed_scope(const Expression &expr, Emit emit) {
     const auto &receiver = *expr.construction_reuser;
     const auto &fact = checked_.at(&expr);
     llvm::Value *manager = nullptr, *owner = nullptr, *discriminator = nullptr;
@@ -1194,13 +1194,13 @@ class LLVMEmission {
       discriminator = integer(0);
     } else if (checked_.at(&receiver).type.kind == Type::abstract_type) {
       auto *pair = emit_expression(receiver, Projection::slot);
-      if (!reachable()) return nullptr;
+      if (!reachable()) return {};
       owner = selected_owner(receiver);
       manager = b_.CreateInsertValue(empty_scalar(), load_graph_edge(pair, owner), 0);
       discriminator = b_.CreateLoad(b_.getInt64Ty(), graph_discriminator_address(pair, owner));
     } else {
       const auto selected = prepare_reference(receiver);
-      if (!reachable()) return nullptr;
+      if (!reachable()) return {};
       owner = selected.owner;
       manager = b_.CreateInsertValue(empty_scalar(), regional_locator(owner, selected.address), 0);
       const auto &type = checked_.at(&receiver).type;
@@ -1213,14 +1213,14 @@ class LLVMEmission {
     b_.CreateCall(install, {owner, saved, b_.CreateExtractValue(manager, 0), discriminator});
     Control managing{control_, block("management.unwind")};
     control_ = &managing;
-    auto *result = emit(manager, owner, discriminator);
+    auto result = emit(manager, owner, discriminator);
     control_ = managing.parent;
     auto *completed = reachable() ? block("management.completed") : nullptr;
     if (completed) b_.CreateBr(completed);
     b_.SetInsertPoint(managing.exit);
     b_.CreateCall(restore, {owner, saved});
     b_.CreateBr(control_->exit);
-    if (!completed) return nullptr;
+    if (!completed) return {};
     b_.SetInsertPoint(completed);
     b_.CreateCall(restore, {owner, saved});
     return result;
@@ -1253,15 +1253,42 @@ class LLVMEmission {
     return offset;
   }
 
-  llvm::Value *emit_fixed_managed(const Expression &expr, llvm::Value *owner, llvm::Value *selection,
-                                  bool read, bool discard) {
-    const auto &type = checked_.at(&expr).operand_type;
-    const auto graph = graph_target_layout(type);
+  TargetLocator fixed_reservation(const Expression &expr, llvm::Value *owner, llvm::Value *selection) {
+    const auto graph = graph_target_layout(checked_.at(&expr).operand_type);
     auto *bytes = graph_size(graph, owner);
-    auto *offset = select_fixed_managed_offset(expr, owner, selection, bytes, graph_alignment(graph, owner));
-    if (type.kind == Type::product)
-      return emit_product_construction(expr, discard, owner, offset);
-    return emit_scalar_initializer(expr, read, discard, nullptr, owner, offset, bytes);
+    auto *alignment = graph_alignment(graph, owner);
+    auto *offset = selection ? select_fixed_managed_offset(expr, owner, selection, bytes, alignment)
+                             : reserve_region_extent(owner, bytes, alignment, expr.at);
+    return {owner, offset, bytes};
+  }
+
+  // Keep the manager installed across initialization. A failed claim or
+  // initializer unwinds without returning a selection to the receiver.
+  template <typename Result, typename Initialize>
+  Result construct_regional(const Expression &expr, Initialize initialize) {
+    const auto &fact = checked_.at(&expr);
+    if (expr.construction_reuser)
+      return with_managed_scope<Result>(expr, [&](auto *manager, auto *owner, auto *discriminator) -> Result {
+        auto *selection = emit_selected_claim(expr, manager, owner, discriminator, nullptr);
+        if (!reachable()) return {};
+        return initialize(fixed_reservation(expr, owner, selection));
+      });
+    auto *owner = fact.extent_allocator ? b_.CreateExtractValue(allocation_capability(*fact.extent_allocator), 1)
+                                        : selected_owner(expr);
+    llvm::Value *selection = nullptr;
+    if (fact.managed_claim_dispatch) {
+      auto current = runtime("cod_lang_region_current_manager", b_.getPtrTy(), {b_.getPtrTy()});
+      selection = emit_inherited_claim(expr, b_.CreateCall(current, {owner}), owner, nullptr);
+      if (!reachable()) return {};
+    }
+    return initialize(fixed_reservation(expr, owner, selection));
+  }
+
+  std::optional<TargetLocator> construct_regional_scalar(const Expression &expr) {
+    return construct_regional<std::optional<TargetLocator>>(expr, [&](TargetLocator target) {
+      initialize_scalar(expr, target);
+      return reachable() ? std::optional{target} : std::nullopt;
+    });
   }
 
   llvm::Value *extent_word(llvm::Value *descriptor, ExtentField field) {
@@ -5692,6 +5719,8 @@ class LLVMEmission {
     const auto &fact = checked_.at(&expr);
     if (!scalar_type(fact.type) || !fact.view || fact.mixed_view || fact.owners.size() != 1)
       implementation_gap(expr.at, "a managed expression without a common scalar target layout");
+    if (expr.kind == K::make_object && fact.regional_storage && projection == Projection::regional_position)
+      return construct_regional_scalar(expr);
     if (expr.kind == K::name) return select_target(managed_scalar_slot(expr, projection));
     if (expr.kind == K::rebind) {
       const auto &slot = managed_scalar_slot(fact.argument(expr, 0), projection);
@@ -6745,7 +6774,7 @@ class LLVMEmission {
           auto *span = loan_controller(*loan);
           auto *offset = reserve_span(span, size, data.getABITypeAlign(layout).value(), declaration.at);
           if (initializer.kind == Expression::Kind::make_object && !checked_.at(&declaration).place) {
-            emit_scalar_initializer(initializer, false, false, nullptr, span, offset, size);
+            initialize_scalar(initializer, TargetLocator{span, offset, size});
             if (!reachable()) return nullptr;
             b_.CreateStore(offset, loan->offset);
             return empty_scalar();
@@ -8481,18 +8510,17 @@ class LLVMEmission {
         auto *address = emit_product_construction(expr, discard);
         return !reachable() || !read || discard ? address : load_place(address, expr);
       }
-      if (expr.construction_reuser && !fact.lexical_noreuse)
-        return with_managed_scope(expr, [&](auto *manager, auto *owner, auto *discriminator) -> llvm::Value * {
-          auto *selection = emit_selected_claim(expr, manager, owner, discriminator, nullptr);
-          if (!reachable()) return nullptr;
-          return emit_fixed_managed(expr, owner, selection, read, discard);
-        });
-      if (fact.managed_claim_dispatch) {
-        auto *owner = b_.CreateExtractValue(allocation_capability(fact.extent_allocator.value()), 1);
-        auto current = runtime("cod_lang_region_current_manager", b_.getPtrTy(), {b_.getPtrTy()});
-        auto *selection = emit_inherited_claim(expr, b_.CreateCall(current, {owner}), owner, nullptr);
-        return emit_fixed_managed(expr, owner, selection, read, discard);
+      if (fact.regional_storage && scalar_type(fact.operand_type)) {
+        const auto target = construct_regional_scalar(expr);
+        if (!target) return nullptr;
+        if (discard) return empty_scalar();
+        auto *address = resolve_target(*target).address;
+        return read ? load_place(address, expr) : address;
       }
+      if ((expr.construction_reuser && !fact.lexical_noreuse) || fact.managed_claim_dispatch)
+        return construct_regional<llvm::Value *>(expr, [&](TargetLocator target) {
+          return emit_product_construction(expr, discard, target.owner, target.offset);
+        });
       if (fact.sum_constructor) {
         const auto constructor = *fact.sum_constructor;
         const auto &layout = sum_layout(constructor.sum, fact.regional_storage);
@@ -8585,12 +8613,14 @@ class LLVMEmission {
       auto *layout = native_type(fact.operand_type);
       if (fact.extent_allocator) {
         const auto &data = module_.getDataLayout();
-        address = allocate_extent(allocation_capability(*fact.extent_allocator),
-                                 integer(data.getTypeAllocSize(layout).getFixedValue()),
-                                 data.getABITypeAlign(layout).value(), expr.at);
-      } else if (fact.regional_storage) address = reserve_regional_row(selected_owner(expr), layout, expr.at);
-      else address = storage_.at(*fact.place);
-      return emit_scalar_initializer(expr, read, discard, address);
+        auto *owner = b_.CreateExtractValue(allocation_capability(*fact.extent_allocator), 1);
+        address = allocate_lexical_extent(owner, integer(data.getTypeAllocSize(layout).getFixedValue()),
+                                          data.getABITypeAlign(layout).value(), expr.at);
+      } else address = storage_.at(*fact.place);
+      initialize_scalar(expr, DirectPlace{address});
+      if (!reachable()) return nullptr;
+      if (!read) return address;
+      return discard ? empty_scalar() : load_place(address, expr);
     }
     case K::rethrow:
       emit_rethrow(expr, fact);
@@ -8892,18 +8922,15 @@ class LLVMEmission {
     emit_product_fields(expr, schema_id, layout, address, regional_owner);
   }
 
-  llvm::Value *emit_scalar_initializer(const Expression &expr, bool read, bool discard,
-                                       llvm::Value *address, llvm::Value *owner = nullptr,
-                                       llvm::Value *offset = nullptr, llvm::Value *bytes = nullptr) {
-    if (const auto *initializer = expr.construction_initializer()) {
-      auto *value = emit_expression(*initializer);
-      if (!reachable()) return nullptr;
-      if (offset) address = region_address(owner, offset, bytes);
-      assign_place(address, convert_result(expr, *initializer, value), expr, &CheckedOperation::operand_type);
-    }
-    if (!reachable()) return nullptr;
-    if (!read) return address;
-    return discard ? empty_scalar() : load_place(address, expr);
+  void initialize_scalar(const Expression &expr, std::variant<DirectPlace, TargetLocator> destination) {
+    const auto *initializer = expr.construction_initializer();
+    if (!initializer) return;
+    auto *value = emit_expression(*initializer);
+    if (!reachable()) return;
+    value = convert_result(expr, *initializer, value);
+    const auto *target = std::get_if<TargetLocator>(&destination);
+    auto *address = target ? resolve_target(*target).address : std::get<DirectPlace>(destination).address;
+    assign_place(address, value, expr, &CheckedOperation::operand_type);
   }
 
   llvm::Value *emit_product_construction(const Expression &expr, bool discard, llvm::Value *fixed_owner = nullptr,

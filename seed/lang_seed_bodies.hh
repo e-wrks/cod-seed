@@ -7187,6 +7187,9 @@ class BodyExtraction {
       } else {
         op.extent_allocator = allocator_for(owner);
         expect(op.extent_allocator.has_value(), expr.at, "scalar construction requires a writable allocation owner");
+        const auto placement = owner_placement(owner);
+        expect(placement.has_value(), expr.at, "scalar construction requires a known owner placement");
+        op.regional_storage = *placement == OwnerPlacement::region;
       }
       if (expr.initializer_block) {
         const auto *initializer = expr.construction_initializer();

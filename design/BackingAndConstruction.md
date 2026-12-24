@@ -320,10 +320,25 @@ the seed-generated program above terminated with signal 11 after one
 observed move at both regional widths. The [scalar path](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L8584-L8593)
 passed the old address to the [store](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L8895-L8906). The first
 booter printed 41. Both printed 41 with an array of length 2 and last index 1,
-or with growth before construction. Fix the scalar store first.
+or with growth before construction. Both booters also lost a writable
+byte's old target when rebinding failed after growth. A retained
+`UInt64` with a `claim_fixed` method could fail even without movement.
+The reader interpreted the saved address as an offset.
 When rebinding a reference initially selecting 17, force an assertion
 failure after growth or a capacity failure reserving the array. Printing 91
 in the handler and then reading the binding must give **91 17**.
+
+**Regional scalar coverage.** The [seed](../seed/lang_llvm.hh) carries
+the selected `TargetLocator` through initialization. Only proved direct
+storage can supply a `DirectPlace`. The [booter](../booter/cod/object/ModuleLowering.cod)
+uses `ScalarReceipt` for a checked local reference or a retained claim
+result. It resolves a temporary for the store and delivers the joined
+position. The manager's access convention remains independent of the
+constructed target. The [binding check](../booter/cod/semantics/OperandChecking.cod)
+keeps the actual owner and physical scalar width for writable locals
+and allocations through an owner parameter.
+[Reservation and claim controls](../workloads/level-2/loan-forwarding/README.md#regional-scalar-reservations)
+cover both store widths, cleanup, reuse and failure.
 
 For [`make Growth(...)` and `make Rows(...)`](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/workloads/level-2/sum-arguments/selection.py#L19-L63), both drivers still emitted
 a base subtraction even when the binding went unread. Check the source

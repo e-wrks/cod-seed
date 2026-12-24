@@ -353,3 +353,29 @@ For each regular driver also run `--run` on [Plan](../cap-members/Plan.cod)
 and [LineBytes](LineBytes.cod). Expect 1 8 7 2 8 7 and 2 0 2 3 11 17.
 The byte reader publishes a two-byte span on success. A request for four
 bytes consumes the three available bytes and leaves the old span intact.
+
+## Regional scalar reservations
+
+Run [reservation.py](reservation.py) against the seed, first booter and
+checked successor from the build root.
+
+```sh
+python3 -B workloads/level-2/loan-forwarding/reservation.py
+```
+
+[Reservation.cod](Reservation.cod) grows the region between reserving a
+scalar and storing 41. The linked movement observer checks that the large
+allocation moved once. Compare a small array, growth before and after
+construction, a helper and a finalizer. In either a local region or one
+supplied through an owner formal the reference must still read 41.
+A writable reference can then store 59. Rebinding and reading both the
+result and the local gives 41 41. If the new initializer fails after
+growth or the array exceeds capacity, the handler prints 91 and the
+original binding still reads 17.
+
+[Claim.cod](Claim.cod) offers a donor extent. A hit prints 71, followed
+by the claim count 1 and the initialized value 41. Without a donor the
+same method runs once and fresh storage gives 1 41. Run both with and
+without growth, for UInt8 and UInt64 at 32 and 64 regional pointer bits.
+The explicit `noreuse` and direct lexical controls have separate storage
+contracts. See [preserving the reservation](../../../design/BackingAndConstruction.md#preserve-the-reservation-through-initialization).

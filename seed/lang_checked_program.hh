@@ -243,7 +243,8 @@ struct CheckedOperation {
   // A local receipt requests the selected position only after establishing
   // the common target owner and its placement.
   bool scalar_selection_result(Expression::Kind kind) const {
-    return (kind == Expression::Kind::conditional || kind == Expression::Kind::rebind ||
+    return ((kind == Expression::Kind::make_object && regional_storage) ||
+            kind == Expression::Kind::conditional || kind == Expression::Kind::rebind ||
             kind == Expression::Kind::case_expression || kind == Expression::Kind::try_scope) &&
         scalar_type(type) && view && !mixed_view && !nullable_view && owners.size() == 1;
   }
