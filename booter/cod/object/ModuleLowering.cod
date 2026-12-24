@@ -117,6 +117,7 @@ using "./../semantics/OperandChecking.cod" { local_dotted_recipe, generic_member
 using "./../semantics/OperandChecking.cod" borrowed_member_result;
 using "./../semantics/OperandChecking.cod" { storage_locator_operand, region_scalar_bytes, product_loan_result, placed_scalar_loan_bytes };
 using "./../semantics/OperandChecking.cod" caller_storage_result;
+using "./../semantics/OperandChecking.cod" RowAccess { ConstructedSumAccess, IndexedRowAccess, ForwardedRowAccess, DirectSumAccess };
 using "./../semantics/OperandChecking.cod" OwnerRequirement { ManagedAllocator, LexicalAllocator, OwnerPlacement };
 using "./../semantics/OperandChecking.cod" requires_regional_owner;
 using "./../semantics/OperandChecking.cod" GenericOperand { FactoryInvocation, GenericInvocation, GenericTemporary, GenericStorageInvocation, UnprovedWordInvocation, LocalActionArgument, FirstActionResult, SecondActionResult };
@@ -1473,6 +1474,7 @@ func construct_named_receiver(facts:const OperandFacts in F, interfaces:const Mo
 # offset. The address of a captured slot stays with the supplying body.
 data LoanOperand =
     ExistingOffset { role:UInt64, source:UInt64, } |
+    IndexedRowOffset { source:UInt64, } |
     InlineOffset { role:UInt64, source:UInt64, lexical:UInt64, small:UInt64, wide:UInt64, } |
     AbsentOperand { role:UInt64, } |
     OtherOperand {};
@@ -1486,6 +1488,8 @@ func retains_argument_offset(nodes:const ExprNodes in N, names:const NameBinding
     if (stored_word_owner(state.word_positions, place) == role) return true;
     if (facts[place].owner != role || facts[place].reception == local_place()) return false;
     if (reference_owner(state.word_positions, place) == role && !fixed_product_word(state.word_positions, place)) return true;
+    if (names[source].kind == formal_binding() && facts[place].row_access == (ForwardedRowAccess:RowAccess))
+        return storage_locator_operand(facts, place) && incoming_storage_view(facts, role) != no_node();
     if (region_controller(state, role) == no_node()) return false;
     if (names[source].kind == formal_binding()) return storage_locator_operand(facts, place);
     ref binding = make LocalBindingSites {
@@ -1502,6 +1506,11 @@ func select_loan_operand(nodes:const ExprNodes in N, names:const NameBindings in
     val source <- ungrouped(nodes, state.syntax_revision, state.syntax_used, actual)
     if (role >= facts.size || source >= facts.size || facts[source].owner != role) return make OtherOperand;
     if (facts[source].kind == null_literal()) return make AbsentOperand { role <- role };
+    if (argument < state.word_positions.size && source < state.object_sites &&
+        case state.word_positions[argument] of {
+            SavedRow { val target_owner <-, val extent <-, } -> target_owner == role && extent != 0:UInt64
+            _ -> false
+        }) return make IndexedRowOffset { source <- source };
     if (retains_argument_offset(nodes, names, facts, state, source, role))
         return make ExistingOffset { role <- role; source <- source };
     val base <- no_node()
@@ -1543,12 +1552,18 @@ func inline_displacement(code:NativeCommands in C, plan:NativePlan in P, state:L
     return displacement
 }
 
-func prepare_loan_operand(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
+func prepare_loan_operand(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
+    interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, argument:UInt64, actual:UInt64)
-    -> bool ∀[const owner N, const owner B, const owner F, owner C, owner P, owner R] {
+    -> bool ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S, owner C, owner P, owner R] {
     val displacement <- no_node()
     val declaration <- no_node()
     case select_loan_operand(nodes, names, facts, state, argument, actual) of {
+        IndexedRowOffset { val source <-, } -> {
+            lower_saved_index(nodes, names, links, interfaces, facts, sites, code, plan, state, source)
+            if (!state.live || plan.diagnostic != 0:UInt8) return true;
+            emit(code, plan, copy_word(), slot(argument), slot(source))
+        }
         ExistingOffset { val role <-, val source <-, } -> {
             # A packed lexical field cannot supply a lexical word. The
             # regional pointer formal uses its actual owner's cell width.
@@ -1577,10 +1592,42 @@ func prepare_loan_operand(nodes:const ExprNodes in N, names:const NameBindings i
             command(code, plan, checked_add(), slot(argument), slot(source), displacement, arithmetic_fault())
         }
         AbsentOperand -> { emit(code, plan, word_constant(), slot(argument), 0:UInt64) }
-        OtherOperand -> { return false }
+        OtherOperand -> {
+            if (facts[argument].row_access != (IndexedRowAccess:RowAccess) ||
+                uses_c_record_storage(facts, argument)) return false;
+            # The selected loan needs a checked position. Reconstructing
+            # one later from an address could select a different backing.
+            plan.node <- actual
+            plan.diagnostic <- native_unsupported()
+            return true
+        }
     }
     if (facts[argument].owner_chain != no_node()) { prepare_call_owner(nodes, facts, code, plan, state, argument) }
     return true
+}
+
+# A tagged construction in frame storage can share the lexical owner
+# of a moving array. Only the latter uses the owner's span for access.
+func fixed_sum_input(nodes:const ExprNodes in N, names:const NameBindings in B,
+    facts:const OperandFacts in F, state:const LoweringState in R, actual:UInt64)
+    -> bool ∀[const owner N, const owner B, const owner F, const owner R] {
+    val source <- ungrouped(nodes, state.syntax_revision, state.syntax_used, actual)
+    if (source >= facts.size) return false;
+    if (names[source].kind == local_binding()) {
+        val place <- names[source].declaration
+        ref binding = make LocalBindingSites {
+            binding <- no_node(); initializer <- no_node(); mode <- ReferenceLocal; declaration_const <- false
+        }
+        if (place >= source || facts[place].kind != source_sum_target() ||
+            !inspect_local_binding(nodes, state.syntax_revision, state.syntax_used, place, binding) ||
+            binding.mode != ReferenceLocal || binding.initializer >= place) return false;
+        source <- ungrouped(nodes, state.syntax_revision, state.syntax_used, binding.initializer)
+    }
+    return source < state.object_sites && !lexical_record_place(state, source) &&
+        !word_record(state.word_positions, source) && case state.aggregates[source] of {
+            ConstructBits { val words <-, val tag <-, } -> words != 0:UInt64 && tag != no_node()
+            _ -> false
+        }
 }
 
 func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -1739,6 +1786,33 @@ func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
         plan.diagnostic <- native_unsupported();
         return
     };
+    if (facts[argument].kind == source_sum_target() && facts[argument].reception == borrowed_ref() &&
+        (facts[argument].row_access == (ConstructedSumAccess:RowAccess) ||
+         facts[argument].row_access == (DirectSumAccess:RowAccess))) {
+        val sum_formal <- names[actual].declaration
+        if (!(names[actual].kind == formal_binding() && sum_formal < actual &&
+            facts[sum_formal].row_access == (DirectSumAccess:RowAccess)) &&
+            !fixed_sum_input(nodes, names, facts, state, actual)) {
+            plan.node <- actual
+            plan.diagnostic <- native_unsupported()
+            return
+        }
+        lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, actual)
+        if (!state.live || plan.diagnostic != 0:UInt8) return;
+        emit(code, plan, copy_word(), slot(argument), slot(actual))
+        if (facts[argument].owner_chain != no_node()) {
+            if (!storage_locator_operand(facts, argument)) {
+                prepare_call_owner(nodes, facts, code, plan, state, argument)
+                return
+            }
+            val chain <- new_slot(plan)
+            val base <- new_slot(plan)
+            prepare_owner_address(nodes, facts, code, plan, state, facts[argument].owner, chain)
+            emit(code, plan, word_constant(), base, 0:UInt64)
+            write_storage_owner_view(code, plan, slot(facts[argument].owner_chain), base, chain, no_node())
+        }
+        return
+    }
     if (placed_word_loan(facts, argument) && saved_word_position(state.word_positions, actual) &&
         facts[argument].array_slot == no_node()) {
         if (reference_owner(state.word_positions, actual) != facts[argument].owner) {
@@ -1759,8 +1833,8 @@ func prepare_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
     if (storage_locator_operand(facts, argument) && facts[argument].array_slot == no_node() &&
         !checked_ref_argument(nodes, argument) && (placed_scalar_loan_bytes(facts, argument) != 0:UInt64 ||
             facts[argument].kind == source_product_loan() || facts[argument].kind == product_kind() ||
-            facts[argument].kind == source_array_loan()) &&
-        prepare_loan_operand(nodes, names, facts, code, plan, state, argument, actual)) return;
+            facts[argument].kind == source_array_loan() || facts[argument].kind == source_sum_target()) &&
+        prepare_loan_operand(nodes, names, links, interfaces, facts, sites, code, plan, state, argument, actual)) return;
     if ((has_byte_place(facts, actual) || region_scalar_bytes(facts, actual) == 4:UInt64) &&
         facts[argument].reception != independent_value()) {
         plan.node <- actual;
@@ -5210,6 +5284,14 @@ func incoming_pointer_word(words:const WordPositions in W, facts:const OperandFa
         }
 }
 
+func received_row_subject(names:const NameBindings in B, facts:const OperandFacts in F,
+    state:const LoweringState in R, subject:UInt64) -> bool ∀[const owner B, const owner F, const owner R] {
+    val formal <- names[subject].declaration
+    return names[subject].kind == formal_binding() && formal < state.object_sites &&
+        facts[formal].row_access == (ForwardedRowAccess:RowAccess) &&
+        case state.aggregates[formal] of { ReceiveBackedAggregate -> true; _ -> false }
+}
+
 func lower_case_arm(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L, interfaces:const ModuleInterfaces in EC,
                      facts:const OperandFacts in F, sites:const CompletionSites in S, code:NativeCommands in C,
                      plan:NativePlan in P, state:LoweringState in R, arm:UInt64, subject:UInt64, selection:UInt64, syntax:const CaseArmSites in I) -> void
@@ -5235,7 +5317,10 @@ func lower_case_arm(nodes:const ExprNodes in N, names:const NameBindings in B, l
     val test_presence <- loads_target && case_discriminator_may_be_absent(facts, arm);
     val next <- if (mode != misses_case_arm() || test_presence) { new_block(plan) } else { no_node() };
     val discriminator <- slot(subject);
-    if (selection != no_node() && (has_saved_position(state.word_positions, subject) ||
+    if (selection != no_node() && received_row_subject(names, facts, state, subject)) {
+        emit(code, plan, copy_word(), slot(subject), selection)
+        resolve_retained_aggregate(facts, code, plan, state, subject, names[subject].declaration)
+    } else { if (selection != no_node() && (has_saved_position(state.word_positions, subject) ||
         incoming_pointer_word(state.word_positions, facts, subject))) {
         emit(code, plan, copy_word(), slot(subject), selection)
         if (loads_target || pattern_kind == ValueCaseTarget) {
@@ -5254,7 +5339,7 @@ func lower_case_arm(nodes:const ExprNodes in N, names:const NameBindings in B, l
         } else {
             nullable_storage_address_from(facts, code, plan, state, facts[subject].owner, controller, slot(subject), 1:UInt64, false)
         } }
-    } };
+    } } };
     if (loads_target) {
         if (test_presence) {
             val load_block <- new_block(plan);
@@ -5437,7 +5522,8 @@ func lower_case(nodes:const ExprNodes in N, names:const NameBindings in B, links
          (incoming_pointer_word(state.word_positions, facts, subject) &&
           incoming_pointer_word(state.word_positions, facts, names[subject].declaration) &&
           facts[subject].owner == facts[names[subject].declaration].owner))))
-    if (saved_subject) {
+    val row_subject <- received_row_subject(names, facts, state, subject)
+    if (row_subject || saved_subject) {
         if (current_symbol_word(state, subject)) { select_symbol_word(facts, code, plan, state, subject) }
         else { lower_identity_locator(names, code, plan, state, subject) }
     } else { lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, subject) }
@@ -5445,7 +5531,7 @@ func lower_case(nodes:const ExprNodes in N, names:const NameBindings in B, links
     # A declined guard can move the subject before the next arm.
     val selection <- no_node();
     val owner_site <- facts[subject].owner;
-    if (saved_subject) {
+    if (row_subject || saved_subject) {
         # Zero denotes absence. Keep the original offset for each arm.
         selection <- new_slot(plan)
         emit(code, plan, copy_word(), selection, slot(subject))
@@ -9075,10 +9161,14 @@ func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B
     val retained_view <- no_node();
     # A retained regional row starts from the guarded array position.
     # A coordinate can replace that slot or grow the backing.
-    val row_position <- retain_position && regional_field_owner(state.aggregates, owner_site) &&
-        (facts[at].kind == source_product_loan() || facts[at].kind == product_kind())
-    if (row_position) {
-        if (moving || !regional_root_slot(nodes, names, facts, state, array)) {
+    val aggregate_row <- facts[at].kind == source_product_loan() || facts[at].kind == product_kind() ||
+        facts[at].kind == source_sum_target()
+    val incoming_row <- retain_position && aggregate_row && !moving &&
+        names[array].kind == formal_binding() && names[array].declaration < array &&
+        storage_locator_operand(facts, names[array].declaration) &&
+        incoming_storage_view(facts, owner_site) != no_node()
+    if (retain_position && aggregate_row && !moving) {
+        if (!incoming_row && !regional_root_slot(nodes, names, facts, state, array)) {
             plan.node <- array
             plan.diagnostic <- native_unsupported()
             return
@@ -9108,22 +9198,49 @@ func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B
     } };
     guard_array_index(code, plan, state, view, slot(index), syntax_first(nodes, state.syntax_used, at));
     if (moving || retain_position) {
-        if (!moving && (retained_view == no_node() || region_controller(state, owner_site) == no_node())) {
+        if (!moving && (retained_view == no_node() || (!incoming_row && region_controller(state, owner_site) == no_node()))) {
             plan.node <- at;
             plan.diagnostic <- native_unsupported();
             return
         };
+        # For incoming arrays the checked direct convention carries
+        # the data address in the header. Backed rows keep their offset.
+        val joined <- no_node()
+        if (incoming_row) {
+            val owner_view <- incoming_storage_view(facts, owner_site)
+            val row_controller <- select_borrowed_backing(code, plan, state, owner_view,
+                descriptor_load(code, plan, owner_view, 0:UInt64))
+            val fixed <- new_block(plan)
+            val positioned <- new_block(plan)
+            joined <- new_block(plan)
+            command(code, plan, branch_equal(), row_controller, 0:UInt64, fixed, positioned)
+            position(code, plan, state, fixed)
+            val fixed_data <- new_slot(plan)
+            emit(code, plan, array_data(), fixed_data, view)
+            command(code, plan, advance_words(), slot(at), fixed_data, slot(index), stride)
+            finish_block(code, plan, state, joined)
+            position(code, plan, state, positioned)
+        }
         val base <- if (moving) { slot(array) } else { retained_view };
-        val width <- if (!moving && !byte_stride && (facts[at].kind == source_product_loan() ||
-            facts[at].kind == product_kind())) { backed_stride } else { lexical_element_bytes(stride, byte_stride) }
+        val width <- if (!moving && !byte_stride && aggregate_row) {
+            backed_stride
+        } else { lexical_element_bytes(stride, byte_stride) }
         if (width == 0:UInt64) { plan.node <- at; plan.diagnostic <- native_unsupported(); return };
         val displacement <- new_slot(plan);
         val header <- new_slot(plan);
         emit(code, plan, word_constant(), header, 16:UInt64);
-        emit(code, plan, word_constant(), displacement, width);
+        if (incoming_row && width != stride * 8:UInt64) {
+            val layout <- record_controller(facts, code, plan, state, owner_site)
+            val bytes <- inline_displacement(code, plan, state, layout, stride * 8:UInt64, width, width)
+            emit(code, plan, copy_word(), displacement, bytes)
+        } else { emit(code, plan, word_constant(), displacement, width) };
         command(code, plan, checked_multiply(), displacement, slot(index), displacement, arithmetic_fault());
         command(code, plan, checked_add(), displacement, header, displacement, arithmetic_fault());
         command(code, plan, checked_add(), slot(at), base, displacement, arithmetic_fault());
+        if (incoming_row) {
+            finish_block(code, plan, state, joined)
+            position(code, plan, state, joined)
+        }
         if (retain_position) return;
         # Resolve the full row for immediate field, tag and copy operations.
         # A C record also has a byte stride.

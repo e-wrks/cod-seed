@@ -885,6 +885,28 @@ and the [adaptive seed argument](https://github.com/e-wrks/cod-seed/blob/6c8cffd
 still converted an address back to an offset. Remove that conversion
 alongside the stale address path.
 
+**Bootstrap implementation.** [Word placement](../booter/cod/object/LexicalSpanPlan.cod)
+records the selected loan on its argument. [Call lowering](../booter/cod/object/ModuleLowering.cod)
+keeps an incoming array's position across the coordinate, checks the
+current header and forwards a row selection. The receiver keeps it
+across a case scan. [Seed argument preparation](../seed/lang_llvm.hh)
+passes the selected position directly for an adaptive aggregate input.
+[Indexed.cod](../workloads/level-2/sum-arguments/Indexed.cod) and its
+[variants](../workloads/level-2/sum-arguments/indexed.py) exercise these paths.
+
+In [Token.cod](../workloads/level-2/sum-arguments/Token.cod), the array
+and a constructed delimiter can belong to the same lexical activation.
+Independent roles can carry the same owner with different access views.
+The array uses its span. The fixed delimiter's view retains the allocation
+chain with no span. When the signature shares one role between the
+array and a bits sum, settle the sum's direct convention with the
+signature, in either parameter order. The shared owner input still
+carries the array view. Require evidence for a fixed sum at each such
+call, including forwarding. An indexed sum there remains a located
+bootstrap limit. Two indexed rows can share a placement view. A fixed
+sum and an indexed row cannot both use one adaptive view that requires
+incompatible interpretations of their positions.
+
 ### Lexical slots and caller storage
 
 When a callee binds a local reference to a caller’s lexical target, the

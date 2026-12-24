@@ -73,3 +73,29 @@ python3 -B workloads/level-2/sum-arguments/transfers.py build/checked/bin/cod-bo
 
 See CoD v0.8.2 [payload transfer and place selection](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Storage.md#payload-transfer-and-place-selection)
 and [intrinsic transfer](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Transfer.md#intrinsic-transfer).
+
+## Readonly indexed arguments
+
+[Indexed.cod](Indexed.cod) selects a row holding 41. The coordinate prints
+71 once. The next argument prints 73, grows the storage and writes 59
+to the selected row. The reader must see **71 73 59**. The
+[driver](indexed.py) also checks an alternative change (**71 73 0**),
+a rebind of the array (**71 73 41**) and a failed index (**71 81**).
+The failure skips the next argument. A forwarded row must still read 59.
+
+Run from the repository root after building the corresponding stage.
+
+```sh
+python3 -B workloads/level-2/sum-arguments/indexed.py build/bin/cod-seed
+python3 -B workloads/level-2/sum-arguments/indexed.py build/bin/cod-booter
+python3 -B workloads/level-2/sum-arguments/indexed.py build/checked/bin/cod-booter
+```
+
+The driver uses the [movement observer](../../level-3/fixity-expressions/observe_move.c)
+on independently linked clients. Expect one large move for both regional
+widths, and for lexical storage in the booter. The lexical seed input
+has no observed move. The variants also check a borrowed array formal,
+reader selection through a re-export, distinct nominal types, index type,
+readonly access and [Token](Token.cod) with both parameter orders.
+See [retaining an indexed row](../../../design/OwnerRelativeReferences.md#retaining-an-indexed-row)
+for the fixed sum convention when it shares an array's owner role.

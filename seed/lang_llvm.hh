@@ -5570,6 +5570,17 @@ class LLVMEmission {
       return emitter.integer(UINT64_MAX);
     }
     static PreparedLoan absent(llvm::Value *owner) { return PreparedLoan(owner); }
+    // The checked inline row is present. Keep its position in the
+    // receiver's existing adaptive representation across later arguments.
+    static llvm::Value *indexed_argument(LLVMEmission &e, const Expression &source, const Type &type) {
+      const auto row = e.select_indexed_place(source);
+      if (!e.reachable()) return nullptr;
+      if (row.span || row.edge_bytes)
+        implementation_gap(source.at, "an indexed loan without compatible aggregate storage");
+      if (!row.region) return e.pack_view(row.position, type);
+      const PreparedLoan selected(row.region, Offset{row.position});
+      return e.pack_array_place({selected.position(e), selected.owner(), row.may_be_direct}, type);
+    }
     TargetLocator scalar_target(LLVMEmission &e, const Type &type) const {
       return {owner_, position(e), e.graph_size(e.graph_target_layout(type), owner_)};
     }
@@ -5778,6 +5789,15 @@ class LLVMEmission {
       return reachable() ? pack_view(extent, argument.type) : nullptr;
     }
     const auto *formal = call.callee ? &program_->instances.at(*call.callee).frame.inputs.at(index) : nullptr;
+    if (formal && formal->adaptive_address_owner && inline_aggregate_type(operand.type) &&
+        !formal->binding_slot && child.kind == Expression::Kind::index &&
+        !operand.callee && !operand.argument_sources) {
+      const auto &array = checked_.at(child.children.front().get()).type;
+      const auto &target = program_->instances.at(*call.callee);
+      if (array.kind == Type::array && program_->arrays.at(array.identity).storage == PlaceKind::value &&
+          target.bindings.at(target.storage.at(formal->place).binding).read_only)
+        return PreparedLoan::indexed_argument(*this, child, operand.type);
+    }
     if (formal && formal->adaptive_address_owner && text_type(argument.type)) {
       const auto &selected = ungrouped_expression(child);
       const auto &selection = checked_.at(&selected);

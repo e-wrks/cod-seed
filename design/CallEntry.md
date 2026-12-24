@@ -98,6 +98,13 @@ Moving only the reader to a separate file reached the [existing helper](https://
 That caller passed with small storage and failed after movement. Repair
 the accepted call and the missing check together.
 
+[The booter](../booter/cod/semantics/OperandChecking.cod) now uses
+the ordinary guarded call in the compiler itself. The selected parameter
+and its [row access convention](OwnerRelativeReferences.md#retaining-an-indexed-row)
+determine what the caller must prepare. The
+[workload](../workloads/level-2/sum-arguments/README.md#readonly-indexed-arguments)
+separates selecting an element from reading its value.
+
 ### Entering with a region and a supplied body
 
 [CommitNotice](../workloads/level-2/loan-forwarding/CommitNotice.cod)
