@@ -195,7 +195,9 @@ path for [reference initialization and rebinding](Results.md#reference-initializ
 even when the assignment result is discarded.
 
 **Share [readonly indexed argument checks](CallEntry.md#readonly-arguments-from-indexed-rows)
-for sums and products.** Pass the [selected row](OwnerRelativeReferences.md#retaining-an-indexed-row)
+for inline rows and [reference elements](CallEntry.md#readonly-arguments-from-reference-arrays).**
+Pass the [inline row](OwnerRelativeReferences.md#retaining-an-indexed-row)
+or [target selected through the slot](OwnerRelativeReferences.md#receiving-a-reference-array-element)
 through ordinary reference reception. Preserve its actual owner, offset
 and layout across later arguments, entry and forwarding.
 For [arguments sharing an owner](CallEntry.md#reference-arguments-with-a-shared-owner),

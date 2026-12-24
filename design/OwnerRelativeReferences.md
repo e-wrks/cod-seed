@@ -929,7 +929,7 @@ in CoD v0.7.3 and preserves [backing movement](https://github.com/e-wrks/cod-lan
 
 ### Retaining an indexed row
 
-For [a readonly sum or product argument](CallEntry.md#readonly-arguments-from-indexed-rows),
+For [a readonly inline sum or product argument](CallEntry.md#readonly-arguments-from-indexed-rows),
 the array supplies the owner and the indexed read selects one target.
 The borrower must see later writes to that row, including a change of
 the active alternative. Eligibility for bits transfer cannot establish
@@ -1071,12 +1071,62 @@ through the restored loan, ruling out a payload copy.
   also saved an address. The final binding subtracted a new base from
   that old address. Reuse the edge selection already made for a
   [seed readonly argument](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L5630-L5641).
-  The direct reference-element argument still failed booter operand checks.
+  The direct argument exposed [a split between commands](CallEntry.md#readonly-arguments-from-reference-arrays).
 * For the inline sum in [Indexed.cod](../workloads/level-2/sum-arguments/Indexed.cod),
   save a regional row holding 17, transfer 59 into it and inspect the
   saved loan after growth. Expect **59**. The seed's [inline selection](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_checked_program.hh#L507-L515)
   missed sums and the moving run failed. The booters refused that saved
   sum subject. The product control gave **59** on all three drivers.
+
+### Receiving a reference array element
+
+In [the call that grows the region](CallEntry.md#readonly-arguments-from-reference-arrays),
+save `const ref kept:Entry in g = entries[coord()]` first. Execute the
+second argument's statements through `item.n <- 23` before calling
+`read(kept, 0:UInt64)`. Print that result and `entries[1].n`. Both this
+form and the direct call must give **71 73 23 41** under CoD v0.8.3
+[reference binding](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#payload-transfer-and-place-selection)
+and [relocation](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Regions.md#graph-edges-and-backing-movement).
+
+**Adopted for the seed, booter and planned production compiler.** Reuse
+the [array selection](ArrayIteration.md#indexed-value-transfer-and-reference-binding)
+and [ordinary loan receipt](#retaining-an-indexed-row). Retain the
+array position across the coordinate and check bounds once. The
+[element representation](#inline-elements-and-reference-slots) determines
+how the checked target reaches both local and argument receipt.
+
+* For an inline row, take its position and layout directly.
+* For a reference element, load the edge once at the slot owner's
+  edge width. Build the `TargetLocator` from the decoded target offset,
+  actual target owner and target layout. That layout determines the
+  extent needed to read `Entry`, even when the edge occupies fewer bytes.
+
+Carry that selection through later arguments, cleanup, entry and
+forwarding. Resolve the target only at an immediate access. Keep
+the writable slot separate for indexed reference binding. Reuse the
+existing checked alternatives without another traversal, runtime tag
+or per-element owner.
+
+**Migration at 4b2cc69.** The booter [plans the slot and target extents](https://github.com/e-wrks/cod-seed/blob/4b2cc69eb96580f0ef63fd087d84bec8eeec479d/booter/cod/object/AggregateObjectPlan.cod#L2134-L2148),
+but its [saved row receipt](https://github.com/e-wrks/cod-seed/blob/4b2cc69eb96580f0ef63fd087d84bec8eeec479d/booter/cod/object/LexicalSpanPlan.cod#L522-L540)
+and [local retention](https://github.com/e-wrks/cod-seed/blob/4b2cc69eb96580f0ef63fd087d84bec8eeec479d/booter/cod/object/ModuleLowering.cod#L6583-L6596)
+only recognize inline indexing. Pass the loaded edge into the same
+typed receipt. Comparing `read(entries[1], 0:UInt64)` with
+`read(item, 0:UInt64)` in the separate reader shows two extra
+[address-to-offset conversions](#no-address-to-offset-conversion)
+in the first booter, one for the [array header](https://github.com/e-wrks/cod-seed/blob/4b2cc69eb96580f0ef63fd087d84bec8eeec479d/booter/cod/object/ModuleLowering.cod#L9468-L9485)
+and one for the [resolved target](https://github.com/e-wrks/cod-seed/blob/4b2cc69eb96580f0ef63fd087d84bec8eeec479d/booter/cod/object/ModuleLowering.cod#L1926-L1934).
+The inline control adds zero. The [seed direct call](https://github.com/e-wrks/cod-seed/blob/4b2cc69eb96580f0ef63fd087d84bec8eeec479d/seed/lang_llvm.hh#L5657-L5667)
+already passes the selected offset for both forms.
+
+With 32-bit and 64-bit regional edges, passing the element directly to
+the imported reader gave the expected trace on the seed and first
+booter. The seed rejected the saved argument for lack of a checked
+locator. For that argument the first booter kept a resolved address
+across growth. Independent links of its bitcode and object both
+terminated with signal 11 after [one move](../workloads/level-3/fixity-expressions/observe_move.c).
+At 32 bits, keeping growth inside the second argument or using a small
+allocation gave the expected result. Fix saved and direct receipt together.
 
 ### Storage access for each borrowed target
 

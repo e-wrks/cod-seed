@@ -60,9 +60,12 @@ site exists. [Matching in place](https://github.com/e-wrks/cod-seed/blob/58c07e0
 let bootstrap proceed at that revision. The ordinary call exercises
 the full loan path.
 
-**Adopted for the seed and booter.** Share operand checking and
+**Adopted for the seed, booter and planned production compiler.**
+Share operand checking and
 [reference reception](OwnerRelativeReferences.md#retaining-an-indexed-row)
-for a readonly loan of a sum or product array element. Apply CoD v0.8.3
+for readonly loans of inline sums and products and of
+[targets selected through reference slots](#readonly-arguments-from-reference-arrays).
+Apply CoD v0.8.3
 [indexed read](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/libraries/Collections.md#indexed-storage-and-traversal),
 [argument order](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Calls.md#argument-binding-and-defaults)
 and [loan forwarding](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#binding-access-and-placement).
@@ -71,10 +74,12 @@ and [loan forwarding](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storag
   Preserve an authored indexing operation. For a builtin indexed read,
   pass only the checked demand for element kind and access from the
   signature to aggregate loan preparation. Exclude declaration origin.
-* In the booter, keep the argument as the consumer of `IndexedAggregateLoan`
-  for both kinds. Reuse `check_indexed_aggregate_element` and ordinary
-  argument checks for the array member, [index domain](ArrayIteration.md#index-types-and-element-representation),
-  presence, readiness, access, lifetime and actual owner. Compare nominal
+* In the booter, identify the argument consuming the checked indexed loan.
+  Reuse `IndexedAggregateLoan` and `check_indexed_aggregate_element` for
+  inline rows and `check_reference_array_index` for reference elements.
+  Preserve the array member, [index domain](ArrayIteration.md#index-types-and-element-representation),
+  presence and readiness checks. Apply the same ordinary argument
+  checks for access, lifetime and actual owner. Compare nominal
   types by [type UUID](ModuleWorlds.md#no-module-identity). Check layout
   compatibility separately. A bits element can supply either a loan or
   an independent value according to the selected parameter.
@@ -105,6 +110,76 @@ and its [row access convention](OwnerRelativeReferences.md#retaining-an-indexed-
 determine what the caller must prepare. The
 [workload](../workloads/level-2/sum-arguments/README.md#readonly-indexed-arguments)
 separates selecting an element from reading its value.
+
+### Readonly arguments from reference arrays
+
+`read(entries[1], 0:UInt64)` lends the selected `Entry` directly to
+`r:const Entry in A`. The caller needs no intermediate binding.
+Start with the [saved entry example](OwnerRelativeReferences.md#inline-elements-and-reference-slots).
+Put `export data Entry { n:UInt64 }` in `Types.cod` with `default UInt64`.
+Replace the local type declaration with `using "./Types.cod" Entry;`
+and add these declarations beside `demo`.
+
+```cod
+func read(r:const Entry in A, after:UInt64) -> UInt64 forall[const owner A] {
+    return r.n
+}
+proc coord() -> UInt64 { behave @print(71:UInt64); return 1:UInt64 }
+```
+
+Keep the construction of `entries` and replace the rest of the body with
+the following call and a fresh indexed read.
+
+```cod
+behave @print(read(entries[coord()], {
+    behave @print(73:UInt64)
+    entries[1] = other;
+    const ref more = make Growth(1048576:UInt64, 7:UInt8) in g
+    assert more[1048575:UInt64] == 7:UInt8;
+    item.n <- 23;
+    0:UInt64
+}))
+behave @print(entries[1].n)
+```
+
+Expect **71 73 23 41**. The [first argument](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Calls.md#argument-binding-and-defaults)
+selects `item` once. A payload copy would give 17. Reading the slot
+again at entry would give 41. The [selected target](OwnerRelativeReferences.md#receiving-a-reference-array-element)
+survives movement and sees the write of 23.
+
+* For the inline control use `Entries[val Entry, UInt64]` filled with
+  `make Entry { n <- 17:UInt64 }`. Replace the rebind with
+  `entries[1] <- make Entry { n <- 41:UInt64 }`. The loan sees the
+  change to the row itself, giving **71 73 41 41**.
+* If `coord` returns 2, catch `IndexOutOfBoundsError` around the call and
+  print 81. Expect **71 81 17** with the second argument and entry skipped.
+
+**Adopted.** Use the [same operand check](#readonly-arguments-from-indexed-rows)
+for declarations, C provider generation, bitcode, object and hosted
+execution. The checked indexed read must identify the argument receiving
+the loan, whether the reader is local, imported or re-exported. Retain
+the selected formal's readonly access and any [shared owner requirement](#reference-arguments-with-a-shared-owner).
+The loan grants no permission to rebind the slot.
+
+**Coverage at [4b2cc69](https://github.com/e-wrks/cod-seed/commit/4b2cc69eb96580f0ef63fd087d84bec8eeec479d).**
+Export `read` from `Read.cod` with the same import and default, preserving
+the [defining key](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#stable-uuid-derivation)
+of `Entry`. The first booter's commands disagreed even on the constant
+index call. The inline control passed in all five commands.
+
+| Reader | Declarations and C provider | Bitcode, object and hosted run |
+| --- | --- | --- |
+| Beside the caller | Accepted | Unproved owner (code 5) |
+| Imported directly or by re-export | Unproved owner (code 5) | Accepted, moving example printed 71 73 23 41 |
+
+The [reference index](https://github.com/e-wrks/cod-seed/blob/4b2cc69eb96580f0ef63fd087d84bec8eeec479d/booter/cod/semantics/OperandChecking.cod#L24813-L24832)
+already records the owner, target type and selection. The [local check](https://github.com/e-wrks/cod-seed/blob/4b2cc69eb96580f0ef63fd087d84bec8eeec479d/booter/cod/semantics/OperandChecking.cod#L8152-L8156)
+can identify which argument borrows an inline row. A [signature check](https://github.com/e-wrks/cod-seed/blob/4b2cc69eb96580f0ef63fd087d84bec8eeec479d/booter/cod/semantics/OperandChecking.cod#L8243-L8269)
+can admit the local call during declaration checking. The [imported check](https://github.com/e-wrks/cod-seed/blob/4b2cc69eb96580f0ef63fd087d84bec8eeec479d/booter/cod/semantics/OperandChecking.cod#L14896-L14912)
+requires the [link to the argument](https://github.com/e-wrks/cod-seed/blob/4b2cc69eb96580f0ef63fd087d84bec8eeec479d/booter/cod/semantics/OperandChecking.cod#L14107-L14112)
+in that mode. Preserve this link for reference elements through checking
+and receipt. Continue to reject incompatible types and owners in every
+command. Uniform support remains open.
 
 ### Reference arguments with a shared owner
 
