@@ -89,6 +89,10 @@ Preserve the selected interpretations in the fused world.
 through the receiver's checked type and slot layout.** A `val` uses
 the live record slot. A borrowed component also requires its
 [actual target owner](OwnerRelativeReferences.md#owners-of-view-components).
+Use the same [resolved view type](ModuleWorlds.md#resolving-a-view-annotation)
+for explicit bindings and result declarations. Check actual owners
+separately from nominal identity and share [fresh result delivery](Results.md#delivering-a-fresh-view-result)
+across labelled returns and forwarding.
 
 **Before CoD 2.0, do not develop or enable any optimization that depends
 on escape analysis.** This applies to the seed, the booter and the planned

@@ -284,8 +284,54 @@ branded offset, reversed labels and an update visible to the next
 reader. Declaration-only providers supply the same checked shape.
 The [split reader](../workloads/level-3/reader-adapters/trials/split.sh)
 checks actual owners and movement for the existing two-role loans.
-An explicit local annotation against a selected view and a new
-factory declaring that selected result remain separate limits.
+[Explicit annotations and factory results](#resolving-a-view-annotation)
+remain separate limits.
+
+#### Resolving a view annotation
+
+Use the [same `Cursor`, factory and reader](#selecting-a-view-component).
+The caller receives one fresh result directly and one through a wrapper.
+
+```cod
+func relay(n:UInt64) -> Cursor { return cursor(n) }
+proc demo() -> void {
+    view one:Cursor := cursor(17:UInt64)
+    view two := relay(41:UInt64)
+    behave @print(read(one))
+    behave @print(read(two))
+}
+demo();
+```
+
+Expect **17 41**. Select `Cursor` through a re-export as `Position`
+and use that name in the reader, wrapper and binding. The result must
+stay the same. Selecting a separately declared `Cursor` with identical
+components while keeping the original factory must fail.
+
+**Resolve the view type once at each written use.** Apply the existing
+view formal lookup to concrete annotations on bindings and callable
+results. Preserve the rules for view parameters. Give signature checking,
+operand demand and [result reception](Results.md#delivering-a-fresh-view-result)
+the resolved type and its checked shape. Keep declaration origin outside
+these inputs. A label denotes a component of that shape even when the
+callable and the type are defined in different files.
+
+Establish the producer's result independently. Under
+[CoD v0.8.3 named reception](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#lexical-records)
+the optional annotation checks that result. It cannot choose an overload
+or supply a missing result type. Preserve the complete substitution.
+Compare concrete nominal types by [type UUID](#no-module-identity) alone
+and check actual owner bindings separately. Resolve the initializer
+with the new name out of scope. Evaluate the producer once.
+
+**Baseline at [1607ce4](https://github.com/e-wrks/cod-seed/commit/1607ce4621d2a6deab016741716169347a47c99d).**
+The seed ran the example in all three arrangements. Even with the
+wrapper and field reads removed, both booters rejected a selected
+`Cursor` at the [binding annotation](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/semantics/NameResolution.cod#L5779-L5788).
+Defining the factory beside the caller exposed a second gate at the
+[return labels](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/semantics/NameResolution.cod#L5796-L5812).
+A body containing only a throw still failed at the [declared result](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/semantics/OperandChecking.cod#L3533-L3549).
+Check that signature even for an unused producer.
 
 #### Other uses of selected declarations
 

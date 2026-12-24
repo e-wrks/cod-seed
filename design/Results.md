@@ -415,6 +415,48 @@ in the seed. The checked compilers already omit the intermediate
 pointer read. Their more general result-use migration and remaining
 address lookups in producer-specific paths are open.
 
+## Delivering a fresh view result
+
+In the [cursor caller](ModuleWorlds.md#resolving-a-view-annotation),
+`return { n -> offset, 7:UInt8 -> marker }` initializes two slots.
+`return cursor(n)` forwards a fresh result with those slots already
+prepared. Use the same [CoD v0.8.3 lexical record result](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/ResultsAndCleanup.md#lexical-record-results)
+contract and existing result destination for both. Apply this decision
+to trusted translation in the seed and to checking and emission in
+the booter and planned production compiler.
+
+* Bind each label once through the [checked component lookup](ModuleWorlds.md#selecting-a-view-component).
+  Require every component exactly once. Diagnose an unknown or duplicate
+  label at its use and a missing component at the result. Prepare operands
+  once in written order. Save initialized bits for `val`. For `ref` and
+  `ptr`, retain the [selection and actual owner](OwnerRelativeReferences.md#owners-of-view-components),
+  including layout, presence and access. A later operand or cleanup can
+  rebind the source or move its backing.
+* Forward only a fresh compatible result. Reject an implicit copy
+  from an existing view binding. Check each promised
+  role against the actual supplying owner and require the target to
+  survive the wrapper's cleanup and subsequent use. A bare `Cursor` has
+  zero roles. The [forwarding check at 1607ce4](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/semantics/OperandChecking.cod#L22447-L22480)
+  required type applications even for this case. For a cursor borrowing
+  text in L, receiving it as `Cursor[R]` still requires proof that R
+  denotes the same actual owner.
+* Carry the checked slot offset on each labelled operand and the record
+  extent on the result through interface publication and calls. Give
+  lowering those facts directly. The [return path at 1607ce4](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/object/ModuleLowering.cod#L13018-L13070)
+  indexed the current syntax tree's declarations for both. Reuse the
+  existing operand facts and calling convention. Publish the new binding
+  only after successful delivery.
+
+**Cleanup control.** Give both components type `UInt64`, with `marker`
+declared first. In a procedure return `mark(41:UInt64) -> offset` then
+`mark(7:UInt64) -> marker` in the same labelled result. Each call prints
+and returns its argument. Print 73 in `finally`, then read marker and
+offset at the caller. Expect **41 7 73 7 41**. If the finalizer throws
+and the caller's handler prints 81, expect **41 7 73 81**. If it replaces
+the return using the same calls with 59 and 8, expect **41 7 73 59 8 8 59**.
+A failed operand skips the remaining operands. A cancelled delivery
+exposes no partial record.
+
 ## Returning a managed reference
 
 The program must print **73 78 59 59**. The selected cell initially
