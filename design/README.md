@@ -188,6 +188,11 @@ must supply the complete selection at each join, including nested
 path for [reference initialization and rebinding](Results.md#reference-initialization-and-rebinding),
 even when the assignment result is discarded.
 
+**Share [readonly indexed argument checks](CallEntry.md#readonly-arguments-from-indexed-rows)
+for sums and products.** Pass the [selected row](OwnerRelativeReferences.md#retaining-an-indexed-row)
+through ordinary reference reception. Preserve its actual owner, offset
+and layout across later arguments, entry and forwarding.
+
 **Keep [rebinding permission](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot)
 on the destination slot.** Exclude it from the types used to decide
 target storage and reference representation. Fixed and rebindable slots

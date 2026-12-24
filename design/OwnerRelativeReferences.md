@@ -840,6 +840,51 @@ paths described below record [remaining work](#indexed-row-follow-up).
 This policy uses the [allocation freedom](https://github.com/e-wrks/cod-lang/blob/v0.7.3/design/RegionalAndLexicalStorageRefactor.md#physical-allocation-and-optimization)
 in CoD v0.7.3 and preserves [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.7.3/spec/Regions.md#graph-edges-and-backing-movement).
 
+### Retaining an indexed row
+
+For [a readonly sum or product argument](CallEntry.md#readonly-arguments-from-indexed-rows),
+the array supplies the owner and the indexed read selects one target.
+The borrower must see later writes to that row, including a change of
+the active alternative. Eligibility for bits transfer cannot establish
+that an address will remain valid.
+
+**Adopted for both compilers.** Require the existing [typed selection](#representation-decision)
+at preparation, entry and forwarding. A managed row requires a
+`TargetLocator` containing its actual owner binding, byte offset and
+complete row layout. Give direct reception its own alternative requiring
+proof of permitted fixed storage. Diagnose missing placement at the
+argument. A managed loan cannot accept a `ResolvedAddress`, fall through
+to `OtherOperand` or substitute a value copy.
+
+* Retain the original array position across coordinate evaluation.
+  Use the current backing for the header check. Add the checked data
+  displacement and ordinal times the [physical stride](BackingAndConstruction.md#inputs-to-layout-selection)
+  to that position once. Arguments with the same proved owner can share
+  its view. Retain each row's layout with its offset. Keep
+  [owner identity and storage access](#actual-owner-identity-and-storage-access) distinct.
+  Resolve only at a tag, payload or field access, including after growth
+  inside the callee.
+* In the booter, reuse `IndexArray` and the `SavedRow` proof for the
+  supported layouts. Carry the resulting selection through `LoanOperand`
+  and aggregate receipt. In the seed, pass the position from
+  `select_indexed_place` through `PreparedLoan`. Preserve the storage
+  alternatives at adaptive receipt.
+  Neither path may [recover the offset from an address](#sources-of-managed-offsets).
+  This needs no new traversal, per-element owner record or runtime tag.
+
+At [6c8cffd](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/booter/cod/semantics/OperandChecking.cod#L2906-L2921),
+the sum formal requested a locator only for non-bits storage. Both booters
+passed an already resolved row address across the second argument.
+The client passed when that argument allocated an eight-element byte
+array in the same owner. With 1048576 elements it terminated with signal
+11 after [one observed move](../workloads/level-3/fixity-expressions/observe_move.c)
+in lexical storage and in 32-bit and 64-bit regions. The product control gave
+**71 73 59** after movement. The seed gave that trace with regional moves
+and no observed lexical move. The lexical product control in the booter
+and the [adaptive seed argument](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/seed/lang_llvm.hh#L5521-L5540)
+still converted an address back to an offset. Remove that conversion
+alongside the stale address path.
+
 ### Lexical slots and caller storage
 
 When a callee binds a local reference to a caller’s lexical target, the

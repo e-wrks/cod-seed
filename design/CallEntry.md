@@ -51,6 +51,53 @@ the body can move the backing before the first read. Only the immediate
 access may resolve the address. A deferred call saves the selection at
 registration. A deferred block that reads a live binding selects it at exit.
 
+### Readonly arguments from indexed rows
+
+In [the original compiler caller](https://github.com/e-wrks/cod-seed/blob/98fe8556a2c42d806468c7998dfc6b658b8fc26c/booter/cod/semantics/OperandChecking.cod#L37647-L37660),
+`matches_identity_field(cases[site], nullable)` lends one whole sum to
+`field:const ConstructorCaseFact in C`. The caller has checked that the
+site exists. [Matching in place](https://github.com/e-wrks/cod-seed/blob/58c07e07393080b62a9446488b2faebd4cc6ba49/booter/cod/semantics/OperandChecking.cod#L37647-L37656)
+lets bootstrap proceed. The ordinary call still needs support.
+
+**Adopted for the seed and booter.** Share operand checking and
+[reference reception](OwnerRelativeReferences.md#retaining-an-indexed-row)
+for a readonly loan of a sum or product array element. Apply CoD v0.8.3
+[indexed read](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/libraries/Collections.md#indexed-storage-and-traversal),
+[argument order](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Calls.md#argument-binding-and-defaults)
+and [loan forwarding](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#binding-access-and-placement).
+
+* Take the required reception from the [selected formal](ModuleWorlds.md#inputs-to-semantic-checks).
+  Preserve an authored indexing operation. For a builtin indexed read,
+  pass only the checked demand for element kind and access from the
+  signature to aggregate loan preparation. Exclude declaration origin.
+* In the booter, keep the argument as the consumer of `IndexedAggregateLoan`
+  for both kinds. Reuse `check_indexed_aggregate_element` and ordinary
+  argument checks for the array member, [index domain](ArrayIteration.md#index-types-and-element-representation),
+  presence, readiness, access, lifetime and actual owner. Compare nominal
+  types by [type UUID](ModuleWorlds.md#no-module-identity). Check layout
+  compatibility separately. A bits element can supply either a loan or
+  an independent value according to the selected parameter.
+* Prepare the array and coordinate once in written order. Check bounds
+  before the next argument. On failure skip the remaining arguments and
+  entry, preserving ordinary cleanup. On success forward the selected
+  target even if a later argument rebinds the array or changes the index.
+
+**Acceptance.** In `read(rows[coord()], later())`, let `coord` print 71
+and select row 1 holding 41. Let the second argument print 73, grow the
+same backing and write 59 to row 1. Both row kinds must give **71 73 59**.
+A saved copy would give 41. Replacing the sum with an empty alternative
+read as zero gives **71 73 0**. Rebinding the array alone leaves **71 73 41**.
+An invalid coordinate caught by a handler printing 81 gives **71 81**.
+Keep the same outcomes when the reader is selected by re-export. Verify
+the original two-argument helper call through compiler selfcheck.
+
+**Delivery open.** At [6c8cffd](https://github.com/e-wrks/cod-seed/commit/6c8cffd9e00a5a7ca128e8c5422f73649495ea55)
+both booters skipped [indexed loan preparation](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/booter/cod/semantics/CaseSchemas.cod#L3634-L3692)
+for the readonly sum beside its caller and reported code 43 at the bracket.
+Moving only the reader to a separate file reached the [existing helper](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/booter/cod/semantics/CaseSchemas.cod#L597-L620).
+That caller passed with small storage and failed after movement. Repair
+the accepted call and the missing check together.
+
 ### Entering with a region and a supplied body
 
 [CommitNotice](../workloads/level-2/loan-forwarding/CommitNotice.cod)
