@@ -377,5 +377,10 @@ original binding still reads 17.
 by the claim count 1 and the initialized value 41. Without a donor the
 same method runs once and fresh storage gives 1 41. Run both with and
 without growth, for UInt8 and UInt64 at 32 and 64 regional pointer bits.
+Check the object and bitcode links separately. An intermediate rebind
+still evaluates its input and commits the selection. Loading its unused
+result could fault in the object even when optimization removed the
+load in the bitcode link.
+
 The explicit `noreuse` and direct lexical controls have separate storage
 contracts. See [preserving the reservation](../../../design/BackingAndConstruction.md#preserve-the-reservation-through-initialization).

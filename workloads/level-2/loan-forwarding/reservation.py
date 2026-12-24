@@ -74,11 +74,12 @@ proc test(a:Item in A) -> void forall[owner A] {{
 
 
 if __name__ == '__main__':
-    from regional import verify
+    # A linked object can expose a discarded load removed by bitcode optimization.
+    sys.path.insert(0, str(HERE.parent/'sum-arguments'))
+    from check import verify
 
-    def clients(seed):
-        for name, source, expected, moves in trials():
-            yield name, source, expected.split(), moves
-
+    cases = list(trials())
+    observed = {name: moves for name, _, _, moves in cases}
     for tool in sys.argv[1:] or ['build/bin/cod-seed', 'build/bin/cod-booter', 'build/checked/bin/cod-booter']:
-        verify(tool, clients)
+        clients = ((name, {}, source, expected) for name, source, expected, _ in cases)
+        verify(Path(tool).resolve(), clients, observed=observed)
