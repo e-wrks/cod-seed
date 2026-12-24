@@ -122,7 +122,7 @@ field inputs. Lower the checked selections directly. This needs no
 second name search, extra traversal or compiler-generated binding.
 
 Use that same constructor check for a direct argument and for a
-[bits transfer](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#payload-transfer-and-place-selection)
+[bits transfer](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Storage.md#payload-transfer-and-place-selection)
 through an existing `ref`. The caller lends the fresh sum to the
 [reader](ModuleWorlds.md#no-cross-module-semantics) for the call. For
 `a <- make Slot { site <- 41:UInt64 }`, check the current writable
@@ -156,8 +156,23 @@ the loan behind. Retain the call's owner binding and completion checks.
 An aggregate writer has separate output and index requirements. Three
 owners alone establish neither a writer nor a writable second argument.
 
-Whole sum transfer through a local reference remains a separate
-placement limit. Repeated construction, explicit placement, argument
+For a [local sum write](../workloads/level-2/sum-arguments/README.md#writing-through-a-local-reference),
+use the declaration's `LexicalSumReference` and `BitsConstruction` to
+recover the nominal type. Keep the destination expression in the
+transfer plan. Check its access and presence at the write. A fixed
+binding can still select a writable target. A named input must pass
+the same nominal and presence checks as a field input.
+
+[Replacement](../booter/cod/object/ModuleLowering.cod) selects the
+destination before evaluating the input, takes a snapshot of a borrowed
+source and copies the active alternative on success. If the input rebinds
+`a`, the transfer result still selects the earlier target. A subsequent
+read of `a` sees the new one. The tagged lexical constructions here use
+fixed words. A [managed target](OwnerRelativeReferences.md#sources-of-managed-offsets)
+requires its own proved position through evaluation.
+
+The booter still limits binding a second local reference directly to
+the first sum. Repeated construction, explicit placement, argument
 remapping and nonempty array fills retain their own admission checks.
 
 ## Initialization and live reuse

@@ -15,6 +15,20 @@ SLOT = 'make Slot { site <- 41:UInt64 }'
 INNER = 'make Controller { node <- 1:UInt64 }'
 
 
+def arrangements(code):
+    declaration, reader = code[len(HEAD):code.index('proc demo')].split('\n', 1)
+    types = 'default UInt64\nexport '+declaration+'\n'
+    selected = 'using "./Types.cod" Source { Slot, Blank };\n'
+    both = selected+'using "./Types.cod" read;\nusing "./Relay.cod" read as relay;\n'
+    files = {'Types.cod': types+'export '+reader,
+             'Relay.cod': 'using "./Types.cod" read;\nexport read;\n'}
+    return (
+        ('Beside', {}, declaration+'\n'+reader, 'read'),
+        ('Selected', {'Types.cod': types}, selected+reader, 'read'),
+        ('Direct', files, both, 'read'),
+        ('Relay', files, both, 'relay'))
+
+
 def readers():
     for three in (False, True):
         code = READER
@@ -22,17 +36,7 @@ def readers():
             code = code.replace('read(a:', 'read(left:const Source in L, middle:const Source in M, a:')
             code = code.replace('[const owner O]', '[const owner L, const owner M, const owner O]')
         name = 'Three' if three else 'One'
-        declaration, reader = code[len(HEAD):code.index('proc demo')].split('\n', 1)
-        types = 'default UInt64\nexport '+declaration+'\n'
-        selected = 'using "./Types.cod" Source { Slot, Blank };\n'
-        both = selected+'using "./Types.cod" read;\nusing "./Relay.cod" read as relay;\n'
-        files = {'Types.cod': types+'export '+reader,
-                 'Relay.cod': 'using "./Types.cod" read;\nexport read;\n'}
-        for tag, imports, defs, call in (
-                ('Beside', {}, declaration+'\n'+reader, 'read'),
-                ('Selected', {'Types.cod': types}, selected+reader, 'read'),
-                ('Direct', files, both, 'read'),
-                ('Relay', files, both, 'relay')):
+        for tag, imports, defs, call in arrangements(code):
             for variant, actual, output in [('Fresh', SLOT, '41'), ('Bare', 'make Blank', '91'),
                                              ('Braces', 'make Blank {}', '91'), ('Named', 'held', '41')]:
                 setup = 'const ref held = '+SLOT+'; ' if variant == 'Named' else ''
@@ -123,10 +127,14 @@ def refusal(name):
     raise AssertionError(name)
 
 
-def verify(driver):
+def verify(driver, cases=None, reason=refusal, observed=()):
     seed = driver.name == 'cod-seed'
     with TemporaryDirectory() as tmp:
-        for name, files, source, expected in clients():
+        if observed:
+            observer = ROOT/'workloads/level-3/fixity-expressions/observe_move.c'
+            wrapper = Path(tmp)/'observer.o'
+            run([CLANG, '-DTRACE_MOVES', '-c', observer, '-o', wrapper], check=True)
+        for name, files, source, expected in (clients() if cases is None else cases):
             if seed and expected is None:
                 continue
             home = Path(tmp)/name
@@ -145,7 +153,7 @@ def verify(driver):
                     result = run([driver, *args], cwd=home, capture_output=True, text=True, timeout=20)
                     if expected is None:
                         assert result.returncode == 1 and '__main__.cod:' in result.stderr, (name, result)
-                        assert refusal(name) in result.stderr, (name, result)
+                        assert reason(name) in result.stderr, (name, result)
                         assert not (result.stdout or bc.exists() or obj.exists() or any(provider.iterdir()))
                     else:
                         assert result.returncode == 0 and not result.stderr, (name, result)
@@ -157,7 +165,12 @@ def verify(driver):
                 run([CLANG, '-O1', path, RUNTIME, '-o', 'app'], cwd=home, check=True)
                 result = run(['./app'], cwd=home, text=True, capture_output=True, timeout=10)
                 assert result.returncode == 0 and not result.stderr and result.stdout.split() == expected.split(), (name, result)
-            print(name, expected)
+                if name in observed:
+                    run([CLANG, '-O1', path, RUNTIME, wrapper, '-Wl,--wrap=mremap', '-o', 'app'], cwd=home, check=True)
+                    result = run(['./app'], cwd=home, text=True, capture_output=True, timeout=10)
+                    assert result.returncode == 0 and result.stdout.split() == expected.split(), (name, result)
+                    assert result.stderr.splitlines() == ['large move'] * observed[name], (name, result)
+            print(name, expected, *(['moves', observed[name]] if name in observed else []))
 
 
 if __name__ == '__main__':

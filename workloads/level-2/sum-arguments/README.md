@@ -37,3 +37,39 @@ with Clang at `-O1`. Refusals must be located and leave no output.
 See CoD v0.8.2 [nominal declarations and construction](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Storage.md#nominal-declarations-and-construction),
 [argument binding](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#argument-binding-and-defaults)
 and [declaration identities](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Modules.md#declaration-identities).
+
+## Writing through a local reference
+
+[transfers.py](transfers.py) starts with the slot and reader in
+[Reader.cod](Reader.cod). In this example the input rebinds `a`
+after the transfer has already selected its target.
+
+```cod
+ref a = make Slot { site <- 17:UInt64 }
+behave @print(read(a <- make Slot {
+    site <- { a = make Slot { site <- 19:UInt64 }; 41:UInt64 }
+}))
+behave @print(read(a))
+```
+
+Expect **41 19**. Rebinding before the transfer instead lets
+`site <- read(a) + 22:UInt64` read 19 and write 41 into that slot.
+A throwing field initializer prints 71 once, its catch prints 73,
+and the unchanged target reads 17. Changing the named source to
+`Blank` after a copy leaves the destination at 41.
+
+The small and large controls retain a neighboring word while the
+input allocates an array. The [observer](../../level-3/fixity-expressions/observe_move.c)
+checks zero and one large moves respectively. The sum uses fixed words.
+The trusted seed also keeps a second name for the selected target.
+Both names see 41 after a write and only the rebound name sees 41
+after `=`. The booters still reject that second binding by itself.
+
+```sh
+python3 -B workloads/level-2/sum-arguments/transfers.py build/bin/cod-seed
+python3 -B workloads/level-2/sum-arguments/transfers.py build/bin/cod-booter
+python3 -B workloads/level-2/sum-arguments/transfers.py build/checked/bin/cod-booter
+```
+
+See CoD v0.8.2 [payload transfer and place selection](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Storage.md#payload-transfer-and-place-selection)
+and [intrinsic transfer](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Transfer.md#intrinsic-transfer).
