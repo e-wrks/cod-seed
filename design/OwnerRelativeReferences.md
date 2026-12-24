@@ -544,8 +544,36 @@ The checked placement lets the nested product reader take the row
 position from the [existing array selection](../seed/lang_llvm.hh).
 At 4c90e25 a sole `ref var` input lost this evidence. A second input
 with the same owner could hide the defect. The [selection checks](../workloads/level-2/sum-arguments/README.md#array-selection-through-binding)
-exercise both arrangements with movement. Fresh allocation, other
-initializers and independent native contracts have separate producers.
+exercise both arrangements with movement. For [fresh allocation and
+initialization](#receiving-a-reserved-target), require the original
+position directly. Native loans retain their own contracts.
+
+### Receiving a reserved target
+
+Use the existing [typed alternatives](#representation-decision) at both
+ends of [construction](BackingAndConstruction.md#preserve-the-reservation-through-initialization).
+A managed initializer takes the reservation's locator. When construction
+supplies a reference, its receiver takes the same typed locator.
+Exclude `ResolvedAddress`, raw words and failure results from both
+interfaces by type. Keep [actual owner and controller](#actual-owner-identity-and-storage-access)
+separate. At a join preserve [direct storage](#storage-access-for-each-borrowed-target)
+as a distinct alternative with its own proof. Diagnose a missing
+placement proof at the use.
+
+* In the seed, keep the [reservation offset](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L892-L929)
+  in `TargetLocator` or `ArrayPlace` with the checked layout. Use the
+  existing [scalar initializer](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L8895-L8906) inputs for owner,
+  offset and byte count. Follow the [fixed storage selection](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L1237-L1265)
+  example when joining [array claims](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L1022-L1046).
+* In the booter, carry the [reserved position](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/booter/cod/object/ModuleLowering.cod#L7182-L7206)
+  and extent alongside the checked owner and layout. Keep that position
+  available to [record initialization](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/booter/cod/object/ModuleLowering.cod#L12531-L12543) and
+  [array binding](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/booter/cod/object/ModuleLowering.cod#L6682-L6712). Pass it through the same
+  receipt used for a checked selection. Keep the temporary header or
+  field address private to the access.
+
+Apply this at the producer and its receivers together. Reuse the current
+placement and completion checks without another pass or runtime tag.
 
 ### Sources of managed offsets
 
@@ -564,8 +592,9 @@ from `a` gave 41 on all three drivers.
 **Adopted for all managed reference paths.** Keep offset construction
 inside these operations on the existing [typed selection](#layout-belongs-to-the-selected-target).
 
-* Placement supplies the reserved position. An inline projection adds
-  the checked byte displacement once and supplies the projected layout.
+* Placement supplies the [reserved position](#receiving-a-reserved-target).
+  An inline projection adds the checked byte displacement once and
+  supplies the projected layout.
   An indexed projection still reads the header and checks bounds.
 * Selecting a [live slot](CallEntry.md#stored-selections-and-live-slots)
   reads its current position. Reading a [stored edge](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Regions.md#graph-edges-and-backing-movement)
@@ -852,8 +881,9 @@ unconverted producers. Retire address preparation and conversion there
 as each producer and its receivers acquire checked locator evidence.
 This includes computed and indexed selections, adaptive and generated
 calls, and the remaining fixed lexical paths in both compilers. A
-rebindable local saving a regional field and a scalar initializer that
-moves its own reservation also need independent corrections. Passing
+rebindable local saving a regional field and a [scalar initializer
+that moves its backing](BackingAndConstruction.md#preserve-the-reservation-through-initialization)
+also need independent corrections. Passing
 the argument cases does not verify these destinations.
 
 ### Managed array storage

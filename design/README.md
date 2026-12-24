@@ -20,7 +20,7 @@ to generated code.
 | [Result destinations](Results.md) | Which activation receives a return, a transfer or feedback? |
 | [Cleanup and failures](Cleanup.md) | [Which scope drains repeated registrations](Cleanup.md#defer-destination-and-repetition), and which results and failures survive? |
 | [Owner-relative references](OwnerRelativeReferences.md) | How can a pending write and a later read share one owner yet reach different targets after growth? |
-| [Backing and construction](BackingAndConstruction.md) | How are [nested initializers](BackingAndConstruction.md#nested-construction) checked, when is storage ready and what can a manager recycle? |
+| [Backing and construction](BackingAndConstruction.md) | How are [nested initializers](BackingAndConstruction.md#nested-construction) checked, how does a [reservation survive growth](BackingAndConstruction.md#preserve-the-reservation-through-initialization) and what can a manager recycle? |
 | [Backing growth](BackingGrowth.md) | How can a suspended caller find its row after growth or a failed reservation? |
 | [Graph transfer](GraphTransfer.md) | Which operation writes through a binding, and which one maps a cycle? |
 | [Stored graphs](StoredGraphs.md) | What must a new build verify before lending a saved root? |
@@ -123,6 +123,8 @@ Retain the [typed owner-relative selection](OwnerRelativeReferences.md#no-early-
 or the live binding slot required by the operation. Restrict
 [offset sources](OwnerRelativeReferences.md#sources-of-managed-offsets) by type
 throughout preparation, forwarding and [return](Results.md#returning-a-managed-reference).
+Carry the [original reservation](BackingAndConstruction.md#preserve-the-reservation-through-initialization)
+through initialization to [reference receipt](OwnerRelativeReferences.md#receiving-a-reserved-target).
 
 **Prove [effect supply](CallEntry.md#effect-supply-at-joins) per canonical
 symbol and kind.** For every effect binding, use existing control-flow
@@ -275,6 +277,7 @@ the [module-world boundary](ModuleWorlds.md#no-cross-module-semantics),
 the [pre-2.0 restriction](#correctness-during-bootstrap), the
 [managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation),
 the [ban on address-to-offset conversion](OwnerRelativeReferences.md#no-address-to-offset-conversion),
+the [reservation rule](BackingAndConstruction.md#preserve-the-reservation-through-initialization),
 the [required target layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target),
 the [slot permission rule](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot),
 the [branch result rule](Results.md#borrowed-branch-results),

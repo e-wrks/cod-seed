@@ -266,6 +266,73 @@ Keep policy settings and inspection with each concrete manager. For a
 manager that splits extents, measure the effect of a minimum remainder
 on the caller's own allocation sequence before adding a tuning option.
 
+## Preserve the reservation through initialization
+
+The initializer of `x` grows its own region. Reading `x` must print **41**
+even if the backing moves between reservation and the first store.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+array Growth[UInt64]:UInt8
+region Store {}
+
+proc demo() -> void {
+    own region g:Store <- make region(32 -> ptr_bits) {}
+    const ref x = make UInt64 in g {
+        {
+            const ref pad = make Growth(1048576:UInt64, 7:UInt8) in g
+            assert pad[1048575:UInt64] == 7:UInt8;
+            41:UInt64
+        }
+    }
+    behave @print(x)
+}
+demo();
+```
+
+**Adopted for every managed allocation and initializer in the seed,
+booter and planned `e-wrks/cod` compiler.** Follow CoD v0.8.3
+[construction](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#nominal-declarations-and-construction)
+and [relocation and publication](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#relocation-and-publication).
+
+1. A successful reservation or checked reuse claim establishes the
+   [target locator](OwnerRelativeReferences.md#receiving-a-reserved-target).
+   Keep the actual owner, original byte offset, extent and checked
+   [layout](#inputs-to-layout-selection). On a hit use the fitted
+   offset. On a miss use the new reservation's offset. For an array
+   retain the header position, stride and actual count, including any
+   adjustment made by the fit. Preserve the required order of size
+   checks, reservation, operand evaluation and fill preparation.
+2. Pass that locator to the initializer. Keep it across calls, growth and
+   [cleanup](Cleanup.md). Resolve against the current backing **inside
+   each read or write**. Inline fields use the checked displacement
+   from the enclosing position. A separately allocated child has its
+   own position. Encode that position when installing its edge.
+3. Deliver the original selection to the reference receiver only on
+   successful completion. Keep the existing initialization checks.
+   Reservation alone gives no permission to read. On failure preserve
+   earlier effects and run the required cleanup. Skip publication and
+   leave the failed rebind uncommitted.
+
+**Evidence and remaining work.** At [b2b40b4](https://github.com/e-wrks/cod-seed/commit/b2b40b43fe3b6680f4d77e396a59588392216039)
+the seed-generated program above terminated with signal 11 after one
+observed move at both regional widths. The [scalar path](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L8584-L8593)
+passed the old address to the [store](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L8895-L8906). The first
+booter printed 41. Both printed 41 with an array of length 2 and last index 1,
+or with growth before construction. Fix the scalar store first.
+When rebinding a reference initially selecting 17, force an assertion
+failure after growth or a capacity failure reserving the array. Printing 91
+in the handler and then reading the binding must give **91 17**.
+
+For [`make Growth(...)` and `make Rows(...)`](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/workloads/level-2/sum-arguments/selection.py#L19-L63), both drivers still emitted
+a base subtraction even when the binding went unread. Check the source
+of each saved position in generated code as well as the moved result.
+Include [product fields](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L8948-L9019), [sum alternatives](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L8495-L8549),
+[reference fills](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/booter/cod/object/ModuleLowering.cod#L8324-L8403),
+[generic construction](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/booter/cod/object/ModuleLowering.cod#L11063-L11075) and [same-owner text copying](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/booter/shared/runtime/cod_lang_runtime.c#L1278-L1296).
+The text helper also recovers the source position internally.
+
 ## Implementation and limits
 
 Follow [seed layouts](../seed/lang_nominal_layouts.hh) and
