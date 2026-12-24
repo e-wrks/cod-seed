@@ -1,4 +1,4 @@
-/* Link with --wrap=cod_sha256 to read the actual v0.7.1 key frames.
+/* Link with --wrap=cod_sha256 to read the actual v0.8.3 key frames.
    The real LLVM function supplies every digest, unchanged. */
 #include <stdint.h>
 #include <stdio.h>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v0.7.1 Regions § Layout checksums, at the point of typed access."""
+"""v0.8.3 Regions § Layout checksums, at the point of typed access."""
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
@@ -63,9 +63,8 @@ def check_layout(source, width):
     assert desc.startswith(prefix) and desc == prefix + k(desc[len(prefix) + 4:])
     assert sha256(desc).digest() == raw[-64:-32]
     package = d(cod, b'package', url.encode(), b'stable')
-    module = d(package, b'module', b'__main__.cod')
-    parcel = d(module, b'type', b'Parcel')
-    assert desc.count(parcel) == desc.count(d(module, b'type', b'Desk')) == 1
+    parcel = d(package, b'type', b'__main__.cod', b'Parcel')
+    assert desc.count(parcel) == desc.count(d(package, b'type', b'__main__.cod', b'Desk')) == 1
     access(source)
     access(source.replace('data Parcel', 'data Other { code:UInt64 }\ndata Parcel'))
     access(source, branch='legacy', expected=92)

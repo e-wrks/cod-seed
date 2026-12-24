@@ -45,7 +45,7 @@ Rejections must leave the provider directory empty. The optional `seed`
 argument also translates and links supported valid inputs with the trusted
 translator. Only the booters check invalid programs.
 
-[Method identities in error reports](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#method-identities-in-error-reports)
+[Method identities in error reports](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#method-identities-in-error-reports)
 govern [origins.py](origins.py). The error stays on the offending argument
 or label. The note names the call as written, the original family and its
 UUID. These calls have failed argument matching, so the identified entity
@@ -107,10 +107,10 @@ to the helper yields 3.
 
 ## Rebuild the same parcel module
 
-[CoD v0.7.1 Modules](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#stable-uuid-derivation)
-specifies the package, module, declaring scope and method keys.
-[The parcel example](https://github.com/e-wrks/cod-lang/blob/v0.7.1/design/ModuleWorlds.md#rebuilding-the-parcel-module)
-gives ten reference UUIDs. The caller supplies both
+[CoD v0.8.3 Modules](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#stable-uuid-derivation)
+specifies the package, defining filename, declaring scope and method keys.
+[The parcel example](https://github.com/e-wrks/cod-lang/blob/v0.8.3/design/ModuleWorlds.md#rebuilding-the-parcel-module)
+gives eight stable-branch reference UUIDs and a legacy package key. The caller supplies both
 `--project-git-url https://example.org/store` and
 `--project-stable-branch stable`. The resolved file is `shipping.cod`.
 The driver does not contact the repository.
@@ -127,6 +127,7 @@ make -f "$cases/observe.mk" build/identity/bin/first build/identity/bin/second b
 for driver in build/bin/cod-seed build/bin/cod-booter build/checked/bin/cod-booter
 do
     python3 -B "$cases/stable.py" "$driver"
+    python3 -B "$cases/rows.py" "$driver"
 done
 python3 -B "$cases/layout.py" build/bin/cod-seed build/bin/cod-booter build/checked/bin/cod-booter
 ```
@@ -156,7 +157,7 @@ structural patterns, receiver methods or independently built interfaces.
 [ParcelLayout.cod](ParcelLayout.cod) publishes one reference to a
 16-byte Parcel. Loading it and reading mass gives 12. A mismatched
 image reaches the type assertion handler and gives 92.
-[Regions § Layout checksums](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Regions.md#layout-checksums)
+[Regions § Layout checksums](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Regions.md#layout-checksums)
 requires layout evidence independently of both the type UUID and the
 file checksum. [layout.py](layout.py) checks the two published
 `example-u64-le-v1` vectors as a reference. The regular DBMR profile
@@ -175,3 +176,24 @@ the digest, supplies an unknown profile with its own digest, and alters
 a field while keeping the expected digest. It recomputes the outer
 checksum for each metadata change. A separate edit damages only the
 payload. Restoring the original file restores the result.
+
+## Copy from a named row
+
+[CoD v0.8.3 defining keys](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#stable-uuid-derivation)
+and [indexed destinations](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/libraries/Collections.md#bounds-and-indexed-destinations)
+govern [rows.py](rows.py). Run the commands above on Linux. The caller
+writes `rows[0] <- prior` through a direct selection and a renamed
+re-export. Both must copy **41**. A second definition in `Twin.cod` with
+the very same text must fail. Repeat with loose inputs and a supplied
+package. The two booters check refusals and run all five commands. Link
+the emitted object and bitcode separately, and compare trusted bitcode
+for the positive inputs.
+
+The destination coordinate runs first. Growth there and a write to the
+source give **71 59**. An out-of-range coordinate gives **71 81 17**,
+skipping the initializer that would have printed 78. A saved source
+evaluates its own index once, printing **72** before the destination
+prints **71**. Changing the source after the copy leaves **41 73**.
+The [movement observer](../../level-3/fixity-expressions/observe_move.c)
+checks one large move on each booter link of the moving cases. The seed
+produces the same values without a move in these cases.

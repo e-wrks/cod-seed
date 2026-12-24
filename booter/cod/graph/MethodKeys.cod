@@ -1,4 +1,4 @@
-# v0.7.1 Modules § Method definition keys. A resolved nominal input
+# v0.8.3 Modules § Method definition keys. A resolved nominal input
 # uses its original declaration, even when the source uses an alias.
 using "uuid" UUID
 using "./../SourceStorage.cod" SourceBytes
@@ -19,7 +19,7 @@ using "./../semantics/DeclarationTypes.cod" { type_module, type_identity }
 using "./ModuleExports.cod" SelectedExports
 using "./DefinitionStorage.cod" DefinitionBook
 using "./DefinitionIds.cod" { definition_index, nominal_role, method_role, family_role, head_role }
-using "./StableKeys.cod" { cod_namespace, literal_uuid, key_text, write_network, put_uuid, finish_uuid }
+using "./StableKeys.cod" { cod_namespace, literal_uuid, builtin_type_uuid, key_span, key_text, write_network, put_uuid, finish_uuid }
 
 array OwnerRoles[UInt64]:UInt64
 
@@ -30,18 +30,16 @@ proc nominal(book:const DefinitionBook in G, names:const NameBindings in B, sele
         kind == builtin_u8() || kind == builtin_i64()) {
         const ref parent = make UUID(0, 0)
         cod_namespace(id)
-        if (!literal_uuid(id, "catalog", "builtin", parent) || !literal_uuid(parent, "module", "cod/lang", id)) return false;
-        parent.high <- id.high
-        parent.low <- id.low
-        if (kind == builtin_u64()) return literal_uuid(parent, "type", "UInt64", id);
-        if (kind == builtin_u32()) return literal_uuid(parent, "type", "UInt32", id);
-        if (kind == builtin_bool()) return literal_uuid(parent, "type", "bool", id);
-        if (kind == builtin_u8()) return literal_uuid(parent, "type", "UInt8", id);
-        return literal_uuid(parent, "type", "Int64", id)
+        if (!literal_uuid(id, "catalog", "builtin", parent)) return false;
+        if (kind == builtin_u64()) return builtin_type_uuid(parent, "UInt64", id);
+        if (kind == builtin_u32()) return builtin_type_uuid(parent, "UInt32", id);
+        if (kind == builtin_bool()) return builtin_type_uuid(parent, "bool", id);
+        if (kind == builtin_u8()) return builtin_type_uuid(parent, "UInt8", id);
+        return builtin_type_uuid(parent, "Int64", id)
     }
     val origin <- type_module(names, selected, site, module)
     val row <- definition_index(book, origin, type_identity(names, selected, site))
-    if (row >= book.used || book.rows[row].role != nominal_role()) return false;
+    if (row >= book.used || book.rows[row].role != nominal_role() || book.rows[row].id.high == 0:UInt64) return false;
     id.high <- book.rows[row].id.high
     id.low <- book.rows[row].id.low
     return true
@@ -62,10 +60,11 @@ func append_role(bytes:SourceBytes in B, first:UInt64, role:UInt64) -> UInt64 �
 
 # Unsupported structural patterns retain graph-local references. Nothing
 # in a later compilation may consume those references as stable keys.
-proc method_key(book:DefinitionBook in G, module:UInt64, nodes:const ExprNodes in N,
+proc method_key(book:DefinitionBook in G, module:UInt64, package_id:const UUID in P,
+    paths:const SourceBytes in G, path_first:UInt64, path_past:UInt64, nodes:const ExprNodes in N,
     names:const NameBindings in B, work:const NameWork in L, selected:const SelectedExports in E,
     used:UInt64, revision:UInt64, row:UInt64, first:UInt64, implementation:bool) -> bool
-    ∀[owner G, const owner N, const owner B, const owner L, const owner E] {
+    ∀[owner G, const owner P, const owner N, const owner B, const owner L, const owner E] {
     val arg <- first
     val size <- 0:UInt64
     while (arg < used) {
@@ -74,11 +73,13 @@ proc method_key(book:DefinitionBook in G, module:UInt64, nodes:const ExprNodes i
         arg <- work[arg].next
     }
     const ref owners = make OwnerRoles(size, no_node())
-    const ref key = make SourceBytes(112:UInt64 + size * 64:UInt64, 0:UInt8)
-    const ref runs = book.runs
+    if (path_first >= path_past || path_past - path_first > 4294967295:UInt64) return false;
+    const ref key = make SourceBytes(116:UInt64 + (path_past - path_first) + size * 64:UInt64, 0:UInt8)
     const ref rows = book.rows
-    put_uuid(key, 0:UInt64, runs[module].module)
+    put_uuid(key, 0:UInt64, package_id)
     val at <- key_text(key, 16:UInt64, "method")
+    at <- key_span(key, at, paths, path_first, path_past)
+    if (at == 0:UInt64) return false;
     write_network(key, at, 4:UInt64, 16:UInt64)
     const ref type_id = make UUID(0, 0)
     val context <- at + 20:UInt64
@@ -93,7 +94,7 @@ proc method_key(book:DefinitionBook in G, module:UInt64, nodes:const ExprNodes i
         val origin <- type_module(names, selected, head.name, module)
         val owner_row <- definition_index(book, origin, type_identity(names, selected, head.name))
         val family <- definition_index(book, origin, work[site].imported_type_identity)
-        if (owner_row >= book.used || rows[owner_row].role != head_role() ||
+        if (owner_row >= book.used || rows[owner_row].role != head_role() || rows[owner_row].id.high == 0:UInt64 ||
             family >= book.used || rows[family].role != family_role()) return true;
         rows[row].id <- rows[family].id
         rows[row].role <- family_role()
@@ -108,6 +109,7 @@ proc method_key(book:DefinitionBook in G, module:UInt64, nodes:const ExprNodes i
     } else {
         at <- key_text(key, context + 4:UInt64, "free")
     }
+    if (rows[row].id.high == 0:UInt64) return true;
     put_uuid(key, context - 16:UInt64, rows[row].id)
     write_network(key, context, 4:UInt64, at - context - 4:UInt64)
     val inputs <- at
@@ -153,10 +155,12 @@ proc method_key(book:DefinitionBook in G, module:UInt64, nodes:const ExprNodes i
     return finish_uuid(key, at, rows[row].method)
 }
 
-export proc register_methods(book:DefinitionBook in G, module:UInt64, nodes:const ExprNodes in N,
+export proc register_methods(book:DefinitionBook in G, module:UInt64, package_id:const UUID in P,
+    paths:const SourceBytes in G, path_first:UInt64, path_past:UInt64, nodes:const ExprNodes in N,
     names:const NameBindings in B, work:const NameWork in L, selected:const SelectedExports in E,
     used:UInt64, revision:UInt64) -> bool
-    ∀[owner G, const owner N, const owner B, const owner L, const owner E] {
+    ∀[owner G, const owner P, const owner N, const owner B, const owner L, const owner E] {
+    if (package_id.high == 0:UInt64) return true;
     ref callable = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false }
     ref header = make SignatureSites {
         previous <- no_node(); name <- no_node(); annotation <- no_node(); parameter_tail <- no_node(); readonly <- false
@@ -176,7 +180,7 @@ export proc register_methods(book:DefinitionBook in G, module:UInt64, nodes:cons
             header.annotation == no_node() && method_qualifier(nodes, used, head) == no_node() &&
             !named_receiver_header(nodes, used, head)) {
             if (!first_sequence_entry(nodes, revision, used, header.parameter_tail, FormalSequence, first) ||
-                !method_key(book, module, nodes, names, work, selected, used, revision, row, first, mode == KnowhowImplementation)) return false;
+                !method_key(book, module, package_id, paths, path_first, path_past, nodes, names, work, selected, used, revision, row, first, mode == KnowhowImplementation)) return false;
         }
     }
     return true

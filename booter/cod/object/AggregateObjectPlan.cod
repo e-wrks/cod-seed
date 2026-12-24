@@ -1178,20 +1178,6 @@ func plan_c_record_copy(c_layouts:const ABIStorageRows in C, prefixes:const Layo
     return recipe
 }
 
-func packed_element_stride(type:const DeclaredType in T, layouts:const AggregateFacts in L,
-    interfaces:const ModuleInterfaces in I, published:UInt64) -> UInt64
-    ∀[const owner T, const owner L, const owner I] {
-    if (type.defining_module == 0:UInt64) {
-        if (type.identity >= layouts.size || layouts[type.identity].backed.size32 != layouts[type.identity].backed.size64)
-            return 0:UInt64;
-        return layouts[type.identity].backed.size32
-    };
-    val header <- (find_interface(interfaces, published, type.defining_module, type.identity)):UInt64;
-    if (header == no_node() || interfaces[header:InterfaceRow].interface_kind != type.kind ||
-        interfaces[header:InterfaceRow].backed.size32 != interfaces[header:InterfaceRow].backed.size64) return 0:UInt64;
-    return interfaces[header:InterfaceRow].backed.size32
-}
-
 func regional_offer_stride(facts:const OperandFacts in F, layouts:const AggregateFacts in L,
     interfaces:const ModuleInterfaces in I, published:UInt64, array:UInt64) -> UInt64
     ∀[const owner F, const owner L, const owner I] {
@@ -1261,20 +1247,34 @@ func packed_scalar_stride(kind:UInt8) -> UInt64 {
     return 0:UInt64
 }
 
-func record_array_index(interfaces:const ModuleInterfaces in I, local_types:const ModuleInterfaces in K,
+func prepare_array_index(interfaces:const ModuleInterfaces in I, local_types:const ModuleInterfaces in K,
     prefixes:const LayoutPrefixes in B, c_layouts:const ABIStorageRows in C, layouts:const AggregateFacts in L,
     type:const DeclaredType in T, plans:ObjectAggregateSites in P, at:UInt64, array:UInt64, index:UInt64, use_c_layout:bool)
     -> bool ∀[const owner I, const owner K, const owner B, const owner C, const owner L, const owner T, owner P] {
-    val stride <- object_extent(type, layouts, interfaces, prefixes.imported);
+    val extent <- object_extent(type, layouts, interfaces, prefixes.imported)
+    val abi_size <- 0:UInt64
+    ref backed = make BackedLayout {
+        size32 <- 0:UInt64; align32 <- 0:UInt64; offset32 <- 0:UInt64;
+        size64 <- 0:UInt64; align64 <- 0:UInt64; offset64 <- 0:UInt64
+    }
     if (use_c_layout) {
-        val record <- c_layout_for_record(interfaces, local_types, prefixes, type, c_layouts);
+        val record <- c_layout_for_record(interfaces, local_types, prefixes, type, c_layouts)
         if (record == no_node()) return false;
-        (stride <- c_layouts[record].size):void
-    };
+        (abi_size <- c_layouts[record].size):void
+    } else {
+        read_record_layout(type, layouts, interfaces, prefixes.imported, backed):void
+    }
+    return record_array_index(plans, at, array, index, use_c_layout, extent, abi_size, backed.size32, backed.size64)
+}
+
+func record_array_index(plans:ObjectAggregateSites in P, at:UInt64, array:UInt64, index:UInt64,
+    use_c_layout:bool, extent:UInt64, abi_size:UInt64, size32:UInt64, size64:UInt64) -> bool ∀[owner P] {
+    val stride <- if (use_c_layout) { abi_size } else { extent }
+    val backed <- if (!use_c_layout && size32 == size64) { size32 } else { 0:UInt64 }
     if (stride == 0:UInt64) return false;
     plans[at] <- make IndexArray {
         array <- array; index <- index; stride <- stride; byte_stride <- use_c_layout; save_element <- false;
-        backed_stride <- if (use_c_layout) { 0:UInt64 } else { (packed_element_stride(type, layouts, interfaces, prefixes.imported)):UInt64 }
+        backed_stride <- backed
     };
     return true
 }
@@ -2840,12 +2840,12 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
             };
             IndexedCaseSubject { val expression <-, val array <- array_site, val index <-, val element <- value_type, } -> {
                 if (at == expression) {
-                    if (!record_array_index(interfaces, local_types, prefixes, c_layouts, layouts,
+                    if (!prepare_array_index(interfaces, local_types, prefixes, c_layouts, layouts,
                         element, plans, at, array, index, false)) return at
                 }
             };
             IndexedAggregateLoan { val array <-, val index <-, val element <-, } -> {
-                if (!record_array_index(interfaces, local_types, prefixes, c_layouts, layouts,
+                if (!prepare_array_index(interfaces, local_types, prefixes, c_layouts, layouts,
                     element, plans, at, array, index, uses_c_record_storage(facts, at))) return at
             };
             ProductTransfer { val outer <- record, } | case facts[at].callable of {
@@ -2900,7 +2900,7 @@ export func prepare_object_aggregates(nodes:const ExprNodes in S, revision:UInt6
                     physical <- plan_c_record_copy(c_layouts, prefixes, plans, native, words);
                     if (physical == no_node()) return at
                 };
-                if (!record_array_index(interfaces, local_types, prefixes, c_layouts, layouts,
+                if (!prepare_array_index(interfaces, local_types, prefixes, c_layouts, layouts,
                     element, plans, at, array, index, uses_c_record_storage(facts, at))) return at;
                 (plans[transfer] <- make ReplaceBits {
                     destination <- at; input <- input; words <- words; layout <- recipe; c_layout <- physical

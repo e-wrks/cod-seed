@@ -7,10 +7,10 @@ from tempfile import TemporaryDirectory
 here = Path(__file__).resolve().parent
 driver = Path(sys.argv[1]).resolve()
 project = ['--project-git-url', 'https://example.org/store', '--project-stable-branch', 'stable']
-# Family keys derived with the package and module rules exercised in stable.py.
-price = '4cf0a8ce-5712-8005-a0b3-3a4194bacd09'
-other = '63718deb-3fc5-8c8b-9eb3-7e4bbace25bf'
-quote = '1a6bd3b8-18e3-8444-9e34-1e4ff7695e63'
+# Family keys derived with the package and filename rules exercised in stable.py.
+price = 'e1ed311c-2e97-853e-9298-dcc06818486c'
+other = 'e46bb404-038b-8b3e-807c-0570f5a2b76e'
+quote = 'c7f8c77b-3a1e-8b5e-913c-f79eeafe450f'
 
 
 def reject(name, files, source, findings, *, incomplete=False, limit=None):

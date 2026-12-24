@@ -7,7 +7,7 @@ stay distinct. If a helper already grouped an expression using that family,
 importing the helper cannot give its operators new parentheses.
 
 [CoD v0.7.1 fixity](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Source.md#user-defined-infix-fixity) ·
-[Defining keys](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#stable-uuid-derivation) ·
+[Defining keys](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#stable-uuid-derivation) ·
 [Receiving world](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#a-type-in-the-receiving-module-world) ·
 [Entry and lifetime](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Modules.md#entry-and-lifetime)
 
@@ -93,17 +93,33 @@ keeps the type UUID. The package UUID stays stable across this change.
 Rebuild dependent interfaces. Use a compatible reader or migrate
 persisted data carrying [earlier keys](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Modules.md#stable-uuid-derivation).
 
-**Migration remains open.** At `ff329f2` the [seed](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/seed/lang_modules.hh#L359-L371)
-and [booter](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/booter/cod/graph/DefinitionIds.cod#L60-L79)
-still store module UUIDs. Retire them and the
-[origin checks](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/booter/cod/semantics/CaseSchemas.cod#L6226-L6255)
-as their consumers migrate. Use the existing [seed nominal IDs](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/seed/lang_checked_program.hh#L978-L990)
-and [booter declaration records](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/booter/cod/graph/DefinitionStorage.cod#L3-L11).
-Replace the [seed’s general comparison](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/seed/lang_syntax.hh#L329-L335)
-where it compares nominal types by name and schema index.
-The [named copy](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/booter/cod/semantics/OperandChecking.cod#L26516-L26536)
-still fails on the first booter for the alias above. The fresh and
-indexed sources both give **41**.
+**Bootstrap coverage.** The [seed](../seed/lang_declarations.hh) and
+[booter](../booter/cod/graph/RegisterDefinitions.cod) frame the defining
+filename directly. Both retain the original family when a second source
+contributes a method. The [Parcel replay](../workloads/level-2/declaration-identities/stable.py)
+observes those frames and the catalog inputs. Retain
+[ff329f2](https://github.com/e-wrks/cod-seed/tree/ff329f21e454b4fde1fb805e9619a71bcefd68d1)
+as the earlier key scheme.
+
+Loose declarations keep graph-local handles. The seed interns the role
+and occurrence within each input and assigns a fresh declaration number.
+The booter indexes the [declaration rows](../booter/cod/graph/DefinitionIds.cod)
+by a sorted run and uses the original row ordinal with its role. A family
+and a method introduced together still have distinct handles. Internal
+member handles have no portable encoding.
+
+For [named indexed copies](../workloads/level-2/declaration-identities/rows.py)
+the operand check projects the type UUID of each checked place before
+comparing them. The lexical member workspace needs a snapshot because it
+cannot store loans into the graph owner's arrays. Copy the runs and the
+used prefix after registering the declarations and their methods. Later
+visits append rows and cannot change this snapshot. The copy costs the
+sum of the prefix lengths across visits. The seed uses its existing
+nominal records for aggregate bits transfer.
+
+Other consumers still carry lookup coordinates into semantic checks.
+Migrate them with their producers. Neither this change nor the portable
+method subset covers every generic application or structural signature.
 
 ## No cross-module semantics
 

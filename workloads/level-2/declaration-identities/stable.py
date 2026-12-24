@@ -17,14 +17,13 @@ observer = build / 'identity/bin' / ('trusted' if trusted else 'second' if stage
 url = 'https://example.org/store'
 cod = UUID('2dc9d982-6c87-4666-9b48-170605f0bf3f').bytes
 refs = '''b742aa36-c96b-8b68-b2eb-2ea702de6b48
-2a010924-d98b-8098-a9f8-e9d6674cf48c
-5ec46621-e9d2-8e16-883b-fa9bb810bd70
-07888958-6f55-8c17-92ae-4019de499210
-b519d5a9-2b7e-8ed7-ae19-11c85d9537da
-500d8284-7f37-8746-b19d-b1fedf87f57a
-865e3ec8-da74-8b23-9ffb-24a4e6a7fdac
-036681dd-c0b9-8bd3-aa12-c2b02f437770
-b5f4d646-18ad-8244-9712-eda42120aecd
+be6a1469-34d2-88cd-840e-3568874875bb
+2b4a3c80-33b3-8f13-b10f-74cf9414dbc3
+2e2da690-64c0-83c5-8c63-0f35d68b428b
+d9a5ad57-0a8d-849f-adbd-fa3946f1a404
+893e5625-602a-8100-b2f1-ee5117d94aa6
+e927747e-e012-8ab6-bece-fc0c83c95624
+ddc43032-9ffd-8cb8-9f55-66f8fd5d68ae
 ff86793e-444f-8560-bc09-224d82fb3c80'''.split()
 
 
@@ -46,19 +45,18 @@ def derive(parent, *fields):
 
 def keys(branch='stable', path='shipping.cod', parcel='Parcel'):
     p = derive(cod, 'package', url, branch)
-    m = derive(p, 'module', path)
-    t = derive(m, 'type', parcel)
-    h, v = (derive(m, 'knowhow', name) for name in ('ByWeight', 'ByVolume'))
+    t = derive(p, 'type', path, parcel)
+    h, v = (derive(p, 'knowhow', path, name) for name in ('ByWeight', 'ByVolume'))
     w, b = (derive(head, 'family', 'cmp') for head in (h, v))
-    f = derive(m, 'family', 'quote')
+    f = derive(p, 'family', path, 'quote')
     item = frame('const-ref', t, '0')
-    first = derive(m, 'method', f, frame('free'), frame(item))
-    u64 = derive(derive(derive(cod, 'catalog', 'builtin'), 'module', 'cod/lang'), 'type', 'UInt64')
-    tier = derive(m, 'method', f, frame('free'), frame(item, frame('val', u64)))
+    first = derive(p, 'method', path, f, frame('free'), frame(item))
+    u64 = derive(derive(cod, 'catalog', 'builtin'), 'type', 'cod/lang', 'UInt64')
+    tier = derive(p, 'method', path, f, frame('free'), frame(item, frame('val', u64)))
     pair = frame(item, frame('const-ref', t, '1'))
-    methods = [derive(m, 'method', op, frame('implementation', head, t), pair)
+    methods = [derive(p, 'method', path, op, frame('implementation', head, t), pair)
                for op, head in ((w, h), (b, v))]
-    return [p, m, t, h, v, w, b, f, first, tier, *methods]
+    return [p, t, h, v, w, b, f, first, tier, *methods]
 
 
 def src(name):
@@ -88,6 +86,7 @@ def trace(client, branch):
     for line in (home / 'trace').read_text().splitlines():
         key, digest = map(bytes.fromhex, line.split())
         assert sha256(key).digest() == digest
+        assert not key[16:].startswith(frame('module')), 'intermediate module key'
         seen.add(uuid(digest))
     return seen
 
@@ -97,11 +96,11 @@ def probe(name, module, client, path='shipping.cod', branch='stable', parcel='Pa
     seen = trace(client, branch)
     want = keys(branch, path, parcel)
     if removed:
-        del want[9]
+        del want[8]
     assert set(want) <= seen, (name, [str(UUID(bytes=x)) for x in want if x not in seen])
     assert not (set(keys()) - set(want)) & seen, name
-    assert derive(want[1], 'family', 'cmp') not in seen
-    assert derive(derive(derive(cod, 'catalog', 'builtin'), 'module', 'std:io'), 'symbol', 'print') in seen
+    assert derive(want[0], 'family', path, 'cmp') not in seen
+    assert derive(derive(cod, 'catalog', 'builtin'), 'symbol', 'std:io', 'print') in seen
     print(name, 'matched', len(want))
 
 
@@ -128,7 +127,7 @@ def reject(client, expected, branch='stable'):
 
 
 normal = keys()
-assert [str(UUID(bytes=x)) for x in normal[:9] + [keys('legacy')[0]]] == refs
+assert [str(UUID(bytes=x)) for x in normal[:8] + [keys('legacy')[0]]] == refs
 heads = src('shipping')
 methods = src('Methods')
 quotes = src('Offer').split('export data Parcel { mass:UInt64 }')[1]
@@ -151,6 +150,8 @@ with tempfile.TemporaryDirectory() as directory:
     probe('reordered methods', heads + methods + reverse, client)
     probe('removed tier', heads + methods + quotes[:start] + quotes[end:], client, removed=True)
     probe('legacy', module, client, branch='legacy')
+    (home / 'archive').mkdir()
+    probe('moved directory', module, client.replace('shipping.cod', 'archive/shipping.cod'), path='archive/shipping.cod')
     probe('moved definition', module, client.replace('shipping.cod', 'cargo.cod'), path='cargo.cod')
     probe('rename', module.replace('Parcel', 'Item'), client.replace('Parcel', 'Item'), parcel='Item')
     (home / 'relay.cod').write_text('''using "./shipping.cod" { Item as Parcel, ByWeight, ByVolume }
@@ -189,6 +190,27 @@ run();
     (home / 'shipping.cod').write_text(module + src('Freight'))
     command(src('Shared'), '12\n')
     (home / 'shipping.cod').write_text(module)
+    (home / 'Types.cod').write_text('''export knowhow Bounds[T] {
+    export func low(a:const T in A, b:const T in B) -> UInt64 forall[const owner A, const owner B]
+}
+''')
+    block = '''using symbol "std:io" @print
+import "./Types.cod" Bounds;
+data Parcel { code:UInt64 }
+knowhow Bounds[Parcel] {
+    func low(a:const Parcel in A, b:const Parcel in B) -> UInt64 forall[const owner A, const owner B] { return 17:UInt64 }
+}
+behave @print(41:UInt64);
+'''
+    got = trace(block, 'stable')
+    head = derive(normal[0], 'knowhow', 'Types.cod', 'Bounds')
+    family = derive(head, 'family', 'low')
+    item = derive(normal[0], 'type', '__main__.cod', 'Parcel')
+    pair = frame(frame('const-ref', item, '0'), frame('const-ref', item, '1'))
+    context = frame('implementation', head, item)
+    assert {head, family, item, derive(normal[0], 'method', '__main__.cod', family, context, pair)} <= got
+    assert derive(normal[0], 'method', 'Types.cod', family, context, pair) not in got
+    command(block, '41\n')
     if not trusted:
         roles = """using symbol "std:io" @print
 cap Service { val @fee:UInt64 }
@@ -202,17 +224,16 @@ proc test() -> void {
 test();
 """
         observed = trace(roles, 'stable')
-        root = derive(normal[0], 'module', '__main__.cod')
         for name in ['Service', 'Billing']:
-            scope = derive(root, 'cap', name)
+            scope = derive(normal[0], 'cap', '__main__.cod', name)
             assert derive(scope, 'symbol', 'fee') in observed
-        assert derive(root, 'symbol', 'fee') not in observed
-        assert derive(derive(root, 'type', 'Parcel'), 'constructor', 'Parcel') in observed
-        assert derive(root, 'family', 'Parcel') not in observed
+        assert derive(normal[0], 'symbol', '__main__.cod', 'fee') not in observed
+        assert derive(derive(normal[0], 'type', '__main__.cod', 'Parcel'), 'constructor', 'Parcel') in observed
+        assert derive(normal[0], 'family', '__main__.cod', 'Parcel') not in observed
         command(roles, '11\n')
-        reject('using "./shipping.cod" cmp;\n', ['ByWeight::cmp', 'ByVolume::cmp', refs[5], refs[6]])
+        reject('using "./shipping.cod" cmp;\n', ['ByWeight::cmp', 'ByVolume::cmp', refs[4], refs[5]])
         reject(checkout.replace('Quoted::quote(item)', 'price(item, 6:UInt64)'),
-               ['__main__.cod::price', 'shipping.cod::quote', refs[7]])
+               ['__main__.cod::price', 'shipping.cod::quote', refs[6]])
         for first, second in [('ByWeight', 'ByVolume'), ('ByVolume', 'ByWeight')]:
             failing = f'''using "./shipping.cod" {{ Parcel, {first} as Chosen, {second} as Other }}
 proc need(a:const T in A, b:const T in B) -> bool ∀[T, Other[T], const owner A, const owner B] {{
@@ -226,9 +247,9 @@ proc call() -> void {{
 call();
 '''
             reject(failing, ['__main__.cod::Chosen::cmp', f'shipping.cod::{first}::cmp',
-                             refs[5 if first == 'ByWeight' else 6]])
+                             refs[4 if first == 'ByWeight' else 5]])
         reject('using "./shipping.cod" cmp;\n', ['ByWeight::cmp', 'ByVolume::cmp'], branch='')
-        witness = derive(normal[4], 'family', 'weigh')
+        witness = derive(normal[3], 'family', 'weigh')
         both = (heads + methods).replace('[T] {', '[T] {\n    export proc weigh(x:const T in O) -> UInt64 ∀[const owner O]').replace(
             '[Parcel] {', '[Parcel] {\n    export func weigh(x:const Parcel in O) -> UInt64 ∀[const owner O] { return x.mass }')
         (home / 'shipping.cod').write_text(both + src('Freight').replace('FreightOrder[T] {', 'FreightOrder[T] ∀[ByWeight[T]] {'))

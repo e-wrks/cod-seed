@@ -994,7 +994,7 @@ struct CheckedProgram {
     }
     // The remaining built-in exception categories, the intrinsic
     // array and selector heads have fixed slots below all source entries.
-    return definition_uuid(0, (id << 8) + kind, DeclarationRole::nominal);
+    return local_declaration(0, (id << 8) + kind, DeclarationRole::nominal);
   }
   struct ComparisonPredicate {
     size_t prerequisite;

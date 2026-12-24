@@ -19,8 +19,9 @@ struct SourceModule {
   std::filesystem::path path;
   std::shared_ptr<const IndexedSource> source;
   ParsedForms syntax;
-  std::uint64_t defining_namespace = 0;
-  DeclarationUuid module_uuid;
+  DeclarationUuid package;
+  std::string filename;
+  bool bundled_iterable = false;
   std::map<const Form *, size_t> dependencies;
   std::set<const Form *> failed_edges;
   ReadState read_state = ReadState::unavailable;
@@ -325,7 +326,7 @@ public:
       }
     }
     // Select by the canonical bundled file after normal package resolution.
-    // A relative alias of that file has the same module identity.
+    // A relative alias resolves to the same source input.
     if (!search_.bundle.empty()) {
       const auto bundled_module = [&](const char *relative) -> std::optional<size_t> {
         std::error_code error;
@@ -355,20 +356,15 @@ public:
     const auto bundled_id = catalog_uuid("bundled");
     const auto project_id = search_.git_url.empty() ? DeclarationUuid{}
         : derive_uuid(cod_namespace, {"package", search_.git_url, search_.stable_branch});
-    std::set<DeclarationUuid> roots;
-    std::set<std::uint64_t> assigned;
-    for (auto &module : program_.modules) {
-      const auto relative = module.path.lexically_relative(bundle);
-      const bool bundled = !bundle.empty() && !relative.empty() && *relative.begin() != "..";
-      const auto path = bundled ? relative : module.path.lexically_relative(root);
-      module.defining_namespace = module_namespace(bundled ? 1 : 2, path.generic_string());
-      if (bundled || (project_id != DeclarationUuid{} && !path.empty() && *path.begin() != "..")) {
-        module.module_uuid = derive_uuid(bundled ? bundled_id : project_id, {"module", path.generic_string()});
-        if (!roots.insert(module.module_uuid).second)
-          fail({module.path.string()}, "conflicting defining module UUIDs");
+    for (auto &input : program_.modules) {
+      const auto relative = input.path.lexically_relative(bundle);
+      const bool bundled = !search_.bundle.empty() && !relative.empty() && *relative.begin() != "..";
+      const auto path = bundled ? relative : input.path.lexically_relative(root);
+      input.bundled_iterable = bundled && path == "containers/interfaces/__modu__.cod";
+      if (bundled || (project_id.stable() && !path.empty() && *path.begin() != "..")) {
+        input.package = bundled ? bundled_id : project_id;
+        input.filename = path.generic_string();
       }
-      if (!assigned.insert(module.defining_namespace).second)
-        fail({module.path.string()}, "conflicting resolved module origins");
     }
     return std::move(program_);
   }

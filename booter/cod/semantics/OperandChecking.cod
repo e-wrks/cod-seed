@@ -1,3 +1,5 @@
+using "uuid" UUID
+using "./../graph/DefinitionIds.cod" nominal_row
 using "./GenericTypes.cod" evidence_interface
 using "./../graph/ModuleExportStorage.cod" InterfacePayload { RecipeCapParameter }
 using "./NameResolution.cod" cap_binding
@@ -5160,6 +5162,7 @@ func check_local(nodes:const ExprNodes in N, names:const NameBindings in B, sele
     if (owner_site == no_node()) return unproved_owner();
     set_fact(facts, at, kind, reception, owner_site, identity, 0:UInt8);
     facts[at].identity_module <- facts[initializer].identity_module;
+    if (kind == product_kind()) { set_bits_product(facts, at, has_bits_product(facts, initializer)) }
     if (facts[initializer].selector_field) {
         facts[at].scalar_backing <- facts[initializer].scalar_backing;
         (facts[at].selector_field <- true):void
@@ -26513,9 +26516,35 @@ func check_region_initialization(nodes:const ExprNodes in N, facts:OperandFacts 
     return check_bits_construction(nodes, facts, links, cases, at, type, count, begin, last, used, revision, report)
 }
 
-func check_indexed_bits_transfer(names:const NameBindings in B, facts:OperandFacts in F,
+# A visit only locates the declaration row. No spelling or path participates
+# in the nominal comparison. A missing row supplies no type.
+func indexed_nominal(members:const ConcreteMembers in M, origin:UInt64, site:UInt64) -> val UUID ∀[const owner M] {
+    val visit <- if (origin == 0:UInt64) { (members.local_module) } else { origin }
+    val row <- nominal_row(members.definition_runs, members.definition_rows, visit, site)
+    if (row == no_node()) return make UUID { high <- 0:UInt64; low <- 0:UInt64 };
+    return members.definition_rows[row].id
+}
+
+func named_product_source(facts:const OperandFacts in F, cases:const ConstructorCaseFacts in C,
+    input:UInt64, declaration:UInt64, lexical_owner:UInt64) -> bool ∀[const owner F, const owner C] {
+    if (uses_c_record_storage(facts, input) || facts[input].reservation != no_node()) return false;
+    if (facts[input].kind == product_kind())
+        return facts[input].owner == lexical_owner && facts[input].allocation_owner == no_node() &&
+            has_bits_product(facts, declaration);
+    if (facts[input].kind != source_product_loan()) return false;
+    return case cases[declaration] of {
+        ConstructedProductReference { val construction <-, val owner_site <-, } ->
+            owner_site == facts[input].owner && construction < declaration &&
+            facts[construction].kind == independent_product_bits();
+        StoredArrayElementReference { val selected <- input, } ->
+            selected < declaration && facts[input].selection == selected && array_bounds_checked(facts, selected);
+        _ -> false
+    }
+}
+
+func check_indexed_bits_transfer(members:const ConcreteMembers in M, names:const NameBindings in B, facts:OperandFacts in F,
     cases:const ConstructorCaseFacts in C, at:UInt64, destination:UInt64, input:UInt64, type:const DeclaredType in T)
-    -> UInt8 ∀[const owner B, owner F, const owner C, const owner T] {
+    -> UInt8 ∀[const owner M, const owner B, owner F, const owner C, const owner T] {
     if (discarded_result_mode(facts, at) == 0:UInt64) return unsupported_transfer_signature();
     if (facts[destination].kind == never_result() || facts[input].kind == never_result()) {
         set_result(facts, at, never_result());
@@ -26524,15 +26553,19 @@ func check_indexed_bits_transfer(names:const NameBindings in B, facts:OperandFac
     val target_kind <- if (type.kind == sum_type()) { source_sum_target() } else { source_product_loan() };
     val value_kind <- if (type.kind == sum_type()) { independent_sum_bits() } else { independent_product_bits() };
     if (facts[destination].kind != target_kind || facts[destination].selection != destination ||
-        facts[destination].target_readonly != 0:UInt8 || facts[destination].identity_module != type.defining_module ||
-        facts[destination].identity != type.identity || !array_bounds_checked(facts, destination) ||
-        facts[input].identity_module != type.defining_module || facts[input].identity != type.identity)
+        facts[destination].target_readonly != 0:UInt8 || facts[destination].owner == no_node() ||
+        facts[destination].target_presence != present_target() || !array_bounds_checked(facts, destination))
+        return wrong_operand_type();
+    val target <- indexed_nominal(members, facts[destination].identity_module, facts[destination].identity)
+    val source <- indexed_nominal(members, facts[input].identity_module, facts[input].identity)
+    if (target.high == 0:UInt64 || source.high != target.high || source.low != target.low)
         return wrong_operand_type();
     val declaration <- names[input].declaration;
-    val copied_product <- type.kind == record_type() && type.defining_module == 0:UInt64 &&
-        names[input].kind == local_binding() && declaration < input &&
-        facts[input].kind == product_kind() && facts[input].target_presence == present_target() &&
-        completed_lexical_bits_target(facts, input, names[declaration].scope);
+    val named_loan <- declaration < input && facts[input].owner != no_node() &&
+        facts[input].target_presence == present_target() && facts[input].reception == borrowed_ref() &&
+        array_payload_readiness(facts, input) == (ReadyPayload:PayloadReadiness);
+    val copied_product <- named_loan && type.kind == record_type() && names[input].kind == local_binding() &&
+        named_product_source(facts, cases, input, declaration, names[declaration].scope);
     val indexed_aggregate <- facts[input].kind == target_kind &&
         facts[input].reception == borrowed_ref() && facts[input].target_presence == present_target() &&
         array_payload_readiness(facts, input) == (ReadyPayload:PayloadReadiness) &&
@@ -26545,12 +26578,13 @@ func check_indexed_bits_transfer(names:const NameBindings in B, facts:OperandFac
         facts[input].reception == borrowed_ref() && facts[input].target_presence == present_target() &&
         array_payload_readiness(facts, input) == (ReadyPayload:PayloadReadiness) &&
         (case cases[input] of { AssertedArrayElement -> true; _ -> false });
-    val borrowed_bits_formal <- names[input].kind == formal_binding() && declaration < input &&
+    val borrowed_bits_formal <- named_loan && names[input].kind == formal_binding() &&
+        (facts[input].kind == target_kind || (type.kind == record_type() && facts[input].kind == product_kind())) &&
         (case cases[declaration] of {
             CaseSumFormal { val nullable <-, val bits <-, } -> type.kind == sum_type() && !nullable && bits;
             InlineProductFormal { val c_storage <-, } -> type.kind == record_type() && !c_storage;
             _ -> false
-        }) && check_bits_field_value(facts, input, type, false) == 0:UInt8;
+        });
     if (!copied_product && !indexed_aggregate && !asserted_aggregate && !borrowed_bits_formal && (facts[input].kind != value_kind || facts[input].reception != independent_value() ||
         (case cases[input] of { BitsConstruction { val transfer <-, } -> transfer != at; _ -> true })))
         return wrong_operand_type();
@@ -40564,7 +40598,7 @@ func check_operand(source:const SourceBytes in S,
             case cases[destination] of {
                 IndexedAggregateDestination { val transfer <-, val element <-, } -> {
                     if (transfer != at) return invalid_operand_tree();
-                    return check_indexed_bits_transfer(names, facts, cases, at, destination, input, element)
+                    return check_indexed_bits_transfer(members, names, facts, cases, at, destination, input, element)
                 };
                 _ -> {}
             }

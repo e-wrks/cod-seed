@@ -53,6 +53,13 @@ results at both regional widths at `ff329f2` under the earlier key rules.
 Keep [identity and layout checks separate](StoredGraphs.md#prepare-the-evidence-on-both-sides)
 when migrating the keys.
 
+The [indexed copy](../booter/cod/object/AggregateObjectPlan.cod) takes
+the completed extent, packed stride or C byte stride into
+`record_array_index`. A named source uses its checked access and actual
+owner. A saved element keeps the original selection across growth. The
+[replay](../workloads/level-2/declaration-identities/rows.py) checks the
+two coordinates independently and the unchanged neighboring row.
+
 **Migration remains open.** At `ff329f2` the [seed](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/seed/lang_llvm.hh#L545-L566)
 reads the schema through the whole program. The booter's
 [extent lookup](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/booter/cod/object/AggregateObjectPlan.cod#L228-L251)

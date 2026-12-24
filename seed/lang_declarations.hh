@@ -47,9 +47,13 @@ class ModuleBinder {
     return result;
   }
 
+  // Local references are unique within this translation only. Each declaration
+  // occurrence keeps its own handle even at identical offsets in two inputs.
+  mutable std::uint64_t next_local_ = 0;
   struct ModuleNames {
-    std::uint64_t defining_namespace = 0;
-    DeclarationUuid module_uuid;
+    DeclarationUuid package;
+    std::string filename;
+    mutable std::map<std::pair<size_t, DeclarationRole>, DeclarationUuid> local_ids;
     using ReceiverType = std::pair<Type::Kind, size_t>;
     using ReceiverMembers = std::map<std::string, size_t>;
     std::map<std::string, size_t> callables;
@@ -717,25 +721,33 @@ class ModuleBinder {
 
   DeclarationUuid defining_id(const Location &at, DeclarationRole role, std::string_view name = {},
                               DeclarationUuid scope = {}) const {
-    if (scope == DeclarationUuid{}) scope = module_names().module_uuid;
-    if (scope != DeclarationUuid{} && !name.empty()) {
+    const auto &input = module_names();
+    if (!name.empty() && (scope.stable() || (scope == DeclarationUuid{} && input.package.stable()))) {
+      const auto named = [&](std::string_view kind) {
+        if (scope.stable()) return derive_uuid(scope, {kind, name});
+        return derive_uuid(input.package, {kind, input.filename, name});
+      };
       switch (role) {
-      case DeclarationRole::nominal: return derive_uuid(scope, {"type", name});
-      case DeclarationRole::knowhow: return derive_uuid(scope, {"knowhow", name});
-      case DeclarationRole::family: return derive_uuid(scope, {"family", name});
-      case DeclarationRole::constructor: return derive_uuid(scope, {"constructor", name});
-      case DeclarationRole::symbol: return derive_uuid(scope, {"symbol", name.starts_with('@') ? name.substr(1) : name});
+      case DeclarationRole::nominal: return named("type");
+      case DeclarationRole::knowhow: return named("knowhow");
+      case DeclarationRole::family: return named("family");
+      case DeclarationRole::constructor: return named("constructor");
+      case DeclarationRole::symbol:
+        if (name.starts_with('@')) name.remove_prefix(1);
+        return named("symbol");
       default: break;
       }
     }
-    return definition_uuid(module_names().defining_namespace, at.span.first, role);
+    auto [entry, fresh] = input.local_ids.try_emplace(std::pair{at.span.first, role});
+    if (fresh) entry->second = local_declaration(1, next_local_++, role);
+    return entry->second;
   }
 
   // The portable pattern subset of Modules § Method definition keys.
   // Generic and structural patterns remain internal to this translation.
   void identify_method(CheckedMethod &method, const Form *implementation) const {
-    const auto module = module_names().module_uuid;
-    if (module == DeclarationUuid{} || !method.family || !method.source ||
+    const auto &input = module_names();
+    if (!input.package.stable() || !method.family || !method.source ||
         method.source->parameters.size() != method.parameters.size()) return;
     const auto &family = program_.families.at(*method.family);
     if (!family.uuid.stable()) return;
@@ -767,7 +779,7 @@ class ModuleBinder {
         append_key_field(inputs, definition_fields({"const-ref", canonical_octets(id), std::to_string(position)}));
       }
     }
-    method.uuid = derive_uuid(module, {"method", canonical_octets(family.uuid), context, inputs});
+    method.uuid = derive_uuid(input.package, {"method", input.filename, canonical_octets(family.uuid), context, inputs});
   }
 
   size_t register_family(std::optional<size_t> symbol, const Location &at, const std::string &operation,
@@ -1592,7 +1604,7 @@ class ModuleBinder {
       if (!module_names().types.emplace(form->name, type).second)
         fail(form->at, "duplicate type binding '" + form->name + "'");
       if (generic && form->type_parameters.size() == 1 && form->name == "Iterable" &&
-          source.defining_namespace == module_namespace(1, "containers/interfaces/__modu__.cod"))
+          source.bundled_iterable)
         program_.iterable_template = id;
       if (generic) program_.abstract_templates.push_back({form.get()});
       else program_.abstract_types.push_back({form.get()});
@@ -3734,8 +3746,8 @@ class ModuleBinder {
     bool registered = source.ready_for_checking();
     for (const auto module : source.construction_order) {
       const auto &input = source.modules[module];
-      modules_[module].defining_namespace = input.defining_namespace;
-      modules_[module].module_uuid = input.module_uuid;
+      modules_[module].package = input.package;
+      modules_[module].filename = input.filename;
       if (input.read_state != SourceModule::ReadState::parsed || !input.failed_edges.empty() ||
           std::ranges::any_of(input.dependencies, [&](const auto &edge) {
             return !modules_[edge.second].publication_ready;
@@ -3802,8 +3814,8 @@ class ModuleBinder {
       }
       const ModuleLookup lookup(module_, modules_.size());
       modules_.emplace_back();
-      module_names().defining_namespace = module_namespace(1, "containers/interfaces/RuneArray.cod");
-      module_names().module_uuid = derive_uuid(catalog_uuid("bundled"), {"module", "containers/interfaces/RuneArray.cod"});
+      module_names().package = catalog_uuid("bundled");
+      module_names().filename = "containers/interfaces/RuneArray.cod";
       const auto &array = intrinsic_array_family().name;
       module_names().types.emplace(array, modules_.front().types.at(array));
       std::optional<size_t> print_symbol;

@@ -218,7 +218,9 @@ inline void bits_payload_type(const CheckedProgram &program, const Type &source,
   }
   if (!program.bits_payload(destination))
     implementation_gap(at, "whole-payload transfer requires recursively bits fields");
-  if (source != destination) fail(at, "aggregate bits transfer requires the exact destination type");
+  if (!inline_aggregate_type(source) ||
+      program.nominal_id(source.kind, source.identity) != program.nominal_id(destination.kind, destination.identity))
+    fail(at, "aggregate bits transfer requires the exact destination type");
 }
 
 struct CaseField {

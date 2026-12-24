@@ -13,7 +13,7 @@
 
 namespace cod::language {
 
-// v0.7.1 Modules, Stable UUID derivation. A zero parent means that
+// v0.8.3 Modules, Stable UUID derivation. A zero parent means that
 // resolution provided no package key. Loose handles stay graph-local.
 struct DeclarationUuid {
   std::uint64_t high = 0, low = 0;
@@ -62,28 +62,19 @@ inline DeclarationUuid catalog_uuid(std::string_view catalog) {
   return derive_uuid(cod_namespace, {"catalog", catalog});
 }
 
-inline DeclarationUuid builtin_uuid(std::string_view module, std::string_view kind, std::string_view name) {
+inline DeclarationUuid builtin_uuid(std::string_view resource, std::string_view kind, std::string_view name) {
   static const auto builtin = catalog_uuid("builtin");
-  return derive_uuid(derive_uuid(builtin, {"module", module}), {kind, name});
+  return derive_uuid(builtin, {kind, resource, name});
 }
 
 enum class DeclarationRole : unsigned char {
   nominal = 1, family, method, symbol, knowhow, cap, global, member, constructor, native
 };
 
-inline DeclarationUuid definition_uuid(std::uint64_t module, std::uint64_t occurrence, DeclarationRole role) {
+inline DeclarationUuid local_declaration(std::uint64_t pool, std::uint64_t occurrence, DeclarationRole role) {
   if (occurrence > (std::numeric_limits<std::uint64_t>::max() >> 10))
     throw std::length_error("declaration coordinate exceeds the source profile");
-  return {module, occurrence * 256 + static_cast<unsigned>(role)};
-}
-
-// Origin is a resolved module path relative to the loader's root. No
-// public, imported or declared identifier participates. Reserve zero
-// for builtin definitions and check collisions in the loaded graph.
-inline std::uint64_t module_namespace(unsigned domain, std::string_view origin) {
-  std::uint64_t key = 0;
-  for (unsigned char byte : origin) key = (key * 131 + byte) % (std::uint64_t{1} << 56);
-  return key + (std::uint64_t{domain} << 56);
+  return {pool, occurrence * 256 + static_cast<unsigned>(role)};
 }
 
 } // namespace cod::language

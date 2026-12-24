@@ -585,7 +585,9 @@ public:
       id.high = (id.high * 131 + actual.high) * 131 + actual.low;
       id.low = (id.low * 257 + actual.low) * 257 + actual.high + static_cast<unsigned>(argument.element_mode);
     }
+    // This internal member handle has no portable key encoding.
     id.low = (id.low << 8) + static_cast<unsigned>(DeclarationRole::member);
+    id.low &= (std::uint64_t{1} << 62) - 1;
     if (!program_.member_ids.emplace(id, ref).second)
       fail(program_.type_family(application).at, "inconsistent member type identity");
     added.push_back(ref);
