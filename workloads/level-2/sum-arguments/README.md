@@ -121,3 +121,19 @@ arm lends the value it received. A separate scalar loan uses the
 lexical span. The fieldless and payload alternatives must give **17 41**.
 This is the call from `construction_initializer` to `optional_syntax_link`
 in [ParserStorage](../../../booter/cod/syntax/ParserStorage.cod).
+
+### Array selection through binding
+
+Run `python3 -B workloads/level-2/sum-arguments/selection.py build/bin/cod-booter`
+from the repository root. Repeat with `build/checked/bin/cod-booter` and
+`build/bin/cod-seed`. The [selection clients](selection.py) check
+[the original position](../../../design/OwnerRelativeReferences.md#no-address-to-offset-conversion)
+through a field, ordinary input and live alias with zero, one and two
+additional copies. Check the IR for access to the field at binding, the
+header after the coordinate and the row in the reader.
+
+With either regional width, changing both arrays after replacing the
+field or slot gives **71 73 67 59** for a saved selection and **71 73 59 59**
+for the current one. Shortening the replacement gives **71 73 41**
+and **71 81** respectively. Rebinding a sole `ref var` input inside the
+coordinate gives **71 73 41 59**, including the caller's read of the new row.

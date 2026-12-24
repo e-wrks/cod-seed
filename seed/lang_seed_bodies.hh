@@ -5269,6 +5269,12 @@ class BodyExtraction {
       if (placement == OwnerPlacement::region &&
           regional_target_input(target, target.input_parameters()[loan.operand], argument.type))
         loans.placements.emplace(input_owner(loan.role), *placement);
+      // A ref var array transports the caller's slot. Its selected rows
+      // still need the actual placement when lent to another call.
+      if (argument.binding_slot && !deferred && placement == OwnerPlacement::region &&
+          ordinary_loan_callable(target) && named_array(program, argument.type) &&
+          program.arrays.at(argument.type.identity).storage == PlaceKind::value)
+        loans.placements.emplace(input_owner(loan.role), *placement);
       if (argument.type.kind == Type::array && !argument.binding_slot && ordinary_loan_callable(target) &&
           (argument.mode == ArgumentMode::borrowed_read || argument.mode == ArgumentMode::borrowed_ref)) {
         const auto &array = program.arrays.at(argument.type.identity);

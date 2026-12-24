@@ -127,7 +127,7 @@ def refusal(name):
     raise AssertionError(name)
 
 
-def verify(driver, cases=None, reason=refusal, observed=()):
+def verify(driver, cases=None, reason=refusal, observed=(), inspect=None):
     seed = driver.name == 'cod-seed'
     with TemporaryDirectory() as tmp:
         if observed:
@@ -161,6 +161,8 @@ def verify(driver, cases=None, reason=refusal, observed=()):
                 if expected is None:
                     print(name, 'refused')
                     continue
+            if inspect:
+                inspect(name, bc, seed)
             for path in ([bc] if seed else [bc, obj]):
                 run([CLANG, '-O1', path, RUNTIME, '-o', 'app'], cwd=home, check=True)
                 result = run(['./app'], cwd=home, text=True, capture_output=True, timeout=10)

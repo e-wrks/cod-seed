@@ -521,15 +521,31 @@ This holds even when the base cannot move.
   [native loan contracts](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/NativeInterop.md#borrowed-locations)
   as distinct alternatives. Neither can manufacture a managed locator.
 
-**Remaining work at 7375e5b.** With zero, one and two extra local copies,
+**Comparison at 7375e5b.** With zero, one and two extra local copies,
 the first booter gave the expected trace in both regional widths for
 sum and product rows. Before the coordinate it emitted zero, one and two
 base subtractions respectively. The [name read](https://github.com/e-wrks/cod-seed/blob/7375e5b986cdce190795e24e94ee0874a7f559c4/booter/cod/object/ModuleLowering.cod#L13958-L13982)
 resolved the selection and [binding](https://github.com/e-wrks/cod-seed/blob/7375e5b986cdce190795e24e94ee0874a7f559c4/booter/cod/object/ModuleLowering.cod#L6688-L6699)
 recovered its offset. The [seed](https://github.com/e-wrks/cod-seed/blob/7375e5b986cdce190795e24e94ee0874a7f559c4/seed/lang_llvm.hh#L5453-L5481)
-kept the position throughout. Reuse the same [array selection](#retaining-an-indexed-row)
-at binding and indexing. Read the field at binding, the saved selection
-at indexing and a live alias slot when the operation requests it.
+kept the position throughout for this named field.
+
+**Binding and indexing.** The [booter](../booter/cod/object/ModuleLowering.cod)
+uses `ArrayPositionSource` for both operations. The checked sources are
+the guarded local, the formal and the stored array edge. Read a live
+alias slot at selection. Copying its selection into a local saves that
+position, even when the alias is subsequently rebound. At an index,
+select before the coordinate and resolve a temporary header afterward.
+Keep the position for [row delivery](#retaining-an-indexed-row).
+A missing position proof on these paths stops lowering.
+
+The [seed](../seed/lang_seed_bodies.hh) carries regional placement into
+an ordinary named array slot call. The caller still supplies its slot.
+The checked placement lets the nested product reader take the row
+position from the [existing array selection](../seed/lang_llvm.hh).
+At 4c90e25 a sole `ref var` input lost this evidence. A second input
+with the same owner could hide the defect. The [selection checks](../workloads/level-2/sum-arguments/README.md#array-selection-through-binding)
+exercise both arrangements with movement. Fresh allocation, other
+initializers and independent native contracts have separate producers.
 
 ### Sources of managed offsets
 
