@@ -177,7 +177,9 @@ to deliver outward returns and failures to their actual destinations.
 in the compiler types.** Only `Receive` carries a result projection.
 `Discard` adds no address resolution or target read. Preserve the
 [accesses required by the operation](OwnerRelativeReferences.md#required-accesses-when-discarding),
-its effects and cleanup.
+its effects and cleanup. [Prepare the use](SemanticGraph.md#preparing-branch-results)
+before checking [nested `if`, `case` and `try` arms](Results.md#discard-through-nested-branches).
+Check normal completion in both modes. Join payload types only for a receiver.
 
 **Bind physical layout to the owner and offset.** A [managed locator](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target)
 must require all three in its compiler type. Use that layout for both

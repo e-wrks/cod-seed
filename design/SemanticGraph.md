@@ -50,6 +50,41 @@ cannot represent both cases. Keep graph-owned data alive through its last
 reader. Give a visit its own navigation state so a nested visit cannot
 overwrite the parent's current declaration.
 
+## Preparing branch results
+
+In [`check_formals`](Results.md#discard-through-nested-branches), adding
+a statement after the outer `if` must leave the inner transfer valid.
+At 8bbdd61 the booter's [statement guard](https://github.com/e-wrks/cod-seed/blob/8bbdd613fc7ec275ca47c9dd02b8d4795821db6b/booter/cod/semantics/OperandChecking.cod#L42372-L42384)
+passes a discard mode that the [inner join](https://github.com/e-wrks/cod-seed/blob/8bbdd613fc7ec275ca47c9dd02b8d4795821db6b/booter/cod/semantics/OperandChecking.cod#L20587-L20600)
+ignores. The [case merge](https://github.com/e-wrks/cod-seed/blob/8bbdd613fc7ec275ca47c9dd02b8d4795821db6b/booter/cod/semantics/OperandChecking.cod#L21644-L21654)
+disables discard and the [protected result check](https://github.com/e-wrks/cod-seed/blob/8bbdd613fc7ec275ca47c9dd02b8d4795821db6b/booter/cod/semantics/OperandChecking.cod#L21940-L21945)
+uses a separate condition. The seed combines guard and result requests
+only at the parent join in [ordinary](https://github.com/e-wrks/cod-seed/blob/8bbdd613fc7ec275ca47c9dd02b8d4795821db6b/seed/lang_seed_bodies.hh#L13219-L13235)
+and [suspended](https://github.com/e-wrks/cod-seed/blob/8bbdd613fc7ec275ca47c9dd02b8d4795821db6b/seed/lang_seed_bodies.hh#L15271-L15279)
+conditionals. Both can demand a common type too early.
+
+**Decide the use before checking the arms.** Reuse the booter's reverse
+result preparation and the seed's existing arm binding. Pass the same
+[`Discard` or `Receive`](Results.md#discard-and-reception) request along
+normal result edges. In the existing postorder checks combine control
+outcomes in either mode. Only `Receive` can request a payload join or
+a result slot. Lowering consumes that decision.
+This needs no second walk or special rule for assignments.
+
+* Establish discard for unused statements, ordinary procedure tails,
+  established `void` function and `here` tails, loop bodies and empty
+  alternatives without a result receiver, and the immediate operand of
+  `:void`. A directly discarded `{{ ... }}` establishes its own void
+  destination. Discarding a call leaves the selected callback contract
+  and any [pending callee result](#pending-call-results) intact. Discard
+  supplies no conversion, overload preference or missing type argument.
+* Check conditions, subjects, arguments, initializers and both operands
+  of a transfer under their own contracts. Keep inference and feedback
+  independent of discard at a caller. Check a value break at its case
+  destination and `return E` at its actual invocation. A void return
+  accepts `return (dependent <- formal):void` and rejects the same
+  return without `:void`.
+
 ## Pending call results
 
 Given `func leaf() { {} }`, the body of `func relay() { leaf(); return }`

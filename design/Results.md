@@ -295,7 +295,8 @@ at each [normal delivery](#proving-normal-completion) of an `if`, `case`
 or `try`.** With a known destination, check each contributing value
 against it as for an explicit return. Otherwise use [scalar inference](#inferring-scalar-results-from-normal-completion)
 and check the remaining deliveries once the contract is established.
-Discarded normal tails need no common payload type.
+[Discarded normal tails](#discard-through-nested-branches) need no common
+payload type.
 
 * Keep the complete checked type, including nominal identity, backing
   and unit. Apply [whole-type lossless widening](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Storage.md#numeric-conversions)
@@ -384,14 +385,16 @@ Derive it from the [checked result use](../booter/cod/semantics/OperandChecking.
 and the actual statement or tail receiver. Preserve the existing checks
 for each discard context. This needs no extra pass or runtime tag.
 
-Apply the same rule to [implicit and explicit discard](https://github.com/e-wrks/cod-lang/blob/v0.8.0/design/SymbolicDynamicScope.md#void-inference-and-explicit-discard),
+Apply the same rule to [implicit and explicit discard](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/ResultsAndCleanup.md#normal-tails-in-a-void-context),
 [loop bodies without feedback](https://github.com/e-wrks/cod-lang/blob/v0.8.0/design/RangedForAndGenerators.md#loop-bodies-with-no-result-receiver)
 and [omitted components](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/ResultsAndCleanup.md#receiving-destinations-and-overlap).
 Propagate the use only along normal result paths, including grouping
-tails, continuing arms and value breaks to their destination. A call
-or full scope establishes its own result contract. Preserve its required
-storage, effects, departures and [cleanup](Cleanup.md). Release a dropped
-owning result exactly once.
+tails and continuing arms. Check explicit transfers at their own
+destinations. A call retains its contract. A [directly discarded full
+scope](SemanticGraph.md#preparing-branch-results) has its own void
+destination. Preserve required storage, effects, departures and
+[cleanup](Cleanup.md). Release a dropped owning result exactly once
+before draining the enclosing invocation's deferred actions.
 
 **Counterexample at [0fce719](https://github.com/e-wrks/cod-seed/commit/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb).**
 The first booter printed 91. The [seed sequence](https://github.com/e-wrks/cod-seed/blob/0fce7196e962dba6cd028c9f9ae96ae70a1b3fcb/seed/lang_llvm.hh#L4157-L4163)
@@ -414,6 +417,57 @@ custody operation before stopping at the binding. This covers
 in the seed. The checked compilers already omit the intermediate
 pointer read. Their more general result-use migration and remaining
 address lookups in producer-specific paths are open.
+
+## Discard through nested branches
+
+In [`check_formals`](https://github.com/e-wrks/cod-seed/blob/7392065b4b53008419cddb5f800bf9edddb04aa4/booter/cod/semantics/OperandChecking.cod#L3243-L3247),
+the loop records the first formal that needs later placement checks.
+The next statement still has to run whether or not this formal qualifies.
+
+```cod
+if (facts[formal].row_access == (ForwardedRowAccess:RowAccess)) {
+    placed_sum <- true
+    if (dependent == no_node()) { dependent <- formal }
+}
+```
+
+The [bits transfer](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Transfer.md#selecting-the-operation)
+writes once and yields a readonly view of the destination. The empty
+alternative leaves the destination alone. Both paths can continue.
+Neither owes the next statement a payload.
+
+**Adopted for the booter and seed.** Apply [discard or reception](#discard-and-reception)
+at operand checking as well as emission. Under CoD v0.8.3
+[normal tails in a void context](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/ResultsAndCleanup.md#normal-tails-in-a-void-context),
+follow the same [result use](SemanticGraph.md#preparing-branch-results)
+through each group tail, both arms of an `if`, continuing `case` arms
+and the protected body and handlers of a `try`, at any nesting depth.
+
+* Use the [normal completion proof](#proving-normal-completion) in both
+  modes. Follow guards, resumed scans and [cleanup](Cleanup.md#branch-transfers-through-cleanup)
+  to their actual destinations. A normal `finally` resumes the pending
+  outcome. A departure can replace it. Discard cannot turn a throw,
+  an outward return or an unresolved path into a proved normal exit.
+* Under `Discard`, check each operation independently. Evaluate only the
+  reached work, once. A normal arrival supplies no payload. Only
+  `Receive` needs a common result or compatibility with its destination.
+  Keep the ordinary [scalar](#joining-scalar-branch-results) and
+  [borrowed](#borrowed-branch-results) checks for those deliveries.
+
+For example, a discarded `case` may write 41 on one arm and do nothing
+on the other. The same choice cannot initialize a `UInt64`. In a `try`,
+start at 11 and either write 41 or throw before the write. Print 81 in
+the handler, 78 in `finally` and the destination after the `try`. Success
+followed by failure with a fresh destination gives **78 41 81 78 11**.
+
+**Bootstrap gap.** With [8bbdd61](https://github.com/e-wrks/cod-seed/blob/8bbdd613fc7ec275ca47c9dd02b8d4795821db6b/booter/cod/semantics/OperandChecking.cod#L3243-L3247),
+restoring just the implicit discard above makes the first booter reject
+the inner `if` at 3245:13 with operand code 4. A reduced loop succeeds
+when the outer guard is last and fails again with just `{}` after it.
+The seed accepts both loop forms but also loses discard in a nested
+statement outside a loop. Keep the explicit `(dependent <- formal):void`
+until the original form passes selfcheck. Verify that later iterations
+preserve the first selection and that the following statement still runs.
 
 ## Delivering a fresh view result
 
