@@ -192,6 +192,9 @@ even when the assignment result is discarded.
 for sums and products.** Pass the [selected row](OwnerRelativeReferences.md#retaining-an-indexed-row)
 through ordinary reference reception. Preserve its actual owner, offset
 and layout across later arguments, entry and forwarding.
+For [arguments sharing an owner](CallEntry.md#reference-arguments-with-a-shared-owner),
+check one actual owner binding and require [storage evidence for each target](OwnerRelativeReferences.md#storage-access-for-each-borrowed-target)
+by type. A fixed sum and an indexed row can share that binding.
 
 **Keep [rebinding permission](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot)
 on the destination slot.** Exclude it from the types used to decide

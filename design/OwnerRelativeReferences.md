@@ -859,8 +859,9 @@ to `OtherOperand` or substitute a value copy.
 * Retain the original array position across coordinate evaluation.
   Use the current backing for the header check. Add the checked data
   displacement and ordinal times the [physical stride](BackingAndConstruction.md#inputs-to-layout-selection)
-  to that position once. Arguments with the same proved owner can share
-  its view. Retain each row's layout with its offset. Keep
+  to that position once. Share the owner binding. Share a storage view
+  only where it serves [each target's placement](#storage-access-for-each-borrowed-target).
+  Retain each row's layout with its offset. Keep
   [owner identity and storage access](#actual-owner-identity-and-storage-access) distinct.
   Resolve only at a tag, payload or field access, including after growth
   inside the callee.
@@ -894,24 +895,37 @@ passes the selected position directly for an adaptive aggregate input.
 [Indexed.cod](../workloads/level-2/sum-arguments/Indexed.cod) and its
 [variants](../workloads/level-2/sum-arguments/indexed.py) exercise these paths.
 
+### Storage access for each borrowed target
+
 In [Token.cod](../workloads/level-2/sum-arguments/Token.cod), the array
 and a constructed delimiter can belong to the same lexical activation.
 Independent roles can carry the same owner with different access views.
 The array uses its span. The fixed delimiter's view retains the allocation
-chain with no span. A single role can also serve both arguments. The same
-reader can receive two fixed targets, two indexed rows or one of each
-in either order. Mutating the fixed target to 29 and the indexed one
-to 59 during growth must give 2959 or 5929 in the corresponding order.
+chain with no span. A [single role](CallEntry.md#reference-arguments-with-a-shared-owner)
+can also serve both arguments.
 
-Check the actual owner once per role against all its arguments. Settle
-the ordinary carrier in the signature before assigning the sum inputs.
-If no other input carries the role, its first readonly bits sum can
-do so. Each remaining readonly bits sum receives its own storage view
-through the existing owner word convention. Count that word in the
-published parameters, call and entry. On forwarding use the view of
-the selected input, even when the next signature changes parameter
-order. The array, word or other record retains its own access through
-the original carrier.
+**Adopted for both compilers.** Enforce the distinction in the existing
+[selection types](#representation-decision). Owner equality consumes the
+actual identity from `OwnerBinding`. Target access takes the selected
+loan under that binding. Keep the two storage alternatives disjoint.
+A fixed selection requires proof of direct storage.
+A managed selection requires the `TargetLocator` with its offset and
+physical layout. Neither the role alone nor a missing controller proves
+fixed storage. Forward the selected input with its own access view,
+including when parameters change order. Use that same view for the sum
+tag and the reached payload. Resolve a managed position only at access.
+
+In the booter, settle which input carries the ordinary owner view from
+the checked signature. Account for arrays, words and other records first.
+If none carries the role, its first readonly bits sum can do so. For
+each remaining readonly bits sum use the formal's own
+`owner_chain` slot and `IncomingWordOwner` for access. Count the extra
+word consistently in publication, argument passing and entry. Only the
+ordinary carrier supplies the role's controller. Preserve the original
+view for allocation and [other storage](#one-owner-with-several-kinds-of-storage).
+In the [seed](../seed/lang_llvm.hh), receive each `PreparedLoan` using
+its existing direct or relative alternative. This requires no new
+owner, runtime tag or lookup table.
 
 ### Lexical slots and caller storage
 

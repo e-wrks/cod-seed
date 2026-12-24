@@ -57,7 +57,8 @@ In [the original compiler caller](https://github.com/e-wrks/cod-seed/blob/98fe85
 `matches_identity_field(cases[site], nullable)` lends one whole sum to
 `field:const ConstructorCaseFact in C`. The caller has checked that the
 site exists. [Matching in place](https://github.com/e-wrks/cod-seed/blob/58c07e07393080b62a9446488b2faebd4cc6ba49/booter/cod/semantics/OperandChecking.cod#L37647-L37656)
-lets bootstrap proceed. The ordinary call still needs support.
+let bootstrap proceed at that revision. The ordinary call exercises
+the full loan path.
 
 **Adopted for the seed and booter.** Share operand checking and
 [reference reception](OwnerRelativeReferences.md#retaining-an-indexed-row)
@@ -91,7 +92,7 @@ An invalid coordinate caught by a handler printing 81 gives **71 81**.
 Keep the same outcomes when the reader is selected by re-export. Verify
 the original two-argument helper call through compiler selfcheck.
 
-**Delivery open.** At [6c8cffd](https://github.com/e-wrks/cod-seed/commit/6c8cffd9e00a5a7ca128e8c5422f73649495ea55)
+**Earlier failure.** At [6c8cffd](https://github.com/e-wrks/cod-seed/commit/6c8cffd9e00a5a7ca128e8c5422f73649495ea55)
 both booters skipped [indexed loan preparation](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/booter/cod/semantics/CaseSchemas.cod#L3634-L3692)
 for the readonly sum beside its caller and reported code 43 at the bracket.
 Moving only the reader to a separate file reached the [existing helper](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/booter/cod/semantics/CaseSchemas.cod#L597-L620).
@@ -104,6 +105,41 @@ and its [row access convention](OwnerRelativeReferences.md#retaining-an-indexed-
 determine what the caller must prepare. The
 [workload](../workloads/level-2/sum-arguments/README.md#readonly-indexed-arguments)
 separates selecting an element from reading its value.
+
+### Reference arguments with a shared owner
+
+In [the two-input reader](../workloads/level-2/sum-arguments/indexed.py),
+`read(x:const Row in A, y:const Row in A)` combines the two payloads
+as `100 * a + b`. The fixed sum `held` contains 19 and `rows[1]` contains
+41. Both belong to the same lexical activation. Expect **1941** from
+`read(held, rows[1])` and **4119** from the reverse, including through
+a relay that receives `held` and the whole array under A.
+
+**Adopted for the seed and booter.** Keep one checked binding for A
+and [a storage selection for each target](OwnerRelativeReferences.md#storage-access-for-each-borrowed-target).
+Apply CoD v0.8.3 [owner equality](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Calls.md#specificity-of-input-owner-equalities)
+to every argument mapped to A. Require proof that all share A. Splitting
+A into two parameters would weaken that requirement. Preserve each loan's
+[access and lifetime](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#binding-access-and-placement).
+
+At [90051b5](https://github.com/e-wrks/cod-seed/blob/90051b53b2e0542985bf98d70d9c22961bb97ef7/booter/cod/semantics/OperandChecking.cod#L6022-L6037)
+one storage choice per role rejected the mixed call. Forwarding the fixed
+input from the relay bypassed that check. The second read then used the
+first target's storage convention and failed in either order, even without
+growth. Requiring a fixed sum whenever another input carries A would also
+lose valid indexed calls to that same definition.
+
+**Acceptance.** Use one signature for both mixed orders, two fixed sums
+(19 and 23) and two indexed rows (17 and 41). The
+[workload](../workloads/level-2/sum-arguments/README.md#readonly-indexed-arguments)
+expects **1941 4119 1923 1741**. With a third loan of a scalar under A,
+adding its value of 1 gives **1942 4120 1924 1742**.
+
+Repeat the [argument order check](#readonly-arguments-from-indexed-rows)
+with both loans. The coordinate prints 71. The last argument prints 73,
+grows storage and writes 29 to the fixed target and 59 to the row.
+Expect **71 73 2959** or **71 73 5929**.
+A bounds failure gives **71 81**, skipping that argument and entry.
 
 ### Entering with a region and a supplied body
 
