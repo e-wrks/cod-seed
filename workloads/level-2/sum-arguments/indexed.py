@@ -176,6 +176,7 @@ demo();
 
 
 def controls():
+    yield "receipt", {}, (HERE / "Receipt.cod").read_text(), "17 41"
     yield from relay_inputs()
     for product, kind in ((False, 'sum'), (True, 'product')):
         for width in (0, 32, 64):

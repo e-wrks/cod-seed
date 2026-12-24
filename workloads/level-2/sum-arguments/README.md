@@ -115,3 +115,9 @@ Repeat the field cases through a named reference as in
 Passing the whole array as a `ref var` formal before selecting a row
 also requires reading the current array selection. The reader returns
 **41** in lexical storage and at both regional widths.
+
+[Receipt.cod](Receipt.cod) exercises the same sum formal when a case
+arm lends the value it received. A separate scalar loan uses the
+lexical span. The fieldless and payload alternatives must give **17 41**.
+This is the call from `construction_initializer` to `optional_syntax_link`
+in [ParserStorage](../../../booter/cod/syntax/ParserStorage.cod).

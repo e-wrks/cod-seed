@@ -932,6 +932,17 @@ fixed storage. Forward the selected input with its own access view,
 including when parameters change order. Use that same view for the sum
 tag and the reached payload. Resolve a managed position only at access.
 
+In [ParserStorage](../booter/cod/syntax/ParserStorage.cod),
+`construction_initializer` receives a `NodeLink` by value in a case arm
+and lends it to `optional_syntax_link`. The snapshot made by
+`ReceiveBitsField` has its own place. Check the actual receipt, owner,
+sum layout and word count. Use the fixed view for that snapshot when
+it stays in the allocated frame words. A `LocalProduct` placement would
+instead move it into the span. Passing the fixed address with another
+loan's span caused the checked compiler to fail on its first read.
+[Receipt.cod](../workloads/level-2/sum-arguments/Receipt.cod) covers
+both alternatives with a scalar loan in the same activation.
+
 In the booter, settle which input carries the ordinary owner view from
 the checked signature. Account for arrays, words and other records first.
 If none carries the role, its first readonly bits sum can do so. For
