@@ -64,6 +64,13 @@ cursor Through 1
 sed 's/Group\[S,P\]/Group[P,P]/;s/const owner S, owner P/owner P/' Through.cod > Solo.cod
 sed 's/52:UInt8);/52:UInt8) in parsing;/' Solo.cod > Together.cod
 cursor Together 1
+# The bytes also live in parsing. First repeat P, then declare one position.
+sed 's/ in S/ in P/g;s/const owner S, owner P/owner P/g;s/Input\[S,P\]/Input[P,P]/g' Tokens.cod > Paired.cod
+sed 's/Tokens.cod/Paired.cod/' Same.cod > Repeated.cod
+cursor Repeated 1
+sed 's/owner S, owner P/owner P/;s/Input\[P,P\]/Input[P]/g' Paired.cod > Single.cod
+sed 's/Tokens.cod/Single.cod/' Same.cod > SingleOwner.cod
+cursor SingleOwner 1
 refuse Solo 'operand checking failed (code 6)'
 sed 's/const owner S, owner P/const owner S, const owner P/' Through.cod > Denied.cod
 sed 's/const owner S, owner P/owner S, owner P/' Through.cod > DeniedS.cod

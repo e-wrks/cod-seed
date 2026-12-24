@@ -1646,8 +1646,8 @@ data NativeOwnerType {
     identity:UInt64,
 }
 
-# Zero is the current module's local namespace during checking. A checked
-# dependency has a nonzero module identity and cannot depend on this module.
+# Zero selects the current namespace during checking. A nonzero visit
+# locates a previously checked declaration.
 func handle_owner(nodes:const ExprNodes in N, names:const NameBindings in B, selected:const SelectedExports in E,
                   at:UInt64, root:NativeOwnerType in R, used:UInt64, revision:UInt64) -> bool
     ∀[const owner N, const owner B, const owner E, owner R] {
@@ -8215,25 +8215,18 @@ export func view_shape_header(rows:const ModuleInterfaces in I, count:UInt64, mo
     return head:UInt64
 }
 
-export func paired_view_roles(rows:const ModuleInterfaces in I, head:UInt64) -> bool ∀[const owner I] {
-    if (!(case rows[head:InterfaceRow].payload of {
-        LexicalRecordShape { val parameters <-, } -> parameters == 2:UInt64;
-        _ -> false
-    })) return false;
-    for (i in head + 1:UInt64 .. head + 3:UInt64) {
-        if (!(case rows[i:InterfaceRow].payload of { LexicalRecordParameter { val role <- owner, } -> role; _ -> false }))
-            return false
+# The shape header bounds every parameter and component row.
+export func view_owner_positions(rows:const ModuleInterfaces in I, head:UInt64) -> UInt64 ∀[const owner I] {
+    val count <- case rows[head:InterfaceRow].payload of {
+        LexicalRecordShape { val parameters <-, } -> parameters;
+        _ -> no_node()
     }
-    return true
-}
-
-# The supplier signature needs the roles before ordinary operand
-# checking validates the actual type and access of this projection.
-export func paired_view_header(rows:const ModuleInterfaces in I, count:UInt64, module:UInt64, identity:UInt64)
-    -> UInt64 ∀[const owner I] {
-    val head <- view_shape_header(rows, count, module, identity)
-    if (head == no_node() || !paired_view_roles(rows, head)) return no_node();
-    return head
+    if (count > 2:UInt64) return no_node();
+    for (i in head + 1:UInt64 .. head + 1:UInt64 + count) {
+        if (!(case rows[i:InterfaceRow].payload of { LexicalRecordParameter { val role <- owner, } -> role; _ -> false }))
+            return no_node()
+    }
+    return count
 }
 
 export func published_view_slot(source:const SourceBytes in S, nodes:const ExprNodes in N, name:UInt64, used:UInt64,
@@ -8288,12 +8281,15 @@ func view_component_owner(source:const SourceBytes in S, nodes:const ExprNodes i
     if (annotation < used && names[annotation].kind == ordinary_selection()) {
         val imported <- names[annotation].declaration;
         if (imported >= selected.size:UInt64 || selected[imported:AstRow].kind != lexical_record_export()) return no_node();
-        val head <- paired_view_header(interfaces, published, selected[imported:AstRow].origin_module,
+        val head <- view_shape_header(interfaces, published, selected[imported:AstRow].origin_module,
             selected[imported:AstRow].identity);
         if (head == no_node()) return no_node();
         val slot <- published_view_slot(source, nodes, field.field, used, interfaces, spellings, head);
         if (slot >= published:InterfaceRow) return no_node();
-        val actual <- lexical_argument_at(nodes, annotation, view_slot_position(interfaces, slot), used, revision);
+        val positions <- view_owner_positions(interfaces, head)
+        val position <- view_slot_position(interfaces, slot)
+        if (positions == no_node() || position == 0:UInt64 || position > positions) return no_node();
+        val actual <- lexical_argument_at(nodes, annotation, position, used, revision);
         return if (actual < used) { (names[actual].declaration) } else { no_node() }
     };
     if (annotation >= used || names[annotation].kind != lexical_record_type() ||
@@ -11547,7 +11543,7 @@ export func check_native_declarations(record_views:const RecordViews in RV, sour
 }
 
 export data ModulePublication {
-    module_identity:UInt64,
+    publishing_visit:UInt64,
     selection_count:UInt64,
     graph_spelling_count:UInt64,
 }
@@ -13163,7 +13159,7 @@ func publish_declaration(nodes:const ExprNodes in N, names:const NameBindings in
     ∀[const owner N, const owner B, const owner W, const owner E, const owner F, const owner P, owner X] {
     val target <- names[name].declaration;
     val kind <- names[name].kind;
-    exports[at:ExportRow].origin_module <- publication.module_identity;
+    exports[at:ExportRow].origin_module <- publication.publishing_visit;
     exports[at:ExportRow].identity <- target;
     exports[at:ExportRow].checked <- 0:UInt8;
     exports[at:ExportRow].owner_module <- 0:UInt64;
@@ -13211,7 +13207,7 @@ func publish_declaration(nodes:const ExprNodes in N, names:const NameBindings in
         exports[at:ExportRow].origin_module <- 0:UInt64;
         exports[at:ExportRow].identity <- kind;
         if (builtin_receiver(kind) && target == name) {
-            exports[at:ExportRow].owner_module <- publication.module_identity;
+            exports[at:ExportRow].owner_module <- publication.publishing_visit;
             (exports[at:ExportRow].owner_identity <- name):void
         };
         (exports[at:ExportRow].shape <- kind):void;
@@ -13225,7 +13221,7 @@ func publish_declaration(nodes:const ExprNodes in N, names:const NameBindings in
     if (kind == value_symbol_binding()) {
         ref payload = make DeclaredType { kind <- 0:UInt8; defining_module <- 0:UInt64; identity <- 0:UInt64 };
         if (shape != ValueSymbolDeclaration ||
-            !describe_scalar_symbol_type(nodes, names, selected, declaration.value_type, publication.module_identity,
+            !describe_scalar_symbol_type(nodes, names, selected, declaration.value_type, publication.publishing_visit,
                 used, revision, payload)) return false;
         exports[at:ExportRow].kind <- symbol_export();
         exports[at:ExportRow].shape <- if (payload.kind == enum_type()) { enum_symbol_shape() } else { u64_symbol_shape() };
@@ -13255,7 +13251,7 @@ func publish_declaration(nodes:const ExprNodes in N, names:const NameBindings in
         val marker <- declaration.value_type;
         exports[at:ExportRow].kind <- symbol_export();
         exports[at:ExportRow].shape <- owning_handle();
-        exports[at:ExportRow].owner_module <- type_module(names, selected, marker, publication.module_identity);
+        exports[at:ExportRow].owner_module <- type_module(names, selected, marker, publication.publishing_visit);
         exports[at:ExportRow].owner_identity <- type_identity(names, selected, marker);
         return true;
     } else {};
@@ -13278,7 +13274,7 @@ func publish_declaration(nodes:const ExprNodes in N, names:const NameBindings in
             exports[at:ExportRow].owner_identity <- builtin_u64():UInt64;
             return true
         };
-        exports[at:ExportRow].owner_module <- type_module(names, selected, type, publication.module_identity);
+        exports[at:ExportRow].owner_module <- type_module(names, selected, type, publication.publishing_visit);
         exports[at:ExportRow].owner_identity <- type_identity(names, selected, type);
         return true;
     };
@@ -13288,7 +13284,7 @@ func publish_declaration(nodes:const ExprNodes in N, names:const NameBindings in
         exports[at:ExportRow].kind <- native_handle_export();
         exports[at:ExportRow].shape <- if (is_owning_handle(nodes, names, selected, name, used, revision)) { owning_handle() } else { child_handle() };
         if (root.origin == 0:UInt64) {
-            (exports[at:ExportRow].owner_module <- publication.module_identity):void;
+            (exports[at:ExportRow].owner_module <- publication.publishing_visit):void;
         } else {
             (exports[at:ExportRow].owner_module <- root.origin):void;
         };
@@ -13388,7 +13384,7 @@ export func publish_module_exports(source:const SourceBytes in S, nodes:const Ex
     ∀[const owner S, const owner N, const owner B, const owner W, const owner E, const owner T,
            const owner K, const owner G, const owner F, const owner P, const owner V, owner X, owner C] {
     conflict <- no_node();
-    if (publication.module_identity == 0:UInt64 || publication.module_identity == no_node() ||
+    if (publication.publishing_visit == 0:UInt64 || publication.publishing_visit == no_node() ||
         used > nodes.size:UInt64 ||
         used > names.size || used > work.size || used > selected.size:UInt64 || used > facts.size ||
         count > exports.size:UInt64 || spellings.size != exports.size:UInt64 ||
@@ -13479,7 +13475,7 @@ export func publish_module_exports(source:const SourceBytes in S, nodes:const Ex
             };
             first <- syntax_first(nodes, used, name) + if (name_syntax(nodes, used, name) == SymbolicName) { 1:UInt64 } else { 0:UInt64 };
             if (first >= past) return false;
-            if (exports[next:ExportRow].kind == symbol_export() && exports[next:ExportRow].origin_module == publication.module_identity &&
+            if (exports[next:ExportRow].kind == symbol_export() && exports[next:ExportRow].origin_module == publication.publishing_visit &&
                 !local_symbol_spelling(source, nodes, revision, used, exports[next:ExportRow].identity, first, past)) {
                 conflict <- name;
                 return false
@@ -13491,8 +13487,8 @@ export func publish_module_exports(source:const SourceBytes in S, nodes:const Ex
             # selection must check uniqueness before choosing an export.
             if (prior < next && exports[prior:ExportRow].kind == knowhow_operation_export() &&
                 exports[next:ExportRow].kind == knowhow_operation_export() &&
-                exports[prior:ExportRow].origin_module == publication.module_identity &&
-                exports[next:ExportRow].origin_module == publication.module_identity &&
+                exports[prior:ExportRow].origin_module == publication.publishing_visit &&
+                exports[next:ExportRow].origin_module == publication.publishing_visit &&
                 exports[prior:ExportRow].identity < used && exports[next:ExportRow].identity < used &&
                 names[exports[prior:ExportRow].identity].declaration != names[exports[next:ExportRow].identity].declaration)
                 { (prior <- no_node()):void }
@@ -13503,7 +13499,7 @@ export func publish_module_exports(source:const SourceBytes in S, nodes:const Ex
                 };
                 (exports[prior:ExportRow].shape <- staged_generic_reexport_shape()):void
             } else {};
-            exports[next:ExportRow].publishing_module <- publication.module_identity;
+            exports[next:ExportRow].publishing_module <- publication.publishing_visit;
             exports[next:ExportRow].module_first <- 0:UInt64;
             exports[next:ExportRow].module_past <- 0:UInt64;
             exports[next:ExportRow].name_first <- first;
@@ -13521,7 +13517,7 @@ export func publish_namespace_bindings(source_size:UInt64, nodes:const ExprNodes
     publication:const ModulePublication in P, used:UInt64, revision:UInt64, exports:ModuleExports in X,
     spellings:StagedExportNames in X, uses:StagedExportUses in X, count:UInt64 in C)
     -> bool ∀[const owner N, const owner B, const owner E, const owner F, const owner P, const owner W, owner X, owner C] {
-    if (publication.module_identity == 1:UInt64) return true;
+    if (publication.publishing_visit == 1:UInt64) return true;
     ref item = make UInt64 { no_node() };
     if (used == 0:UInt64 || !module_tail(nodes, revision, used, used - 1:UInt64, item)) return false;
     ref item_sites = make SequenceEntry { previous <- no_node(); item <- no_node() };
@@ -13556,7 +13552,7 @@ export func publish_namespace_bindings(source_size:UInt64, nodes:const ExprNodes
                         if (name_syntax(nodes, used, name) == SymbolicName) { 1:UInt64 } else { 0:UInt64 };
                     past <- syntax_past(nodes, used, name);
                     if (first >= past || past > source_size) return false;
-                    exports[next:ExportRow].publishing_module <- publication.module_identity;
+                    exports[next:ExportRow].publishing_module <- publication.publishing_visit;
                     exports[next:ExportRow].module_first <- 0:UInt64;
                     exports[next:ExportRow].module_past <- 0:UInt64;
                     exports[next:ExportRow].name_first <- first;
@@ -13617,7 +13613,7 @@ func append_public_imports(source:const SourceBytes in S, catalog:const SourceBy
         if (site == no_node()) return false;
         if (site == directive) {
             if (!project_public_import(selections, publication.selection_count, row, revision,
-                    directive:AstRow, publication.graph_spelling_count, publication.module_identity,
+                    directive:AstRow, publication.graph_spelling_count, publication.publishing_visit,
                     exports, next)) return false;
             if (exports[next:ExportRow].kind == callable_export() &&
                 exports[next:ExportRow].shape == named_value_family_shape()) return false;

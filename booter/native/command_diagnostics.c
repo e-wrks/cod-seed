@@ -171,11 +171,11 @@ static void report(const char *input, uint8_t status, const cod_booter_diagnosti
         fputs(": error: a lexical record value component requires a fixed-size bits type\n", stderr);
     else if (diagnostic->stage == 3 && diagnostic->code == 247)
         fputs(": error: this binding requires a lexical record type\n", stderr);
-    else if (diagnostic->stage == 3 && diagnostic->code == 198)
+    else if ((diagnostic->stage == 3 || diagnostic->stage == 4) && diagnostic->code == 198)
         fputs(": error: the lexical record has no result component with this label\n", stderr);
-    else if (diagnostic->stage == 3 && diagnostic->code == 199)
+    else if ((diagnostic->stage == 3 || diagnostic->stage == 4) && diagnostic->code == 199)
         fputs(": error: this result component is supplied more than once\n", stderr);
-    else if (diagnostic->stage == 3 && diagnostic->code == 200)
+    else if ((diagnostic->stage == 3 || diagnostic->stage == 4) && diagnostic->code == 200)
         fputs(": error: a lexical record result component is missing\n", stderr);
     else if (diagnostic->stage == 1 && diagnostic->code >= 151 && diagnostic->code <= 155) {
         static const char *const types[] = {"UInt8", "UInt32", "UInt64", "Float32", "Float64"};

@@ -373,6 +373,20 @@ parser beside its declaration but refused the exported factory. Even an
 empty reader could fail at the [selected type use](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/semantics/NameResolution.cod#L2278-L2304).
 Retain the same parameter evidence through renaming and re-export.
 
+**Bootstrap coverage.** The [view result callers](../workloads/level-2/booter-cli/view-results.py)
+exercise explicit reception, labelled delivery and fresh forwarding,
+including a factory in a third file. The public shape supports zero,
+one or two owner positions. A readonly factory can deliver a view
+without a writable owner. The supplier of the sole loan can be the
+second formal even when its argument is written first. The [split
+parser](../workloads/level-3/reader-adapters/trials/split.sh) tests one
+declared position, a repeated owner and two independent owners.
+
+The trusted seed covers scalar views and a borrowed string wrapper.
+Its translation limit on the recursive Tree loans remains. Keep the
+[empty aggregate plan](ExecutionPreparation.md#view-fields-with-an-empty-aggregate-plan)
+separate from checking the result and its owners.
+
 #### Other uses of selected declarations
 
 Apply the same boundary to every consumer, including brand backing,
