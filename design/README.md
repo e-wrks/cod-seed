@@ -52,10 +52,8 @@ The [workloads](../workloads/) carry the executable examples and replay instruct
   Before retiring an older account, check that the decision, evidence,
   limits and open questions can still be found. Preserve published versions.
 * [Production plans](BootstrapAndProduction.md#agreed-production-direction)
-  describe a future compiler. Keep its roadmap in the language project
-  until the production repository exists. At that point
-  [reassess each applicable choice](#starting-the-production-compiler)
-  and maintain the production design in `e-wrks/cod/design/`.
+  explain the bootstrap side of the [production roadmap](https://github.com/e-wrks/cod-lang/blob/main/design/ProductionCompilerRoadmap.md).
+  Follow [production engineering](https://github.com/e-wrks/cod/blob/main/design/README.md) for the greenfield compiler.
 
 ## Correctness during bootstrap
 
@@ -277,9 +275,9 @@ progress and run details. Routine helper changes need no separate note.
 
 ## Starting the production compiler
 
-When work on `e-wrks/cod` begins, start its `design/` directory with the
-decisions from this collection that still apply to production callers.
-Carry the [prohibition on module identity](ModuleWorlds.md#no-module-identity),
+The [greenfield plan](BootstrapAndProduction.md#production-greenfield-development)
+retires extraction. Use this list to check coverage against independently
+confirmed production decisions. Review the [prohibition on module identity](ModuleWorlds.md#no-module-identity),
 the [layout input rule](BackingAndConstruction.md#inputs-to-layout-selection),
 the [module-world boundary](ModuleWorlds.md#no-cross-module-semantics),
 the [pre-2.0 restriction](#correctness-during-bootstrap), the
@@ -291,10 +289,6 @@ the [slot permission rule](OwnerRelativeReferences.md#rebinding-permission-belon
 the [branch result rule](Results.md#borrowed-branch-results),
 the [capture decision](CallEntry.md#stored-selections-and-live-slots)
 and the [index type rule](ArrayIteration.md#index-types-and-element-representation)
-into both `cod` and `cfe` from their first milestone.
-Prefer designs supported by a working implementation and a counterexample
-that distinguishes it from a plausible mistake. Carry over the reasoning
-and relevant examples, link the source revision and check the contract
-against the language release in use. Replace bootstrap paths, restrictions
-and transport choices with ones justified by the production compiler.
-Maintain the resulting notes in `e-wrks/cod` as that compiler evolves.
+against the actual `cod` and `cfe` callers. Preserve the rationale and
+counterexample with a link to the source revision. Keep bootstrap restrictions
+and delivery claims here. Refer unresolved production questions to design.
