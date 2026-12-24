@@ -46,7 +46,7 @@ needed to identify it and find its current backing.
 
 | Responsibility | What the compiler must preserve |
 | --- | --- |
-| `OwnerBinding` | The checked association with an actual owner and the means to resolve targets there. Give [identity and storage access](#reference-identity-and-absent-targets) distinct typed projections of this binding. A caller can supply this context once for several parameters. |
+| `OwnerBinding` | The checked association with an actual owner and the means to resolve targets there. Give [identity and storage access](#actual-owner-identity-and-storage-access) distinct typed projections of this binding. A caller can supply this context once for several parameters. |
 | `ReferenceSlot` | The location of a binding in S with the checked owner binding for O and the physical layout needed to interpret its current selection. A slot can be rebound only as its contract allows. |
 | `TargetLocator` | One selected target under O, independent of later changes to the source slot. Its type requires the [actual owner, relative offset and physical layout](#layout-belongs-to-the-selected-target) together. Preserve access, initialization and lifetime evidence for each view. |
 | `ResolvedAddress` | A native address confined to the immediate access. Each new access resolves its locator against the current base. |
@@ -94,6 +94,70 @@ Preserve [slot and target permissions](https://github.com/e-wrks/cod-lang/blob/v
 separately. Sharing a context grants no allocation authority, stronger access
 or longer lifetime. A null `ptr` retains its owner and selects no target.
 
+### Actual owner identity and storage access
+
+The caller lends `a` from `demo`. The next invocation owns `b`.
+Expect **91 91 17**. The two [owner names](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Source.md#symbolic-tokens-and-operations)
+denote different actual owners. The [pending return](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/ResultsAndCleanup.md#inspecting-a-pending-return)
+of `p` belongs to L, so the second test must agree with the first.
+
+```cod
+default UInt64
+using symbol "std:io" @print
+region Store {}
+proc same(p:const UInt64 in L, q:const UInt64 in R) -> ref const UInt64 in L forall[const owner L, const owner R] {
+    if (L is R) { behave @print(41:UInt64) } else { behave @print(91:UInt64) };
+    defer { if returning (in R) { behave @print(41:UInt64) } else { behave @print(91:UInt64) } }
+    return p
+}
+proc outer(a:const UInt64 in A) -> void forall[const owner A] {
+    val b <- 19:UInt64
+    const ref got = same(a,b)
+    behave @print(got)
+}
+proc demo() -> void {
+    val a <- 17:UInt64
+    outer(a)
+}
+demo();
+```
+
+**Adopted for the seed, booter and planned production compiler.**
+Give `OwnerBinding` two distinct typed projections. Only the checked
+binding can supply them. An identity consumer cannot accept a controller
+or a raw machine word. Preserve the distinction until emission.
+
+| Consumer | Required input |
+| --- | --- |
+| Owner tests, return owner patterns and the owner part of reference identity | Actual identity of the live owner bound in this invocation. |
+| Backing lookup, width selection and resolving a managed target | Storage controller for the proved placement. Interpret the saved offset with its physical layout at access. |
+| [Capture and forwarding](ExecutionPreparation.md#capturing-and-forwarding-actual-owners) | The binding for each required role. Retain the live slot or saved selection when the operation also uses a target. |
+
+Apply [proved owner relations](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/ResultsAndCleanup.md#receiving-and-testing-an-owner)
+where they hold. Otherwise compare the actual identities supplied at
+entry. Different formal positions can share one owner. Calling `same`
+with two distinct cells in one activation gives **41 41 17**. Recursive
+activations can bind the same role to different owners. Owner equality
+alone establishes neither target equality nor additional access,
+allocation authority or lifetime.
+
+A proved regional binding can supply its controller word for both
+purposes. For lexical storage preserve the supplying activation's anchor
+across backing movement. A span controller, a descriptor address and a
+missing controller cannot establish identity. Preserve the distinct
+owners of [host arguments](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/BuiltinModules.md#host-modules)
+and [image literals](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/libraries/String.md#immutable-text)
+even when neither supplies an allocator. If the required identity cannot
+be supplied, diagnose the use without publishing output.
+
+**Evidence at [6c8cffd](https://github.com/e-wrks/cod-seed/commit/6c8cffd9e00a5a7ca128e8c5422f73649495ea55).**
+Both booters gave **41 91 17**. The [owner test](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/booter/cod/object/ModuleLowering.cod#L13993-L13999)
+compared two zero regional words. The [return observer](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/booter/cod/object/ModuleLowering.cod#L6783-L6828)
+used each lexical anchor. The unused region isolates a separate
+[empty plan lookup](ExecutionPreparation.md#optional-constructor-cases-and-aggregate-operations).
+The seed stopped at the owner test. With that line removed all three gave
+**91 17**.
+
 ### Reference identity and absent targets
 
 Clearing a pointer must give the same selection as starting it empty
@@ -113,12 +177,8 @@ The tests `p is null`, `p is null in here`, `null in here is p`,
 including absence. Clearing `p` preserves its owner and layout.
 
 **Adopted for the seed, booter and planned production compiler.**
-Give owner identity and the storage controller distinct compiler types.
-Project both from the existing `OwnerBinding` as needed. Comparison
-accepts the actual owner identity. The controller locates the current
-backing for access and cannot stand in for that identity. Two formal
-owner positions can denote one actual owner. Use the established
-owner comparison when the answer depends on the invocation.
+Use the [actual owner comparison](#actual-owner-identity-and-storage-access)
+before comparing selected targets. An owner-only test needs no target.
 
 Use the same operand check for a pair and a null test. A bare null
 takes its owner context from the other operand. An explicitly
@@ -663,7 +723,8 @@ supplier. A view result does not disqualify a regional input.
 regional result, or a checked inline or indexed projection. Reading a
 stored edge is an immediate access. Its decoded target survives the next
 operand. An unrepresented producer for this input gets a translation limit.
-The existing owner arguments carry the controller.
+For this proved regional placement the existing owner arguments carry
+the controller word under the [regional binding](#actual-owner-identity-and-storage-access).
 For a regional name returned from a slot with a proved formal owner,
 the seed carries the position directly into pending completion. In
 `SharedLoan`, `advance` can rebind its formal during cleanup without
@@ -1436,8 +1497,9 @@ checked selection with one actual owner. The existing block and
 conditional code evaluates preceding statements and joins the offsets
 of continuing arms. The rebind uses the live `ReferenceSlot` for
 its destination and returns the same `TargetLocator` it received.
-Each locator carries the actual controller, position and physical
-extent. Only the offset varies in the emitted conditional join.
+Each locator retains its actual owner binding, position and physical
+extent. The binding supplies the regional controller for access.
+Only the offset varies in the emitted conditional join.
 Keep independent values on the ordinary projection. Resolve the loan
 on use through its owner's current backing. At both regional widths,
 the reached field observes 59 or 41 and receives 23 after a move.

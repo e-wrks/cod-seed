@@ -179,6 +179,67 @@ ten successes and one refusal. All 46 successes matched hosted execution
 on independent bitcode and object links. This isolated trial tested
 the guards only. The typed interfaces and paired verification remain open.
 
+### Capturing and forwarding actual owners
+
+In the [two-activation caller](OwnerRelativeReferences.md#actual-owner-identity-and-storage-access),
+make `same` a void procedure, call it as `same(a,b)` and put only its first test in
+`invoke() { ... }`, with `proc invoke(here body() -> void) -> void { body() }`.
+Expect **91** even though the callback never reads `p` or `q`.
+The same obligation applies to a scoped handler. With
+`proc symbol @quote() -> UInt64`, this body of `same` must also print **91**.
+
+```cod
+effect proc @quote() -> UInt64 {
+    if (L is R) { return 41:UInt64 }
+    return 91:UInt64
+};
+behave @print(behave @quote())
+```
+
+**Adopted for the seed, booter and planned production compiler.**
+Use the same checked operands for capture planning and comparison.
+For each role needed at execution, supply the binding from the
+activation that established it.
+An owner use alone creates that demand, including R in `p is null in R`.
+
+* In the booter pass both roles of [`OwnerTest`](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/booter/cod/semantics/OperandChecking.cod#L37645-L37658)
+  to the existing
+  [here](../booter/cod/object/HereObjectPlan.cod) and
+  [scoped procedure](../booter/cod/object/ScopedObjectPlan.cod) planners.
+  Reuse their owner entries, slot guards and relays. Bind the incoming
+  slots before selecting any backing. Respect the [owning drain](Cleanup.md#defer-destination-and-repetition)
+  when the use is delayed. An action that drains in the supplier uses
+  the binding there. A local drain needs the binding in the callback.
+* Forward the original owner binding through arguments, results,
+  installed effects and nested calls. Use the same typed identity
+  projection for `is`, `is not` and matching a pending result owner.
+  In the [seed](../seed/lang_llvm.hh) keep the actual owner in the
+  receiving role even when a reference slot supplies a span controller
+  for access. Apply this to prepared arguments and saved loans too.
+* When a reference is needed, retain the [live slot or saved selection](CallEntry.md#stored-selections-and-live-slots)
+  with its owner, position and physical layout through growth. Absence
+  removes only the position. A checked
+  synchronous capture for a nullable comparison can supply the selection
+  without proving presence or permitting a target read. Check each use
+  independently. Reuse the existing traversal and calling convention.
+  No runtime identity table is needed.
+
+**Coverage at [6c8cffd](https://github.com/e-wrks/cod-seed/commit/6c8cffd9e00a5a7ca128e8c5422f73649495ea55).**
+Both examples gave **41** hosted and via bitcode. Independently linked
+objects stopped with signal 11. The outlines read two uninitialized
+owner slots. Reading both formals first supplied the missing captures
+but left the wrong comparison. A disposable driver using the existing
+identity projection and both capture planners passed 48 cases in five
+modes, including independent links. This was a feasibility check only.
+
+One forwarding gap survived the trial. Give `same` two `const String`
+inputs in L and R, return `p` as `ref const String in L` and keep only the
+deferred owner test before the return. Passing `argv[0:UInt64]` and
+`"xyz"` in either order must print **91**. The seed gave **91**.
+Both booters gave **41** because [call preparation](https://github.com/e-wrks/cod-seed/blob/6c8cffd9e00a5a7ca128e8c5422f73649495ea55/booter/cod/object/ModuleLowering.cod#L1235-L1281)
+sent three zero words for each external owner. Two literals or two uses
+of the same argument gave **41** on all three.
+
 ### Comparing saved reference selections
 
 The right operand can move the backing after the left selects a

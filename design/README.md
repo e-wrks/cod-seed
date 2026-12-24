@@ -198,11 +198,14 @@ for [`ptr` initialization and rebinding](OwnerRelativeReferences.md#pointer-init
 and for [copies, captures and forwarding](OwnerRelativeReferences.md#pointer-copies-captures-and-forwarding).
 Only the relative position can be absent.
 
-**Distinguish [actual owner identity](OwnerRelativeReferences.md#reference-identity-and-absent-targets)
-from the storage controller by type.** Share operand checking and
+**Distinguish [actual owner identity](OwnerRelativeReferences.md#actual-owner-identity-and-storage-access)
+from the storage controller by type.** Use one owner comparison for
+`L is R`, pending return patterns and [reference identity](OwnerRelativeReferences.md#reference-identity-and-absent-targets).
+[Capture and forward](ExecutionPreparation.md#capturing-and-forwarding-actual-owners)
+the required bindings even when no target is read. For `p is p`,
+`p is null` and `is not`, share operand checking and preserve
 [saved selections](ExecutionPreparation.md#comparing-saved-reference-selections)
-for `p is p`, `p is null` and `is not`. Preserve each selection through
-rebinding and backing growth.
+through rebinding and backing growth.
 
 **Distinguish live bindings from saved references by type.** For
 [managed captures](CallEntry.md#stored-selections-and-live-slots) use a
