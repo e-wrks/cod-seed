@@ -5466,6 +5466,18 @@ class LLVMEmission {
       if (!reachable()) return {};
       return {position, controller, true, selected_owner(source)};
     }
+    // A regional record stores the selected array position in its edge.
+    // Capture that edge before the coordinate can replace it or grow the region.
+    if (operation.kind == Expression::Kind::field && fact.regional_storage && fact.product_field &&
+        fact.operand_type.kind == Type::product && fact.type.kind == Type::array &&
+        program_->schemas.at(fact.operand_type.identity).fields.at(*fact.product_field).stores_target()) {
+      auto *cell = emit_expression(operation, Projection::slot);
+      if (!reachable()) return {};
+      auto *owner = selected_owner(operation);
+      auto *edge = load_graph_edge(cell, owner);
+      auto *position = b_.CreateSelect(b_.CreateIsNull(edge), integer(UINT64_MAX), edge);
+      return {position, owner, false, owner};
+    }
     if (fact.lexical_array_result) {
       std::vector<llvm::Value *> owners;
       auto *value = emit_ordinary_call(operation, owners);

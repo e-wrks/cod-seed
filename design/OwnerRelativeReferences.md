@@ -895,6 +895,14 @@ passes the selected position directly for an adaptive aggregate input.
 [Indexed.cod](../workloads/level-2/sum-arguments/Indexed.cod) and its
 [variants](../workloads/level-2/sum-arguments/indexed.py) exercise these paths.
 
+The array itself can be a stored field, as in
+[NameResolution](../booter/cod/semantics/NameResolution.cod) when
+`same_member_name` borrows `caps.members[i]`. Capture the selected
+array edge before evaluating the coordinate. Use the checked field
+offset and storage width. The coordinate can replace the field, so
+a second read of that field could select a different array. Keep the
+original position and use the current backing for the bounds check.
+
 ### Storage access for each borrowed target
 
 In [Token.cod](../workloads/level-2/sum-arguments/Token.cod), the array

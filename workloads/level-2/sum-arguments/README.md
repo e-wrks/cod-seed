@@ -102,3 +102,10 @@ for how a single role can serve a fixed sum and an indexed row. The
 relay gives **1941** and **4119**. Changing both targets while growing
 storage gives **71 73 2959** and **71 73 5929**. A failed coordinate
 still gives **71 81** in either order.
+
+The record formal in the field cases models `caps.members[i]` in
+[NameResolution](../../../booter/cod/semantics/NameResolution.cod).
+Changing the selected row during growth gives **71 73 59**. Replacing
+the array field inside the coordinate keeps the original selection
+and gives **71 73 41**. An invalid index gives **71 81**. Exercise
+both row types with 32-bit and 64-bit regional positions.

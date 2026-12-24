@@ -97,6 +97,33 @@ def mixed_inputs():
             yield f'mixed-{order}-0-{variant}', files, entry.replace(CALL, f'read({pair}, {{'), expected
 
 
+def field_inputs():
+    # Like same_member_name(..., caps.members[i], ...), select a row
+    # from a record formal. The coordinate can replace the array field.
+    for product, kind in ((False, 'sum'), (True, 'product')):
+        empty = 'make Row { n <- 0:UInt64 }' if product else 'make Absent'
+        for width in (32, 64):
+            for variant, expected in [('write', '71 73 59'), ('replace', '71 73 41'), ('bounds', '71 81')]:
+                files, source = client('direct', product, width, variant)
+                header, demo = source.split('proc demo() -> void {')
+                setup, call = demo.split('    rows[1:UInt64] <- ', 1)
+                fill, call = call.split('\n', 1)
+                call = call.split('}\ndemo();')[0].replace('rows[', 'table.rows[').replace('in g', 'in A')
+                if variant == 'replace':
+                    call = f'    ref spare = make Rows(2:UInt64, {empty}) in A\n' + call.replace(
+                        'table.rows[coord()]', 'table.rows[{ table.rows = spare; coord() }]')
+                entry = header + f"""data Table {{ marker:UInt64, ref rows:Rows, }}
+proc test(table:Table in A) -> void forall[owner A] {{
+{call}}}
+proc demo() -> void {{{setup}    rows[1:UInt64] <- {fill}
+    ref table = make Table in g {{ marker <- 7:UInt64; rows = rows }}
+    test(table)
+}}
+demo();
+"""
+                yield f'field-{kind}-{width}-{variant}', files, entry, expected
+
+
 def relay_inputs():
     # A receives the array view and a separate fixed target. At read
     # the fixed target needs its own view again, in either written order.
@@ -183,6 +210,7 @@ def reason(name):
 
 if __name__ == '__main__':
     driver = Path(sys.argv[1]).resolve()
+    cases = [*clients(), *field_inputs()]
     observed = {name: int(driver.name != 'cod-seed' or '-0-' not in name)
-                for name, *_ in clients() if not name.endswith(('-bounds', '-pick'))}
-    verify(driver, [*clients(), *controls()], reason, observed)
+                for name, *_ in cases if not name.endswith(('-bounds', '-pick'))}
+    verify(driver, [*cases, *controls()], reason, observed)
