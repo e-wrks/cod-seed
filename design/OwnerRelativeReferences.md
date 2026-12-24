@@ -903,6 +903,15 @@ offset and storage width. The coordinate can replace the field, so
 a second read of that field could select a different array. Keep the
 original position and use the current backing for the bounds check.
 
+In [GenericBodyChecking](../booter/cod/semantics/GenericBodyChecking.cod),
+`const ref arguments = members.arguments` saves the edge in a lexical
+binding. Read the initialized binding when selecting `arguments[i]`.
+Keep the actual owner and the checked array representation. A later
+replacement of the field leaves the earlier binding intact. For a
+`ref var` array formal, load the current selection from the caller's
+slot just as for an ordinary read. Retain that selection across the
+coordinate in both cases.
+
 ### Storage access for each borrowed target
 
 In [Token.cod](../workloads/level-2/sum-arguments/Token.cod), the array

@@ -6671,6 +6671,14 @@ func lower_binding(nodes:const ExprNodes in N, names:const NameBindings in B, li
         return
     };
     if (retained_extent != 0:UInt64) {
+        if (binding.mode == ReferenceLocal && facts[at].kind == source_array_loan() &&
+            facts[initializer].owner == facts[at].owner &&
+            retain_array_field(nodes, names, links, interfaces, facts, sites, code, plan, state, initializer)) {
+            if (state.live && plan.diagnostic == 0:UInt8) {
+                emit(code, plan, copy_word(), slot(at), slot(initializer))
+            }
+            return
+        }
         if (binding.mode == ReferenceLocal && placed_scalar_loan_bytes(facts, at) != 0:UInt64 &&
             retains_argument_offset(nodes, names, facts, state, initializer, facts[at].owner)) {
             lower_identity_locator(names, code, plan, state, initializer)
@@ -9057,21 +9065,24 @@ func lower_value_pack_index(nodes:const ExprNodes in N, names:const NameBindings
 
 # Request the selected row position before any field address is formed.
 # The displacement is in lexical words for CoD and bytes for a C layout.
-# These ordinary names hold a locator under a concrete regional role.
+# A named array can also hold the incoming owner's position.
 # Read the live slot once, with the supplier's usual initialization guard.
 func regional_root_slot(nodes:const ExprNodes in N, names:const NameBindings in B, facts:const OperandFacts in F,
     state:const LoweringState in R, at:UInt64) -> bool ∀[const owner N, const owner B, const owner F, const owner R] {
     val declaration <- names[at].declaration
     if (declaration >= at || name_syntax(nodes, state.syntax_used, at) != OrdinaryName ||
-        region_controller(state, facts[at].owner) == no_node() || facts[declaration].owner != facts[at].owner) return false;
+        facts[declaration].owner != facts[at].owner) return false;
     if (names[at].kind != local_binding() || facts[declaration].reception != borrowed_ref()) return false;
     ref binding = make LocalBindingSites {
         binding <- no_node(); initializer <- no_node(); mode <- ValueLocal; declaration_const <- false
     }
     if (!inspect_local_binding(nodes, state.syntax_revision, state.syntax_used, declaration, binding) ||
         binding.initializer >= declaration || facts[binding.initializer].owner != facts[at].owner) return false;
-    if (facts[declaration].kind == source_array_loan()) return facts[binding.initializer].kind == source_array_loan();
-    if (facts[declaration].kind != source_product_loan()) return false;
+    if (facts[declaration].kind == source_array_loan())
+        return facts[at].kind == source_array_loan() && facts[binding.initializer].kind == source_array_loan() &&
+            binding.mode == ReferenceLocal && retained_region_extent(nodes, facts, state, declaration, binding) != 0:UInt64;
+    if (facts[declaration].kind != source_product_loan() || region_controller(state, facts[at].owner) == no_node())
+        return false;
     if (retained_record_loan(state, declaration) || storage_locator_operand(facts, declaration)) return true;
     val input <- ungrouped(nodes, state.syntax_revision, state.syntax_used, binding.initializer)
     if (input >= state.aggregates.size) return false;
@@ -9165,11 +9176,11 @@ func lexical_element_bytes(stride:UInt64, byte_stride:bool) -> UInt64 {
 # record input stores a lexical word or a packed regional position.
 func retain_array_field(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
     interfaces:const ModuleInterfaces in EC, facts:const OperandFacts in F, sites:const CompletionSites in S,
-    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, array:UInt64) -> void
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, array:UInt64) -> bool
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
         owner C, owner P, owner R] {
     val layout <- no_node()
-    val cell <- new_slot(plan)
+    val cell <- no_node()
     val width <- no_node()
     if (array < state.object_sites && facts[array].kind == source_array_loan()) {
         case state.aggregates[array] of {
@@ -9178,20 +9189,30 @@ func retain_array_field(nodes:const ExprNodes in N, names:const NameBindings in 
                 !nullable && owner_site == facts[array].owner && receiver < array &&
                 offset != no_node() && offset32 != no_node() && offset64 != no_node() -> {
                 lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, receiver)
-                if (!state.live || plan.diagnostic != 0:UInt8) return;
+                if (!state.live || plan.diagnostic != 0:UInt8) return true;
                 layout <- record_place_controller(facts, code, plan, state, receiver)
                 if (layout != no_node()) {
+                    cell <- new_slot(plan)
                     record_field_address(code, plan, state, cell, slot(receiver), layout, offset, offset32, offset64)
                     width <- inline_displacement(code, plan, state, layout, 64:UInt64, 32:UInt64, 64:UInt64)
                     access_graph_edge(code, plan, state, width, cell, slot(array), false)
-                    return
+                    return true
                 }
+                plan.node <- array
+                plan.diagnostic <- native_unsupported()
+                return true
             }
             _ -> {}
         }
     }
-    plan.node <- array;
-    (plan.diagnostic <- native_unsupported()):void
+    return false
+}
+
+func read_array_input(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+    at:UInt64, declaration:UInt64, captured:UInt64) -> void ∀[const owner F, owner C, owner P] {
+    if (captured != no_node()) { emit(code, plan, load_target(), slot(at), captured) }
+    else { emit(code, plan, if (array_slot_alias(facts, declaration)) { load_target() } else { copy_word() },
+        slot(at), slot(declaration)) }
 }
 
 func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B, links:const NameWork in L,
@@ -9210,14 +9231,19 @@ func lower_array_index(nodes:const ExprNodes in N, names:const NameBindings in B
     val incoming_row <- retain_position && aggregate_row && !moving &&
         incoming_storage_view(facts, owner_site) != no_node()
     if (retain_position && aggregate_row && !moving) {
-        if ((incoming_row && names[array].kind == formal_binding() && names[array].declaration < array &&
-             storage_locator_operand(facts, names[array].declaration)) ||
-            regional_root_slot(nodes, names, facts, state, array)) {
+        if (incoming_row && names[array].kind == formal_binding() && names[array].declaration < array &&
+            storage_locator_operand(facts, names[array].declaration)) {
+            read_array_input(facts, code, plan, array, names[array].declaration, captured_place(code, plan, state, array))
+        } else { if (regional_root_slot(nodes, names, facts, state, array)) {
             lower_identity_locator(names, code, plan, state, array)
         } else {
-            retain_array_field(nodes, names, links, interfaces, facts, sites, code, plan, state, array)
+            if (!retain_array_field(nodes, names, links, interfaces, facts, sites, code, plan, state, array)) {
+                plan.node <- array
+                plan.diagnostic <- native_unsupported()
+                return
+            }
             if (!state.live || plan.diagnostic != 0:UInt8) return;
-        };
+        } };
         (retained_view <- slot(array)):void
     } else {
         lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, array);
@@ -13850,9 +13876,7 @@ func lower_bound_name(nodes:const ExprNodes in N, names:const NameBindings in B,
     };
     if (names[at].kind == formal_binding() && facts[at].kind == source_array_loan() &&
         storage_locator_operand(facts, declaration)) {
-        if (captured != no_node()) { emit(code, plan, load_target(), slot(at), captured) }
-        else { emit(code, plan, if (array_slot_alias(facts, declaration)) { load_target() } else { copy_word() },
-            slot(at), slot(declaration)) };
+        read_array_input(facts, code, plan, at, declaration, captured);
         adapt_array_loan(facts, code, plan, state, facts[declaration].owner, slot(at), false);
         return
     };

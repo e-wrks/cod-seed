@@ -122,6 +122,9 @@ proc demo() -> void {{{setup}    rows[1:UInt64] <- {fill}
 demo();
 """
                 yield f'field-{kind}-{width}-{variant}', files, entry, expected
+                named = entry.replace('forall[owner A] {', 'forall[owner A] {\n    const ref arguments = table.rows')
+                named = named.replace('read(table.rows[', 'read(arguments[')
+                yield f'named-field-{kind}-{width}-{variant}', files, named, expected
 
 
 def relay_inputs():
@@ -175,6 +178,10 @@ demo();
 def controls():
     yield from relay_inputs()
     for product, kind in ((False, 'sum'), (True, 'product')):
+        for width in (0, 32, 64):
+            files, source = client('direct', product, width, 'pick')
+            slot = source.replace('pick(rows:const Rows', 'pick(ref var rows:Rows').replace('const owner A', 'owner A')
+            yield f'slot-{kind}-{width}', files, slot, '41'
         _, pick = client('local', product, 0, 'pick')
         other = 'data Other ' + ('{ n:UInt64, }' if product else '= Also { n:UInt64, } | None {};')
         wrong = pick.replace('func read(r:const Row', other + '\nfunc read(r:const Other')

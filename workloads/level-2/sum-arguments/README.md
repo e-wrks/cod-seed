@@ -109,3 +109,9 @@ Changing the selected row during growth gives **71 73 59**. Replacing
 the array field inside the coordinate keeps the original selection
 and gives **71 73 41**. An invalid index gives **71 81**. Exercise
 both row types with 32-bit and 64-bit regional positions.
+
+Repeat the field cases through a named reference as in
+[GenericBodyChecking](../../../booter/cod/semantics/GenericBodyChecking.cod).
+Passing the whole array as a `ref var` formal before selecting a row
+also requires reading the current array selection. The reader returns
+**41** in lexical storage and at both regional widths.
