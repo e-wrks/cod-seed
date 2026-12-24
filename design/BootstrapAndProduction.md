@@ -53,9 +53,11 @@ deciding whether to change this. Never expand a recursive cycle indefinitely.
 
 ## Agreed production direction
 
-The [production roadmap](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#first-production-milestone)
-is planning guidance for `e-wrks/cod`. It includes decisions made after
-the release. None of the following requires a new bootstrap command.
+The [production roadmap](https://github.com/e-wrks/cod-lang/blob/main/design/ProductionCompilerRoadmap.md#building-from-lean-4)
+starts with a separate Lean seed. The comparisons below describe the
+production commands. They add no command to this repository. Follow the
+[current engineering decisions](https://github.com/e-wrks/cod/blob/main/design/README.md)
+when working on production.
 
 * **Entries.** Build `cod` and `cfe` together on one compiler. `cod` runs
   the host program immediately. `cfe` saves an executable without running
@@ -68,8 +70,8 @@ the release. None of the following requires a new bootstrap command.
   types by their UUIDs alone, including across separately built packages.
   Keep the selection route outside semantic checking, [execution preparation,
   lowering and code generation](ExecutionPreparation.md#lowering-checked-operations),
-  including when reusing package data. Carry the decision into
-  `e-wrks/cod/design/` with the reader and synchronous capture examples.
+  including when reusing package data. Compare the reader and synchronous
+  capture examples with the [production boundary](https://github.com/e-wrks/cod/blob/main/design/ModuleWorlds.md#end-the-distinction-at-world-formation).
   Preserve distinct checked interpretations in the fused world.
 * **Physical layout.** Both commands must [restrict layout inputs by type](BackingAndConstruction.md#inputs-to-layout-selection)
   from the first milestone. Use the substituted representation, target
@@ -77,16 +79,16 @@ the release. None of the following requires a new bootstrap command.
   outside layout selection, including when reusing a compiled interface.
 * **Managed references.** From the first milestone of `e-wrks/cod`,
   [forbid address-to-offset conversion](OwnerRelativeReferences.md#no-address-to-offset-conversion)
-  in both `cod` and `cfe`, across build modes. Carry the prohibition
-  and the named array copy example into `e-wrks/cod/design/`. Only an
-  immediate read or write can use a resolved payload address. Keep
+  in both `cod` and `cfe`, across build modes. Compare the named array copy
+  example with the [production rule](https://github.com/e-wrks/cod/blob/main/design/Ownership.md#no-early-managed-address).
+  Only an immediate read or write can use a resolved payload address. Keep
   [target identity](OwnerRelativeReferences.md#reference-identity-and-absent-targets)
   and [offset construction](OwnerRelativeReferences.md#sources-of-managed-offsets)
   on checked selections through lowering and emission.
 * **Correctness before CoD 2.0.** Do not develop or enable optimizations
-  based on escape analysis for either command. Carry the [engineering rule](README.md#correctness-during-bootstrap)
-  and the [live slot example](OwnerRelativeReferences.md#managed-targets-before-cod-20)
-  into `e-wrks/cod/design/`. Keep one reference convention across build modes.
+  based on escape analysis for either command. Compare the [bootstrap rule](README.md#correctness-during-bootstrap)
+  and [live slot example](OwnerRelativeReferences.md#managed-targets-before-cod-20)
+  with the [production restriction](https://github.com/e-wrks/cod/blob/main/design/Ownership.md#before-cod-20). Keep one reference convention across build modes.
 * **Source.** Keep the booter's handwritten parser. Adopt
   [pcl for production](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#the-production-parser)
   with its own sources initially. Use one session for combinators and
@@ -126,6 +128,8 @@ the release. None of the following requires a new bootstrap command.
 
 The [production plan](https://github.com/e-wrks/cod-lang/blob/main/design/ProductionCompilerRoadmap.md#production-greenfield-development) retires extraction of the booter. The broad bootstrap review has ended. Existing examples, costs and coverage limits remain available for comparison.
 
-The C++ seed builds the CoD booter. The booter's own selfcheck leaves a separate question open. Can it build both production entries from their actual sources? Keep this build distinct from production self-hosting. Compare immediate and saved executions, a manual dependency edit, two interpretations sharing a definition and independent diagnostics after damage.
+The C++ seed builds the CoD booter, which checks its own source and builds a successor. These results belong to `cod-seed`. Preserve the workloads that demonstrate them.
+
+The [production bootstrap](https://github.com/e-wrks/cod/blob/main/design/Bootstrap.md) starts from Lean 4. A new seed translates the trusted CoD sources of `cod` and `cfe`. Neither compiler here is required. The production compiler must demonstrate its own checks, immediate and saved execution, and eventually independent self-hosting. The limited Lean seed stays independently rebuildable.
 
 Use [production engineering decisions](https://github.com/e-wrks/cod/blob/main/design/README.md) for `cod` and `cfe`. The [bootstrap topic list](README.md#starting-the-production-compiler) can reveal gaps in coverage. It cannot confer authority on an implementation choice.
