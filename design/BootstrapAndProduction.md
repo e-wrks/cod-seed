@@ -75,6 +75,14 @@ the release. None of the following requires a new bootstrap command.
   from the first milestone. Use the substituted representation, target
   ABI, actual placement and relevant backing widths. Keep availability
   outside layout selection, including when reusing a compiled interface.
+* **Managed references.** From the first milestone of `e-wrks/cod`,
+  [forbid address-to-offset conversion](OwnerRelativeReferences.md#no-address-to-offset-conversion)
+  in both `cod` and `cfe`, across build modes. Carry the prohibition
+  and the named array copy example into `e-wrks/cod/design/`. Only an
+  immediate read or write can use a resolved payload address. Keep
+  [target identity](OwnerRelativeReferences.md#reference-identity-and-absent-targets)
+  and [offset construction](OwnerRelativeReferences.md#sources-of-managed-offsets)
+  on checked selections through lowering and emission.
 * **Correctness before CoD 2.0.** Do not develop or enable optimizations
   based on escape analysis for either command. Carry the [engineering rule](README.md#correctness-during-bootstrap)
   and the [live slot example](OwnerRelativeReferences.md#managed-targets-before-cod-20)

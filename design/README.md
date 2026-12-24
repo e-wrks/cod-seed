@@ -114,11 +114,13 @@ inferred non-escape. Keep required owner, access and lifetime checks.
 See [managed targets](OwnerRelativeReferences.md#managed-targets-before-cod-20)
 and [arrays](OwnerRelativeReferences.md#managed-array-storage).
 
-**Never prepare absolute addresses for managed references.** Retain a
-[typed owner-relative selection](OwnerRelativeReferences.md#no-early-address-preparation)
-or the live binding slot required by the operation. Resolve an address
-only for immediate access. **Never derive a managed offset from an
-absolute address**, even if the base is unchanged. Restrict
+**Forbid [address-to-offset conversion](OwnerRelativeReferences.md#no-address-to-offset-conversion)
+in the seed, booter and planned `e-wrks/cod` compiler.** A resolved
+payload address serves only the immediate read or write. It carries
+no evidence of target identity and cannot supply a managed offset,
+even with an unchanged base. Never prepare a managed address for later use.
+Retain the [typed owner-relative selection](OwnerRelativeReferences.md#no-early-address-preparation)
+or the live binding slot required by the operation. Restrict
 [offset sources](OwnerRelativeReferences.md#sources-of-managed-offsets) by type
 throughout preparation, forwarding and [return](Results.md#returning-a-managed-reference).
 
@@ -272,7 +274,7 @@ the [layout input rule](BackingAndConstruction.md#inputs-to-layout-selection),
 the [module-world boundary](ModuleWorlds.md#no-cross-module-semantics),
 the [pre-2.0 restriction](#correctness-during-bootstrap), the
 [managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation),
-the [restriction on offset sources](OwnerRelativeReferences.md#sources-of-managed-offsets),
+the [ban on address-to-offset conversion](OwnerRelativeReferences.md#no-address-to-offset-conversion),
 the [required target layout](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target),
 the [slot permission rule](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot),
 the [branch result rule](Results.md#borrowed-branch-results),

@@ -49,7 +49,7 @@ needed to identify it and find its current backing.
 | `OwnerBinding` | The checked association with an actual owner and the means to resolve targets there. Give [identity and storage access](#actual-owner-identity-and-storage-access) distinct typed projections of this binding. A caller can supply this context once for several parameters. |
 | `ReferenceSlot` | The location of a binding in S with the checked owner binding for O and the physical layout needed to interpret its current selection. A slot can be rebound only as its contract allows. |
 | `TargetLocator` | One selected target under O, independent of later changes to the source slot. Its type requires the [actual owner, relative offset and physical layout](#layout-belongs-to-the-selected-target) together. Preserve access, initialization and lifetime evidence for each view. |
-| `ResolvedAddress` | A native address confined to the immediate access. Each new access resolves its locator against the current base. |
+| `ResolvedAddress` | A payload address usable only for the immediate read or write. It supplies [no target identity or offset](#no-address-to-offset-conversion). Resolve the locator against the current base at each access. |
 
 Use `std::variant` in the C++ seed and sum types in the CoD booter to
 express mutually exclusive alternatives. A managed locator cannot accept
@@ -489,6 +489,47 @@ A nullable graph edge uses zero for absence. A nongraph loan can cross
 owners. Its private carrier need not have the width or null encoding of a
 stored edge. Respect [native borrowed locations](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/NativeInterop.md#borrowed-locations)
 when crossing a C boundary.
+
+### No address-to-offset conversion
+
+In the [named array caller](https://github.com/e-wrks/cod-seed/blob/7375e5b986cdce190795e24e94ee0874a7f559c4/workloads/level-2/sum-arguments/indexed.py#L100-L127),
+bind `const ref arguments = table.rows`. Insert `const ref copy = arguments`
+and pass `copy[coord()]` to the readonly reader. The coordinate prints 71.
+The next argument prints 73, grows the backing and writes 59 to the
+selected row. Expect **71 73 59** with any number of copies.
+
+**Resolution is one-way in the seed, booter and planned production
+compiler.** Only the immediate read or write may consume a
+[resolved payload address](https://github.com/e-wrks/cod-lang/blob/v0.8.3/docs/Glossary.md#owner-and-payload-addresses).
+It supplies no target identity. Never retain it, compare it to identify
+a managed target, convert it to an offset or pass it as a direct loan.
+This holds even when the base cannot move.
+
+* Keep the [typed locator](#representation-decision) through selection
+  and delivery. Use the actual owner and selected position for managed
+  [identity comparisons](#reference-identity-and-absent-targets). When an
+  operation needs a live binding, retain its slot. The address of a
+  [stored edge](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Regions.md#graph-edges-and-backing-movement)
+  serves only to read or write that cell. Decoding the edge supplies the
+  target position.
+* Give the read or write the locator. Resolve it inside the code that
+  emits that access. Never return a `ResolvedAddress` to the selector
+  or receiver. Exclude it from [offset sources](#sources-of-managed-offsets)
+  by type, including through casts, raw command slots and fallback helpers.
+  If evidence is missing, diagnose the use. Preserve independently proved
+  [fixed storage](#storage-access-for-each-borrowed-target) and the
+  [native loan contracts](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/NativeInterop.md#borrowed-locations)
+  as distinct alternatives. Neither can manufacture a managed locator.
+
+**Remaining work at 7375e5b.** With zero, one and two extra local copies,
+the first booter gave the expected trace in both regional widths for
+sum and product rows. Before the coordinate it emitted zero, one and two
+base subtractions respectively. The [name read](https://github.com/e-wrks/cod-seed/blob/7375e5b986cdce190795e24e94ee0874a7f559c4/booter/cod/object/ModuleLowering.cod#L13958-L13982)
+resolved the selection and [binding](https://github.com/e-wrks/cod-seed/blob/7375e5b986cdce190795e24e94ee0874a7f559c4/booter/cod/object/ModuleLowering.cod#L6688-L6699)
+recovered its offset. The [seed](https://github.com/e-wrks/cod-seed/blob/7375e5b986cdce190795e24e94ee0874a7f559c4/seed/lang_llvm.hh#L5453-L5481)
+kept the position throughout. Reuse the same [array selection](#retaining-an-indexed-row)
+at binding and indexing. Read the field at binding, the saved selection
+at indexing and a live alias slot when the operation requests it.
 
 ### Sources of managed offsets
 
