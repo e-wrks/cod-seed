@@ -39,6 +39,68 @@ def demo(declarations, *items, result='void'):
             ';\n    '.join(items)+'\n}\n'+call % 'false'+';\n'+call % 'true'+';\n')
 
 
+def word_selections(size):
+    grow = (f'const ref more = make Growth({size}:UInt64, 7:UInt8); '
+            f'assert more[{size-1}:UInt64] == 7:UInt8')
+    decl = 'array Growth[UInt64]:UInt8\n'+CELL
+    a, b = 'val a <- 17:UInt64', 'val b <- 41:UInt64'
+    first, second = 'const ref first = a', 'const ref second = b'
+
+    def moving(*items, loans=(first, second)):
+        return demo(decl, a, b, *loans, 'effect @cell = a', *items)
+
+    for label, loans in [('None', ()), ('First', (first,)), ('Second', (second,)), ('Both', (first, second))]:
+        yield 'After'+label, moving(WATCH, SWITCH, WRITE, grow, loans=loans), '59 41 17 59'
+    yield 'Before', moving(WATCH, WRITE, SWITCH, grow), '59 41 17 59'
+    read = 'behave @print(@cell)'
+    yield 'Read', moving(SWITCH, grow, read), '17 41'
+    pair = 'behave @print(a); behave @print(b)'
+    yield 'Write', moving(SWITCH, '@cell <- { '+grow+'; 59:UInt64 }', pair), '59 41 17 59'
+    yield 'Reinstall', moving('@cell <- { effect @cell = b; '+grow+'; 59:UInt64 }', pair, read), '59 41 41 59 41 41'
+    shadow = '{{ val c <- 37:UInt64; effect @cell = c; @cell <- 53:UInt64; behave @print(c) }}'
+    yield 'Restore', moving(shadow, grow, '@cell <- 59:UInt64', pair, read), '53 59 41 59 53 59 41 59'
+    yield 'RestoreOuter', moving('{{ effect @cell = b; '+read+' }}', grow, '@cell <- 59:UInt64', pair, read), '41 59 41 59 41 59 41 59'
+    mutate = 'effect @cell = b; a <- 59:UInt64; b <- 73:UInt64; '
+    for mode, formal, owners in [('Borrow', 'const UInt64 in O', ' forall [const owner O]'),
+                                 ('Value', 'UInt64', '')]:
+        for label, text in [('', ''), ('Changed', mutate)]:
+            callee = f'func read(n:{formal}, last:UInt64) -> UInt64{owners} {{ return n }}\n'
+            body = moving(SWITCH, 'behave @print(read(@cell, { '+text+grow+'; 3:UInt64 }))')
+            yield mode+label, body.replace('proc demo', callee+'proc demo'), ('59 73' if text and mode=='Borrow' else '17 41')
+    extra = '''region Store {}
+func read(n:const UInt64 in O, last:UInt64) -> UInt64 forall [const owner O] { return n }
+'''
+    output = '; '.join('behave @print(read('+x+', 5:UInt64))' for x in ('a', 'b', 'first', 'c'))
+    current = 'behave @print(read(@cell, { '+mutate+grow+'; 3:UInt64 }))'
+    for name, order, trace in [
+        ('Prior', [output, current], '17 41 17 83 59 17 41 17 83 73'),
+        ('Later', [current, output], '59 59 73 59 83 73 59 73 59 83'),
+    ]:
+        body = moving('own region r:Store <- make region {}; const ref c = make UInt64 in r { 83:UInt64 }', SWITCH, *order)
+        yield 'Mixed'+name, body.replace('proc demo', extra+'proc demo'), trace
+
+
+def pointer_selections(size):
+    grow = (f'const ref more = make Growth({size}:UInt64, 7:UInt8); '
+            f'assert more[{size-1}:UInt64] == 7:UInt8')
+    decl = 'array Growth[UInt64]:UInt8\n'+CELL+'ptr symbol @limit:const UInt64 in O forall[const owner O];\n'
+    a = 'val a <- 17:UInt64'
+    present, absent = 'effect @limit = a', 'effect @limit = null in here'
+    select = 'behave @print(case @limit of { null -> 91:UInt64; ref x -> x })'
+    for label, loan in [('Alias', 'const ref first = a'), ('Effect', 'effect @cell = a')]:
+        yield 'Ptr'+label, demo(decl, a, loan, present, grow, select), '17 17'
+    yield 'PtrBoth', demo(decl, a, 'effect @cell = a', 'if (flag) { '+present+' } else { '+absent+' }',
+                          grow, select), '91 17'
+    reinstall = select.replace('ref x -> x', 'ref x -> { effect @limit = b; a <- 59:UInt64; x }')
+    yield 'PtrChanged', demo(decl, a, 'val b <- 41:UInt64', 'effect @cell = a', present, grow, reinstall,
+                             select.replace('x -> x', 'y -> y')), '59 41 59 41'
+    decl += ('proc grow(mark:UInt64 in O) -> void forall [owner O] { '+
+             grow.replace('); assert', ') in O; assert')+' }\n')
+    capture = ('case @limit of { null -> { behave @print(81:UInt64) }; ref x -> { '+absent+'; '+
+               'grow(a); a <- 59:UInt64; behave @print(x) } }')
+    yield 'PtrSaved', demo(decl, a, present, capture, select), '59 91 59 91'
+
+
 def cases(seed):
     a, b = 'val a <- 17:UInt64', 'val b <- 41:UInt64'
     for label, items, pair in [
@@ -161,4 +223,19 @@ if __name__ == '__main__':
     diagnostics['Mixed'] = 'operand checking failed (code 11)'
     for path in sys.argv[1:] or ['build/bin/cod-seed', 'build/bin/cod-booter', 'build/checked/bin/cod-booter']:
         driver = Path(path).resolve()
-        verify_cases(driver, cases(driver.name == 'cod-seed'), {}, diagnostics)
+        seed = driver.name == 'cod-seed'
+        verify_cases(driver, cases(seed), {}, diagnostics)
+        words = []
+        moves = {}
+        for size in (2, 1048576):
+            for name, text, trace in word_selections(size):
+                label = name+str(size)
+                words.append((label, text, trace))
+                fixed = seed and name in ('Restore', 'RestoreOuter')
+                moves[label] = 0 if size == 2 or fixed else 2
+            if not seed:
+                for name, text, trace in pointer_selections(size):
+                    label = name+str(size)
+                    words.append((label, text, trace))
+                    moves[label] = 0 if size == 2 else 2
+        verify_cases(driver, words, {}, moves=moves)

@@ -169,6 +169,22 @@ Moving a deferred write to `@cell` across the conditional installation must
 preserve `59 41 17 59`. An installed null pointer has a binding. Omitting the
 installation on one path leaves an unsatisfied requirement.
 
+The word tests force backing movement with the [existing observer](../../level-3/fixity-expressions/observe_move.c).
+Each call runs with two elements and again with 1,048,576. A write to
+`@cell` selected before the right operand installs `b` must update `a`
+and leave `b` current, giving `59 41 41` per call. A later argument
+reinstalls the symbol, updates both words and grows storage. The borrowed
+reader sees `59 73`. The value reader keeps `17 41`. Compare ordinary
+and regional callers of the same reader in both orders. The two restoration
+cases use fixed storage on the seed, so the tests check their output and
+record no movement there.
+
+In the booter pointer cases, the same word supplies a lexical pointer.
+Clearing the pointer in the present arm leaves the arm's selected word
+available after growth. Expect `59 91` per call for the selected word
+and the subsequent null arm. The seed comparison covers pointer presence
+without a binding in the present arm.
+
 For the same named method, `perform @step()` must observe the rate saved
 by the active installation (17 or 41). `behave @step()` uses 59 each time.
 The caller must see 59 again after replay. Recursive entries check that

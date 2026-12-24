@@ -202,7 +202,7 @@ using "./../syntax/ParserStorage.cod" SequenceSyntax {
 using "./../syntax/ParserStorage.cod" CallableSyntax { ModuleCallable, LexicalCallable, CEntry, OtherCallableSyntax };
 using "./../syntax/ParserStorage.cod" FormalSyntax { OrdinaryFormal, HereFormalSyntax, MirroredSliceFormalSyntax };
 using "./../syntax/ParserStorage.cod" is_here_formal;
-using "./../syntax/ParserStorage.cod" FormalMode { ValueFormal, InitializingPlaceFormal, ViewFormal };
+using "./../syntax/ParserStorage.cod" FormalMode { ValueFormal, InitializingPlaceFormal, ViewFormal, ReferenceFormal, PointerFormal };
 using "./../syntax/ParserStorage.cod" AssignmentSyntax {
     PlaceTransfer, PlaceRebind, FieldTransfer, InvalidAssignment, AugmentedPlaceTransfer,
 };
@@ -416,6 +416,8 @@ data ReferenceOperation =
     ReadSymbolWord {} |
     InstallHandleSymbol { acquisition:UInt64, } |
     ReadReferenceSymbol {} |
+    ReadWordSymbol {} |
+    InstallWordSymbol { input:UInt64, group:UInt64, } |
     InstallReferenceSymbol { input:UInt64, group:UInt64, } |
     InstallHereSymbol { outline:UInt64, group:UInt64, } |
     InstallViewSymbol { input:UInt64, group:UInt64, } |
@@ -1256,7 +1258,8 @@ func prepare_storage_owner_view(nodes:const ExprNodes in N, facts:const OperandF
         prepare_owner_address(nodes, facts, code, plan, state, owner_site, chain)
     } else { emit(code, plan, word_constant(), chain, 0:UInt64) };
     val span <- no_node();
-    if (moving_array_owner(state, owner_site) || local_lexical_span(state.lexical_spans, owner_site) ||
+    if (current_symbol_word(state, owner_site) || moving_array_owner(state, owner_site) ||
+        local_lexical_span(state.lexical_spans, owner_site) ||
         (owner_site < facts.size && facts[owner_site].stateless_span)) {
         (span <- new_slot(plan)):void;
         command(code, plan, offset_address(), span, span_anchor(code, plan, state, facts, owner_site), 1:UInt64, 0:UInt64)
@@ -4196,7 +4199,9 @@ func lower_assignment(nodes:const ExprNodes in N, names:const NameBindings in B,
         # Snapshot the selected field before evaluating the input. An
         # augmented read uses the old base only for that immediate read.
         val keep_result <- has_saved_position(state.word_positions, at)
-        val position_site <- if (keep_result) { at } else { declaration }
+        val position_site <- if (keep_result) { at } else {
+            if (current_symbol_word(state, place)) { place } else { declaration }
+        }
         if (position_site < state.word_positions.size && scalar_kind(facts[place].kind)) {
             val saved_position <- slot(place)
             val before <- no_node()
@@ -5426,13 +5431,15 @@ func lower_case(nodes:const ExprNodes in N, names:const NameBindings in B, links
         return;
     };
     val subject <- choice.subject;
-    val saved_subject <- facts[subject].reception == nullable_ptr() && names[subject].declaration < subject &&
+    val saved_subject <- facts[subject].reception == nullable_ptr() &&
+        (current_symbol_word(state, subject) || (names[subject].declaration < subject &&
         (has_saved_position(state.word_positions, subject) ||
          (incoming_pointer_word(state.word_positions, facts, subject) &&
           incoming_pointer_word(state.word_positions, facts, names[subject].declaration) &&
-          facts[subject].owner == facts[names[subject].declaration].owner))
+          facts[subject].owner == facts[names[subject].declaration].owner))))
     if (saved_subject) {
-        lower_identity_locator(names, code, plan, state, subject)
+        if (current_symbol_word(state, subject)) { select_symbol_word(facts, code, plan, state, subject) }
+        else { lower_identity_locator(names, code, plan, state, subject) }
     } else { lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, subject) }
     if (!state.live || plan.diagnostic != 0:UInt8) return;
     # A declined guard can move the subject before the next arm.
@@ -7539,10 +7546,32 @@ func moving_array_owner(state:const LoweringState in R, owner_site:UInt64) -> bo
     return moving_lexical_owner(state.lexical_spans, owner_site)
 }
 
+# The owner slot on a current word belongs to this selection.
+# It receives a live anchor, without allocating another span.
+func current_symbol_word(state:const LoweringState in R, at:UInt64) -> bool ∀[const owner R] {
+    return at < state.references.size && case state.references[at].operation of {
+        ReadWordSymbol -> true
+        _ -> false
+    }
+}
+
+func select_symbol_word(facts:const OperandFacts in F, code:NativeCommands in C, plan:NativePlan in P,
+    state:const LoweringState in R, at:UInt64) -> void ∀[const owner F, owner C, owner P, const owner R] {
+    if (facts[at].owner_chain == no_node() || !saved_word_position(state.word_positions, at) ||
+        reference_owner(state.word_positions, at) != at) {
+        plan.node <- at
+        plan.diagnostic <- native_unsupported()
+        return
+    }
+    val cell <- reference_cell(code, plan, state, at)
+    emit(code, plan, load_target(), slot(at), cell)
+    emit(code, plan, load_target(), slot(facts[at].owner_chain), descriptor_word(code, plan, cell, 1:UInt64))
+}
+
 func span_anchor(code:NativeCommands in C, plan:NativePlan in P, state:const LoweringState in R,
     facts:const OperandFacts in F, owner_site:UInt64) -> UInt64
     ∀[owner C, owner P, const owner R, const owner F] {
-    if (facts[owner_site].stateless_span || local_lexical_span(state.lexical_spans, owner_site) ||
+    if (current_symbol_word(state, owner_site) || facts[owner_site].stateless_span || local_lexical_span(state.lexical_spans, owner_site) ||
         (callback_span_owner(state.lexical_spans, owner_site) && incoming_storage_view(facts, owner_site) == no_node()))
         return slot(facts[owner_site].owner_chain);
     return descriptor_load(code, plan, incoming_storage_view(facts, owner_site), 1:UInt64)
@@ -7565,7 +7594,7 @@ func resolve_saved_cell(code:NativeCommands in C, plan:NativePlan in P, state:co
     ∀[owner C, owner P, const owner R, const owner F] {
     val controller <- region_controller(state, role)
     if (controller == no_node()) {
-        if (!local_lexical_span(state.lexical_spans, role)) {
+        if (!local_lexical_span(state.lexical_spans, role) && !current_symbol_word(state, role)) {
             plan.diagnostic <- native_unsupported()
             return no_node()
         }
@@ -8966,6 +8995,10 @@ func lower_saved_index(nodes:const ExprNodes in N, names:const NameBindings in B
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, input:UInt64) -> void
     ∀[const owner N, const owner B, const owner L, const owner EC, const owner F, const owner S,
       owner C, owner P, owner R] {
+    if (current_symbol_word(state, input)) {
+        select_symbol_word(facts, code, plan, state, input)
+        return
+    }
     if (facts[input].kind == null_literal()) {
         emit(code, plan, word_constant(), slot(input), 0:UInt64)
         return
@@ -14391,6 +14424,24 @@ func invoke_incoming_procedure(code:NativeCommands in C, plan:NativePlan in P, s
     propagate_invocation_failure(code, plan, state, slot(at), no_node())
 }
 
+func install_word_symbol(names:const NameBindings in B, facts:const OperandFacts in F,
+    code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, group:UInt64, input:UInt64)
+    -> void ∀[const owner B, const owner F, owner C, owner P, owner R] {
+    val owner_site <- facts[input].owner
+    val declaration <- names[input].declaration
+    val absent <- facts[input].kind == null_literal()
+    if (!local_lexical_span(state.lexical_spans, owner_site) || (!absent &&
+        (declaration >= input || (stored_word_owner(state.word_positions, declaration) != owner_site &&
+         !whole_word_slot(facts, state.word_positions, declaration, owner_site))))) {
+        plan.node <- input
+        plan.diagnostic <- native_unsupported()
+        return
+    }
+    if (absent) { emit(code, plan, word_constant(), slot(input), 0:UInt64) }
+    else { lower_identity_locator(names, code, plan, state, input) }
+    write_symbol_word(code, plan, state, group, slot(input), span_anchor(code, plan, state, facts, owner_site))
+}
+
 func establish_reference(nodes:const ExprNodes in N, facts:const OperandFacts in F,
     code:NativeCommands in C, plan:NativePlan in P, state:LoweringState in R, group:UInt64, input:UInt64)
     -> void ∀[const owner N, const owner F, owner C, owner P, owner R] {
@@ -14801,6 +14852,19 @@ func lower_expression(nodes:const ExprNodes in N, names:const NameBindings in B,
                     };
                     receive_borrowed_view_owners(nodes, facts, code, plan, state, symbol_sites.entries, at)
                 }};
+                return
+            };
+            ReadWordSymbol -> {
+                select_symbol_word(facts, code, plan, state, at)
+                if (plan.diagnostic == 0:UInt8) { resolve_saved_selection(facts, code, plan, state, at, slot(at)) }
+                return
+            };
+            InstallWordSymbol { val input <-, val group <-, } -> {
+                if (group == no_node()) {
+                    lower_node(nodes, names, links, interfaces, facts, sites, code, plan, state, input)
+                    return
+                }
+                install_word_symbol(names, facts, code, plan, state, group, input)
                 return
             };
             ReadReferenceSymbol -> {
@@ -18133,7 +18197,10 @@ func stage_reference_sites(nodes:const ExprNodes in N, names:const NameBindings 
                     if (contract.mode == ValueFormal || contract.mode == ViewFormal) {
                         (references[at].operation <- make ReadSymbolWord {}):void
                     } else {
-                        (references[at].operation <- make ReadReferenceSymbol {}):void
+                        if (contract.mode == ReferenceFormal || contract.mode == PointerFormal) {
+                            (references[at].operation <- make ReadWordSymbol {}):void
+                        }
+                        else { (references[at].operation <- make ReadReferenceSymbol {}):void }
                     }
                 };
                 HereSymbolInstallation { val origin <- module, val identity <-, val supplied <-, } -> {
@@ -18158,7 +18225,9 @@ func stage_reference_sites(nodes:const ExprNodes in N, names:const NameBindings 
                     } else { if (contract.mode == ValueFormal) {
                         (references[at].operation <- make InstallScalarSymbol { input <- operand; group <- group }):void
                     } else {
-                        (references[at].operation <- make InstallReferenceSymbol { input <- operand; group <- group }):void
+                        if (contract.mode == ReferenceFormal || contract.mode == PointerFormal) {
+                            (references[at].operation <- make InstallWordSymbol { input <- operand; group <- group }):void
+                        } else { (references[at].operation <- make InstallReferenceSymbol { input <- operand; group <- group }):void }
                     } }
                 };
                 BoundHandleSymbolRead { val origin <- symbol_module, val identity <- symbol_identity, } -> {
@@ -18580,7 +18649,7 @@ export proc lower_native_module(nodes:const ExprNodes in N, tree:const ParseResu
         if (object_sites != 0:UInt64 && (plan.here_outcomes || object_has_c_entry(local_types, type_prefix))) {
             prepare_lexical_span(nodes, tree, names, links, facts, aggregates, lexical_spans, span_commands)
         }
-        prepare_word_positions(nodes, tree, links, names, facts, aggregates, cases, lexical_spans, word_positions, span_commands)
+        prepare_word_positions(nodes, tree, links, names, facts, views, aggregates, cases, lexical_spans, word_positions, span_commands)
     }
     if (plan.here_outcomes) {
         val span_problem <- prepare_callback_spans(nodes, tree, names, links, facts, views, aggregates, lexical_spans, span_commands);

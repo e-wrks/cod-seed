@@ -15,6 +15,8 @@ struct LexicalSpanFrame {
   // be in the lexical span supplied for an incoming owner.
   std::map<size_t, size_t> scalar_bindings;
   std::set<size_t> scalar_storage;
+  std::set<size_t> fixed_word_inputs;
+  std::set<size_t> tagged_word_inputs;
   std::optional<size_t> scalar_result;
   std::map<const Expression *, size_t> allocations;
   std::set<size_t> record_types;
@@ -441,6 +443,7 @@ class LexicalSpanLayout {
     // local cells and the actual array construction until placement closes.
     struct LocalStorage {
       std::set<size_t> cells;
+      std::set<size_t> installed;
       std::map<size_t, const Expression *> arrays;
     };
     std::map<size_t, LocalStorage> local_storage;
@@ -510,6 +513,17 @@ class LexicalSpanLayout {
               values.insert(*operation.binding);
             if (source.callee && source.borrowed_result && !source.prepared_reference)
               receipts[program.instances.at(*source.callee).method].emplace_back(caller.method, *operation.binding);
+          }
+        }
+        if (expression->kind == Kind::effect && operation.symbol &&
+            program.symbols.at(*operation.symbol).word_reference() && !expression->children.empty()) {
+          const auto &input = ungrouped_expression(*expression->children.front());
+          if (input.kind == Kind::name && caller.operations.contains(&input)) {
+            const auto &source = caller.operations.at(&input);
+            if (source.binding) {
+              selected.insert(*source.binding);
+              storage.installed.insert(*source.binding);
+            }
           }
         }
         if (expression->kind == Kind::rebind && scalar_type(operation.operand_type) &&
@@ -609,6 +623,18 @@ class LexicalSpanLayout {
           if (!scalar_type(place.type) || !target.frame.owners.contains(place.scope) ||
               input.mode == ArgumentMode::value || input.regional_loan_owner) continue;
           const OwnerSite role{target.method, place.scope};
+          // A current word can have either lexical representation.
+          // Keep this input out of the always-relative convention.
+          if (i < operation.arguments.size() && operation.arguments[i].prepares_reference_owner &&
+              !input.binding_slot && !input.regional_slot_owner && !input.adaptive_address_owner &&
+              (input.mode == ArgumentMode::borrowed_read || input.mode == ArgumentMode::borrowed_ref) &&
+              place.type == Type::uint64 && target.result.mode == ResultMode::value &&
+              program.methods.at(target.method).source->kind == Form::Kind::function) {
+            const auto &source = ungrouped_expression(operation.argument(*expression, i));
+            const auto &actual = caller.operations.at(&source);
+            if (source.kind == Kind::symbol && actual.symbol && program.symbols.at(*actual.symbol).word_reference())
+              frames_[target.method].tagged_word_inputs.insert(place.binding);
+          }
           if ((input.mode != ArgumentMode::borrowed_ref && input.mode != ArgumentMode::borrowed_read) ||
               input.binding_slot ||
               i >= operation.arguments.size() || operation.arguments[i].prepares_reference_owner) {
@@ -720,8 +746,31 @@ class LexicalSpanLayout {
     // that outline, including when a capture is forwarded to another one.
     for (const auto &caller : program.instances) {
       const auto frame = frames_.find(caller.method);
-      if (frame == frames_.end() || frame->second.scalar_bindings.empty()) continue;
-      for (const auto &[_, operation] : caller.operations) {
+      const auto &storage = local_storage.at(caller.method);
+      for (const auto &[expression, operation] : caller.operations) {
+        // A full scope can install a word lent by its supplying activation.
+        // Preserve the actual storage proof on that input only.
+        if (operation.callee && !operation.native_call) {
+          const auto &target = program.instances.at(*operation.callee);
+          const auto &method = program.methods.at(target.method);
+          if (method.scope_inputs && method.scope_inputs->named &&
+              method.source->implicit_scope && !local_storage.at(target.method).installed.empty()) {
+            for (size_t i = method.scope_inputs->named->explicit_parameters;
+                 i < target.frame.inputs.size() && i < operation.argument_count(*expression); ++i) {
+              const auto &input = target.frame.inputs[i];
+              const auto &place = target.storage.at(input.place);
+              if (input.binding_slot || input.regional_slot_owner || input.regional_loan_owner ||
+                  !local_storage.at(target.method).installed.contains(place.binding)) continue;
+              const auto &source = caller.operations.at(&operation.argument(*expression, i));
+              if (!source.binding || source.type != Type::uint64) continue;
+              if (frame != frames_.end() && frame->second.scalar_bindings.contains(*source.binding))
+                frames_[target.method].scalar_bindings.emplace(place.binding, place.scope);
+              else if (storage.cells.contains(*source.binding))
+                frames_[target.method].fixed_word_inputs.insert(place.binding);
+            }
+          }
+        }
+        if (frame == frames_.end() || frame->second.scalar_bindings.empty()) continue;
         capture_inputs(program, operation, [&](const CheckedInstance &target, size_t first, const auto &places) {
           for (size_t i = 0; i < places.size(); ++i) {
             const auto &source = caller.operations.at(places[i]);

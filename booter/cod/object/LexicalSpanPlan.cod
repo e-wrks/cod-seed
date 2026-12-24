@@ -1,6 +1,6 @@
 using "./AggregateObjectPlan.cod" { ObjectAggregateSites, ObjectAggregateOperation { BindRegion, TransferRegion, InitializeStoredReference, InitializeBitsField, ReceiveBitsField, ProjectBitsField, ProjectRecordField, CopyProduct, CopySum, ConstructArray, IndexArray, ConstructReferenceRecord, ConstructBits } };
 using "./../semantics/NameResolution.cod" { NameBindings, NameWork, formal_binding, array_receiver_use, function_value_reference, record_type };
-using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { PreparedNativeOperand, PreparedObjectNativeHere } };
+using "./../semantics/NativeDeclarations.cod" { SuppliedViews, SuppliedView { PreparedNativeOperand, PreparedObjectNativeHere, ScalarSymbolInstallation, ScalarSymbolRead } };
 using "./../semantics/OperandChecking.cod" {
     GenericOperand { GenericProductProjection, GenericTemporary }, retained_result_use, discarded_result_mode, storage_locator_operand, placed_word_loan, placed_scalar_loan_bytes, loan_scalar_width, borrowed_reception, ordinary_argument_value, scalar_u64,
     OperandFacts, is_statement_operand, scalar_kind, has_byte_place, region_scalar_bytes, uses_c_record_storage, source_array_loan, source_product_loan, product_kind, borrowed_ref, independent_value,
@@ -8,7 +8,7 @@ using "./../semantics/OperandChecking.cod" {
     OwnerRequirement { ManagedAllocator, LexicalAllocator }, native_callback_lexical_owner,
 };
 using "./../syntax/ParserStorage.cod" {
-    ExprNodes, AstRow, no_node, name_syntax, is_scope_block, NameSyntax { OrdinaryName },
+    FormalMode { ReferenceFormal, PointerFormal }, ExprNodes, AstRow, no_node, name_syntax, is_scope_block, NameSyntax { OrdinaryName },
     AstSlot { Occupied },
     ExprPayload { ModuleItem, Publication, PublishOperations, DefaultPublicSet },
     inspect_callable, CallableSites, CallableSyntax { CEntry, ModuleCallable },
@@ -327,9 +327,9 @@ func plan_case_exits(nodes:const ExprNodes in N, tree:const ParseResult in T, na
 }
 
 export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseResult in T, links:const NameWork in L,
-    names:const NameBindings in B, facts:const OperandFacts in F, places:const ObjectAggregateSites in A,
+    names:const NameBindings in B, facts:const OperandFacts in F, views:const SuppliedViews in V, places:const ObjectAggregateSites in A,
     cases:const ConstructorCaseFacts in C, spans:LexicalSpanSites in P, words:WordPositions in W, commands:UInt64 in D)
-    -> void ∀[const owner N, const owner T, const owner L, const owner B, const owner F, const owner A, const owner C, owner P, owner W, owner D] {
+    -> void ∀[const owner N, const owner T, const owner L, const owner B, const owner F, const owner V, const owner A, const owner C, owner P, owner W, owner D] {
     ref branch = make ConditionalSites { test <- no_node(); consequent <- no_node(); alternative <- no_node() }
     ref choice = make CaseSites { subject <- no_node(); items <- no_node() }
     ref binding = make LocalBindingSites {
@@ -351,6 +351,38 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
     val regional <- false
     ref projection = make FieldSelectionSites { receiver <- no_node(); field <- no_node() }
     for (at in 0:UInt64 .. words.size) {
+        # Installing a reference lends the word even if no ordinary
+        # reference names it. The current installation supplies the owner
+        # at each read, which can occur in a different activation.
+        if (at < views.size) {
+            case views[at] of {
+                ScalarSymbolInstallation { val contract <-, val source <- input, } |
+                    (contract.mode == ReferenceFormal || contract.mode == PointerFormal) && source < at -> {
+                    role <- facts[source].owner
+                    definition <- names[source].declaration
+                    if (role < spans.size && facts[role].owner_chain != no_node() && facts[source].kind == null_literal()) {
+                        # Absent still has this installation's owner.
+                        (spans[role].words <- true):void
+                    }
+                    if (role < spans.size && facts[role].owner_chain != no_node() && definition < source &&
+                        facts[source].kind == scalar_u64() &&
+                        names[definition].scope == role && facts[source].reception == local_place() &&
+                        inspect_local_binding(nodes, tree.revision, tree.used, definition, binding) &&
+                        binding.mode == ValueLocal && !reserves_storage(nodes, tree.revision, tree.used, binding.initializer)) {
+                        spans[role].words <- true
+                        words[definition] <- make LocalWord { owner_site <- role };
+                        (commands <- commands + 48:UInt64):void
+                    }
+                }
+                ScalarSymbolRead { val contract <-, } |
+                    (contract.mode == ReferenceFormal || contract.mode == PointerFormal) &&
+                    facts[at].owner == at && facts[at].kind == scalar_u64() -> {
+                    words[at] <- make SavedIndexed { target_owner <- at; layout <- IndexedWord:IndexedCell };
+                    (commands <- commands + 16:UInt64):void
+                }
+                _ -> {}
+            }
+        }
         # Initialized row arrays start in the supplying span, including
         # empty arrays. The initial header and a ref var replacement must
         # agree even when no other binding requires a lexical cell.
@@ -571,7 +603,9 @@ export func prepare_word_positions(nodes:const ExprNodes in N, tree:const ParseR
         }
         # The binding borrows a position. It allocates no row or field.
         regional <- loan_scalar_width(facts[at].kind) != 0:UInt64 && regional_field_owner(places, role)
-        if ((regional || local_lexical_span(spans, role) || (retained_result_use(facts, at) &&
+        if ((regional || local_lexical_span(spans, role) ||
+            (saved_word_position(words, role) && reference_owner(words, role) == role) ||
+            (retained_result_use(facts, at) &&
             incoming_word_owner(words, role) && facts[at].kind == scalar_u64())) &&
             borrowed_reception(facts[at].reception)) {
             definition <- names[at].declaration

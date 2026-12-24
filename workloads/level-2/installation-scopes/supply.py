@@ -200,7 +200,7 @@ def verify(driver):
     verify_cases(driver, tests, {})
 
 
-def verify_cases(driver, tests, probes, diagnostics=None):
+def verify_cases(driver, tests, probes, diagnostics=None, moves=None):
     trusted = driver.name == 'cod-seed'
     with TemporaryDirectory() as folder:
         home = Path(folder)
@@ -208,6 +208,9 @@ def verify_cases(driver, tests, probes, diagnostics=None):
         source = home/'__main__.cod'
         run([CLANG, '-I', ROOT/'booter/shared', '-c', HERE/'observe_defer.c', '-o', 'observe.o'],
             cwd=home, check=True)
+        if moves:
+            observer = ROOT/'workloads/level-3/fixity-expressions/observe_move.c'
+            run([CLANG, '-DTRACE_MOVES', '-c', observer, '-o', 'move.o'], cwd=home, check=True)
         for index, (name, text, trace) in enumerate(tests):
             source.write_text(text)
             out = home/str(index)
@@ -234,6 +237,10 @@ def verify_cases(driver, tests, probes, diagnostics=None):
             for artifact in ([bc] if trusted else [bc, obj]):
                 run([CLANG, '-O1', artifact, RUNTIME, '-o', 'app'], cwd=home, check=True)
                 execute(home, trace)
+                if moves:
+                    run([CLANG, '-O1', artifact, 'move.o', RUNTIME, '-Wl,--wrap=mremap', '-o', 'app'],
+                        cwd=home, check=True)
+                    execute(home, trace, records='large move '*moves[name])
             print(name, trace)
             if name in probes or name.endswith('Acquire'):
                 run([CLANG, '-O1', bc, 'observe.o', RUNTIME, '-Wl,--wrap=cod_lang_defer_allocate',

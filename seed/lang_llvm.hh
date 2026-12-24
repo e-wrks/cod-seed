@@ -4215,10 +4215,53 @@ class LLVMEmission {
     auto *value = b_.CreateInsertValue(llvm::PoisonValue::get(reference_effect_layout()), target, 0);
     return b_.CreateInsertValue(value, owner, 1);
   }
+  // Keep the tagged word and the supplying owner together. As with
+  // ordinary lexical loans a position has tag zero. A fixed view keeps
+  // its direct tag even when its owner also supplies movable storage.
+  struct CurrentWord {
+    llvm::Value *payload;
+    llvm::Value *owner;
+  };
+  CurrentWord current_word(llvm::Value *cell) {
+    return {b_.CreateExtractValue(cell, 0), b_.CreateExtractValue(cell, 1)};
+  }
+  llvm::Value *word_controller(CurrentWord word) {
+    auto *relative = b_.CreateIsNull(b_.CreateExtractValue(word.payload, 1));
+    return b_.CreateSelect(relative, lexical_span(word.owner), null_pointer());
+  }
+  llvm::Value *word_address(CurrentWord word) {
+    return resolve_selection(word_controller(word), b_.CreateExtractValue(word.payload, 0), integer(8), true);
+  }
+  llvm::Value *prepare_word_effect(const Expression &source) {
+    const auto &input = ungrouped_expression(source);
+    const auto &fact = checked_.at(&input);
+    if (input.kind == Expression::Kind::name && fact.binding) {
+      const auto &binding = bindings_.at(*fact.binding);
+      if (const auto *loan = binding.reference()) {
+        const auto *lexical = std::get_if<LexicalOwner>(&loan->owner);
+        if (lexical && !loan->may_be_direct && loan->type == Type::uint64) {
+          const auto target = select_target(*loan);
+          return reference_effect_value(b_.CreateInsertValue(empty_scalar(), target.offset, 0),
+                                        owner_identity(lexical->role, input.at));
+        }
+      } else if (lexical_span_frame_ && lexical_span_frame_->fixed_word_inputs.contains(*fact.binding)) {
+        return reference_effect_value(pack_view(binding_address(*fact.binding, fact.place), input), selected_owner(input));
+      } else if (fact.place && storage_.at(*fact.place) &&
+                 std::holds_alternative<std::monostate>(binding.place)) {
+        return reference_effect_value(pack_view(storage_.at(*fact.place), input), selected_owner(input));
+      }
+    }
+    if (input.kind == Expression::Kind::symbol && fact.symbol && program_->symbols.at(*fact.symbol).word_reference()) {
+      auto *cell = symbols_.at(*fact.symbol);
+      return b_.CreateLoad(cell->getValueType(), cell, "effect.word.copy");
+    }
+    implementation_gap(input.at, "an installed word needs a checked lexical position or fixed cell");
+  }
   llvm::Value *prepare_effect_value(const Expression &effect, const CheckedOperation &fact) {
     const auto &source = *effect.children.front();
     const auto &symbol = program_->symbols.at(*fact.symbol);
     if (symbol.reference) {
+      if (symbol.word_reference() && checked_.at(&source).type != Type::never) return prepare_word_effect(source);
       if (!symbol.reference_region) {
         const auto selected = prepare_reference(source);
         return reachable() ? reference_effect_value(pack_view(selected.address, source), selected.owner) : nullptr;
@@ -5388,6 +5431,10 @@ class LLVMEmission {
     }
     auto *binding = symbols_.at(fact.symbol.value());
     auto *selected = b_.CreateLoad(binding->getValueType(), binding, "effect.reference.selected");
+    if (program_->symbols.at(*fact.symbol).word_reference()) {
+      const auto word = current_word(selected);
+      return {word_address(word), word.owner};
+    }
     return {view_address(b_.CreateExtractValue(selected, 0)), b_.CreateExtractValue(selected, 1)};
   }
   llvm::Value *prepare_value(const Expression &expr, size_t index, llvm::Value *value) {
@@ -5767,6 +5814,28 @@ class LLVMEmission {
         (formal->mode == ArgumentMode::borrowed_ref || formal->mode == ArgumentMode::borrowed_read)) {
       const auto &target = program_->instances.at(*call.callee);
       const auto *span = lexical_span_layouts_.frame(target.method);
+      if (span && span->tagged_word_inputs.contains(target.storage.at(formal->place).binding)) {
+        const auto &source = ungrouped_expression(child);
+        const auto &actual = checked_.at(&source);
+        if (!current_owners) implementation_gap(child.at, "a word loan needs its supplying owner");
+        if (current_owners->empty()) current_owners->resize(call.argument_count(expr));
+        if (source.kind == Expression::Kind::symbol && actual.symbol &&
+            program_->symbols.at(*actual.symbol).word_reference()) {
+          auto *binding = symbols_.at(*actual.symbol);
+          const auto word = current_word(b_.CreateLoad(binding->getValueType(), binding, "effect.argument"));
+          (*current_owners)[index] = word.owner;
+          return word.payload;
+        }
+        if (source.kind == Expression::Kind::name && actual.binding) {
+          if (const auto *loan = bindings_.at(*actual.binding).reference()) {
+            const auto *lexical = std::get_if<LexicalOwner>(&loan->owner);
+            if (!lexical || loan->may_be_direct || loan->type != Type::uint64)
+              implementation_gap(child.at, "a word loan without a compatible lexical placement");
+            (*current_owners)[index] = owner_identity(lexical->role, child.at);
+            return b_.CreateInsertValue(empty_scalar(), loan_position(*loan), 0);
+          }
+        }
+      }
       if (span && span->scalar_bindings.contains(target.storage.at(formal->place).binding)) {
         if (operand.scalar_selection_result(child.kind) && current_owners) {
           const auto selected = select_managed_scalar(child, Projection::lexical_position);
@@ -5864,6 +5933,8 @@ class LLVMEmission {
       return pack_array_place(place, argument.type);
     }
     if (argument.prepares_reference_owner) {
+      if (operand.symbol && program_->symbols.at(*operand.symbol).word_reference())
+        implementation_gap(child.at, "a borrowed word symbol needs a compatible position input");
       if (!current_owners) throw std::logic_error("current reference argument lacks owner preparation");
       // Both projections must survive preparation of all later operands.
       if (current_owners->empty()) current_owners->resize(call.argument_count(expr));
@@ -6358,7 +6429,7 @@ class LLVMEmission {
   struct OffsetSlot { llvm::Value *slot, *owner; };
   struct GraphSlot { TargetLocator field; };
   using AssignmentDestination = std::variant<std::monostate, NativeSlot, OffsetSlot, GraphSlot,
-                                              TargetLocator, IndexedSelection, const ReferenceSlot *>;
+                                              TargetLocator, CurrentWord, IndexedSelection, const ReferenceSlot *>;
   AssignmentDestination prepare_assignment_destination(const Expression &expr) {
     const auto &fact = checked_.at(&expr);
     const auto &written = ungrouped_expression(fact.argument(expr, 0));
@@ -6374,6 +6445,11 @@ class LLVMEmission {
           return loan;
         return OffsetSlot{loan->offset, loan_controller(*loan)};
       }
+    }
+    if (expr.kind == Expression::Kind::transfer && written.kind == Expression::Kind::symbol &&
+        destination.symbol && program_->symbols.at(*destination.symbol).word_reference()) {
+      auto *binding = symbols_.at(*destination.symbol);
+      return current_word(b_.CreateLoad(binding->getValueType(), binding, "effect.destination"));
     }
     if (expr.kind == Expression::Kind::transfer && written.kind == Expression::Kind::name && destination.binding) {
       const auto *loan = bindings_.at(*destination.binding).reference();
@@ -6441,6 +6517,7 @@ class LLVMEmission {
     if (expr.kind == Expression::Kind::transfer) {
       auto *destination = [&]() {
         if (auto *target = std::get_if<TargetLocator>(&prepared)) return resolve_target(*target).address;
+        if (auto *word = std::get_if<CurrentWord>(&prepared)) return word_address(*word);
         if (auto *element = std::get_if<IndexedSelection>(&prepared)) return resolve_indexed(*element);
         return std::get<NativeSlot>(prepared).address;
       }();
@@ -7631,7 +7708,9 @@ class LLVMEmission {
       auto *binding = symbols_.at(*fact.symbol);
       auto *value = b_.CreateLoad(binding->getValueType(), binding, "effect.current");
       if (program_->symbols.at(*fact.symbol).reference) {
-        auto *address = view_address(b_.CreateExtractValue(value, 0, "effect.selection"));
+        if (discard && program_->symbols.at(*fact.symbol).word_reference()) return empty_scalar();
+        auto *address = program_->symbols.at(*fact.symbol).word_reference()
+            ? word_address(current_word(value)) : view_address(b_.CreateExtractValue(value, 0, "effect.selection"));
         if (read) address = checked_address(address, expr, expr.at);
         if (read && discard) return empty_scalar();
         return read ? load_place(address, expr) : address;
@@ -9096,6 +9175,15 @@ class LLVMEmission {
       const auto &input = frame.inputs[i];
       const auto &place = storage.at(input.place);
       if (span_headers_.contains(place.binding)) continue;
+      if (span_frame && span_frame->tagged_word_inputs.contains(place.binding)) {
+        auto loan = make_regional_loan(bindings[place.binding]);
+        loan.may_be_direct = true;
+        const auto word = CurrentWord{arguments_[i], owner_identities_.at(place.scope)};
+        receive_owner(loan, word_controller(word));
+        b_.CreateStore(b_.CreateExtractValue(word.payload, 0), loan.offset);
+        bindings_.at(place.binding).place = loan;
+        continue;
+      }
       if (span_frame && span_frame->scalar_bindings.contains(place.binding)) {
         auto *position = input.binding_slot ? view_address(arguments_[i]) : slot(b_.getInt64Ty(), "span.input.offset");
         if (!input.binding_slot) b_.CreateStore(b_.CreateExtractValue(arguments_[i], 0), position);
@@ -9209,7 +9297,8 @@ class LLVMEmission {
         b_.CreateStore(b_.CreateExtractValue(arguments_[i], 0), header->second);
         continue;
       }
-      if (span_frame && (span_frame->callback_bindings.contains(binding) || span_frame->scalar_bindings.contains(binding))) continue;
+      if (span_frame && (span_frame->callback_bindings.contains(binding) || span_frame->scalar_bindings.contains(binding) ||
+                         span_frame->tagged_word_inputs.contains(binding))) continue;
       if (input.binding_slot || input.regional_loan_owner || input.adaptive_address_owner ||
           input.adaptive_array_owner || bindings[binding].retained_abstract_target ||
           bindings[binding].type.kind == Type::arguments) continue;

@@ -887,6 +887,9 @@ struct CheckedSymbol {
   std::optional<size_t> reference_region = {};
   DeclarationUuid uuid;
   bool region_resource() const { return type && type->kind == Type::region; }
+  bool word_reference() const {
+    return reference && !reference->nullable && !reference_region && type && *type == Type::uint64;
+  }
   bool scoped_procedure() const { return type && type->kind == Type::procedure && !type->pure_callable && !reference; }
 };
 // Borrowed symbol inputs occupy a separate range from scope and formal owner roles.

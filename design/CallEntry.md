@@ -436,6 +436,30 @@ the bootstrap profile, even when an earlier shadow could be ruled out
 with more precise reachability. Keep this limit separate from the
 language rule and from the one-word capture limit for incoming loans.
 
+**Installing a lexical word.** A direct `effect @cell = a` can be
+the first loan of a local `UInt64`. The [word planner](../booter/cod/object/LexicalSpanPlan.cod)
+places the lent declaration even when the other arm lends a different
+word. A read selects the position and the supplying anchor together
+from the paired symbol cell. Restore both on scope exit. For a write,
+keep that selection across the right operand. It can reinstall the
+symbol and move the backing. Resolve the saved position for the store
+and use the new installation for the next read.
+
+A borrowed argument keeps its selection across later arguments. The
+[trusted seed](../seed/lang_llvm.hh) uses its existing direct view tag
+for proved fixed storage and a relative position for a word in a span.
+Keep the owner identity for either choice. Only the relative choice
+uses the span controller. A supported value function can receive both
+forms of the loan. See the [moving comparisons](../workloads/level-2/installation-scopes/README.md#availability-and-the-active-binding)
+and [sources of managed offsets](OwnerRelativeReferences.md#sources-of-managed-offsets).
+The booter also keeps its lexical `UInt64` pointer symbol in this pair.
+The span reserves its header before the first word. Position zero
+therefore preserves the existing absence convention, with the owner still
+supplied. Take the pair once for a case. A present arm keeps the
+selection even if the arm clears the symbol before growing the backing.
+The seed has a separate limit on binding this pattern. Regional symbols
+and other payloads retain their own placement requirements.
+
 ### Effect supply for defer
 
 In [Invoice](../workloads/level-2/installation-scopes/Invoice.cod), put
