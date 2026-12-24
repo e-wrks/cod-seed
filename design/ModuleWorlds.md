@@ -118,7 +118,9 @@ remaining consumers below still need migration.
 
 ### Inputs to semantic checks
 
-In `Types.cod`, a procedure branches on a borrowed [CoD v0.8.0 enum](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Source.md#typed-enum-domains).
+#### Selecting an enum domain
+
+In `Types.cod`, a procedure branches on a borrowed [CoD v0.8.2 enum](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Source.md#typed-enum-domains).
 
 ```cod
 default UInt64
@@ -135,11 +137,31 @@ Repeat the body in a client selecting `Tone {..}` directly or through
 a re-export, with the same numeric default and output symbol. Both
 procedures must print **41**.
 
-Give the case checker one selected enum domain with its nominal identity,
-backing, canonical member codes and distinct value count. Check borrowing
-and presence on the subject. `Soft` and `Quiet` cover one value together.
-Replacing `Loud` by `Quiet` leaves a possible value uncovered. Grouping
-`(t)` requests a value read and changes the operation being checked.
+**Give [operand checking](ScalarValues.md#checking-enum-cases) one
+domain selected by the subject's nominal type.** A re-export preserves
+that identity. A second declaration with identical names, backing and
+codes has its own domain. Selecting just the type still supplies its
+complete member table for patterns and coverage. Ordinary expression
+lookup retains its own visibility rules.
+
+Reuse the [enum header and member rows](../booter/cod/semantics/DeclarationTypes.cod)
+already prepared for the module world. When a case needs them early,
+stage them once through the existing type interface path. Keep the
+usual publication point. The module world pairs the rows with their
+spelling storage. Its lookup supplies the opaque type identity, integer
+backing, distinct value count and canonical code for each member spelling.
+Keep row locations, spelling storage and declaration origin out of the
+types consumed by matching and coverage. A subject whose type becomes
+known later uses the same lookup.
+
+**Baseline at [c74b57f](https://github.com/e-wrks/cod-seed/blob/c74b57fcb2047cc5fd0b3a9b357e638bac75a2e9/booter/cod/semantics/OperandChecking.cod#L21638-L21644).**
+Both booters refused the second borrowed case with either selection.
+Grouping just that subject as `(t)` gave **41 41** by reading a value.
+The trusted seed gave **41 41** with either spelling. The
+[live guard example](ScalarValues.md#checking-enum-cases) shows why
+grouping cannot repair a borrowed case.
+
+#### Other uses of selected declarations
 
 Apply the same boundary to every consumer, including brand backing,
 exception fields, sum patterns, cap ancestry and generic array layout.
@@ -150,10 +172,8 @@ exception fields, sum patterns, cap ancestry and generic array layout.
 | Reading `it.offset` on a [lexical record](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Storage.md#lexical-records) | Selected component, mode, type, access and layout. A `val` component needs no loan role. A borrowed component needs its actual owner. |
 | Implementing [knowhow](https://github.com/e-wrks/cod-lang/blob/v0.8.0/spec/Modules.md#selecting-knowhow-implementations) `Bounds[Parcel]` | The selected head, all required operations and permission to implement them. World formation interprets `import` and `using`. The checker requires the grant and checks both `low` and `high`. |
 
-**Remaining limits at ab0cf0e.** Both booters accepted the first
-procedure and refused the second [borrowed case](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/booter/cod/semantics/OperandChecking.cod#L21493-L21500)
-with either selection. The seed printed **41 41**. The booters also
-refused the [named row write](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/booter/cod/semantics/OperandChecking.cod#L26323-L26349)
+**Remaining limits at ab0cf0e.** Both booters refused the
+[named row write](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/booter/cod/semantics/OperandChecking.cod#L26323-L26349)
 and [value component read](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/booter/cod/semantics/OperandChecking.cod#L40559-L40564)
 when the types were selected. The seed refused the [two-operation implementation](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/seed/lang_declarations.hh#L2572-L2583)
 even with the grant. Both booters accepted it and correctly rejected

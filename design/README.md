@@ -123,6 +123,12 @@ across `if`, `case` and `try`.** Carry the [declared type](ScalarValues.md#decla
 to bare numerals before defaulting. Preserve nominal identity and units.
 Convert the selected value at delivery under the ordinary numeric rules.
 
+**Check [enum cases](ScalarValues.md#checking-enum-cases) with the
+subject's [selected domain](ModuleWorlds.md#selecting-an-enum-domain).**
+Use the ordinary operand check in every command. Count aliases once
+per canonical value within the nominal type. Preserve a borrowed
+subject's live target when a guard resumes the scan.
+
 **Route local transfers to their checked destinations.** Share
 [body parsing and name resolution](CallEntry.md#control-targets-in-loop-bodies)
 across loop headers. Track [advance and exit](Cleanup.md#advancing-and-exiting-a-loop)

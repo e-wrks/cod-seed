@@ -40,12 +40,58 @@ in the checked operation. Native arithmetic can use the chosen numerical
 representation once the unit, method and adaptation are established.
 Specialization must preserve the same choices and failures.
 
-Preserve enum aliases in source reports and compare their represented cases
-for coverage. A guard that can fail leaves its case uncovered. For text,
-preserve the distinction between a UTF-8 byte sequence, a Unicode scalar and
-a static array of Runes. A [Rune conversion](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Storage.md#rune-scalar-values)
+For text, distinguish a UTF-8 byte sequence, a Unicode scalar and a static
+array of Runes. A [Rune conversion](https://github.com/e-wrks/cod-lang/blob/v0.7.1/spec/Storage.md#rune-scalar-values)
 reads one scalar, including an embedded zero. Avoid using host string length
 or character width as a substitute for the declared extent.
+
+## Checking enum cases
+
+In [the delivery example](../workloads/level-1/enum-case.cod), the
+`LegacyReady` guard writes `Pending` through the borrowed `state` and
+returns false. The next arm must see `Pending`. The program prints
+**22 11**. Change just the subject in `live_priority` to `(state)` and
+the scan keeps its initial value, giving **22 22**.
+Under [CoD v0.8.2 case control](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Source.md#case-heads-and-control),
+evaluate the subject once and scan the arms in source order.
+
+**Check every enum case in the ordinary operand visit, once the subject
+has a type.** After sum preparation, use the existing
+[body demand](../booter/cod/semantics/DeclarationDemand.cod) for an enum
+case or a named member whose domain is still pending. Declaration and
+provider checks need the enclosing body even if nobody calls it.
+Bitcode, object and hosted commands consume the same decision.
+Keep established Boolean checks and sum receipts intact. Report an
+unknown member at its pattern and a non-Boolean guard at the guard.
+
+* Resolve patterns in the [selected enum domain](ModuleWorlds.md#selecting-an-enum-domain).
+  Keep the written spelling and site for diagnostics. Within that domain
+  compare canonical codes and count distinct values. In `Tone`, `Soft`
+  and `Quiet` both denote 1. Covering both still leaves `Loud` uncovered.
+  Equal codes in distinct nominal types confer no compatibility.
+* Keep reception, access, presence and actual owner on the checked
+  subject. Preserve the selected place throughout a borrowed scan.
+  A guard that can decline or an arm that always falls through cannot
+  establish coverage on its own. When the scan resumes after a possible
+  write to the place, invalidate earlier exclusions using the existing
+  flow checks. A grouped value keeps its snapshot. Track possible
+  absence separately from the member count.
+* Pass the checked member codes and control decisions to lowering.
+  The trusted seed preserves the same distinction between a live
+  place and a value. The booter owns the static coverage check.
+
+Reuse the checked enum assertion for both `1:Tone` and `(1):Tone`,
+including membership before narrowing.
+For `val t <- try { Quiet:Tone } finally { {} }`, the ordinary result
+check supplies the type of `t`. The same applies to a `case` result
+or an independently checked full scope. Early type tracing need not
+repeat branch inference or coverage analysis.
+
+At [c74b57f](https://github.com/e-wrks/cod-seed/blob/c74b57fcb2047cc5fd0b3a9b357e638bac75a2e9/booter/cod/semantics/DeclarationTypes.cod#L1313-L1352),
+both booters rejected the `try` example followed by the `Tone` case
+in declaration and provider checks. Hosted execution gave **41** beside
+the declaration and stopped at the pattern with either selection.
+The direct literal `1:Tone` also lost its type during early checking.
 
 ## Declared result context in branches
 
