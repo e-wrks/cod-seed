@@ -202,6 +202,12 @@ For [arguments sharing an owner](CallEntry.md#reference-arguments-with-a-shared-
 check one actual owner binding and require [storage evidence for each target](OwnerRelativeReferences.md#storage-access-for-each-borrowed-target)
 by type. A fixed sum and an indexed row can share that binding.
 
+**Share [indexed selection](ArrayIteration.md#indexed-value-transfer-and-reference-binding)
+across loans, value transfers and reference bindings.** Distinguish
+[inline element positions, reference slots and selected target offsets](OwnerRelativeReferences.md#inline-elements-and-reference-slots)
+by type. A saved loan follows its original target through backing movement
+and rebinding of the source slot.
+
 **Keep [rebinding permission](OwnerRelativeReferences.md#rebinding-permission-belongs-to-the-slot)
 on the destination slot.** Exclude it from the types used to decide
 target storage and reference representation. Fixed and rebindable slots

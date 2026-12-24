@@ -999,6 +999,85 @@ replacement of the field leaves the earlier binding intact. For a
 slot just as for an ordinary read. Retain that selection across the
 coordinate in both cases.
 
+### Inline elements and reference slots
+
+Saving `entries[1]` selects the entry worth 17. Replacing both slots
+leaves that loan intact. Restoring slot zero from `kept` after growth
+must print **17 41** under CoD v0.8.3 [place selection](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#payload-transfer-and-place-selection)
+and [backing movement](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Regions.md#graph-edges-and-backing-movement).
+
+```cod
+default UInt64
+using symbol "std:io" @print
+array Growth[UInt64]:UInt8
+region Store {}
+data Entry { n:UInt64 }
+array Entries[(val | ref | ptr) T, I][I]:T
+
+proc demo() -> void {
+    own region g:Store <- make region(32 -> ptr_bits) {}
+    const ref item = make Entry in g { n <- 17 }
+    const ref other = make Entry in g { n <- 41 }
+    const ref entries = make Entries[ref Entry, UInt64](2, item) in g
+    const ref kept:Entry in g = entries[1]
+    entries[0] = other;
+    entries[1] = other;
+    const ref more = make Growth(1048576:UInt64, 7:UInt8) in g
+    assert more[1048575:UInt64] == 7:UInt8;
+    entries[0] = kept;
+    behave @print(entries[0].n)
+    behave @print(entries[1].n)
+}
+demo();
+```
+
+**Adopted for the seed, booter and planned production compiler.**
+Use the [existing representation](#representation-decision) for
+[loans](#retaining-an-indexed-row), local bindings and
+[indexed writes](ArrayIteration.md#indexed-value-transfer-and-reference-binding).
+Enforce three distinct inputs at the operations that consume them.
+
+| Checked selection | Position retained | Permitted use |
+| --- | --- | --- |
+| Inline element | Element position in the original array with its physical layout | Lend that row or transfer into it with the required access. A later transfer changes what the loan reads. |
+| Reference slot | Slot position in its storage owner with the edge width and target contract | Load the edge once for a read or loan. Rebinding writes the slot without following the old edge. |
+| Selected target | Offset from the loaded edge or an independently selected replacement, with the actual target owner and layout | Save, forward or access that target. Replacing the source slot cannot redirect the loan. |
+
+Return the inline element position or a `ReferenceSlot` as distinct
+alternatives of the checked selection. An inline loan takes its
+`TargetLocator` directly from the row layout and position. A loan
+through a slot takes its locator from the decoded edge. Keep null
+encoding and presence checks with the edge. A rebind takes the writable
+slot and a compatible selection under the required owner. Neither input
+can take a bare offset or a `ResolvedAddress`. Keep the
+[storage controller](#actual-owner-identity-and-storage-access) separate.
+Resolve against current backing only for the immediate access. Enforce
+[no address-to-offset conversion](#no-address-to-offset-conversion)
+at every receipt. Keep proved fixed storage separate and diagnose
+unproved placement. Reuse the existing variants and sum types without
+another pass, runtime tag or per-element owner.
+
+**First repair the saved reference.** At b2b40b4 both booters and the
+seed terminated with signal 11 after [one observed move](../workloads/level-3/fixity-expressions/observe_move.c)
+in independently linked runs with 32-bit and 64-bit regional edges. Reading
+`kept.n` after growth also failed. Reducing the size and last index to
+2 and 1 gave **17 41**. Omitting the last binding gave **41 41**.
+Changing `item.n` to 23 after replacing the slots must give **23 41**
+through the restored loan, ruling out a payload copy.
+
+* The [booter binding](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/booter/cod/object/ModuleLowering.cod#L6565-L6598)
+  retained `IndexArray` but missed the [decoded reference element](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/booter/cod/object/ModuleLowering.cod#L9416-L9466).
+  The [seed binding](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_seed_bodies.hh#L8945-L8970)
+  also saved an address. The final binding subtracted a new base from
+  that old address. Reuse the edge selection already made for a
+  [seed readonly argument](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L5630-L5641).
+  The direct reference-element argument still failed booter operand checks.
+* For the inline sum in [Indexed.cod](../workloads/level-2/sum-arguments/Indexed.cod),
+  save a regional row holding 17, transfer 59 into it and inspect the
+  saved loan after growth. Expect **59**. The seed's [inline selection](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_checked_program.hh#L507-L515)
+  missed sums and the moving run failed. The booters refused that saved
+  sum subject. The product control gave **59** on all three drivers.
+
 ### Storage access for each borrowed target
 
 In [Token.cod](../workloads/level-2/sum-arguments/Token.cod), the array

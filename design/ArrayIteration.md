@@ -62,6 +62,62 @@ needed fields at the existing selection boundary. A helper that can still
 look up the original axis through a syntax row or the full operand table
 leaves the same mistake possible. No extra pass or runtime tag is needed.
 
+### Indexed value transfer and reference binding
+
+[Indexed.cod](../workloads/level-2/sum-arguments/Indexed.cod) lends
+`rows[coord()]` to `read`. A later argument grows the backing and
+writes 59 into the selected row. The program prints **71 73 59** including
+the coordinate and argument markers. If that argument only rebinds
+`rows` and grows the backing, the reader still sees 41.
+
+**Adopted for the seed, booter and planned production compiler.** Share
+the selection used by [readonly indexed arguments](CallEntry.md#readonly-arguments-from-indexed-rows)
+below each operation's operand checks. Preserve the selected operation,
+nominal type, access, initialization, lifetime and actual owner checks.
+A successful loan check alone grants no permission to write or rebind.
+Follow CoD v0.8.3 [indexed storage](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/libraries/Collections.md#indexed-storage-and-traversal)
+and [destination order](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/libraries/Collections.md#bounds-and-indexed-destinations).
+
+* Capture the array, then evaluate the coordinate once. Check bounds
+  against that array's header in its current backing before starting the
+  right operand. Use the checked ordinal, data displacement and physical
+  stride to select an [inline element or reference slot](OwnerRelativeReferences.md#inline-elements-and-reference-slots).
+* For `rows[i] <- value` retain the destination through evaluation and
+  cleanup of the input. Preserve the existing snapshot for overlapping
+  bits transfers. Resolve the original destination only at the store.
+  For a two-row array, save `const ref prior = rows`, select row one, then rebind
+  `rows` to `spare` holding 19, grow the backing and supply 59. Reading
+  row one through `prior`, `rows` and `spare` must give **59 19 19**.
+* For `entries[i] = target` keep the writable slot. Select and check the
+  new target independently. Commit its offset only on success. Apply
+  the same rule to `rows = spare` and `table.cells = spare` with the
+  selected array header as target. A `ref var` formal updates the caller's
+  slot. Discarding the result requires no further header or payload read.
+
+For `entries[coord()] = entries[source()]` start with payloads 41 and 17.
+Print 71 in `coord` and 73 in `source`, grow in `source` and print the
+second payload after catching any bounds failure with marker 81.
+
+| Destination | Source | Expected trace |
+| --- | --- | --- |
+| 1 | 0 | 71 73 41 |
+| 2 | Unreached | 71 81 17 |
+| 1 | 2 | 71 73 81 17 |
+
+Keep explicit calls in written argument order. In `([]<-)(rows, value, coord())`
+evaluate the value before the coordinate. Sharing the store must
+preserve that difference.
+
+**Migration at [b2b40b4](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/booter/cod/object/ModuleLowering.cod#L9196-L9278).**
+Reuse the checked array source and row layout. The 36 [selection variants](../workloads/level-2/sum-arguments/README.md#array-selection-through-binding)
+without growth or a later write needed no base subtraction. Adding just
+the write introduced one in each booter's IR. [Bits replacement](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/booter/cod/object/ModuleLowering.cod#L9997-L10048)
+kept a position only for a moving lexical array. The [array rebind](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/booter/cod/object/ModuleLowering.cod#L4181-L4196)
+converted the replacement back from an address. The [seed](https://github.com/e-wrks/cod-seed/blob/b2b40b43fe3b6680f4d77e396a59588392216039/seed/lang_llvm.hh#L7709-L7724)
+already retained the inline destination. Both compilers still made
+two reverse conversions for `table.cells = spare`. Compare each operation
+with its omission in emitted IR, excluding fresh allocation.
+
 ### Scalar selections and sum coordinates
 
 The first regression changed only Counts and its coordinate. At 57d8357
