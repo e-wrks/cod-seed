@@ -83,7 +83,7 @@ and resolve opaque source sites. Give C providers the canonical ABI name.
 These tasks cannot change the selection. Preserve different interpretations
 of [one identity](ModuleWorlds.md#what-a-shared-lookup-can-lose).
 
-**Migration is open.** Both [e4d1d70 booters](https://github.com/e-wrks/cod-seed/blob/e4d1d70ecb208c7806492e074f532256537b8fdf/booter/cod/object/HereObjectPlan.cod#L860-L864)
+**Synchronous capture.** Both [e4d1d70 booters](https://github.com/e-wrks/cod-seed/blob/e4d1d70ecb208c7806492e074f532256537b8fdf/booter/cod/object/HereObjectPlan.cod#L860-L864)
 passed declaration and provider checks. Direct and re-exported selections
 gave **17 42**. With the declaration beside the caller, lowering failed
 at `box` (18:22) or `saved` (15:22). The [ab0cf0e seed](https://github.com/e-wrks/cod-seed/blob/ab0cf0ea1a9881824ef1034938d7ba17de2dc873/seed/lang_llvm.hh#L3067-L3085)
@@ -91,12 +91,31 @@ translated all three forms successfully.
 
 The split also occurs with two callers of one definition. Give each
 caller an array filled with 17. Both use `invoke() {{ behave @print(xs[0]) }}`.
-Only the caller beside `invoke` fails to lower. Writing 41 instead must
-update the caller's array, and a readonly target must still reject the
-write. Start with [capture eligibility](https://github.com/e-wrks/cod-seed/blob/e4d1d70ecb208c7806492e074f532256537b8fdf/booter/cod/object/HereObjectPlan.cod#L247-L250),
-owner collection and initialization together. Migrate each remaining
-producer with its consumers. Reuse existing plans and dependency edges
-without another resolver, graph walk or runtime flag.
+At 57b2c31 only the caller beside `invoke` failed to lower. Writing 41
+instead must update the caller's array, and a readonly target must still
+reject the write. See CoD v0.8.2 [direct lexical access](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Calls.md#direct-lexical-access).
+
+The [outline planner](../booter/cod/object/HereObjectPlan.cod) projects
+`CaptureSupply` from the checked launch and the timing of the use.
+An immediate ordinary use can take a loan. A prepared argument or a
+delayed block in the callback's own full scope still has a live supplier
+through that call. For the one-input object loan, require the checked
+wrapper and launch. A deferred launch cannot establish synchronous
+access. Keep [actions attached to the supplier](Cleanup.md#defer-destination-and-repetition)
+on their own drain.
+
+Use that evidence for eligibility, owner collection and the guard on
+the supplying slot. A direct descriptor checks a guarded binding at
+preparation. A relay still needs its own readiness proof. For a
+bits-only record the [operand checker](../booter/cod/semantics/OperandChecking.cod)
+projects the completed layout onto the formal or the successful
+construction. A captured local must match the construction's nominal
+target and owner. The [same-definition checks](../workloads/level-2/loan-forwarding/README.md#synchronous-capture)
+also cover rebinding, repeated entry, forwarding and both cleanup times.
+
+Migration of other operations remains open. Migrate each producer with
+its consumers. Reuse existing plans and dependency edges without
+another resolver, graph walk or runtime flag.
 
 ## Which family can supply a body?
 

@@ -29,10 +29,10 @@ using "./../semantics/NativeDeclarations.cod" {
         ManagedHereArrayReceiver, OrdinaryHereRecordReceiver, OrdinaryHereProductReceiver, OrdinaryHereReceiver },
 };
 using "./../semantics/OperandChecking.cod" {
-    OperandFacts, has_bits_product, scalar_kind, independent_value, local_place, source_array_loan, source_handle_loan,
+    OperandFacts, has_bits_product, same_record_loan, scalar_kind, independent_value, local_place, source_array_loan, source_handle_loan,
     product_kind, lexical_view_place, source_product_loan, source_builder_loan, generic_member_loan, action_receiver_loan, stored_action_loan, borrowed_ref, present_target, immutable_text_kind
 };
-using "./../semantics/CompletionChecking.cod" { CompletionSites, synchronous_ordinary_supplier };
+using "./../semantics/CompletionChecking.cod" { CompletionSites, synchronous_ordinary_supplier, synchronous_object_loan_group };
 using "./../semantics/CaseSchemas.cod" {
     ConstructorCaseFacts, ConstructorCaseFact {
         StoredArrayField, StoredProductReference, ProductMemberFormal, ProductMemberLocal, PlacedProductMember,
@@ -208,9 +208,34 @@ func formal_order(links:const NameWork in L, map:HereArgumentMap in M, here:Here
 
 array HereArgumentMap[UInt64]:UInt64;
 
+enum CaptureSupply:UInt8 { NoSynchronousSupply, LiveThroughCall, ImmediateLoan }
+
+# An ordinary synchronous launch keeps the supplier live through the
+# callback's own drain. Only an immediate use can take a new loan.
+func capture_supply(views:const SuppliedViews in V, completes:const CompletionSites in C,
+    wrappers:const HereArgumentMap in W, outline:UInt64, at:UInt64, used:UInt64)
+    -> CaptureSupply ∀[const owner V, const owner C, const owner W] {
+    val call <- case views[outline] of { OrdinaryHereBody { val site <- call, } -> site; _ -> no_node() }
+    if (call >= used) return (NoSynchronousSupply:CaptureSupply);
+    val wrapper <- wrappers[call]
+    if (wrapper < used && (completes[wrapper].registration != no_node() ||
+        completes[wrapper].delayed_action != no_node())) return (NoSynchronousSupply:CaptureSupply);
+    if (synchronous_ordinary_supplier(views, completes, outline, used)) {
+        if (completes[at].registration == no_node() && completes[at].delayed_action == no_node())
+            return (ImmediateLoan:CaptureSupply);
+        return (LiveThroughCall:CaptureSupply)
+    }
+    if (wrapper < used && synchronous_object_loan_group(views, outline) &&
+        completes[call].registration == no_node() && completes[call].delayed_action == no_node())
+        return (LiveThroughCall:CaptureSupply);
+    return (NoSynchronousSupply:CaptureSupply)
+}
+
 func capturable_place(nodes:const ExprNodes in N, facts:const OperandFacts in F, positions:const WordPositions in W,
     cases:const ConstructorCaseFacts in C, used:UInt64, revision:UInt64, place:UInt64, binding:UInt8,
-    imported:bool, mixed_native:bool, synchronous_loan:bool) -> bool ∀[const owner N, const owner F, const owner W, const owner C] {
+    supply:CaptureSupply, mixed_native:bool) -> bool ∀[const owner N, const owner F, const owner W, const owner C] {
+    val supplier_live <- supply != (NoSynchronousSupply:CaptureSupply)
+    val synchronous_loan <- supply == (ImmediateLoan:CaptureSupply)
     if (is_here_formal(nodes, used, place)) return true;
     if (facts[place].kind == stored_action_loan() || facts[place].kind == action_receiver_loan()) {
         return synchronous_loan && (binding == action_local_binding() || binding == formal_binding())
@@ -245,9 +270,9 @@ func capturable_place(nodes:const ExprNodes in N, facts:const OperandFacts in F,
             construction.placement == no_node()
     };
     if (facts[place].kind == source_array_loan()) {
-        return facts[place].reception == borrowed_ref() && (imported ||
-            (binding == formal_binding() && facts[place].target_readonly != 0:UInt8 &&
-             facts[place].target_presence == present_target()))
+        return facts[place].reception == borrowed_ref() && facts[place].target_presence == present_target() &&
+            ((supplier_live && facts[place].owner < used) ||
+             (binding == formal_binding() && facts[place].target_readonly != 0:UInt8))
     };
     if (facts[place].kind == generic_member_loan()) {
         val origin <- facts[place].selection;
@@ -279,19 +304,19 @@ func capturable_place(nodes:const ExprNodes in N, facts:const OperandFacts in F,
     };
     if (facts[place].kind == source_product_loan()) {
         return facts[place].reception == borrowed_ref() && !uses_c_record_storage(facts, place) &&
-            (imported || (binding == formal_binding() && storage_locator_operand(facts, place) &&
+            ((supplier_live && facts[place].owner < used && facts[place].target_presence == present_target()) ||
+             (binding == formal_binding() && storage_locator_operand(facts, place) &&
                 (mixed_native || facts[place].target_presence == present_target())))
     };
     if (facts[place].kind == product_kind()) {
-        val type <- facts[place].identity;
-        if (facts[place].reception != borrowed_ref() || facts[place].identity_module != 0:UInt64 ||
-            type >= used || !has_bits_product(facts, type)) return false;
+        if (facts[place].reception != borrowed_ref() || facts[place].owner >= used ||
+            facts[place].target_presence != present_target() || uses_c_record_storage(facts, place)) return false;
         # The checked formal carries its locator even for a bits-only record.
         # Capture layout supplies the owner and the formal read resolves it.
-        if (binding == formal_binding()) return (imported && facts[place].target_readonly != 0:UInt8) ||
-            (synchronous_loan && storage_locator_operand(facts, place) &&
-             facts[place].target_presence == present_target() && !uses_c_record_storage(facts, place));
-        if (binding != local_binding() || !synchronous_loan || facts[place].target_presence != present_target()) return false;
+        if (binding == formal_binding()) return has_bits_product(facts, place) &&
+            ((supplier_live && facts[place].target_readonly != 0:UInt8) ||
+             (synchronous_loan && storage_locator_operand(facts, place)));
+        if (binding != local_binding() || !synchronous_loan) return false;
 
         # A fixed ref to a completed lexical make keeps the product address
         # in the supplying slot for the duration of the synchronous call.
@@ -305,9 +330,8 @@ func capturable_place(nodes:const ExprNodes in N, facts:const OperandFacts in F,
             requested <- no_node(); queried_operand <- no_node(); placement <- no_node();
             initializer <- no_node(); contents <- no_node()
         };
-        return init < place && facts[init].kind == product_kind() && facts[init].identity == type &&
-            facts[init].identity_module == 0:UInt64 && facts[init].owner == facts[place].owner &&
-            facts[init].product_words != 0:UInt64 && facts[init].product_words == facts[type].product_words &&
+        return init < place && facts[init].kind == product_kind() && same_record_loan(facts, place, init) &&
+            facts[init].owner == facts[place].owner && has_bits_product(facts, init) && facts[init].product_words != 0:UInt64 &&
             inspect_construction(nodes, revision, used, init, make_site) == BracedConstruction &&
             make_site.placement == no_node()
     };
@@ -322,7 +346,7 @@ func capturable_place(nodes:const ExprNodes in N, facts:const OperandFacts in F,
     };
     return scalar_kind(facts[place].kind) &&
         (facts[place].reception == independent_value() || facts[place].reception == local_place() ||
-         (imported && facts[place].reception == borrowed_ref() && facts[place].target_readonly != 0:UInt8))
+         (supplier_live && facts[place].reception == borrowed_ref() && facts[place].target_readonly != 0:UInt8))
 }
 
 func regional_here_owner(cases:const ConstructorCaseFacts in C, owner_site:UInt64) -> bool
@@ -643,7 +667,8 @@ export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseRes
     val pattern_guard <- no_node();
     val local_pattern <- false;
     val delayed <- no_node();
-    val imported <- false;
+    val supply <- (NoSynchronousSupply:CaptureSupply)
+    val supplier_live <- false;
     val mixed_native <- false;
     val regional_array <- false;
     val regional_record <- false;
@@ -857,11 +882,9 @@ export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseRes
                 if (!group_literal(here, outline)) return at;
                 (here[outline].supplier_drain <- true):void
             };
-            imported <- case views[outline] of {
-                OrdinaryHereBody { val call <-, } ->
-                    case views[call] of { ImportedHereCall -> true; ImportedOrdinaryHereCall -> true; _ -> false };
-                _ -> false
-            };
+            supply <- capture_supply(views, completes, trailing_sites, outline, at, used)
+            supplier_live <- supply != (NoSynchronousSupply:CaptureSupply)
+            synchronous_loan <- supply == (ImmediateLoan:CaptureSupply)
             mixed_native <- case views[outline] of {
                 OrdinaryHereBody { val call <-, } -> mixed_native_here_call(views, call);
                 _ -> false
@@ -915,16 +938,14 @@ export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseRes
             } else { if (actual_owner != no_node() && facts[at].owner_requirement != LexicalAllocator) {
                 if (!capture_here_owner(cases, facts, completes, here, owners, owner_count, outline, actual_owner, used, true))
                     return at
-            } else { if (imported || mixed_native || group_literal(here, outline)) {
+            } else { if (supplier_live || mixed_native || group_literal(here, outline)) {
                 if (!capture_here_owner(cases, facts, completes, here, owners, owner_count, outline, actual_owner, used, mixed_native))
                     return at
             } } };
             # A projection needs the original controller even in an ordinary
             # local full-scope supplier with no placement argument.
-            synchronous_loan <- completes[at].registration == no_node() && delayed == no_node() &&
-                synchronous_ordinary_supplier(views, completes, outline, used);
-            if (synchronous_loan || imported || mixed_native || generic_supply || group_literal(here, outline)) {
-                if ((imported || mixed_native || generic_supply) && !capture_here_owner(cases, facts, completes, here, owners, owner_count, outline,
+            if (supplier_live || mixed_native || generic_supply || group_literal(here, outline)) {
+                if ((supplier_live || mixed_native || generic_supply) && !capture_here_owner(cases, facts, completes, here, owners, owner_count, outline,
                     facts[at].allocation_owner, used, mixed_native || generic_supply)) return at;
                 if (at < cases.size) {
                     actual_owner <- case cases[at] of {
@@ -978,7 +999,7 @@ export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseRes
                             facts[place].reception == borrowed_ref() && callback_span_owner(spans, facts[place].owner);
                         if (facts[place].reservation != no_node() ||
                             (!regional_array && !regional_record && !span_array && !capturable_place(nodes, facts, positions, cases, used, revision, place, binding,
-                                imported, mixed_native || generic_supply || here[outline].record_offers, synchronous_loan)))
+                                supply, mixed_native || generic_supply || here[outline].record_offers)))
                             return at;
                         if (regional_array) {
                             (here[place].regional_array_slot <- true):void
@@ -989,8 +1010,10 @@ export func collect_here_objects(nodes:const ExprNodes in N, tree:const ParseRes
                             (here[place].regional_record_slot <- true):void
                         };
                         requires_binding <- names[place].runtime_state == GuardsInitialization;
-                        if (requires_binding && !imported && !regional_array && !regional_record && !span_array &&
-                            !(synchronous_loan && binding == local_binding() && scalar_kind(facts[place].kind))) return at;
+                        # Check a guarded slot when preparing this descriptor.
+                        # A relay still requires its own initialization proof.
+                        if (requires_binding && !supplier_live && !regional_array && !regional_record && !span_array)
+                            return at;
                         if (here[outline].first_capture == no_node()) {
                             here[outline].next <- first_capture_outline;
                             (first_capture_outline <- outline):void

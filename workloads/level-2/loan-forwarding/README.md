@@ -193,6 +193,28 @@ supplier and bounds failures during preparation, in the supplier and
 after it returns. Each batch must be released once. The observer delegates
 every release to the runtime. The seed does not translate this owning call.
 
+### Synchronous capture
+
+Run `python3 -B workloads/level-2/loan-forwarding/suppliers.py` after
+selfcheck. Compare the same [invoke](Invoke.cod) beside its supplier,
+selected directly and selected through a plain re-export. Two suppliers
+of one definition must both read 17 or both write 41. Rebinding the
+captured array must leave the supplier reading 41. Forwarding a callback
+to a second procedure which invokes it twice gives **17 41 41**.
+
+[HereSpan](HereSpan.cod) and [HereRecord](HereRecord.cod) must still
+give **17 42**. Check the moves on both independent links. Compare a
+bits-only Box beside the caller and in its own module, captured directly
+or through a formal. In the full callback a prepared call saves 17,
+a deferred block reads 41 and both drain before the supplier prints 73.
+See [lowering checked operations](../../../design/ExecutionPreparation.md#lowering-checked-operations).
+
+Readonly writes must fail in all five commands. The misplaced use from
+[Guard](Guard.cod) must fail in executable modes. Standalone declaration
+and provider checking still miss this initialization error. The seed
+checks the prepared call through a named procedure. Nested callback
+supply and deferred builtin print remain separate seed limits.
+
 ### Live bindings and saved selections
 
 Run `python3 -B workloads/level-2/loan-forwarding/captures.py` after
