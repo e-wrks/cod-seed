@@ -109,9 +109,12 @@ additional graph walk.
 declaration and provider checks rejected both fresh arguments at `Slot`.
 Only the direct selection emitted and ran. Swapping aliases moved the
 failure with the route. Naming the argument first worked for both.
-The trusted seed translated both fresh forms. Start with the reader's
-signature and share the constructor check with [nested fields and
-bits transfers](BackingAndConstruction.md#nested-construction).
+The trusted seed translated both fresh forms. The booter now uses
+the [selected reader's signature](../workloads/level-2/sum-arguments/README.md)
+for this argument and shares the constructor check with
+[nested fields](BackingAndConstruction.md#nested-construction).
+The aggregate writer retains its separate destination proof. The
+remaining consumers below still need migration.
 
 ### Inputs to semantic checks
 

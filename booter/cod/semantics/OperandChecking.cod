@@ -7539,23 +7539,32 @@ func check_receipt_argument(nodes:const ExprNodes in N, names:const NameBindings
     return record_owner_argument(nodes, facts, owners, formal, facts[actual].owner, argument, invocation)
 }
 
-func check_fresh_sum_argument(nodes:const ExprNodes in N, facts:OperandFacts in F, owners:CallOwners in O,
-    argument:UInt64, operand:UInt64, formal:UInt64, invocation:UInt64, lexical_owner:UInt64,
-    independent_result:bool) -> UInt8 ∀[const owner N, owner F, owner O] {
-    if (!independent_result || facts[formal].kind != source_sum_target() ||
-        facts[formal].reception != borrowed_ref() || facts[formal].target_readonly == 0:UInt8 ||
-        owner_constraint_syntax(nodes, facts[formal].owner) != ReadonlyOwnerConstraint)
-        return unproved_owner();
-    if (facts[operand].kind != independent_sum_bits() || facts[operand].reception != independent_value() ||
-        facts[operand].identity != facts[formal].identity ||
-        facts[operand].identity_module != facts[formal].identity_module)
-        return wrong_operand_type();
-    set_fact(facts, argument, source_sum_target(), borrowed_ref(), lexical_owner, facts[operand].identity, 0:UInt8);
-    facts[argument].identity_module <- facts[operand].identity_module;
-    facts[argument].selection <- operand;
+func scoped_loan_result(kind:UInt8, reception:UInt8) -> bool {
+    return (scalar_kind(kind) || kind == void_result() || kind == function_value_result()) &&
+        !borrowed_reception(reception)
+}
+
+# Project the selected formal before lending. The argument owns the one
+# checked construction for this call. Its storage lives in the caller.
+func lend_fresh_sum(names:const NameBindings in B, facts:OperandFacts in F,
+    cases:const ConstructorCaseFacts in C, invocation:UInt64, argument:UInt64, input:UInt64,
+    independent_result:bool, readonly_loan:bool, same_type:bool) -> UInt8
+    ∀[const owner B, owner F, const owner C] {
+    val lexical_owner <- names[invocation].scope;
+    if (!independent_result || !readonly_loan || lexical_owner == no_node() ||
+        names[input].scope != lexical_owner || input >= cases.size ||
+        !(case cases[input] of {
+            BitsConstruction { val consumer <- transfer, } -> consumer == argument;
+            _ -> false
+        })) return unproved_owner();
+    if (!same_type || facts[input].kind != independent_sum_bits() ||
+        facts[input].reception != independent_value()) return wrong_operand_type();
+    set_fact(facts, argument, source_sum_target(), borrowed_ref(), lexical_owner, facts[input].identity, 0:UInt8);
+    facts[argument].identity_module <- facts[input].identity_module;
+    facts[argument].selection <- input;
     facts[argument].target_readonly <- 1:UInt8;
     set_loans_scoped_aggregate(facts, argument, true);
-    return record_owner_argument(nodes, facts, owners, formal, lexical_owner, argument, invocation)
+    return 0:UInt8
 }
 
 func prepare_local_handle_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
@@ -8017,8 +8026,14 @@ func check_argument(nodes:const ExprNodes in N, names:const NameBindings in B,
             } -> {
                 if (consumer != invocation || parameter != formal || operand != input || input >= argument ||
                     lexical_owner != names[invocation].scope) return invalid_operand_tree();
-                return check_fresh_sum_argument(nodes, facts, owners, argument, operand, formal, invocation,
-                    lexical_owner, permits_scoped_loan)
+                value_issue <- lend_fresh_sum(names, facts, cases, invocation, argument, input,
+                    permits_scoped_loan, kind == source_sum_target() && facts[formal].reception == borrowed_ref() &&
+                        facts[formal].target_readonly != 0:UInt8 &&
+                        owner_constraint_syntax(nodes, facts[formal].owner) == ReadonlyOwnerConstraint,
+                    facts[input].identity == facts[formal].identity &&
+                        facts[input].identity_module == facts[formal].identity_module);
+                if (value_issue != 0:UInt8) return value_issue;
+                return record_owner_argument(nodes, facts, owners, formal, lexical_owner, argument, invocation)
             };
             _ -> {}
         }
@@ -13697,9 +13712,7 @@ func check_direct_call(source:const SourceBytes in S,
     # An object statement site can prepare a loan before result completion.
     # The callable and its callers publish only after the void proof succeeds.
     val permits_scoped_loan <- (!source_only && pending) ||
-        (scalar_kind(facts[definition].kind) ||
-            facts[definition].kind == void_result() || facts[definition].kind == function_value_result()) &&
-        !borrowed_reception(facts[definition].reception);
+        scoped_loan_result(facts[definition].kind, facts[definition].reception);
     val loans_local_handle <- false;
     val loans_scoped_aggregate <- false;
     val loans_array_slot <- false;
@@ -13939,23 +13952,6 @@ func check_direct_call(source:const SourceBytes in S,
         argument <- next_written_argument(links, first_actual, argument, order);
     };
     return invalid_operand_tree();
-}
-
-func lend_imported_fresh_sum(names:const NameBindings in B, facts:OperandFacts in F,
-    cases:const ConstructorCaseFacts in C, invocation:UInt64, argument:UInt64, input:UInt64) -> UInt8
-    ∀[const owner B, owner F, const owner C] {
-    val lexical_owner <- names[invocation].scope;
-    if (lexical_owner == no_node() || names[input].scope != lexical_owner ||
-        facts[input].reception != independent_value() || input >= cases.size ||
-        !(case cases[input] of {
-            BitsConstruction { val consumer <- transfer, } -> consumer == argument;
-            _ -> false
-        })) return unproved_owner();
-    set_fact(facts, argument, source_sum_target(), borrowed_ref(), lexical_owner, facts[input].identity, 0:UInt8);
-    facts[argument].identity_module <- facts[input].identity_module;
-    facts[argument].selection <- input;
-    facts[argument].target_readonly <- 1:UInt8;
-    return 0:UInt8
 }
 
 # A checked reference case preserves the selected target's owner and access.
@@ -14657,7 +14653,8 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
             return unproved_operand();
         source_aggregate_loan <- expected == source_array_loan() || expected == source_product_loan() ||
             expected == source_builder_loan() ||
-            (expected == source_sum_target() && (!source_only || links[at].imported_array_read_completion != NoArrayRead ||
+            (expected == source_sum_target() && (facts[value].kind == independent_sum_bits() ||
+                !source_only || links[at].imported_array_read_completion != NoArrayRead ||
                 (case views[at] of { ImportedProductLoanCall -> true; _ -> false })));
         if (expected == lexical_view_place()) {
             if (parameter >= published || checked_ref_argument(nodes, argument) || facts[value].kind != lexical_view_place() ||
@@ -14729,8 +14726,14 @@ func check_imported_call(nodes:const ExprNodes in N, names:const NameBindings in
             };
             if (source_aggregate_loan && expected == source_sum_target() &&
                 facts[value].kind == independent_sum_bits()) {
-                diagnostic <- lend_imported_fresh_sum(names, facts, cases, at, argument, value);
+                diagnostic <- lend_fresh_sum(names, facts, cases, at, argument, value,
+                    scoped_loan_result(returned_kind, links[at].imported_reception),
+                    links[argument].imported_reception == borrowed_ref() &&
+                        links[argument].imported_target_readonly != 0:UInt8 && links[argument].imported_owner_readonly != 0:UInt8,
+                    facts[value].identity == links[argument].imported_type_identity &&
+                        facts[value].identity_module == links[argument].imported_type_module);
                 if (diagnostic != 0:UInt8) return diagnostic;
+                scoped_call <- true;
                 (value <- argument):void
             };
             if (source_aggregate_loan && expected == source_product_loan() && facts[value].kind == received_product()) {

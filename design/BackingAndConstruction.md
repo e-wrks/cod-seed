@@ -138,14 +138,27 @@ the same failure affected writes to a formal, indexed elements and
 fields of indexed rows. Importing both sums worked. The [trusted seed](../seed/lang_seed_bodies.hh)
 already translates the direct form.
 
-The booter correction remains open. Restore both direct branches in
-selfcheck. In the reduced caller, preserve the first slot (17), add 40
-to the controller site (1) and read the owner word site unchanged (59).
-The direct and named initializers must both give `17 41 59`.
-Keep diagnostics for an unrelated sum, a shadowed name, a wrong field
-or a mistyped input. Verify direct arguments and local writes separately
-from field initialization. Repeated construction, explicit placement
-and array fills retain their own admission checks.
+The [scoped planner](../booter/cod/object/ScopedObjectPlan.cod) now
+writes both owner alternatives directly. The [three-file caller](../workloads/level-2/sum-arguments/README.md)
+leaves the first slot at 17, adds 40 to the controller site of 1 and
+reads the owner word site of 59. Both direct and named inputs must
+give `17 41 59`. The [field checks](../booter/cod/semantics/CaseSchemas.cod)
+retain the nominal type, so changing the payload to an unrelated sum
+with identical fields still fails.
+
+For a direct call, bind the written alternative with ordinary shadowing.
+Use the [selected signature](ModuleWorlds.md#no-cross-module-semantics)
+to check the expected type. Before lending the fresh bits,
+[operand checking](../booter/cod/semantics/OperandChecking.cod) requires
+the construction for this argument, the caller's lexical scope, a
+readonly loan, matching nominal identity and a result that can leave
+the loan behind. Retain the call's owner binding and completion checks.
+An aggregate writer has separate output and index requirements. Three
+owners alone establish neither a writer nor a writable second argument.
+
+Whole sum transfer through a local reference remains a separate
+placement limit. Repeated construction, explicit placement, argument
+remapping and nonempty array fills retain their own admission checks.
 
 ## Initialization and live reuse
 
