@@ -120,17 +120,12 @@ the release. None of the following requires a new bootstrap command.
   written inputs once and preserve the hard limit. Keep idle retention
   separate from [live growth](BackingAndConstruction.md#growth-replacement-and-release).
 
-## Extraction boundary
+<a id="extraction-boundary"></a>
 
-Defer both extraction and its discussion until the seed builds the booter
-and the booter supports enough of [CoD 0.6.0](https://github.com/e-wrks/cod-lang/blob/v0.6.0/spec/README.md)
-to compile the production compiler. The [first milestone](https://github.com/e-wrks/cod-lang/blob/98eb71d6051c69c68f7037bd344d4540ea48d3a3/design/ProductionCompilerRoadmap.md#first-production-milestone)
-records evidence for the first condition. Check the second against the
-language and library features required by production sources.
+## Production greenfield development
 
-At that milestone compare immediate and saved executions,
-a manual dependency edit, two interpretations sharing a definition and
-independent diagnostics after damage. Production self-hosting is another
-result. Keep the [extraction guidance](README.md#starting-the-production-compiler)
-with these examples. Specific representations, production package contents
-and the extraction sequence still need evidence from that compiler.
+The [production plan](https://github.com/e-wrks/cod-lang/blob/main/design/ProductionCompilerRoadmap.md#production-greenfield-development) retires extraction of the booter. The broad bootstrap review has ended. Existing examples, costs and coverage limits remain available for comparison.
+
+The C++ seed builds the CoD booter. The booter's own selfcheck leaves a separate question open. Can it build both production entries from their actual sources? Keep this build distinct from production self-hosting. Compare immediate and saved executions, a manual dependency edit, two interpretations sharing a definition and independent diagnostics after damage.
+
+Use [production engineering decisions](https://github.com/e-wrks/cod/blob/main/design/README.md) for `cod` and `cfe`. The [bootstrap topic list](README.md#starting-the-production-compiler) can reveal gaps in coverage. It cannot confer authority on an implementation choice.
