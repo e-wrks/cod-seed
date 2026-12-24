@@ -105,10 +105,29 @@ resume the suspended return.
 
 Use the same three drivers as above with `omitted.py`. Only the booters
 check refusals. The replay includes unused definitions so a nonterminating
-loop or recursion never needs to run. The trusted seed needs the explicit
-twins for a discarded scalar procedure tail, three uses of an omitted
-procedure result in a wrapper and four calls to omitted helpers in
-different declaration orders.
+loop or recursion never needs to run. The original seed comparison
+keeps its eight exclusions for compatibility. Seven now work on
+the seed. The discarded scalar procedure tail still needs a written
+result for translation.
+The following replay checks dependent calls on all three drivers.
+
+### Pending void calls
+
+Run [void_calls.py](void_calls.py) with the same three drivers.
+The first caller binds an integer from a case expression and then
+returns. Both calls finish and the only print is **91**. Replace one
+integer by a return and the following statement by a throw. The observer
+now prints **71 19 91**. With two integer arms and the same throw, the
+producer needs a result contract. A return from a child scope alone
+cannot establish one for its caller.
+
+The [pending call checks](../../../design/SemanticGraph.md#pending-call-results)
+cover prefixes, returned calls, discards, branches and deferred calls.
+A helper with an independent case or try arm breaks a cycle in either
+declaration order. Removing that evidence must stop publication.
+Two arguments print **17 19** in order and the callee prints **36**.
+The booters also check that a discarded use cannot give an omitted
+scalar function a void contract.
 
 ## Preparing a transfer
 

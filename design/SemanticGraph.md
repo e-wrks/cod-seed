@@ -92,6 +92,40 @@ The trusted seed also [limits these uses](https://github.com/e-wrks/cod-seed/blo
 Reuse its [completed results](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/seed/lang_seed_bodies.hh#L17286-L17324)
 for translation. The booter owns the proof and diagnostics.
 
+**Bootstrap coverage for void.** In the [booter](../booter/cod/semantics/OperandChecking.cod)
+keep the call's selected definition and actuals while a no-value use
+waits. The enclosing use checks which result could fit. Proof comes
+from the definition. Publish the checked result to those uses after
+either the first result calculation or the late completion check.
+A scalar producer still requires its own type, including when the
+caller discards the result.
+
+The [late check](../booter/cod/semantics/CompletionChecking.cod) can
+depend on one distinct pending definition. Record its index on the
+existing obligation. A reached call with proved preparation and a proved
+continuation can wait for that definition. A second call to the same
+definition shares the proof and still executes independently. Preserve
+the wait through prepared handler and replacement paths under this
+query. A cleanup's own resumption proof stays separate.
+
+At a choice, an independent delivery settles the definition even if
+another arm refers back to its caller. Follow the remaining links once
+the definitions have been checked. A cycle without an independent
+delivery still needs a contract. Multiple distinct pending definitions
+in one body can leave a valid result unproved in this profile. The
+index is built before deciding reachability, so even a helper under
+`if (false)` can count as a second definition. A pending call in a
+finalizer also cannot supply the proof that it resumes a prior return.
+
+The [trusted seed](../seed/lang_seed_bodies.hh) keeps the selected
+operation with its prepared inputs. A dependent expression in the
+supported void subset carries an outstanding compatibility check until
+completed results are available. Use the existing call completion
+guards to require a reached normal delivery when the enclosing result
+also depends on it. Keep the existing delayed input handling for a
+prepared call. The [replay](../workloads/level-2/tail-transfer/README.md#pending-void-calls)
+checks both declaration orders and argument effects.
+
 ## When to visit again
 
 Start with the missing fact and the consumer that could observe it. Record

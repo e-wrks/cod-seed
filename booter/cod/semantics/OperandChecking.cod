@@ -773,7 +773,8 @@ func mark_omitted_callable_result(facts:OperandFacts in F, at:UInt64) -> void �
 # A no-value proc has a known call shape. Its definition still owes
 # independent evidence before it can be published.
 export func needs_void_evidence(facts:const OperandFacts in F, at:UInt64) -> bool ∀[const owner F] {
-    return operand_has_omitted_result(facts, at) || facts[at].case_flags / 4096:UInt64 % 2:UInt64 != 0:UInt64
+    return (operand_has_omitted_result(facts, at) && facts[at].kind != void_result()) ||
+        facts[at].case_flags / 4096:UInt64 % 2:UInt64 != 0:UInt64
 }
 
 func require_proc_evidence(facts:OperandFacts in F, at:UInt64, needed:bool) -> void ∀[owner F] {
@@ -1213,6 +1214,8 @@ export data OperandCheckResult {
 # A delayed proof uses the producer body or the exact entered child
 # and its sole fixed cleanup. All sites belong to this checked revision.
 export data OmittedVoidNeed {
+    # Index into this same list, retained only for a proved dependent route.
+    waits_on:UInt64,
     completion_body:UInt64,
     definition:UInt64,
     head:UInt64,
@@ -1285,6 +1288,9 @@ export func prepared_slice_product_argument() -> UInt8 { return 45:UInt8 }
 export func source_value_pack() -> UInt8 { return 46:UInt8 }
 export func action_receiver_loan() -> UInt8 { return 47:UInt8 }
 export func stored_action_loan() -> UInt8 { return 48:UInt8 }
+# The selected producer is call_definition. This use can wait for a
+# no-value contract but supplies no independent result evidence.
+export func pending_void_call() -> UInt8 { return 103:UInt8 }
 export func stateless_receiver() -> UInt8 { return 101:UInt8 }
 export func static_function_value() -> UInt8 { return 90:UInt8 }
 # Operand facts also carry the name checker's nominal brand kinds.
@@ -3980,7 +3986,7 @@ func check_signature(nodes:const ExprNodes in N, names:const NameBindings in B, 
             };
             if (source_only && !module_callable) { only_void(facts, definition); return }
         };
-        if (module_callable && callable.function_form &&
+        if (module_callable && callable.body != no_node() && (callable.function_form || links[definition].has_return_operand) &&
             names[definition].declaration == definition && links[definition].next_method == no_node() &&
             links[definition].active == no_node()) {
             mark_omitted_callable_result(facts, definition);
@@ -13614,7 +13620,6 @@ func check_direct_call(source:const SourceBytes in S,
         !prepared_formatting_method(views, enclosing_callable(nodes, names, names[at].scope)))
         return unproved_text_receiver();
     val pending <- operand_has_omitted_result(facts, definition);
-    if (pending && !is_statement_operand(facts, at)) return unproved_result_contract();
     val explicit_tail <- call_clause(nodes, at);
     if (explicit_tail != no_node()) {
         val supplied_issue <- bind_explicit_owners(source, nodes, names, links, facts, owners, definition,
@@ -13763,7 +13768,8 @@ func check_direct_call(source:const SourceBytes in S,
                 set_result(facts, at, never_result());
                 return 0:UInt8
             };
-            if (!pending) { copy_fact(facts, at, definition) };
+            if (pending) { set_result(facts, at, pending_void_call()) }
+            else { copy_fact(facts, at, definition) };
             if (facts[definition].kind == type_witness()) {
                 diagnostic <- substitute_witness(links, facts, definition, at, first_actual, order);
                 if (diagnostic != 0:UInt8) return diagnostic
@@ -20297,11 +20303,10 @@ func check_sequence_item(nodes:const ExprNodes in N, facts:OperandFacts in F, at
         return
     };
     val kind <- void_result();
-    val callee <- facts[expression].call_definition;
-    # A declaration has no runtime result and an intermediate pointer
-    # statement does not read the selected target.
-    if (declares_callable || (is_statement_operand(facts, expression) &&
-        (facts[expression].reception == nullable_ptr() || (callee != no_node() && operand_has_omitted_result(facts, callee))))) {
+    # A waiting call can satisfy a no-value sequence position only once
+    # its producer is proved. Leave that dependency on the call itself.
+    if (declares_callable || facts[expression].kind == pending_void_call() ||
+        (is_statement_operand(facts, expression) && facts[expression].reception == nullable_ptr())) {
         only_void(facts, at);
         return
     };
@@ -22389,6 +22394,10 @@ func validate_declared_return(nodes:const ExprNodes in N, names:const NameBindin
     facts:OperandFacts in F, arguments:const TypeKeys in T, result_site:UInt64, value:UInt64, return_site:UInt64,
     used:UInt64, revision:UInt64) -> UInt8
     ∀[const owner N, const owner B, const owner L, owner F, const owner T] {
+    if (value != no_node() && facts[value].kind == pending_void_call()) {
+        if (operand_has_omitted_result(facts, result_site) || facts[result_site].kind == void_result()) return 0:UInt8;
+        return wrong_return_type()
+    };
     if (operand_has_omitted_result(facts, result_site)) {
         if (value == no_node() || facts[value].kind == never_result() || facts[value].kind == void_result()) return 0:UInt8;
         return wrong_return_type()
@@ -23885,7 +23894,7 @@ func check_range_result(nodes:const ExprNodes in N, names:const NameBindings in 
 
 func check_explicit_discard(nodes:const ExprNodes in N, facts:OperandFacts in F, at:UInt64, operand:UInt64) -> UInt8
     ∀[const owner N, owner F] {
-    if (selector_value(facts[operand].kind) ||
+    if (facts[operand].kind == pending_void_call() || selector_value(facts[operand].kind) ||
         ((facts[operand].kind == source_array_loan() || facts[operand].kind == string_brand_type()) &&
             facts[operand].reception == borrowed_ref()) ||
         borrowed_member_result(facts, operand)) {
@@ -42038,6 +42047,7 @@ func prepare_result_use(nodes:const ExprNodes in N, names:const NameBindings in 
 # their immediate ordinary full scopes. A scope invocation consumes its
 # own local returns and supplies normal continuation to its parent.
 data ResultPath {
+    need_index:UInt64,
     normal:bool, returns_result:bool, open_cleanup:bool,
     # Straight-line prefixes and choices can reach only their nearest
     # local loop break. A nested loop consumes its own exit.
@@ -42082,7 +42092,7 @@ func branch_result_path(paths:ResultPaths in P, at:UInt64, test:UInt64,
     (paths[at].returns_result <- path_returns_result(paths, test) || (enters && returns_result)):void
 }
 
-func ordinary_result_scope(views:const SuppliedViews in V, scope:UInt64) -> bool ∀[const owner V] {
+export func ordinary_result_scope(views:const SuppliedViews in V, scope:UInt64) -> bool ∀[const owner V] {
     return scope >= views.size || (case views[scope] of { NoSuppliedView -> true; _ -> false })
 }
 
@@ -42349,23 +42359,27 @@ func record_omitted_void_need(nodes:const ExprNodes in N, names:const NameBindin
     return true
 }
 
+func apply_omitted_void_use(facts:OperandFacts in F, site:UInt64, callee:UInt64) -> void ∀[owner F] {
+    if (facts[site].kind == pending_void_call() && operand_has_omitted_result(facts, callee) &&
+        facts[callee].kind == void_result()) {
+        # Keep prepared actuals and their loan evidence.
+        (facts[site].kind <- void_result()):void
+    }
+}
+
 export func apply_omitted_void_uses(facts:OperandFacts in F, used:UInt64) -> void ∀[owner F] {
     val callee <- no_node();
     for (site in 0:UInt64 .. used) {
         callee <- facts[site].call_definition;
-        if (facts[site].kind == 0:UInt8 && callee < used &&
-            operand_has_omitted_result(facts, callee) && facts[callee].kind == void_result()) {
-            # Keep prepared actuals and their loan evidence.
-            (facts[site].kind <- void_result()):void
-        }
-    };
+        if (callee < used) { apply_omitted_void_use(facts, site, callee) }
+    }
 }
 
 proc complete_omitted_results(nodes:const ExprNodes in N, names:const NameBindings in B,
     links:const NameWork in L, facts:OperandFacts in F, views:const SuppliedViews in V, tree:const ParseResult in T, omitted:UInt64,
     ref var pending:OmittedVoidNeeds in U, report:OperandCheckResult in R) -> bool
     ∀[const owner N, const owner B, const owner L, owner F, const owner V, const owner T, owner U, owner R] {
-    ref paths = make ResultPaths(tree.used, make ResultPath { normal <- false; returns_result <- false; open_cleanup <- false; break_target <- no_node() });
+    ref paths = make ResultPaths(tree.used, make ResultPath { need_index <- no_node(); normal <- false; returns_result <- false; open_cleanup <- false; break_target <- no_node() });
     val scope <- no_node();
     val parent <- no_node();
     for (at in 0:UInt64 .. tree.used) {
@@ -42388,7 +42402,7 @@ proc complete_omitted_results(nodes:const ExprNodes in N, names:const NameBindin
 proc reserve_omitted_void_needs(ref var pending:OmittedVoidNeeds in U, omitted:UInt64)
     -> void ∀[owner U] {
     pending = make OmittedVoidNeeds(omitted, make OmittedVoidNeed {
-        completion_body <- no_node();
+        waits_on <- no_node(); completion_body <- no_node();
         definition <- no_node(); head <- no_node(); outer_return <- no_node(); child <- no_node();
         child_return <- no_node(); action <- no_node(); action_body <- no_node(); normal_test <- no_node()
     }) in U
@@ -42408,17 +42422,17 @@ func store_omitted_void_need(pending:OmittedVoidNeeds in U, index:UInt64, need:c
 }
 
 proc validate_omitted_results(nodes:const ExprNodes in N, names:const NameBindings in B,
-    facts:OperandFacts in F, views:const SuppliedViews in V, paths:const ResultPaths in P,
+    facts:OperandFacts in F, views:const SuppliedViews in V, paths:ResultPaths in P,
     tree:const ParseResult in T, omitted:UInt64, ref var pending:OmittedVoidNeeds in U,
     report:OperandCheckResult in R) -> bool
-    ∀[const owner N, const owner B, owner F, const owner V, const owner P, const owner T, owner U, owner R] {
+    ∀[const owner N, const owner B, owner F, const owner V, owner P, const owner T, owner U, owner R] {
     ref sites = make CallableSites { signature <- no_node(); body <- no_node(); function_form <- false };
     ref head = make UInt64 { no_node() };
     val body <- no_node();
     val kind <- 0:UInt8;
     val count <- 0:UInt64;
     ref need = make OmittedVoidNeed {
-        completion_body <- no_node();
+        waits_on <- no_node(); completion_body <- no_node();
         definition <- no_node(); head <- no_node(); outer_return <- no_node(); child <- no_node();
         child_return <- no_node(); action <- no_node(); action_body <- no_node(); normal_test <- no_node()
     };
@@ -42443,12 +42457,39 @@ proc validate_omitted_results(nodes:const ExprNodes in N, names:const NameBindin
                     (need.completion_body <- body):void
                 };
                 if (pending.size == 0:UInt64) { reserve_omitted_void_needs(pending, omitted) };
+                paths[at].need_index <- count;
                 store_omitted_void_need(pending, count, need);
                 (count <- count + 1:UInt64):void
             }
         }
     };
-    apply_omitted_void_uses(facts, tree.used);
+    # One outstanding producer can qualify a route in the late query.
+    # Multiple distinct producers leave only independent routes available.
+    val callee <- no_node();
+    val producer <- no_node();
+    val scope <- no_node();
+    val receiver <- no_node();
+    val previous <- no_node();
+    for (site in 0:UInt64 .. tree.used) {
+        callee <- facts[site].call_definition;
+        if (callee < tree.used) {
+            apply_omitted_void_use(facts, site, callee);
+            producer <- paths[callee].need_index;
+            if (producer < count) {
+                scope <- names[site].scope;
+                if (scope < tree.used && is_scope_block(nodes, scope)) { (scope <- names[scope].scope):void };
+                if (scope < tree.used) {
+                    receiver <- paths[scope].need_index;
+                    if (receiver < count) {
+                        previous <- pending[receiver].waits_on;
+                        (pending[receiver].waits_on <- if (previous == no_node() || previous == producer) {
+                            producer
+                        } else { pending.size }):void
+                    }
+                }
+            }
+        }
+    };
     return true
 }
 

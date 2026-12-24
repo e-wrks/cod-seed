@@ -860,6 +860,7 @@ class BodyExtraction {
     std::optional<Outline> outline;
     const Location *unbound_replay = nullptr;
     const Location *pending_bottom_exit = nullptr;
+    const Location *pending_void_exit = nullptr;
     bool owes_fallthrough_result = false;
     const Expression *void_exit = nullptr;
     std::vector<ValueReturn> value_returns;
@@ -900,7 +901,9 @@ class BodyExtraction {
   }
 
   static bool tracks_call_completions(const CheckedProgram &program, const CheckedMethod &method) {
-    return !method.source->c_linkage && method.here.empty() && bits_completion_result(program, method.result) &&
+    const bool pending_value = !method.result.type && method.result.mode == ResultMode::value;
+    return !method.source->c_linkage && method.here.empty() &&
+        (pending_value || bits_completion_result(program, method.result)) &&
         !method.sum_initializer && !method.product_initializer && !method.exception_initializer;
   }
 
@@ -5090,7 +5093,7 @@ class BodyExtraction {
       }
     }
 
-    enum class CallSite { value, statement, region_binding, exception_source, deferred };
+    enum class CallSite { value, statement, discarded, region_binding, exception_source, deferred };
 
     void require_deferred_loan(const CheckedOperation &actual, const Location &at) const {
       expect(!actual.binding || !body_.iteration_bindings.contains(*actual.binding), at,
@@ -5928,14 +5931,16 @@ class BodyExtraction {
       expect(deferred || definition.result.owns_region() == region_receiver, expr.at,
              "an owning region result requires a direct owning declaration");
       if (definition.result.owns_exception()) {
-        expect((site == CallSite::exception_source || intermediate_statement || deferred) && !definition.source->c_linkage &&
+        expect((site == CallSite::exception_source || site == CallSite::discarded || intermediate_statement || deferred) &&
+               !definition.source->c_linkage &&
                definition.result.type->kind == Type::exception,
                expr.at, "seed needs a direct owning exception result with an owning or discarded destination");
       }
       if (form_.kind == Form::Kind::function && definition.source->kind != Form::Kind::function)
         fail(expr.at, "a function cannot invoke a procedure");
-      const bool allow_omitted_void = (deferred || (intermediate_statement && result_contract().type)) &&
-          !region_receiver && !expr.has_here_body();
+      const bool allow_omitted_void = (deferred || intermediate_statement || site == CallSite::value ||
+                                       site == CallSite::discarded) &&
+          !region_receiver && !expr.has_here_body() && !prepared_first && !operator_method;
       const auto here_actuals = has_group_default ? std::vector<const Expression *>{}
                                                   : bind_ordinary_actuals(expr, definition, op);
       if (!definition.type_parameters.empty() || std::ranges::any_of(definition.parameters, nominal_application) ||
@@ -6022,6 +6027,17 @@ class BodyExtraction {
         edge.family = selected;
       edge.owners = call_allocators(target, loans);
       if (!target.result.type) {
+        // A dependent expression needs its selected operation during binding.
+        // Only a no-value result is supported here. Check the actual result
+        // at seal, without rebuilding inputs or selecting the call again.
+        if (!deferred && (!intermediate_statement || !result_contract().type)) {
+          if (!result_contract().type) body_.pending_void_exit = &expr.at;
+          edge.result_destination = Type{Type::void_type};
+          body_.calls.push_back(std::move(edge));
+          op.callee = callee;
+          op.type = Type::void_type;
+          return op;
+        }
         if (edge.deferred_to_supplier) require_supplier_defer_arguments(expr, op);
         edge.pending_inputs = std::make_unique<PendingCallInputs>(
             std::move(op.arguments), std::move(op.argument_sources), std::move(op.argument_order));
@@ -10567,7 +10583,10 @@ class BodyExtraction {
       if (type == Type::void_type) {
         const auto &value = ungrouped_expression(*expr.children.front());
         if (implicit_scope_call(value)) call_full_scope(value);
-        else if (value.kind == Kind::call || value.kind == Kind::make_exception) exception_source(value);
+        else if (value.kind == Kind::call) {
+          require_executable_expression(value);
+          remember(value, call(value, CallSite::discarded).value());
+        } else if (value.kind == Kind::make_exception) exception_source(value);
         else extract(*expr.children.front(), false, false, OperandUse::discarded);
         return {};
       }
@@ -13614,7 +13633,7 @@ class BodyExtraction {
         if (!expr.explicit_arguments.empty()) implementation_gap(expr.explicit_arguments.front().at, "explicit generic call arguments");
         if (selects_host_operation(expr.text, HostedSelection::exit))
           return host_process_exit(expr);
-        return call(expr, discard_iteration_result ? CallSite::exception_source : CallSite::value).value();
+        return call(expr, discard_iteration_result ? CallSite::discarded : CallSite::value).value();
       case Kind::value_call: {
         if (!expr.explicit_arguments.empty()) implementation_gap(expr.explicit_arguments.front().at, "explicit generic call arguments");
         const auto &callee = ungrouped_expression(*expr.children.front());
@@ -16390,7 +16409,7 @@ class BodyExtraction {
     using Completion = CallCompletions;
     std::vector<Completion::Rule> rules;
     std::vector<Completion::BodyRules> body_rules;
-    std::vector<std::pair<const Location *, Completion::Guard>> bottom_checks;
+    std::vector<std::pair<const Location *, Completion::Guard>> bottom_checks, void_checks;
     body_rules.reserve(bodies_.size());
     for (size_t id = 0; id < bodies_.size(); ++id) {
       const auto &body = bodies_[id];
@@ -16401,7 +16420,8 @@ class BodyExtraction {
       };
       if (!exits || body.unrepresented_completion) {
         const auto reached = exits ? body.unrepresented_completion.value_or(0) : 0;
-        publish({CallExit::normal}, reached);
+        // An open exit cannot establish a result through a pending call.
+        if (!body.pending_void_exit) publish({CallExit::normal}, reached);
         publish({CallExit::open}, reached);
       }
       if (exits) {
@@ -16420,6 +16440,8 @@ class BodyExtraction {
       const auto captures = body.completes_captured_here() ? std::span<const size_t>(body.outline->here_sources)
                                                          : std::span<const size_t>{};
       body_rules.push_back({first, rules.size(), body.here_exit_calls, captures});
+      if (body.pending_void_exit)
+        void_checks.emplace_back(body.pending_void_exit, completion_guards_.test({{id}, {{CallExit::normal}}}));
       if (body.pending_bottom_exit)
         bottom_checks.emplace_back(body.pending_bottom_exit,
             completion_guards_.test({{id}, {{CallExit::normal}, {CallExit::open}}}));
@@ -16438,6 +16460,8 @@ class BodyExtraction {
     }
     completion_guards_.bind_receivers(here_exit_calls_, body_rules, categories, rules);
     auto completed = completion_guards_.complete(rules);
+    for (const auto &[at, guard] : void_checks)
+      expect(completed.reached(guard), *at, "seed needs independent normal delivery for a pending call result");
     for (const auto &[at, guard] : bottom_checks)
       expect(!completed.reached(guard), *at, bottom_result_description);
     return completed;
@@ -16447,7 +16471,7 @@ class BodyExtraction {
                                                   const CompletedResults &results) {
     if (installed_handlers_.empty()) {
       if (std::ranges::any_of(bodies_, [&](const BoundBody &body) {
-            return body.pending_bottom_exit || (body.void_fallthrough && *body.void_fallthrough &&
+            return body.pending_bottom_exit || body.pending_void_exit || (body.void_fallthrough && *body.void_fallthrough &&
                 completed_result(body, results).type != Type::void_type);
           }))
         return complete_call_exits();
@@ -17481,16 +17505,18 @@ class BodyExtraction {
       for (const auto &pending : body.case_returns)
         apply_case_return(body.instance, pending, cases.at({i, pending.site}));
       for (const auto &call : body.calls) {
+        if (call.result_destination) {
+          const auto type = results.at(bodies_[call.callee].instance.method).operand_type();
+          const auto &destination = *call.result_destination;
+          const bool compatible = destination == Type::void_type ? type == Type::void_type
+              : scalar_type(type) && transfers_value(type, destination);
+          expect(type == Type::never || compatible, call.site->at,
+                 "call result cannot supply the required result type");
+        }
         if (call.pending_inputs) {
           const auto target = bodies_[call.callee].instance.method;
           CheckedOperation operation;
           operation.type = results.at(target).operand_type();
-          if (call.result_destination && operation.type != Type::never) {
-            const auto &destination = *call.result_destination;
-            const bool compatible = destination == Type::void_type ? operation.type == Type::void_type
-                : scalar_type(operation.type) && transfers_value(operation.type, destination);
-            expect(compatible, call.site->at, "full-scope result cannot supply the required result type");
-          }
           if (body.scope_feedback == call.site)
             body.instance.operations.at(body.outline->source->body.get()).type = operation.type;
           operation.callee = call.callee;

@@ -156,7 +156,7 @@ def checked(driver, source, root, name, answer=None, line=None, diagnostic=None)
                      "-o", executable], check=True)
                 linked = run([executable], capture_output=True, text=True, timeout=10)
                 assert linked.returncode == 0 and not linked.stderr and linked.stdout.split() == answer.split(), (name, linked)
-    print(name, answer or "rejected")
+    print(name, "rejected" if answer is None else answer or "silent")
 
 
 def trusted(driver, source, root, name, answer):
@@ -165,7 +165,7 @@ def trusted(driver, source, root, name, answer):
     run([".deps/llvm/bin/clang", "-O1", bc, "build/lib/libcod-runtime.a", "-o", root / "client"], check=True)
     r = run([root / "client"], text=True, capture_output=True, check=True, timeout=10)
     assert r.stdout.split() == answer.split() and not r.stderr, (name, r)
-    print(name, answer)
+    print(name, answer or "silent")
 
 
 def verify(driver):

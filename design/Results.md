@@ -143,7 +143,7 @@ type join even when the caller [discards the call](https://github.com/e-wrks/cod
   a reachable false test or surviving break can reach the next item.
   A back edge only resumes iteration.
 
-**Observed limits.** Both [6e99350](https://github.com/e-wrks/cod-seed/tree/6e99350885460024daf24aff3168d04bcc2551d5)
+**Earlier limits.** Both [6e99350](https://github.com/e-wrks/cod-seed/tree/6e99350885460024daf24aff3168d04bcc2551d5)
 booters and the b525492 first booter
 reported operand code 4 at `choose`. Replacing the initializer by
 `if (flag) { 17:UInt64 } else { 19:UInt64 }` works. Using
@@ -189,7 +189,22 @@ can encounter such a replacement before it reaches the next test.
 Check the operands of an output operation before using it as a normal
 prefix. An ordinary procedure helper proved in the initial calculation
 can supply a prefix in the pending check in either declaration order.
-General dependencies on pending callable results remain separate.
+
+At 83ae858 an ordinary procedure using the opening example still lost the
+return after a checked initializer. Follow the initializer with the
+binding's successor as its normal destination. An early return or cleanup
+replacement inside the initializer can also reach this invocation. With
+a throw after the binding, only such a surviving return can establish
+the result. For a checked `return E`, send normal completion of `E` to
+the return destination. A return inside an ordinary child full scope
+completes that child and then follows the child's consumer.
+
+Keep a fixed deferred block's proof of resumption local to its checked
+drain. A pending call in cleanup cannot by itself establish resumption.
+See [pending call results](SemanticGraph.md#pending-call-results) for
+prefixes that depend on another definition and the
+[producer and use replay](../workloads/level-2/tail-transfer/README.md#pending-void-calls)
+for the distinction between reached and replaced returns.
 
 At b525492 the [result path calculation](https://github.com/e-wrks/cod-seed/blob/b52549270ee4d46f0ca3d7b182c472b5ee80a492/booter/cod/semantics/OperandChecking.cod#L41942-L42147)
 loses `case` and `try` paths and assumes a possible false test for
