@@ -115,6 +115,12 @@ determines which owner evidence to use.
   prevents [rebinding](#rebinding-permission-belongs-to-the-slot) and
   leaves the target's own access intact.
 
+Keep this evidence through [word placement with an empty aggregate plan](ExecutionPreparation.md#view-fields-with-an-empty-aggregate-plan).
+The [field emitter](../booter/cod/object/ModuleLowering.cod) uses the
+checked word offset on the live receiver. For a borrowed tree it reads
+the target and controller there. Only a proved inline operation can
+share the receiver's placement with a product field.
+
 At [1607ce4](https://github.com/e-wrks/cod-seed/blob/1607ce4621d2a6deab016741716169347a47c99d/booter/cod/graph/ModuleGraph.cod#L5546-L5562),
 a view with a borrowed tree on either side of `val offset:UInt64`
 exposed a second failure. With only declarations in the provider,

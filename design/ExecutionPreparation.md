@@ -117,6 +117,60 @@ Migration of other operations remains open. Migrate each producer with
 its consumers. Reuse existing plans and dependency edges without
 another resolver, graph walk or runtime flag.
 
+### View fields with an empty aggregate plan
+
+Give `Cursor[owner L, owner P]` a readonly source in L and a writable
+destination in P. A reader in `Read.cod` lends both targets to `take`,
+which writes `b.atom <- a.atom`.
+
+```cod
+export proc read(view it:Cursor[L,P]) -> void forall[const owner L, owner P] {
+    take(it.dest, it.source)
+}
+```
+
+Under [CoD v0.8.3 lexical records](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#lexical-records),
+bind `source` to `h.item` and `dest` to `g.other` in distinct regions.
+In the order `g.other`, `g.item`, `h.item`, `h.other`, the four atoms
+must change from **59 41 17 73** to **17 41 17 73**. Requiring
+`Cursor[P,P]` at the reader must reject those distinct owners at the call.
+
+**Adopted for the seed, booter and planned production compiler.**
+Use the [checked view component](ModuleWorlds.md#selecting-a-view-component)
+and [its live slot](OwnerRelativeReferences.md#owners-of-view-components)
+through ordinary field emission. A borrowed product can require its
+own target without any inline product operation at the projection.
+
+**Make absent entries impossible to index.** Confine raw plan lookup
+to preparation. Check membership in the syntax sites before reading
+either table. In the booter, `cases.size` bounds the syntax prefix of
+the [aggregate plan](../booter/cod/object/AggregateObjectPlan.cod).
+Later rows can hold layout recipes. Total capacity cannot prove that a
+syntax site has an entry.
+
+Give each placement decision only the relevant checked alternative of
+`ObjectAggregateOperation` or [`ConstructorCaseFact`](../booter/cod/semantics/CaseSchemas.cod).
+For an optional lookup outside its domain, supply
+`NoObjectAggregateOperation` or
+`NoConstructorCase` without reading a row. Neither carries an index.
+Keep the tables and unchecked site numbers out of those consumers.
+Apply the same boundary to dependent lookups such as a construction
+or receiving binding. Absence contributes no placement evidence.
+Preserve independently proved word positions. Diagnose missing required
+layout at the use. Keep the existing walk and calling convention.
+
+At [f0cb345](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/object/ModuleLowering.cod#L18533-L18560)
+both booters accepted declaration and provider checks, then tried to
+read site 40 from zero rows during emission. Adding an unrelated region
+in `Read.cod` hid the failure. In an isolated trial, guarding only
+[inline and indexed placement](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/object/LexicalSpanPlan.cod#L511-L543)
+exposed the same missing site in [formal placement](https://github.com/e-wrks/cod-seed/blob/f0cb345b85e574c2d1995defdcb9eedca8c80cbb/booter/cod/object/LexicalSpanPlan.cod#L548-L565).
+Checking both domains restored the write and the owner diagnostic.
+The trial tested the guards only. Apply the same typed boundary to
+uncalled readers without allocating a plan for every body. A marker of
+**91** confirms that the entry ran. Invoke the reader to establish
+which target changed.
+
 ## Which family can supply a body?
 
 [Dotted selection](../workloads/level-2/dotted-selection/) gives 93 via

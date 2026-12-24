@@ -96,6 +96,9 @@ across labelled returns and forwarding. Resolve zero, one and two
 [declared owner positions](ModuleWorlds.md#declared-owner-positions-in-a-view)
 uniformly. Bind [actual owners](OwnerRelativeReferences.md#binding-actual-owners-of-a-view)
 at the call. Two positions may share one owner.
+Give [placement decisions](ExecutionPreparation.md#view-fields-with-an-empty-aggregate-plan)
+only checked aggregate operations and constructor cases or their explicit
+absence. Keep field emission on the receiver's checked layout.
 
 **Before CoD 2.0, do not develop or enable any optimization that depends
 on escape analysis.** This applies to the seed, the booter and the planned
