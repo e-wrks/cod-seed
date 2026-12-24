@@ -71,6 +71,10 @@ the release. None of the following requires a new bootstrap command.
   including when reusing package data. Carry the decision into
   `e-wrks/cod/design/` with the reader and synchronous capture examples.
   Preserve distinct checked interpretations in the fused world.
+* **Physical layout.** Both commands must [restrict layout inputs by type](BackingAndConstruction.md#inputs-to-layout-selection)
+  from the first milestone. Use the substituted representation, target
+  ABI, actual placement and relevant backing widths. Keep availability
+  outside layout selection, including when reusing a compiled interface.
 * **Correctness before CoD 2.0.** Do not develop or enable optimizations
   based on escape analysis for either command. Carry the [engineering rule](README.md#correctness-during-bootstrap)
   and the [live slot example](OwnerRelativeReferences.md#managed-targets-before-cod-20)

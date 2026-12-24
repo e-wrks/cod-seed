@@ -81,7 +81,8 @@ and comparing declaration positions alone would conflate the two types.
   existing [member type and structural rules](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#declaration-identities).
 * Check the [indexed value transfer](#other-uses-of-selected-declarations)
   separately with the selected bits schema, a ready source and a writable
-  destination. Reuse the actual layout and owner of each operand. A UUID
+  destination. Derive [each operand's layout](BackingAndConstruction.md#inputs-to-layout-selection)
+  solely from its concrete representation and storage conditions. A UUID
   match grants no access and supplies no [layout guarantee](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#compatibility-checksums).
 
 **At the definition.** Follow [CoD v0.8.3](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#stable-uuid-derivation).

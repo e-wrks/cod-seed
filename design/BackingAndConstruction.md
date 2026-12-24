@@ -13,6 +13,54 @@ evidence that construction succeeded.
 
 ## One type, actual owner layout
 
+### Inputs to layout selection
+
+**Only the concrete representation after substitution and the actual
+storage conditions may determine layout.** Enforce this in the input
+types of the seed, the booter and the planned `e-wrks/cod` compiler.
+
+In [`rows[0] <- prior`](ModuleWorlds.md#no-module-identity), select
+`Row` directly, rename it or reach it through a relay. Let one caller
+also see a method on `Row`. With the same storage conditions all three
+must use the same field offsets, widths, alignment and array stride.
+For the builtin bits transfer, each must read **41** from the first row.
+
+* Resolve [availability and interpretation](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Modules.md#a-type-in-the-receiving-module-world)
+  before selecting an operation. Check permissions and [bits eligibility](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Storage.md#bits-payloads)
+  independently. A visible method may change which operation runs.
+  It cannot change how a field is stored.
+* Project the existing checked schema to its representation facts,
+  including ordered fields, storage modes and variant definitions.
+  Combine them with the target ABI, placement and relevant widths
+  supplied by the actual owner. Exclude module information, selection
+  routes, visible methods and conformances from the selector's inputs. Give
+  it no table, callback or enclosing context that could recover them.
+* Use the resulting layout for each operand at its actual placement.
+  Preserve it with the [owner and position](OwnerRelativeReferences.md#layout-belongs-to-the-selected-target).
+  Keep [index checking](ArrayIteration.md#index-types-and-element-representation)
+  separate. Reuse the existing layout calculations and copy plan.
+
+**A type UUID alone cannot select a layout.** In
+[ParcelLayout](../workloads/level-2/declaration-identities/ParcelLayout.cod),
+the stored edge from `Desk` to `Parcel` follows the graph's 32- or
+64-bit format. The two `UInt64` fields in `Parcel` retain their widths.
+Across builds, exchanging mass and volume preserves the type UUID and
+size. The [layout check](https://github.com/e-wrks/cod-lang/blob/v0.8.3/spec/Regions.md#layout-checksums)
+must still reject the incompatible file. In the [Parcel replay](../workloads/level-2/declaration-identities/layout.py)
+the matching reader gives **12** and the type assertion handler gives
+**92** for swapped fields. The seed and both booters reproduced these
+results at both regional widths at `ff329f2` under the earlier key rules.
+Keep [identity and layout checks separate](StoredGraphs.md#prepare-the-evidence-on-both-sides)
+when migrating the keys.
+
+**Migration remains open.** At `ff329f2` the [seed](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/seed/lang_llvm.hh#L545-L566)
+reads the schema through the whole program. The booter's
+[extent lookup](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/booter/cod/object/AggregateObjectPlan.cod#L228-L251)
+and [copy plan](https://github.com/e-wrks/cod-seed/blob/ff329f21e454b4fde1fb805e9619a71bcefd68d1/booter/cod/object/AggregateObjectPlan.cod#L383-L391)
+still inspect origin. Narrow those inputs at the existing lookups.
+
+### Owner format and allocation authority
+
 Keep one nominal declaration across admitted lexical and regional
 placements (H-478). Determine layout from the concrete member type and
 the actual owner's format. Follow inline storage dependencies through

@@ -72,6 +72,11 @@ The module world determines availability. Compare concrete nominal types
 by type UUID alone. Keep source locations, visit rows and layouts out of
 that comparison.
 
+**Keep module information and availability out of [layout selection](BackingAndConstruction.md#inputs-to-layout-selection).**
+Give the selector access only to the concrete representation after
+substitution and the actual storage conditions. Enforce the boundary
+through its input types.
+
 **Forbid [cross-module semantics](ModuleWorlds.md#no-cross-module-semantics).**
 Only module world formation may distinguish imported and local declarations.
 Restrict [each check](ModuleWorlds.md#inputs-to-semantic-checks) to
@@ -224,6 +229,7 @@ progress and run details. Routine helper changes need no separate note.
 When work on `e-wrks/cod` begins, start its `design/` directory with the
 decisions from this collection that still apply to production callers.
 Carry the [prohibition on module identity](ModuleWorlds.md#no-module-identity),
+the [layout input rule](BackingAndConstruction.md#inputs-to-layout-selection),
 the [module-world boundary](ModuleWorlds.md#no-cross-module-semantics),
 the [pre-2.0 restriction](#correctness-during-bootstrap), the
 [managed reference rule](OwnerRelativeReferences.md#no-early-address-preparation),
