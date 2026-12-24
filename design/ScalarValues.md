@@ -93,6 +93,14 @@ in declaration and provider checks. Hosted execution gave **41** beside
 the declaration and stopped at the pattern with either selection.
 The direct literal `1:Tone` also lost its type during early checking.
 
+[Borrowed enum controls](../workloads/level-2/ordering-enum/README.md#borrowed-subjects-and-enum-domains)
+exercise both selection routes and the declaration beside the caller.
+[Declaration types](../booter/cod/semantics/DeclarationTypes.cod) requests
+the enclosing body and projects the selected domain once the operand
+has a type. [Operand checking](../booter/cod/semantics/OperandChecking.cod)
+uses the pattern site for exclusion within the current scan generation.
+The signed guard and grouped twin exercise the subsequent read.
+
 ## Declared result context in branches
 
 In [Missing.cod](../workloads/level-2/tail-transfer/Missing.cod), add

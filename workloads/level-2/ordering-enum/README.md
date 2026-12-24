@@ -37,3 +37,35 @@ Run `bash workloads/level-2/ordering-enum/native.sh` from the repository root af
 The Mark trials use Int8, Int32 and Int64 backings. The [C observer](roundtrip.c) calls the generated adapter directly. Input 9 misses the domain before provider entry. Input zero makes the provider return 9. On a separate invocation the provider writes a valid temporary and reports transport failure. Both failures leave the output at 41. The linked CoD commands also exercise both departures, requiring status 70 and no ordinary output. The adapter owns membership checks and publishes a reply only after successful transport and validation.
 
 The signed byte carries its extension at each C argument. Its successful reply is sign-extended when read into the compiler's word representation. The adjacent UInt8 is zero-extended. These tests cover enums and ordinary scalar controls. They leave the separate raw Int8 and Int64 result profiles unchanged.
+
+## Borrowed subjects and enum domains
+
+Run [borrowed.py](borrowed.py) from the repository root after `./build.sh selfcheck`.
+
+```sh
+for driver in build/bin/cod-seed build/bin/cod-booter build/checked/bin/cod-booter
+do
+    python3 -B workloads/level-2/ordering-enum/borrowed.py "$driver"
+done
+```
+
+Under [CoD v0.8.2 typed enum domains](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Source.md#typed-enum-domains)
+and [case control](https://github.com/e-wrks/cod-lang/blob/v0.8.2/spec/Source.md#case-heads-and-control),
+the type determines the available patterns and the subject determines what a resumed scan reads.
+Exercise the declaration beside its caller, selected directly and selected through a re-export.
+
+* The two procedures using the same `Tone` print `41 41`. Selecting the type alone still gives
+  access to its pattern domain. Test a typed numeral, a grouped numeral, a wider integer,
+  and subjects produced by `if`, `case`, `try` and a full scope.
+* In [Delivery](../../level-1/enum-case.cod), a declining guard changes the live subject.
+  Expect `22 11` with the writable formal and `22 22` after grouping only the first subject.
+* A guard that declines, an arm that falls through and a second spelling for an already covered code
+  cannot complete value coverage. Check the missing result even in an uncalled procedure.
+  Also reject missing members, invalid guards, a different enum with the same codes and the
+  out-of-domain assertion `257:Tone` before narrowing.
+
+Each booter checks declarations, emits a provider, emits bitcode and an object, and runs the program.
+Rejections must leave no output. Link both artifacts independently and check each trace.
+The trusted seed translates the positive inputs for a separate bitcode link.
+The present pointer control uses the enum beside the caller. A selected enum pointer declaration
+still stops at the binding before case checking in this profile.
